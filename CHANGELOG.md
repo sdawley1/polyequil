@@ -28,6 +28,10 @@ version and date.
   as x = n l / l_K and y = <R^2(n)> / (n l l_K), and the worm-like-chain
   reference y = 1 - (1 - exp(-2x)) / (2x), as plotted by Metcalfe et al.
   (2026, Figs. 8-10); numerically stable for every x >= 0 (WP4, #13).
+- Full NumPy-style docstrings, with runnable examples, for `Box.from_bounds`,
+  `Box.wrap` and `Box.minimum_image`; CI now publishes the built HTML site to
+  GitHub Pages from `main` and uploads it as the `polyequil-docs-html` artifact
+  on every run (WP11).
 
 ### Fixed
 
