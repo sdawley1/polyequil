@@ -115,20 +115,26 @@ file. Example:
 
 ```python
 import numpy as np
-from hypothesis import example, given
+from hypothesis import given
+from hypothesis import strategies as st
 
+from polyequil.box import Box
 from polyequil.observables import msid
-from tests.conftest import TWO_BEAD_CHAIN_ACROSS_BOUNDARY
-from tests.strategies import chain_configurations, lattice_shifts
+from tests.strategies import frames_with_separations
+
+BIG_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 20.0))
 
 
-@given(chain_configurations(), lattice_shifts())
-@example(*TWO_BEAD_CHAIN_ACROSS_BOUNDARY)  # D-004 repro
-def test_msid_invariant_under_image_shifts(config, shift):
-    """MSID does not depend on which periodic image a bead is stored in."""
-    reference = msid(config, separations=[1]).values
-    shifted = msid(config.with_image_shift(shift), separations=[1]).values
-    np.testing.assert_allclose(shifted, reference, rtol=1e-12)
+@given(frames_with_separations(BIG_BOX), st.integers(-3, 3))
+def test_msid_is_invariant_under_periodic_image_shifts(case, shift):
+    frame, ns = case
+    top = frame.topology
+    moved = type(frame)(BIG_BOX, frame.positions, frame.images + shift, top, 0, 0.0)
+    np.testing.assert_allclose(
+        msid(moved, separations=ns).values,
+        msid(frame, separations=ns).values,
+        rtol=1e-9,
+    )
 ```
 
 ## 6. Defect log
