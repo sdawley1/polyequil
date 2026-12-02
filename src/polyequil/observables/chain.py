@@ -3,6 +3,9 @@ Single-chain observables of one frame.
 
 Sam Dawley
 10/2026
+
+Andrea Aude
+12/2026
 """
 
 # ============================================================
@@ -140,9 +143,13 @@ def msid(
     values = np.empty(len(ns), dtype=np.float64)
     counts = np.empty(len(ns), dtype=np.int64)
     for k, n in enumerate(ns):
-        first, second = topology.pairs_at_separation(n)
-        counts[k] = first.shape[0]
-        values[k] = np.mean(np.sum((x[second] - x[first]) ** 2, axis=1))
+        # Chains are contiguous, so slicing the flat array pairs every bead with
+        # the one n later; masking drops pairs that span two chains. This avoids
+        # building index arrays and gathering positions for every n.
+        same = _same_chain(topology.chain_id, n)
+        step = x[n:] - x[:-n]
+        counts[k] = np.count_nonzero(same)
+        values[k] = np.mean(np.einsum("ij,ij->i", step, step)[same])
     assert np.all(counts > 0), "every validated separation has pairs"
     return ObservableResult(
         values=values,
@@ -202,3 +209,9 @@ def _checked_separations(separations: Sequence[int], shortest: int) -> list[int]
     if len(set(ns)) != len(ns):
         raise ValidationError(f"separations must be distinct, got {ns}")
     return ns
+
+
+def _same_chain(chain_id: NDArray[np.int64], n: int) -> NDArray[np.bool_]:
+    """Return which flat pairs (i, i + n) lie in one chain (as pairs_at_separation)."""
+    same: NDArray[np.bool_] = chain_id[n:] == chain_id[:-n]
+    return same

@@ -7,7 +7,11 @@ from polyequil.box import Box
 from polyequil.conventions import MSID_AVERAGE
 from polyequil.errors import ValidationError
 from polyequil.observables import msid
-from polyequil.observables.chain import per_chain_rg2, radius_of_gyration
+from polyequil.observables.chain import (
+    _same_chain,
+    per_chain_rg2,
+    radius_of_gyration,
+)
 from polyequil.topology import linear_chains
 from tests.conftest import (
     chain_frame,
@@ -138,6 +142,15 @@ def _per_chain_msid(frame, n):
 def _frc_msid(n, c, b=1.0):
     """Exact <R^2(n)> of a freely rotating chain with bond cosine c (T4)."""
     return n * b**2 * ((1 + c) / (1 - c) - 2 * c * (1 - c**n) / (n * (1 - c) ** 2))
+
+
+@given(topologies(), st.integers(1, 12))
+def test_same_chain_mask_selects_exactly_the_topology_pairs(top, n):
+    """The flat-slice mask and ChainTopology.pairs_at_separation agree."""
+    first, second = top.pairs_at_separation(n)
+    mask = _same_chain(top.chain_id, n)
+    np.testing.assert_array_equal(np.flatnonzero(mask), first)
+    np.testing.assert_array_equal(np.flatnonzero(mask) + n, second)
 
 
 def test_msid_of_a_straight_rod_across_the_boundary():
