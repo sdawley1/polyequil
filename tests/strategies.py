@@ -22,9 +22,11 @@ def boxes(draw: st.DrawFn) -> Box:
 
 @st.composite
 def topologies(
-    draw: st.DrawFn, max_chains: int = 6, max_length: int = 12
+    draw: st.DrawFn, max_chains: int = 6, max_length: int = 12, min_length: int = 1
 ) -> ChainTopology:
-    sizes = draw(st.lists(st.integers(1, max_length), min_size=1, max_size=max_chains))
+    sizes = draw(
+        st.lists(st.integers(min_length, max_length), min_size=1, max_size=max_chains)
+    )
     return linear_chains(sizes)
 
 
