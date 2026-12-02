@@ -12,7 +12,7 @@ version and date.
 
 - The public observables are importable from `polyequil.observables`
   (e.g. `from polyequil.observables import structure_factor`); the submodule
-  paths still work (WP11).
+  paths still work (WP11, #9).
 
 ## [0.1.0] - 2026-11-25
 
