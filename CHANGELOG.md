@@ -10,6 +10,15 @@ version and date.
 
 ### Added
 
+- `polyequil.io.atomistic`: all-atom DCD + PDB and LAMMPS `full` data + dump
+  trajectories mapped to one bead per monomer (mass-weighted centre of the atoms
+  chosen by atom-map numbers in a repeat-unit SMILES); end groups identified,
+  recorded, and excluded; RDKit as the optional extra `polyequil[atomistic]`
+  (WP12).
+- A `units` attribute on frames, windows, and files (`"lj"`, the default, or
+  `"real"`); results are labelled in the frame's units and `TrajectoryEnsemble`
+  refuses replicas in different units (WP12).
+
 - The public observables are importable from `polyequil.observables`
   (e.g. `from polyequil.observables import structure_factor`); the submodule
   paths still work (WP11, #9).
