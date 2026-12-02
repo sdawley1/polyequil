@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
-  {name = "Andrea Aude"},
+  {name = "Andrea Aude", email = "aa9084@princeton.edu"},
   {name = "Sam Dawley", email = "sd2402@princeton.edu"},
   {name = "Hong-Ye Wang"},
 ]
