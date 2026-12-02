@@ -160,8 +160,9 @@ Written to be dispatched to agents. Each lists dependencies and an acceptance te
 | **9 Pilot** | Fix all **[PILOT]** values; measure decorrelation times; power analysis for $M$ and window length | 4, 5, 7 | Short report with chosen parameters and predicted error bars |
 | **10 Production + analysis** | Run the matrix; evaluate H1–H3 | 9, 8, reference trajectories | Figures: diagnostics versus $t$; $\lambda^*$ versus stiffness; packaged reference dataset |
 | **11 Docs + release** | Sphinx site, tutorial notebook, reference-data loader | all | Fresh-clone install and tutorial run from the docs alone |
+| **12 Atomistic mapping** | `polyequil.io.atomistic`: DCD + PDB and LAMMPS `full` data/dump readers; atoms mapped to monomer beads by a repeat-unit SMILES (`*` attachment points, atom-map numbers select bead atoms; RDKit optional extra `polyequil[atomistic]`); end groups identified, recorded, and excluded; `real` units on files and results | 1, 2 | Hand-built PS/PBD chains map to exact mass-weighted monomer centres; GAMERS output converts and `TrajectoryEnsemble` evaluates it; unmatched atoms raise |
 
-WPs 1–2, 4, and 7 can start in parallel once WP0 merges; 3 and 5 follow; 6 and 8 follow those. Suggested ownership: Sam — 0, 3, 5, 8, reference trajectories; Andrea — 7, 9, 10; Hong-Ye — 2, 6, CI/docs; 1 and 4 shared. WPs 0–9 and 11 do not need the reference trajectories.
+WPs 1–2, 4, and 7 can start in parallel once WP0 merges; 3 and 5 follow; 6 and 8 follow those. Suggested ownership: Sam — 0, 3, 5, 8, reference trajectories; Andrea — 7, 9, 10; Hong-Ye — 2, 6, CI/docs; 1 and 4 shared. WPs 0–9, 11, and 12 do not need the reference trajectories. WP12 (Andrea) lets atomistic trajectories, such as GAMERS output, be compared at the monomer level.
 
 ## 7. Validation
 
