@@ -20,6 +20,7 @@ from numpy.typing import NDArray
 # ----- local -----
 from polyequil._arrays import frozen_array
 from polyequil.box import Box
+from polyequil.conventions import UNIT_SYSTEMS, UNITS
 from polyequil.errors import ValidationError
 from polyequil.topology import ChainTopology
 
@@ -37,6 +38,8 @@ class ChainConfiguration:
     Positions are not required to lie inside the box: LAMMPS dumps atoms that
     drifted out between re-neighbourings, and the image flags are consistent
     with whatever was stored. ``unwrapped()`` is always ``x + images * L``.
+    ``units`` names the unit system of every length and time in the frame
+    (``conventions.UNIT_SYSTEMS``; LJ by default).
     """
 
     box: Box
@@ -46,6 +49,7 @@ class ChainConfiguration:
     step: int
     time: float
     velocities: FloatArray | None = None
+    units: str = UNITS
 
     def __post_init__(self) -> None:
         if not isinstance(self.box, Box) or not isinstance(
@@ -69,6 +73,10 @@ class ChainConfiguration:
         if not np.isfinite(time):
             raise ValidationError(f"time must be finite, got {self.time!r}")
         object.__setattr__(self, "time", time)
+        if self.units not in UNIT_SYSTEMS:
+            raise ValidationError(
+                f"units must be one of {sorted(UNIT_SYSTEMS)}, got {self.units!r}"
+            )
 
     @property
     def n_beads(self) -> int:
@@ -82,7 +90,8 @@ class ChainConfiguration:
     def __reduce__(self) -> tuple[Any, ...]:
         """Rebuild through the constructor so arrays come back read-only."""
         fields = (self.box, self.positions, self.images, self.topology)
-        return (type(self), (*fields, self.step, self.time, self.velocities))
+        extra = (self.step, self.time, self.velocities, self.units)
+        return (type(self), (*fields, *extra))
 
 
 # ============================================================

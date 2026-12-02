@@ -9,7 +9,8 @@ from polyequil.conventions import SCHEMA
 from polyequil.errors import FormatError, ValidationError
 from polyequil.io.hdf5 import TrajectoryWriter, read_frame, read_header, read_thermo
 from polyequil.topology import linear_chains
-from tests.conftest import random_walk_frame
+from polyequil.trajectory import Trajectory
+from tests.conftest import random_walk_frame, write_trajectory
 from tests.strategies import topologies
 
 
@@ -73,3 +74,40 @@ def test_unknown_schema_is_a_format_error(synthetic):
         h5.attrs["schema"] = "mystery-9"
     with pytest.raises(FormatError, match="schema"):
         read_header(synthetic)
+
+
+@pytest.mark.parametrize("units", ["lj", "real"])
+def test_units_round_trip_through_files_frames_and_windows(tmp_path, units):
+    path = write_trajectory(tmp_path / "u.h5", n_frames=2, units=units)
+    trajectory = Trajectory(path)
+    assert read_header(path).units == units
+    assert trajectory.frame(0).units == units
+    assert trajectory.window(0.0, 0.1).load().frame(1).units == units
+
+
+def test_writer_rejects_a_frame_in_other_units(tmp_path):
+    top = linear_chains([3])
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 9.0))
+    frame = random_walk_frame(top, box, np.random.default_rng(0), units="real")
+    with (
+        TrajectoryWriter(tmp_path / "x.h5", top) as writer,
+        pytest.raises(ValidationError, match="units"),
+    ):
+        writer.append(frame)
+
+
+def test_writer_rejects_unknown_units(tmp_path):
+    with pytest.raises(ValidationError, match="metal"):
+        TrajectoryWriter(tmp_path / "x.h5", linear_chains([2]), units="metal")
+
+
+@pytest.mark.parametrize("value", ["metal", None])
+def test_missing_or_unknown_units_attribute_is_a_format_error(tmp_path, value):
+    path = write_trajectory(tmp_path / "u.h5", n_frames=1)
+    with h5py.File(path, "r+") as h5:
+        if value is None:
+            del h5.attrs["units"]
+        else:
+            h5.attrs["units"] = value
+    with pytest.raises(FormatError, match="units"):
+        read_header(path)

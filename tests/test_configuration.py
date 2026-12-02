@@ -1,3 +1,5 @@
+import pickle
+
 import numpy as np
 import pytest
 
@@ -29,6 +31,8 @@ def test_unwrapped_adds_images_times_lengths():
         {"step": 1.5},
         {"time": float("nan")},
         {"positions": [[np.inf, 0, 0], [0, 0, 0]]},
+        {"units": "metal"},
+        {"units": None},
     ],
 )
 def test_invalid_frames_are_rejected(change):
@@ -43,3 +47,11 @@ def test_invalid_frames_are_rejected(change):
     fields.update(change)
     with pytest.raises(ValidationError):
         ChainConfiguration(**fields)
+
+
+def test_units_default_to_lj_and_survive_pickling():
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    fields = (box, np.zeros((2, 3)), np.zeros((2, 3)), linear_chains([2]), 0, 0.0)
+    assert ChainConfiguration(*fields).units == "lj"
+    real = ChainConfiguration(*fields, units="real")
+    assert pickle.loads(pickle.dumps(real)).units == "real"

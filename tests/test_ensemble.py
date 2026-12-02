@@ -155,3 +155,10 @@ def test_window_evaluation(ex_files):
     assert result.kind == "window" and result.times.shape == (2, 2)
     np.testing.assert_array_equal(result.mean, [[20.0, 95.0], [11.0, 1000.0]])
     np.testing.assert_array_equal(result.standard_deviation, 0.0)
+
+
+def test_replicas_in_different_units_are_refused(tmp_path):
+    lj = write_trajectory(tmp_path / "lj.h5", seed=1, root_seed=1)
+    real = write_trajectory(tmp_path / "real.h5", seed=2, root_seed=2, units="real")
+    with pytest.raises(ValidationError, match="units"):
+        TrajectoryEnsemble([lj, real])

@@ -44,6 +44,7 @@ def random_walk_frame(
     dt: float = 0.01,
     bond: float = 0.97,
     velocities: bool = True,
+    units: str = "lj",
 ) -> ChainConfiguration:
     """Return a frame of random-walk chains, stored wrapped with exact image flags."""
     n = topology.n_beads
@@ -57,7 +58,9 @@ def random_walk_frame(
     images = box.image_flags(unwrapped).astype(np.int32)
     wrapped = unwrapped - images * box.lengths
     v = rng.normal(size=(n, 3)) if velocities else None
-    return ChainConfiguration(box, wrapped, images, topology, step, step * dt, v)
+    return ChainConfiguration(
+        box, wrapped, images, topology, step, step * dt, v, units=units
+    )
 
 
 def write_trajectory(
@@ -69,17 +72,23 @@ def write_trajectory(
     root_seed: int | None = None,
     stride: int = 10,
     velocities: bool = True,
+    units: str = "lj",
 ) -> Path:
     """Write a small synthetic trajectory and return its path."""
     rng = np.random.default_rng(seed)
     topology = linear_chains(chain_lengths)
     box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
     attrs = {"dt": 0.01} if root_seed is None else {"dt": 0.01, "root_seed": root_seed}
-    with TrajectoryWriter(path, topology, attrs) as writer:
+    with TrajectoryWriter(path, topology, attrs, units=units) as writer:
         for k in range(n_frames):
             writer.append(
                 random_walk_frame(
-                    topology, box, rng, step=k * stride, velocities=velocities
+                    topology,
+                    box,
+                    rng,
+                    step=k * stride,
+                    velocities=velocities,
+                    units=units,
                 )
             )
     return path

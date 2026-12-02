@@ -415,13 +415,18 @@ def _call(item: object, payload: Payload) -> ObservableResult:
 
 
 def _check_independent(items: tuple[Trajectory, ...]) -> None:
-    """Refuse repeated files, differing topologies, and repeated root seeds."""
+    """Refuse repeated files, differing topologies or units, and repeated seeds."""
     paths = [t.path for t in items]
     if len(set(paths)) != len(paths):
         raise ValidationError("the same trajectory file appears more than once")
     for traj in items[1:]:
         if traj.topology != items[0].topology:
             raise ValidationError(f"{traj.path.name} has a different topology")
+        if traj.header.units != items[0].header.units:
+            raise ValidationError(
+                f"{traj.path.name} is in {traj.header.units!r} units, "
+                f"{items[0].path.name} in {items[0].header.units!r}"
+            )
     seeds = [t.attrs["root_seed"] for t in items if "root_seed" in t.attrs]
     if len(set(seeds)) != len(seeds):
         raise ValidationError(

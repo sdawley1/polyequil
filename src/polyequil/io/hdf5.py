@@ -49,6 +49,7 @@ from polyequil.conventions import (
     POSITIONS_CONVENTION,
     READABLE_SCHEMAS,
     SCHEMA,
+    UNIT_SYSTEMS,
     UNITS,
 )
 from polyequil.errors import FormatError, ValidationError
@@ -92,6 +93,11 @@ class TrajectoryHeader:
         """Return the number of frames."""
         return int(self.steps.shape[0])
 
+    @property
+    def units(self) -> str:
+        """Return the unit system of the file (validated by ``read_header``)."""
+        return str(self.attrs["units"])
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FrameBlock:
@@ -104,6 +110,7 @@ class FrameBlock:
     positions: FloatArray
     images: NDArray[np.int32]
     velocities: FloatArray | None
+    units: str
 
 
 # ============================================================
@@ -117,7 +124,8 @@ def read_header(path: str | Path) -> TrajectoryHeader:
     Raises
     ------
     FormatError
-        If the schema is unknown or a required dataset is missing or ragged.
+        If the schema or units are unknown or missing, or a required dataset
+        is missing or ragged.
 
     Examples
     --------
@@ -150,6 +158,7 @@ def read_header(path: str | Path) -> TrajectoryHeader:
     with h5py.File(resolved, "r") as h5:
         attrs = _attrs(h5)
         _require_layout(h5, resolved, attrs)
+        _file_units(attrs, resolved)
         topology = ChainTopology(
             bonds=h5["topology/bonds"][()],
             angles=h5["topology/angles"][()],
@@ -179,6 +188,7 @@ def read_frames(path: str | Path, start: int, stop: int) -> FrameBlock:
     if start < 0 or stop <= start:
         raise ValidationError(f"need 0 <= start < stop, got {start}, {stop}")
     with h5py.File(path, "r") as h5:
+        units = _file_units(_attrs(h5), Path(path))
         frames = h5["frames"]
         if stop > frames["step"].shape[0]:
             raise ValidationError(
@@ -194,6 +204,7 @@ def read_frames(path: str | Path, start: int, stop: int) -> FrameBlock:
             positions=frames["positions"][window],
             images=np.asarray(frames["images"][window], dtype=np.int32),
             velocities=velocities,
+            units=units,
         )
 
 
@@ -210,6 +221,7 @@ def read_frame(
         step=int(block.steps[0]),
         time=float(block.times[0]),
         velocities=None if block.velocities is None else block.velocities[0],
+        units=block.units,
     )
 
 
@@ -241,8 +253,16 @@ class TrajectoryWriter:
         Extra root attributes (scalars, strings, numeric arrays).
     images_source : str
         Where image flags came from (``conventions.IMAGES_SOURCES``).
+    units : str
+        Unit system of every appended frame (``conventions.UNIT_SYSTEMS``).
     overwrite : bool
         Replace an existing file.
+
+    Raises
+    ------
+    ValidationError
+        If the file exists without ``overwrite``, or ``images_source`` or
+        ``units`` is unknown.
 
     Examples
     --------
@@ -280,6 +300,7 @@ class TrajectoryWriter:
         attrs: Mapping[str, Any] | None = None,
         *,
         images_source: str = IMAGES_FROM_DUMP,
+        units: str = UNITS,
         overwrite: bool = False,
     ) -> None:
         self._path = Path(path)
@@ -287,6 +308,11 @@ class TrajectoryWriter:
             raise ValidationError(f"{self._path} exists; pass overwrite=True")
         if images_source not in IMAGES_SOURCES:
             raise ValidationError(f"images_source must be one of {IMAGES_SOURCES}")
+        if units not in UNIT_SYSTEMS:
+            raise ValidationError(
+                f"units must be one of {sorted(UNIT_SYSTEMS)}, got {units!r}"
+            )
+        self._units = units
         self._topology = topology
         self._count = 0
         self._last_step: int | None = None
@@ -314,6 +340,10 @@ class TrajectoryWriter:
         """Append one frame; steps must increase and the topology must match."""
         if config.topology is not self._topology and config.topology != self._topology:
             raise ValidationError("frame topology differs from the writer's topology")
+        if config.units != self._units:
+            raise ValidationError(
+                f"frame units {config.units!r} differ from the file's {self._units!r}"
+            )
         if self._last_step is not None and config.step <= self._last_step:
             raise ValidationError(
                 f"step {config.step} does not follow step {self._last_step}"
@@ -361,7 +391,7 @@ class TrajectoryWriter:
         attrs.update(
             {
                 "schema": SCHEMA,
-                "units": UNITS,
+                "units": self._units,
                 "positions_convention": POSITIONS_CONVENTION,
                 "images_source": images_source,
                 "n_beads_total": self._topology.n_beads,
@@ -411,6 +441,16 @@ def _attrs(h5: h5py.File) -> Mapping[str, Any]:
     """Return root attributes as a frozen tree of plain Python values."""
     plain = {key: _plain_attr(value) for key, value in h5.attrs.items()}
     return freeze_mapping(plain, role="trajectory attributes", allow_opaque=True)
+
+
+def _file_units(attrs: Mapping[str, Any], path: Path) -> str:
+    """Return the file's unit system; raise FormatError if missing or unknown."""
+    units = attrs.get("units")
+    if units not in UNIT_SYSTEMS:
+        raise FormatError(
+            f"{path}: units attribute {units!r} not in {sorted(UNIT_SYSTEMS)}"
+        )
+    return str(units)
 
 
 def _plain_attr(value: Any) -> Any:
