@@ -1,0 +1,22 @@
+import pytest
+
+import polyequil.observables as observables
+from polyequil.observables import chain, extrapolation, structure, window
+
+EXPORTED = {
+    "radius_of_gyration": chain,
+    "small_k_limit": extrapolation,
+    "order_tensor": structure,
+    "orientational_structure_factor": structure,
+    "structure_factor": structure,
+    "window_mean": window,
+}
+
+
+def test_all_lists_exactly_the_public_observables():
+    assert sorted(observables.__all__) == sorted(EXPORTED)
+
+
+@pytest.mark.parametrize(("name", "module"), EXPORTED.items())
+def test_package_name_is_the_submodule_function(name, module):
+    assert getattr(observables, name) is getattr(module, name)
