@@ -15,7 +15,7 @@ from tests.conftest import (
     freely_rotating_frame,
     random_walk_frame,
 )
-from tests.strategies import topologies
+from tests.strategies import frames_with_separations, topologies
 
 
 @given(topologies(), st.integers(0, 2**32 - 1))
@@ -211,17 +211,7 @@ def test_msid_of_freely_rotating_chains(c):
     assert np.all(np.abs(got - expected) < 5 * se + 1e-12)
 
 
-@st.composite
-def frames_and_separations(draw):
-    top = draw(topologies(min_length=2))
-    seed = draw(st.integers(0, 2**32 - 1))
-    frame = random_walk_frame(top, BIG_BOX, np.random.default_rng(seed))
-    shortest = int(top.chain_lengths.min())
-    ns = draw(st.lists(st.integers(1, shortest - 1), min_size=1, unique=True))
-    return frame, ns
-
-
-@given(frames_and_separations())
+@given(frames_with_separations(BIG_BOX))
 def test_msid_matches_a_brute_force_loop(case):
     frame, ns = case
     x, top = frame.unwrapped(), frame.topology
@@ -236,7 +226,7 @@ def test_msid_matches_a_brute_force_loop(case):
     np.testing.assert_allclose(msid(frame, separations=ns).values, expected, rtol=1e-12)
 
 
-@given(frames_and_separations(), st.integers(-3, 3))
+@given(frames_with_separations(BIG_BOX), st.integers(-3, 3))
 def test_msid_is_invariant_under_periodic_image_shifts(case, shift):
     frame, ns = case
     top = frame.topology
@@ -249,7 +239,7 @@ def test_msid_is_invariant_under_periodic_image_shifts(case, shift):
 
 
 @given(
-    frames_and_separations(),
+    frames_with_separations(BIG_BOX),
     st.tuples(*[st.floats(-50, 50, allow_subnormal=False)] * 3),
 )
 def test_msid_is_invariant_under_translation(case, vector):
@@ -268,7 +258,7 @@ def _rz(t):
     return np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
 
 
-@given(frames_and_separations(), st.tuples(*[st.floats(0, 2 * np.pi)] * 3))
+@given(frames_with_separations(BIG_BOX), st.tuples(*[st.floats(0, 2 * np.pi)] * 3))
 def test_msid_is_invariant_under_rotation(case, angles):
     frame, ns = case
     a, b, g = angles
@@ -284,7 +274,7 @@ def test_msid_is_invariant_under_rotation(case, angles):
     )
 
 
-@given(frames_and_separations(), st.data())
+@given(frames_with_separations(BIG_BOX), st.data())
 def test_msid_is_invariant_under_chain_reversal_and_relabelling(case, data):
     frame, ns = case
     top, x = frame.topology, frame.unwrapped()
@@ -307,7 +297,7 @@ def test_msid_is_invariant_under_chain_reversal_and_relabelling(case, data):
     )
 
 
-@given(frames_and_separations())
+@given(frames_with_separations(BIG_BOX))
 def test_msid_is_bounded_by_fully_stretched_chains(case):
     frame, ns = case
     values = msid(frame, separations=ns).values
@@ -316,7 +306,7 @@ def test_msid_is_bounded_by_fully_stretched_chains(case):
     assert np.all(values <= (np.array(ns) * b_max) ** 2 * (1 + 1e-12))
 
 
-@given(frames_and_separations(), st.randoms(use_true_random=False))
+@given(frames_with_separations(BIG_BOX), st.randoms(use_true_random=False))
 def test_msid_follows_the_order_of_separations(case, rng):
     frame, ns = case
     shuffled = list(ns)
