@@ -61,3 +61,23 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** error reporting only; the value of `threads` does not affect the result (single-threaded).
 - **Regression test:** tests/test_chain_observables.py::test_regression_D006_non_integer_threads_raise_validation_error; tests/test_chain_observables.py::test_threads_that_are_not_a_positive_int_raise_validation_error (property, repros pinned by `@example`)
 - **Fix:** the structure observables' `_check_threads` moved to `polyequil.observables._validation.check_threads`, and `radius_of_gyration` now calls it.
+
+## D-007 — non-numeric lengths and temperatures leak raw ValueError/TypeError from indices
+- **Found:** 2026-12-03, while working on WP4 (normalized MSID)
+- **Status:** fixed
+- **Where:** src/polyequil/indices.py (`_positive`, used by `density_index`, `orientational_index`, and `normalized_msid`)
+- **Symptom:** `_positive` calls `float(np.asarray(value))` unguarded, so a string, `None`, complex, or array argument raises a bare `ValueError` or `TypeError`, while the callers' `Raises` sections promise `ValidationError` (AGENTS.md hard rule 5).
+- **Repro:** `density_index(Estimate(1.0, 0.0), density=1.0, temperature="abc", kappa_t=Estimate(1.0, 0.0))` raises `ValueError: could not convert string to float: 'abc'` (expected `ValidationError` naming `temperature`).
+- **Impact:** error contract only; valid inputs and every result are unaffected.
+- **Regression test:** tests/test_indices.py::test_regression_D007_non_numeric_inputs_raise_validation_error
+- **Fix:** `_positive` accepts only a real number (int or float, not bool) and raises `ValidationError` naming the argument otherwise.
+
+## D-008 — the GAMERS reference in the design doc gives the issue number as the page
+- **Found:** 2026-12-03, while working on WP4 (normalized MSID)
+- **Status:** open
+- **Where:** docs/design.md:242 (References)
+- **Symptom:** "J. Chem. Theory Comput. **22**, 1 (2026)": 1 is the issue; the article is pages 441–455 (Metcalfe, Szukalo, and Webb, J. Chem. Theory Comput. 2026, 22, 441–455).
+- **Repro:** compare with the article's "Cite This" line.
+- **Impact:** documentation only.
+- **Regression test:** none (citation text).
+- **Fix:** —
