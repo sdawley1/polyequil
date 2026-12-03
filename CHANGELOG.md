@@ -14,10 +14,10 @@ version and date.
   trajectories mapped to one bead per monomer (mass-weighted centre of the atoms
   chosen by atom-map numbers in a repeat-unit SMILES); end groups identified,
   recorded, and excluded; RDKit as the optional extra `polyequil[atomistic]`
-  (WP12).
+  (WP12, #12).
 - A `units` attribute on frames, windows, and files (`"lj"`, the default, or
   `"real"`); results are labelled in the frame's units and `TrajectoryEnsemble`
-  refuses replicas in different units (WP12).
+  refuses replicas in different units (WP12, #12).
 
 - The public observables are importable from `polyequil.observables`
   (e.g. `from polyequil.observables import structure_factor`); the submodule
