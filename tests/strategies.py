@@ -5,7 +5,9 @@ from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
 from polyequil.box import Box
+from polyequil.configuration import ChainConfiguration
 from polyequil.topology import ChainTopology, linear_chains
+from tests.conftest import random_walk_frame
 
 finite = st.floats(
     -1e3, 1e3, allow_nan=False, allow_infinity=False, allow_subnormal=False
@@ -22,11 +24,26 @@ def boxes(draw: st.DrawFn) -> Box:
 
 @st.composite
 def topologies(
-    draw: st.DrawFn, max_chains: int = 6, max_length: int = 12
+    draw: st.DrawFn, max_chains: int = 6, max_length: int = 12, min_length: int = 1
 ) -> ChainTopology:
-    sizes = draw(st.lists(st.integers(1, max_length), min_size=1, max_size=max_chains))
+    sizes = draw(
+        st.lists(st.integers(min_length, max_length), min_size=1, max_size=max_chains)
+    )
     return linear_chains(sizes)
 
 
 def points(n: int) -> st.SearchStrategy[np.ndarray]:
     return hnp.arrays(np.float64, (n, 3), elements=finite)
+
+
+@st.composite
+def frames_with_separations(
+    draw: st.DrawFn, box: Box
+) -> tuple[ChainConfiguration, list[int]]:
+    """Random-walk chains (bond 0.97) in ``box`` and valid distinct msid separations."""
+    top = draw(topologies(min_length=2))
+    seed = draw(st.integers(0, 2**32 - 1))
+    frame = random_walk_frame(top, box, np.random.default_rng(seed))
+    shortest = int(np.min(top.chain_lengths))
+    ns = draw(st.lists(st.integers(1, shortest - 1), min_size=1, unique=True))
+    return frame, ns

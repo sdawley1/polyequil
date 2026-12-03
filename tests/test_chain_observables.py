@@ -4,11 +4,22 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil.box import Box
+from polyequil.conventions import MSID_AVERAGE
 from polyequil.errors import ValidationError
-from polyequil.observables.chain import per_chain_rg2, radius_of_gyration
+from polyequil.observables import msid
+from polyequil.observables.chain import (
+    _same_chain,
+    per_chain_rg2,
+    radius_of_gyration,
+)
 from polyequil.topology import linear_chains
-from tests.conftest import random_walk_frame
-from tests.strategies import topologies
+from tests.conftest import (
+    chain_frame,
+    frame_from_unwrapped,
+    freely_rotating_frame,
+    random_walk_frame,
+)
+from tests.strategies import frames_with_separations, topologies
 
 
 @given(topologies(), st.integers(0, 2**32 - 1))
@@ -74,3 +85,288 @@ def test_threads_that_are_not_a_positive_int_raise_validation_error(threads):
     )
     with pytest.raises(ValidationError, match="threads"):
         radius_of_gyration(frame, threads=threads)
+
+
+# ----- the T4 builder (tests/conftest.py::freely_rotating_frame) -----
+
+
+@given(
+    st.integers(0, 2**32 - 1),
+    st.floats(-0.9, 0.9),
+    st.lists(st.integers(1, 15), min_size=1, max_size=5),
+)
+def test_freely_rotating_chains_have_fixed_bonds_and_angles(seed, c, lengths):
+    frame = freely_rotating_frame(tuple(lengths), c, seed, bond=0.97)
+    x = frame.unwrapped()
+    for start, length in zip(
+        frame.topology.chain_starts, frame.topology.chain_lengths, strict=True
+    ):
+        bonds = np.diff(x[start : start + length], axis=0)
+        np.testing.assert_allclose(np.linalg.norm(bonds, axis=1), 0.97, rtol=1e-12)
+        cosines = np.sum(bonds[1:] * bonds[:-1], axis=1) / 0.97**2
+        np.testing.assert_allclose(cosines, c, rtol=0, atol=1e-12)
+
+
+# ----- msid -----
+
+BIG_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 20.0))
+
+
+def _rods(spacings_and_lengths, box=BIG_BOX, start=(5.0, 5.0, 5.0)):
+    """Straight rods along x, one per (bond length, bead count), stacked in y."""
+    pieces = [
+        np.column_stack(
+            [
+                start[0] + spacing * np.arange(length),
+                np.full(length, start[1] + 2.0 * c),
+                np.full(length, start[2]),
+            ]
+        )
+        for c, (spacing, length) in enumerate(spacings_and_lengths)
+    ]
+    topology = linear_chains([length for _, length in spacings_and_lengths])
+    return frame_from_unwrapped(np.vstack(pieces), topology, box)
+
+
+def _per_chain_msid(frame, n):
+    """Mean squared distance at separation n of each chain, by an explicit loop."""
+    x, top = frame.unwrapped(), frame.topology
+    return np.array(
+        [
+            np.mean([np.sum((x[s + i + n] - x[s + i]) ** 2) for i in range(length - n)])
+            for s, length in zip(top.chain_starts, top.chain_lengths, strict=True)
+        ]
+    )
+
+
+def _frc_msid(n, c, b=1.0):
+    """Exact <R^2(n)> of a freely rotating chain with bond cosine c (T4)."""
+    return n * b**2 * ((1 + c) / (1 - c) - 2 * c * (1 - c**n) / (n * (1 - c) ** 2))
+
+
+@given(topologies(), st.integers(1, 12))
+def test_same_chain_mask_selects_exactly_the_topology_pairs(top, n):
+    """The flat-slice mask and ChainTopology.pairs_at_separation agree."""
+    first, second = top.pairs_at_separation(n)
+    mask = _same_chain(top.chain_id, n)
+    np.testing.assert_array_equal(np.flatnonzero(mask), first)
+    np.testing.assert_array_equal(np.flatnonzero(mask) + n, second)
+
+
+def test_msid_of_a_straight_rod_across_the_boundary():
+    rod = _rods(
+        [(1.0, 5)],
+        box=Box(lo=np.zeros(3), lengths=np.full(3, 10.0)),
+        start=(7.5, 5.0, 5.0),
+    )
+    assert rod.images[:, 0].max() == 1  # the rod really crosses the boundary
+    np.testing.assert_allclose(
+        msid(rod, separations=[1, 2, 3, 4]).values, [1, 4, 9, 16], rtol=1e-12
+    )
+
+
+@given(topologies(min_length=2), st.integers(0, 2**32 - 1))
+def test_msid_at_n1_is_the_squared_bond_length(top, seed):
+    frame = random_walk_frame(top, BIG_BOX, np.random.default_rng(seed), bond=0.97)
+    np.testing.assert_allclose(msid(frame, separations=[1]).values, [0.97**2])
+
+
+def test_msid_uses_equal_weight_per_pair():
+    """Pairs, not chains, are weighted equally (M2): 3 beads at b=1, 6 at b=2."""
+    result = msid(_rods([(1.0, 3), (2.0, 6)]), separations=[1, 2])
+    pair_weighted = [(2 * 1 + 5 * 4) / 7, (1 * 4 + 4 * 16) / 5]
+    chain_weighted = [(1 + 4) / 2, (4 + 16) / 2]
+    np.testing.assert_allclose(result.values, pair_weighted, rtol=1e-12)
+    assert not np.allclose(result.values, chain_weighted)
+
+
+def test_msid_reports_pair_counts():
+    result = msid(_rods([(1.0, 3), (1.0, 5), (1.0, 5)]), separations=[1, 2])
+    assert result.auxiliary["pair_counts"].tolist() == [10, 7]
+
+
+def test_msid_result_layout():
+    result = msid(_rods([(1.0, 6)]), separations=[4, 1, 2])
+    ((name, axis),) = result.coordinates.axes
+    assert name == "n" and axis.tolist() == [4.0, 1.0, 2.0]
+    assert result.values.shape == (3,)
+    assert result.convention["average"] == MSID_AVERAGE
+    assert result.convention["units"] == "sigma^2"
+
+
+def test_msid_of_freely_jointed_chains():
+    """T3: independent isotropic bonds of length b give <R^2(n)> = n b^2."""
+    frame = chain_frame(0, chain_lengths=(20,) * 200)
+    ns = list(range(1, 20))
+    got = msid(frame, separations=ns).values
+    per_chain = np.array([_per_chain_msid(frame, n) for n in ns])
+    se = per_chain.std(axis=1, ddof=1) / np.sqrt(per_chain.shape[1])
+    assert np.all(np.abs(got - np.array(ns)) < 5 * se)
+
+
+def test_frc_reference_formula():
+    """The T4 formula itself: b^2 at n = 1 and 2 b^2 (1 + c) at n = 2."""
+    for c in (-0.5, 0.3, 0.7):
+        assert _frc_msid(1, c) == pytest.approx(1.0, rel=1e-12)
+        assert _frc_msid(2, c) == pytest.approx(2 * (1 + c), rel=1e-12)
+
+
+@pytest.mark.parametrize("c", [-0.5, 0.3, 0.7])
+def test_msid_of_freely_rotating_chains(c):
+    """T4: closed-form <R^2(n)> for fixed bond cosine c and free azimuth."""
+    frame = freely_rotating_frame((20,) * 200, c, seed=1)
+    ns = list(range(1, 20))
+    got = msid(frame, separations=ns).values
+    per_chain = np.array([_per_chain_msid(frame, n) for n in ns])
+    se = per_chain.std(axis=1, ddof=1) / np.sqrt(per_chain.shape[1])
+    expected = np.array([_frc_msid(n, c) for n in ns])
+    # n = 1 has no spread (every bond has length b), so allow round-off there.
+    assert np.all(np.abs(got - expected) < 5 * se + 1e-12)
+
+
+@given(frames_with_separations(BIG_BOX))
+def test_msid_matches_a_brute_force_loop(case):
+    frame, ns = case
+    x, top = frame.unwrapped(), frame.topology
+    expected = []
+    for n in ns:
+        squared = [
+            np.sum((x[s + i + n] - x[s + i]) ** 2)
+            for s, length in zip(top.chain_starts, top.chain_lengths, strict=True)
+            for i in range(length - n)
+        ]
+        expected.append(np.mean(squared))
+    np.testing.assert_allclose(msid(frame, separations=ns).values, expected, rtol=1e-12)
+
+
+@given(frames_with_separations(BIG_BOX), st.integers(-3, 3))
+def test_msid_is_invariant_under_periodic_image_shifts(case, shift):
+    frame, ns = case
+    top = frame.topology
+    moved = type(frame)(BIG_BOX, frame.positions, frame.images + shift, top, 0, 0.0)
+    np.testing.assert_allclose(
+        msid(moved, separations=ns).values,
+        msid(frame, separations=ns).values,
+        rtol=1e-9,
+    )
+
+
+@given(
+    frames_with_separations(BIG_BOX),
+    st.tuples(*[st.floats(-50, 50, allow_subnormal=False)] * 3),
+)
+def test_msid_is_invariant_under_translation(case, vector):
+    frame, ns = case
+    moved = frame_from_unwrapped(
+        frame.unwrapped() + np.array(vector), frame.topology, BIG_BOX
+    )
+    np.testing.assert_allclose(
+        msid(moved, separations=ns).values,
+        msid(frame, separations=ns).values,
+        rtol=1e-9,
+    )
+
+
+def _rz(t):
+    return np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
+
+
+@given(frames_with_separations(BIG_BOX), st.tuples(*[st.floats(0, 2 * np.pi)] * 3))
+def test_msid_is_invariant_under_rotation(case, angles):
+    frame, ns = case
+    a, b, g = angles
+    ry = np.array([[np.cos(b), 0, np.sin(b)], [0, 1, 0], [-np.sin(b), 0, np.cos(b)]])
+    rotation = _rz(a) @ ry @ _rz(g)
+    moved = frame_from_unwrapped(
+        frame.unwrapped() @ rotation.T, frame.topology, BIG_BOX
+    )
+    np.testing.assert_allclose(
+        msid(moved, separations=ns).values,
+        msid(frame, separations=ns).values,
+        rtol=1e-9,
+    )
+
+
+@given(frames_with_separations(BIG_BOX), st.data())
+def test_msid_is_invariant_under_chain_reversal_and_relabelling(case, data):
+    frame, ns = case
+    top, x = frame.topology, frame.unwrapped()
+    chains = [
+        x[s : s + length]
+        for s, length in zip(top.chain_starts, top.chain_lengths, strict=True)
+    ]
+    order = data.draw(st.permutations(range(len(chains))))
+    flips = data.draw(
+        st.lists(st.booleans(), min_size=len(chains), max_size=len(chains))
+    )
+    pieces = [chains[c][::-1] if flips[c] else chains[c] for c in order]
+    relabelled = frame_from_unwrapped(
+        np.vstack(pieces), linear_chains([len(p) for p in pieces]), BIG_BOX
+    )
+    np.testing.assert_allclose(
+        msid(relabelled, separations=ns).values,
+        msid(frame, separations=ns).values,
+        rtol=1e-9,
+    )
+
+
+@given(frames_with_separations(BIG_BOX))
+def test_msid_is_bounded_by_fully_stretched_chains(case):
+    frame, ns = case
+    values = msid(frame, separations=ns).values
+    b_max = 0.97  # random_walk_frame bonds all have this length
+    assert np.all(values >= 0)
+    assert np.all(values <= (np.array(ns) * b_max) ** 2 * (1 + 1e-12))
+
+
+@given(frames_with_separations(BIG_BOX), st.randoms(use_true_random=False))
+def test_msid_follows_the_order_of_separations(case, rng):
+    frame, ns = case
+    shuffled = list(ns)
+    rng.shuffle(shuffled)
+    by_n = dict(zip(ns, msid(frame, separations=ns).values, strict=True))
+    np.testing.assert_array_equal(
+        msid(frame, separations=shuffled).values, [by_n[n] for n in shuffled]
+    )
+
+
+# ----- msid error contract -----
+
+SHORTEST_FIVE = _rods([(1.0, 5), (1.0, 7)])
+
+
+@pytest.mark.parametrize(
+    ("separations", "match"),
+    [
+        ([], "empty"),
+        ([0], "separation 0"),
+        ([-1], "separation -1"),
+        ([5], "separation 5"),  # the shortest chain has 5 beads
+        ([1.5], "1.5"),
+        ([True], "True"),
+        (["2"], "'2'"),
+        ([1, 1], "distinct"),
+        (3, "sequence"),
+    ],
+)
+def test_msid_rejects_bad_separations(separations, match):
+    with pytest.raises(ValidationError, match=match):
+        msid(SHORTEST_FIVE, separations=separations)
+
+
+@given(st.one_of(st.integers(max_value=0), st.integers(min_value=5)))
+def test_msid_rejects_out_of_range_separations(n):
+    with pytest.raises(ValidationError, match=f"separation {n}"):
+        msid(SHORTEST_FIVE, separations=[n])
+
+
+def test_msid_rejects_any_separation_when_a_chain_has_one_bead():
+    frame = _rods([(1.0, 1), (1.0, 4)])
+    with pytest.raises(ValidationError, match="separation 1"):
+        msid(frame, separations=[1])
+
+
+@given(st.one_of(st.integers(max_value=0), st.floats(), st.booleans(), st.text()))
+def test_msid_threads_that_are_not_a_positive_int_raise(threads):
+    with pytest.raises(ValidationError, match="threads"):
+        msid(SHORTEST_FIVE, separations=[1], threads=threads)

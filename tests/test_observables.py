@@ -4,6 +4,7 @@ import polyequil.observables as observables
 from polyequil.observables import chain, extrapolation, structure, window
 
 EXPORTED = {
+    "msid": chain,
     "radius_of_gyration": chain,
     "small_k_limit": extrapolation,
     "order_tensor": structure,
