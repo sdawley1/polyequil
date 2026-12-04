@@ -59,7 +59,9 @@ def random_walk_frame(
     first = topology.chain_starts[topology.chain_id]
     unwrapped = walked - walked[first] + steps[first] + box.lo
     v = rng.normal(size=(n, 3)) if velocities else None
-    return frame_from_unwrapped(unwrapped, topology, box, step=step, dt=dt, v=v, units=units)
+    return frame_from_unwrapped(
+        unwrapped, topology, box, step=step, dt=dt, v=v, units=units
+    )
 
 
 def frame_from_unwrapped(
@@ -75,7 +77,6 @@ def frame_from_unwrapped(
     """Return a frame storing ``unwrapped`` wrapped into the box, with exact images."""
     images = box.image_flags(unwrapped).astype(np.int32)
     wrapped = unwrapped - images * box.lengths
-    v = rng.normal(size=(n, 3)) if velocities else None
     return ChainConfiguration(
         box, wrapped, images, topology, step, step * dt, v, units=units
     )
