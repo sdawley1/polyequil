@@ -91,3 +91,13 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** the label only; values are unaffected. MSID of an atomistic (`real`) trajectory is reported as if in LJ units.
 - **Regression test:** tests/test_chain_observables.py::test_regression_D009_msid_is_labelled_in_the_frame_units
 - **Fix:** `msid` labels its units from `conventions.UNIT_SYSTEMS[configuration.units]`, as `radius_of_gyration` does.
+
+## D-010 — window_mean keeps the first frame's auxiliary data, which is wrong for per-frame counts
+- **Found:** 2026-12-03, while reviewing WP4 (`pair_correlation`)
+- **Status:** open
+- **Where:** src/polyequil/observables/window.py (`window_mean`, `auxiliary={**reference.auxiliary, ...}`)
+- **Symptom:** the averaged result carries the auxiliary data of the window's first frame. That is harmless when the auxiliary data are fixed by topology or geometry (`msid` pair counts, `structure_factor` shell counts) but not for `pair_correlation`, whose `pair_counts` change from frame to frame.
+- **Repro:** for a 3-frame window of a KG run (19800–20000 τ, `kg_N50_k0_rep000.h5`), `window_mean(window, frame_observable=pair_correlation, r_max=9.0, n_bins=450).auxiliary["pair_counts"]` equals frame 0's counts, while the three frames' counts differ.
+- **Impact:** auxiliary data only; the averaged g(r) values are correct. A caller reading `pair_counts` from a window result gets one frame's counts, not the window's.
+- **Regression test:** none yet.
+- **Fix:** — (options: sum or drop auxiliary arrays that differ between frames; changes `window_mean`, so for the maintainer)

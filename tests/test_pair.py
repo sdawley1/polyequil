@@ -1,4 +1,5 @@
 import itertools
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -10,7 +11,7 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import PAIR_CORRELATION_NORMALIZATION
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
-from polyequil.observables import pair_correlation, window_mean
+from polyequil.observables import pair, pair_correlation, window_mean
 from polyequil.observables.pair import PAIR_BLOCK
 from polyequil.topology import linear_chains
 from polyequil.trajectory import WindowData
@@ -65,6 +66,17 @@ def test_histogram_matches_a_brute_force_double_loop(frame, binning):
         result.values,
         2 * counts * BOX.volume / (n * (n - 1) * shell_volumes(edges)),
         rtol=1e-12,
+    )
+
+
+@given(frames(BOX), binnings, st.integers(1, 64))
+def test_counts_do_not_depend_on_the_block_size(frame, binning, block):
+    """Small blocks force many row blocks, down to one row each, on small frames."""
+    r_max, n_bins = binning
+    with mock.patch.object(pair, "PAIR_BLOCK", block):
+        result = pair_correlation(frame, r_max=r_max, n_bins=n_bins)
+    np.testing.assert_array_equal(
+        result.auxiliary["pair_counts"], brute_force_counts(frame, r_max, n_bins)
     )
 
 

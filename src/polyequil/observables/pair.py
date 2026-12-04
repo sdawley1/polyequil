@@ -76,7 +76,8 @@ def pair_correlation(
         with the bin edges attached), normalized as
         ``conventions.PAIR_CORRELATION_NORMALIZATION``;
         ``auxiliary["pair_counts"]`` holds the number of unordered pairs in
-        each bin.
+        each bin of this frame (a ``window_mean`` result keeps the first
+        frame's counts, D-010).
 
     Raises
     ------

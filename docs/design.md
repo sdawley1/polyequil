@@ -89,7 +89,7 @@ Audited at `heteromorph` v0.9.0 (commit `3abe3ca`).
 | Observable contract `f(realization, *, threads, **params) -> ObservableResult` | Fits single-frame observables; window observables (fluctuations, MSD) need a window realization |
 | `ExecutionPolicy`: only `serial` and `outer` (process pool) are implemented | Fine for CPU. GPU observables must run `serial` to avoid device contention |
 | `PointConfiguration(cell, positions, radii, species)`; no topology, images, or velocities | Subclass it |
-| `structure_factor`, `pair_correlation` exist for `PointConfiguration` | Reuse for monomer $S(q)$ and $g(r)$; they double as CPU oracles for GPU kernels |
+| `structure_factor`, `pair_correlation` exist for `PointConfiguration` | Monomer $S(q)$ built on code ported from heteromorph (`reciprocal.py`); $g(r)$ written fresh instead (see below). Both can double as CPU oracles for GPU kernels |
 | No license selected upstream | Sam maintains both repositories; this repo is MIT-licensed |
 
 **Rewrite (decided, implemented in WP0–WP3).** `heteromorph` is neither a dependency nor vendored. The needed logic was rewritten into first-class `polyequil` modules, each naming its heteromorph source in its module docstring:
@@ -105,7 +105,7 @@ Audited at `heteromorph` v0.9.0 (commit `3abe3ca`).
 | `box` | `cell`, `domain` | orthorhombic only; closed-form minimum image with the same `+L/2 -> -L/2` tie rule |
 | `ensemble` | `ensemble` | `TrajectoryEnsemble` / `TimeResolvedResult` replace `Ensemble` / `EnsembleResult` |
 
-`pair_correlation` is written fresh for orthorhombic boxes (`observables/pair.py`), not ported.
+`pair_correlation` is written fresh for orthorhombic boxes (`observables/pair.py`), not ported: a blocked minimum-image pair histogram needs nothing beyond `Box`, and a fresh version could be checked against independent references (a brute-force loop, SciPy, MDAnalysis).
 
 ### 5.2 Types (object-oriented layer, as implemented)
 
