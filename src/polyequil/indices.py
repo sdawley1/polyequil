@@ -9,6 +9,10 @@ from :class:`~polyequil.ensemble.TrajectoryEnsemble` (via
 are supplied as measured inputs. Errors are propagated to first order,
 treating the two sides as independent.
 
+The module also holds the normalized MSID and its worm-like-chain reference
+(``conventions.MSID_NORMALIZATION``, ``conventions.WLC_NORMALIZED_MSID``),
+which, like the indices, act on results rather than on frames.
+
 Sam Dawley
 10/2026
 """
@@ -28,6 +32,15 @@ from numpy.typing import ArrayLike, NDArray
 # ----- local -----
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
+
+# ============================================================
+# CONSTANTS
+# ============================================================
+
+# Below this x the WLC reference uses its Taylor series: 1 + expm1(-2x) / (2x)
+# loses relative accuracy as eps / x, while the 4-term series' truncation is
+# under 1e-13 relative here (the next term is 2 x^5 / 45).
+WLC_SERIES_BELOW: float = 1e-3
 
 # ============================================================
 # TYPES
@@ -165,17 +178,159 @@ def orientational_index(
     return _ratio_index(sq0, _positive(temperature, "temperature"), chi, "chi")
 
 
+def normalized_msid(
+    r2: ArrayLike,
+    separations: ArrayLike,
+    *,
+    contour_per_bond: float,
+    kuhn_length: float,
+) -> tuple[FloatArray, FloatArray]:
+    """Return the MSID as contour distance and normalized value, both in Kuhn units.
+
+    ``x = n l / l_K`` and ``y = <R^2(n)> / (n l l_K)``
+    (``conventions.MSID_NORMALIZATION``), the axes of Metcalfe, Szukalo, and
+    Webb, J. Chem. Theory Comput. 2026, 22, 441, Figs. 8-10. ``y`` plateaus
+    at 1 when ``l l_K`` equals the large-``n`` limit of ``<R^2(n)> / n``;
+    compare it with :func:`wlc_normalized_msid`.
+
+    Parameters
+    ----------
+    r2 : ArrayLike
+        ``<R^2(n)>`` with ``n`` along the last axis, shape (..., k): e.g. the
+        ``values`` of :func:`~polyequil.observables.msid`, or the ``mean`` or
+        ``standard_error`` of an ensemble result (errors scale by the same
+        factor). Lengths in any unit, squared; NaN entries propagate.
+    separations : ArrayLike
+        Bond separations ``n``, shape (k,), in the order of ``r2``'s last axis
+        (``msid``'s ``"n"`` axis); positive and finite, floats allowed, in
+        any order, duplicates allowed.
+    contour_per_bond : float
+        Contour length per bond, ``l``: the bond length of a bead-spring
+        chain, or ``l_K M_mon / M_K`` for one bead per monomer.
+    kuhn_length : float
+        Kuhn length ``l_K`` to compare against, in the unit of ``l``.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        ``x`` with shape (k,) and ``y`` with the shape of ``r2``.
+
+    Raises
+    ------
+    ValidationError
+        If ``contour_per_bond`` or ``kuhn_length`` is not a positive, finite
+        real number; if ``separations`` is not a non-empty 1-D array of
+        positive, finite real numbers; or if ``r2`` is missing, not real
+        numbers, or its last axis does not match ``separations``.
+
+    Examples
+    --------
+    Freely jointed chains of unit bonds (``<R^2(n)> = n``, ``l_K = l = 1``):
+
+    >>> from polyequil.indices import normalized_msid
+    >>> x, y = normalized_msid([1.0, 2.0, 4.0], [1, 2, 4],
+    ...                        contour_per_bond=1.0, kuhn_length=1.0)
+    >>> x.tolist(), y.tolist()
+    ([1.0, 2.0, 4.0], [1.0, 1.0, 1.0])
+
+    Polystyrene, one bead per monomer, in angstrom (Metcalfe et al. 2026,
+    Table 2: ``l_K = 17.8``, ``M_K = 725.34``; ``M_mon = 104.15`` g/mol):
+
+    >>> l_mon = 17.8 * 104.15 / 725.34
+    >>> x, y = normalized_msid([300.0], [10], contour_per_bond=l_mon,
+    ...                        kuhn_length=17.8)
+    >>> round(float(x[0]), 4), round(float(y[0]), 4)
+    (1.4359, 0.6594)
+    """
+    length = _positive(contour_per_bond, "contour_per_bond")
+    kuhn = _positive(kuhn_length, "kuhn_length")
+    n = _numeric(separations, "separations")
+    if n.ndim != 1 or n.size == 0 or not np.all(np.isfinite(n)) or np.any(n <= 0):
+        raise ValidationError(
+            f"separations must be a non-empty 1-D array of positive, finite n "
+            f"(duplicates allowed), got shape {n.shape}"
+        )
+    values = _numeric(r2, "r2")
+    if values.ndim == 0 or values.shape[-1] != n.size:
+        raise ValidationError(
+            f"r2 has shape {values.shape}; its last axis must hold {n.size} values"
+        )
+    contour = n * length
+    return contour / kuhn, values / (contour * kuhn)
+
+
+def wlc_normalized_msid(x: ArrayLike) -> FloatArray:
+    """Return the worm-like-chain normalized MSID at ``x`` = contour / Kuhn length.
+
+    ``y = 1 - (1 - exp(-2x)) / (2x)`` (``conventions.WLC_NORMALIZED_MSID``):
+    0 at ``x = 0``, about ``x`` for small ``x``, 1 as ``x -> inf``. Accurate
+    to about 1e-13 relative for every ``x >= 0`` (a series below
+    ``WLC_SERIES_BELOW``, where the closed form cancels).
+
+    Parameters
+    ----------
+    x : ArrayLike
+        Contour distance in Kuhn lengths, any shape; ``0`` and ``inf`` allowed.
+
+    Returns
+    -------
+    FloatArray
+        ``y`` with the shape of ``x`` (a 0-d array for a scalar).
+
+    Raises
+    ------
+    ValidationError
+        If any ``x`` is negative or NaN, or ``x`` is not real numbers.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from polyequil.indices import wlc_normalized_msid
+    >>> [round(float(y), 4) for y in wlc_normalized_msid(np.array([0.1, 1.0, 10.0]))]
+    [0.0937, 0.5677, 0.95]
+    """
+    contour = _numeric(x, "x")
+    if np.any(np.isnan(contour)) or np.any(contour < 0.0):
+        raise ValidationError(f"x must be non-negative and not NaN, got {x!r}")
+    y = np.empty_like(contour)
+    small = contour < WLC_SERIES_BELOW
+    s = contour[small]
+    y[small] = s * (1.0 + s * (-2.0 / 3.0 + s * (1.0 / 3.0 - s * 2.0 / 15.0)))
+    large = contour[~small]
+    y[~small] = 1.0 + np.expm1(-2.0 * large) / (2.0 * large)
+    return y
+
+
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
 
 
 def _positive(value: ArrayLike, name: str) -> float:
-    """Return ``value`` as a float; raise unless positive and finite."""
-    number = float(np.asarray(value))
+    """Return ``value`` as a float; raise unless a positive, finite real number."""
+    array = _numeric(value, name)  # D-007: never a bare ValueError/TypeError
+    if array.ndim != 0:
+        raise ValidationError(f"{name} must be a single number, got {value!r}")
+    number = float(array)
     if not np.isfinite(number) or number <= 0.0:
         raise ValidationError(f"{name} must be positive and finite, got {value!r}")
     return number
+
+
+def _numeric(values: ArrayLike, name: str) -> FloatArray:
+    """Return ``values`` as a float array; raise unless they are real numbers.
+
+    Booleans, complex numbers, strings, ``None``, and ragged nesting are
+    refused rather than coerced (NumPy would turn ``"1"`` into 1.0 and drop an
+    imaginary part with only a warning).
+    """
+    try:
+        array = np.asarray(values)
+    except (TypeError, ValueError):
+        array = np.asarray(None)
+    if array.dtype.kind not in "iuf":
+        raise ValidationError(f"{name} must be real numbers, got {values!r}")
+    return np.asarray(array, dtype=np.float64)
 
 
 def _ratio_index(
