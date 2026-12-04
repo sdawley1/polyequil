@@ -97,6 +97,16 @@ def test_rg_is_labelled_in_the_frame_units(units, label):
     assert radius_of_gyration(frame).convention["units"] == label
 
 
+@pytest.mark.parametrize(
+    ("units", "label"), [("lj", "sigma^2"), ("real", "angstrom^2")]
+)
+def test_regression_D009_msid_is_labelled_in_the_frame_units(units, label):
+    top = linear_chains([4, 4])
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 9.0))
+    frame = random_walk_frame(top, box, np.random.default_rng(3), units=units)
+    assert msid(frame, separations=[1]).convention["units"] == label
+
+
 # ----- the T4 builder (tests/conftest.py::freely_rotating_frame) -----
 
 

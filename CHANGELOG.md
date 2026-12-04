@@ -29,6 +29,11 @@ version and date.
   frame's own volume and bead count), with MDAnalysis as a dev-only test oracle
   (WP4, #N).
 
+### Fixed
+
+- D-009: `msid` labels its values in the frame's units (`angstrom^2` for `real`
+  frames), not always `sigma^2` (WP4, #N).
+
 ## [0.1.0] - 2026-11-25
 
 First tagged version: the data layer, the structure-factor diagnostics and the

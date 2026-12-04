@@ -107,10 +107,10 @@ def msid(
     Returns
     -------
     ObservableResult
-        Values (len(separations),) of <R^2(n)> in sigma^2 on axis ``n``,
-        averaged with equal weight over every same-chain pair (i, i + n)
-        (``conventions.MSID_AVERAGE``); ``auxiliary["pair_counts"]`` holds the
-        number of pairs at each n.
+        Values (len(separations),) of <R^2(n)> in the frame's length unit
+        squared on axis ``n``, averaged with equal weight over every same-chain
+        pair (i, i + n) (``conventions.MSID_AVERAGE``);
+        ``auxiliary["pair_counts"]`` holds the number of pairs at each n.
 
     Raises
     ------
@@ -159,7 +159,7 @@ def msid(
         coordinates=SeparableAxes((("n", np.array(ns, dtype=np.float64)),)),
         convention={
             "quantity": "mean-squared internal distance",
-            "units": "sigma^2",
+            "units": f"{UNIT_SYSTEMS[configuration.units][0]}^2",
             "average": MSID_AVERAGE,
         },
         auxiliary={"pair_counts": counts},

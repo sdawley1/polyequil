@@ -64,10 +64,10 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 
 ## D-009 — msid labels its values `sigma^2` for frames in `real` units
 - **Found:** 2026-12-03, while working on WP4 (`pair_correlation`)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/observables/chain.py (`msid`, the `convention` and the `Returns` docstring)
 - **Symptom:** the convention's `units` is the literal `"sigma^2"`, whatever the frame's unit system; `radius_of_gyration` in the same module labels from `conventions.UNIT_SYSTEMS`, and the changelog entry for the `units` attribute (#12) says results are labelled in the frame's units.
 - **Repro:** for a three-bead frame built with `units="real"`, `msid(config, separations=[1]).convention["units"]` is `"sigma^2"` (expected `"angstrom^2"`); `radius_of_gyration(config).convention["units"]` is `"angstrom^2"`.
 - **Impact:** the label only; values are unaffected. MSID of an atomistic (`real`) trajectory is reported as if in LJ units.
-- **Regression test:** none yet.
-- **Fix:** —
+- **Regression test:** tests/test_chain_observables.py::test_regression_D009_msid_is_labelled_in_the_frame_units
+- **Fix:** `msid` labels its units from `conventions.UNIT_SYSTEMS[configuration.units]`, as `radius_of_gyration` does.
