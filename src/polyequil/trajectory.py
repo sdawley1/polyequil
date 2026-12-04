@@ -29,7 +29,7 @@ from numpy.typing import NDArray
 from polyequil._arrays import frozen_array
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
-from polyequil.conventions import IMAGES_SOURCES
+from polyequil.conventions import IMAGES_SOURCES, UNIT_SYSTEMS, UNITS
 from polyequil.errors import ValidationError
 from polyequil.io.hdf5 import (
     TrajectoryHeader,
@@ -94,6 +94,7 @@ class TrajectoryWindow:
             images=block.images,
             velocities=block.velocities,
             images_source=header.images_source,
+            units=block.units,
         )
 
 
@@ -104,7 +105,7 @@ class WindowData:
     ``images_source`` says whether image flags came from the simulation
     (``"dump"``) or were rebuilt per frame from bonds; rebuilt flags are valid
     within a frame only, so observables that track motion across frames (such
-    as the MSD) must refuse them.
+    as the MSD) must refuse them. ``units`` is the file's unit system.
     """
 
     topology: ChainTopology
@@ -116,6 +117,7 @@ class WindowData:
     images: NDArray[np.int32]
     velocities: FloatArray | None
     images_source: str
+    units: str = UNITS
 
     def __post_init__(self) -> None:
         f = np.asarray(self.steps).shape[0]
@@ -137,6 +139,8 @@ class WindowData:
             object.__setattr__(self, name, frozen)
         if self.images_source not in IMAGES_SOURCES:
             raise ValidationError(f"unknown images_source {self.images_source!r}")
+        if self.units not in UNIT_SYSTEMS:
+            raise ValidationError(f"unknown units {self.units!r}")
 
     @property
     def n_frames(self) -> int:
@@ -162,6 +166,7 @@ class WindowData:
             step=int(self.steps[index]),
             time=float(self.times[index]),
             velocities=None if self.velocities is None else self.velocities[index],
+            units=self.units,
         )
 
 

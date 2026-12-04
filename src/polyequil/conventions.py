@@ -5,14 +5,17 @@ Every module imports these names instead of restating them (AGENTS.md rule 3).
 
 Conventions
 -----------
-- Units: Lennard-Jones reduced units (sigma, epsilon, tau, bead mass 1).
+- Units: Lennard-Jones reduced units (sigma, epsilon, tau, bead mass 1) unless
+  a file or frame says ``units = "real"`` (LAMMPS real units: angstrom, fs,
+  g/mol), which atomistic conversions write. ``UNIT_SYSTEMS`` names the
+  length and time unit of each system; results are labelled from it.
 - Boxes are orthorhombic, described by a lower corner ``lo`` and edge lengths.
 - Positions are stored wrapped into ``[lo, lo + L)`` together with integer
   image flags; the unwrapped position is ``x + images * L``.
 - Minimum image: ``d - L * floor(d / L + 1/2)``, so a separation of exactly
   ``+L/2`` maps to ``-L/2`` (heteromorph's tie rule).
-- Time is in tau; ``t = 0`` is wherever the producing protocol put it, recorded
-  in the ``time_origin`` file attribute.
+- Time is in tau (fs in ``real`` units); ``t = 0`` is wherever the producing
+  protocol put it, recorded in the ``time_origin`` file attribute.
 - Topology indices are zero-based; chains are linear and their beads are
   contiguous and ordered along the backbone.
 
@@ -26,6 +29,11 @@ Sam Dawley
 
 SPATIAL_DIMENSION: int = 3
 UNITS: str = "lj"
+# unit system -> (length unit, time unit); "lj" is the default everywhere
+UNIT_SYSTEMS: dict[str, tuple[str, str]] = {
+    "lj": ("sigma", "tau"),
+    "real": ("angstrom", "fs"),
+}
 
 SCHEMA: str = "polyequil-1"
 READABLE_SCHEMAS: tuple[str, ...] = ("polyequil-1", "kg_template-1")

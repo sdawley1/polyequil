@@ -21,7 +21,7 @@ from numpy.typing import NDArray
 
 # ----- local -----
 from polyequil.configuration import ChainConfiguration
-from polyequil.conventions import MSID_AVERAGE
+from polyequil.conventions import MSID_AVERAGE, UNIT_SYSTEMS
 from polyequil.errors import ValidationError
 from polyequil.observables._validation import check_threads
 from polyequil.results import ObservableResult, SeparableAxes
@@ -34,7 +34,7 @@ from polyequil.results import ObservableResult, SeparableAxes
 def radius_of_gyration(
     configuration: ChainConfiguration, *, threads: int = 1
 ) -> ObservableResult:
-    """Return the chain-averaged squared radius of gyration, in sigma^2.
+    """Return the chain-averaged squared radius of gyration, in length^2.
 
     Parameters
     ----------
@@ -79,7 +79,10 @@ def radius_of_gyration(
     rg2 = per_chain_rg2(configuration.unwrapped(), topology.chain_id)
     return ObservableResult(
         values=np.asarray(rg2.mean()),
-        convention={"quantity": "mean squared radius of gyration", "units": "sigma^2"},
+        convention={
+            "quantity": "mean squared radius of gyration",
+            "units": f"{UNIT_SYSTEMS[configuration.units][0]}^2",
+        },
     )
 
 

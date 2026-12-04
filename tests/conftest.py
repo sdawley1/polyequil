@@ -1,5 +1,7 @@
 """Shared fixtures and Hypothesis profiles."""
 
+import struct
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +10,7 @@ from hypothesis import HealthCheck, settings
 
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
+from polyequil.io.atomistic import AtomisticTopology
 from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.topology import ChainTopology, linear_chains
 
@@ -44,6 +47,7 @@ def random_walk_frame(
     dt: float = 0.01,
     bond: float = 0.97,
     velocities: bool = True,
+    units: str = "lj",
 ) -> ChainConfiguration:
     """Return a frame of random-walk chains, stored wrapped with exact image flags."""
     n = topology.n_beads
@@ -55,7 +59,9 @@ def random_walk_frame(
     first = topology.chain_starts[topology.chain_id]
     unwrapped = walked - walked[first] + steps[first] + box.lo
     v = rng.normal(size=(n, 3)) if velocities else None
-    return frame_from_unwrapped(unwrapped, topology, box, step=step, dt=dt, v=v)
+    return frame_from_unwrapped(
+        unwrapped, topology, box, step=step, dt=dt, v=v, units=units
+    )
 
 
 def frame_from_unwrapped(
@@ -66,11 +72,14 @@ def frame_from_unwrapped(
     step: int = 0,
     dt: float = 0.01,
     v: np.ndarray | None = None,
+    units: str = "lj",
 ) -> ChainConfiguration:
     """Return a frame storing ``unwrapped`` wrapped into the box, with exact images."""
     images = box.image_flags(unwrapped).astype(np.int32)
     wrapped = unwrapped - images * box.lengths
-    return ChainConfiguration(box, wrapped, images, topology, step, step * dt, v)
+    return ChainConfiguration(
+        box, wrapped, images, topology, step, step * dt, v, units=units
+    )
 
 
 def freely_rotating_frame(
@@ -116,17 +125,23 @@ def write_trajectory(
     root_seed: int | None = None,
     stride: int = 10,
     velocities: bool = True,
+    units: str = "lj",
 ) -> Path:
     """Write a small synthetic trajectory and return its path."""
     rng = np.random.default_rng(seed)
     topology = linear_chains(chain_lengths)
     box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
     attrs = {"dt": 0.01} if root_seed is None else {"dt": 0.01, "root_seed": root_seed}
-    with TrajectoryWriter(path, topology, attrs) as writer:
+    with TrajectoryWriter(path, topology, attrs, units=units) as writer:
         for k in range(n_frames):
             writer.append(
                 random_walk_frame(
-                    topology, box, rng, step=k * stride, velocities=velocities
+                    topology,
+                    box,
+                    rng,
+                    step=k * stride,
+                    velocities=velocities,
+                    units=units,
                 )
             )
     return path
@@ -158,3 +173,181 @@ def chain_frame(
     return random_walk_frame(
         topology, box, np.random.default_rng(seed), bond=1.0, velocities=False
     )
+
+
+# ----- all-atom chains with known roles (WP12, independent of the matcher) -----
+
+ATOM_MASSES = {"H": 1.008, "C": 12.011, "O": 15.999, "Cl": 35.45}
+
+
+@dataclass
+class AtomChain:
+    """A chain built atom by atom; ``monomer[i]`` is -1 for end-group atoms."""
+
+    elements: list[str] = field(default_factory=list)
+    bonds: list[tuple[int, int]] = field(default_factory=list)
+    monomer: list[int] = field(default_factory=list)
+    backbone: list[bool] = field(default_factory=list)
+
+    def add(
+        self, element: str, monomer: int, backbone: bool, bonded: int | None
+    ) -> int:
+        self.elements.append(element)
+        self.monomer.append(monomer)
+        self.backbone.append(backbone)
+        if bonded is not None:
+            self.bonds.append((bonded, len(self.elements) - 1))
+        return len(self.elements) - 1
+
+    def topology(self) -> AtomisticTopology:
+        masses = np.array([ATOM_MASSES[e] for e in self.elements])
+        return AtomisticTopology(tuple(self.elements), masses, np.array(self.bonds))
+
+
+def ps_chain(n: int, *, methyl_ends: bool = False) -> AtomChain:
+    """Polystyrene X-[CH2-CH(C6H5)]n-X with X = H (end) or CH3 (end group)."""
+    chain = AtomChain()
+    previous: int | None = None
+    if methyl_ends:
+        previous = chain.add("C", -1, False, None)
+        for _ in range(3):
+            chain.add("H", -1, False, previous)
+    for k in range(n):
+        ca = chain.add("C", k, True, previous)
+        chain.add("H", k, True, ca)
+        chain.add("H", k, True, ca)
+        if k == 0 and not methyl_ends:
+            chain.add("H", -1, False, ca)  # head end H: highest index on this carbon
+        cb = chain.add("C", k, True, ca)
+        chain.add("H", k, True, cb)
+        ring = [chain.add("C", k, False, cb)]
+        for _ in range(5):
+            ring.append(chain.add("C", k, False, ring[-1]))
+        chain.bonds.append((ring[0], ring[-1]))
+        for atom in ring[1:]:
+            chain.add("H", k, False, atom)
+        previous = cb
+    if methyl_ends:
+        end = chain.add("C", -1, False, previous)
+        for _ in range(3):
+            chain.add("H", -1, False, end)
+    else:
+        chain.add("H", -1, False, previous)  # tail end H
+    return chain
+
+
+def pbd_chain(n: int) -> AtomChain:
+    """1,4-Polybutadiene H-[CH2-CH=CH-CH2]n-H (bond orders are not stored)."""
+    chain = AtomChain()
+    previous: int | None = None
+    for k in range(n):
+        for position, hydrogens in enumerate((2, 1, 1, 2)):
+            carbon = chain.add("C", k, True, previous)
+            for _ in range(hydrogens):
+                chain.add("H", k, True, carbon)
+            if position == 0 and k == 0:
+                chain.add("H", -1, False, carbon)
+            previous = carbon
+    chain.add("H", -1, False, previous)
+    return chain
+
+
+def joined(*chains: AtomChain) -> AtomChain:
+    """Return several chains as one system, atoms and monomers renumbered in order."""
+    total = AtomChain()
+    for chain in chains:
+        offset = len(total.elements)
+        first = max(total.monomer, default=-1) + 1
+        total.elements += chain.elements
+        total.monomer += [k if k < 0 else k + first for k in chain.monomer]
+        total.backbone += chain.backbone
+        total.bonds += [(i + offset, j + offset) for i, j in chain.bonds]
+    return total
+
+
+def place_atoms(
+    chain: AtomChain, rng: np.random.Generator, spread: float
+) -> np.ndarray:
+    """Return unwrapped positions: each molecule a random tree of 1.0-1.5 A bonds."""
+    n = len(chain.elements)
+    neighbours: list[list[int]] = [[] for _ in range(n)]
+    for i, j in chain.bonds:
+        neighbours[i].append(j)
+        neighbours[j].append(i)
+    x = np.full((n, 3), np.nan)
+    for root in range(n):
+        if not np.isnan(x[root, 0]):
+            continue
+        x[root] = rng.uniform(0.0, spread, size=3)
+        frontier = [root]
+        while frontier:
+            atom = frontier.pop()
+            for other in neighbours[atom]:
+                if np.isnan(x[other, 0]):
+                    step = rng.normal(size=3)
+                    x[other] = x[atom] + step / np.linalg.norm(step) * rng.uniform(
+                        1.0, 1.5
+                    )
+                    frontier.append(other)
+    return x
+
+
+def write_pdb(path: Path, chain: AtomChain, positions: np.ndarray) -> Path:
+    """Write a PDB with element columns and CONECT records in both directions."""
+    lines = []
+    for i, (element, (x, y, z)) in enumerate(
+        zip(chain.elements, positions, strict=True), 1
+    ):
+        name = f"{element}{i % 100}"
+        lines.append(
+            f"HETATM{i:5d} {name:<4s} MOL A   1    {x:8.3f}{y:8.3f}{z:8.3f}"
+            f"  1.00  0.00          {element.upper():>2s}"
+        )
+    links: dict[int, list[int]] = {}
+    for i, j in chain.bonds:
+        links.setdefault(i + 1, []).append(j + 1)
+        links.setdefault(j + 1, []).append(i + 1)
+    for atom in sorted(links):
+        lines.append("CONECT" + "".join(f"{k:5d}" for k in [atom, *links[atom]]))
+    path.write_text("\n".join([*lines, "END"]) + "\n")
+    return path
+
+
+def write_dcd(
+    path: Path,
+    frames: list[np.ndarray],
+    lengths: list[np.ndarray],
+    *,
+    first_step: int = 0,
+    interval: int = 1,
+    dt_ps: float = 0.001,
+) -> Path:
+    """Write a DCD byte for byte as OpenMM's DCDFile does (little endian, Å)."""
+    n = frames[0].shape[0]
+    akma = dt_ps / 0.04888821
+    head = struct.pack(
+        "<i4s9if",
+        84,
+        b"CORD",
+        len(frames),
+        first_step,
+        interval,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        akma,
+    )
+    head += struct.pack("<13i", 1, 0, 0, 0, 0, 0, 0, 0, 0, 24, 84, 164, 2)
+    head += struct.pack("<80s", b"Created by OpenMM") + struct.pack("<80s", b"test")
+    head += struct.pack("<4i", 164, 4, n, 4)
+    body = b""
+    for x, box in zip(frames, lengths, strict=True):
+        body += struct.pack("<i6di", 48, box[0], 0.0, box[1], 0.0, 0.0, box[2], 48)
+        for k in range(3):
+            mark = struct.pack("<i", 4 * n)
+            body += mark + np.asarray(x[:, k], dtype="<f4").tobytes() + mark
+    path.write_bytes(head + body)
+    return path

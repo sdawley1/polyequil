@@ -394,10 +394,10 @@ def _position_kind(columns: list[str], where: str) -> str:
     return kinds[0]
 
 
-def _read_dump_frame(
-    handle: IO[str], topology: ChainTopology, dt: float, where: str
-) -> ChainConfiguration | None:
-    """Read one dump frame; return None at a clean end of file."""
+def _read_dump_table(
+    handle: IO[str], n_atoms: int, where: str
+) -> tuple[int, Box, NDArray[np.float64], list[str]] | None:
+    """Read one dump frame as (step, box, id-sorted table, columns); None at EOF."""
     first = handle.readline()
     if not first:
         return None
@@ -407,8 +407,8 @@ def _read_dump_frame(
     if len(lines[4].split()) > 6 or len(lines[5].split()) != 2:
         raise FormatError(f"{where}: triclinic boxes are not supported")
     n = int(lines[3])
-    if n != topology.n_beads:
-        raise FormatError(f"{where}: {n} atoms but the topology has {topology.n_beads}")
+    if n != n_atoms:
+        raise FormatError(f"{where}: {n} atoms but the topology has {n_atoms}")
     rows = [handle.readline() for _ in range(n)]
     if not rows[-1].strip():
         raise FormatError(f"{where}: truncated frame")
@@ -417,13 +417,23 @@ def _read_dump_frame(
     table = _numeric_table([row.strip() for row in rows], where)
     table = table[_id_order(table[:, columns.index("id")], where)]
     box = Box.from_bounds(bounds[:, 0], bounds[:, 1])
+    return int(lines[1]), box, table, columns
+
+
+def _read_dump_frame(
+    handle: IO[str], topology: ChainTopology, dt: float, where: str
+) -> ChainConfiguration | None:
+    """Read one dump frame; return None at a clean end of file."""
+    block = _read_dump_table(handle, topology.n_beads, where)
+    if block is None:
+        return None
+    step, box, table, columns = block
     positions, images = _frame_coordinates(table, columns, box, topology, where)
     velocities = (
         table[:, [columns.index(c) for c in VELOCITY_COLUMNS]]
         if all(c in columns for c in VELOCITY_COLUMNS)
         else None
     )
-    step = int(lines[1])
     return ChainConfiguration(
         box, positions, images, topology, step, step * dt, velocities
     )

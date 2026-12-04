@@ -41,3 +41,18 @@ sync with the code.
 
 LAMMPS output converts with
 `polyequil.io.lammps.convert_lammps(data, dump, out, log=log)`.
+
+All-atom trajectories (DCD + PDB from OpenMM/GAMERS, or LAMMPS `full` data +
+dump) convert to one bead per monomer with `polyequil.io.atomistic`. The
+repeat unit is a SMILES with two `*` attachment points; atom-map numbers pick
+the bead atoms (here the polystyrene backbone, ring left out), and end groups
+are recorded and excluded. Results are in `real` units (angstrom, fs). The
+mapping needs RDKit, an optional extra: `pip install "polyequil[atomistic]"`
+(or `uv sync --extra atomistic`).
+
+```python
+from polyequil.io.atomistic import MonomerMapping, convert_dcd
+
+backbone = MonomerMapping("*[CH2:1][CH:1](*)c1ccccc1", end_groups=("[H]*",))
+convert_dcd("sys.pdb", "npt.dcd", "ps_backbone.h5", backbone)
+```
