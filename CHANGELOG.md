@@ -24,6 +24,10 @@ version and date.
   paths still work (WP11, #9).
 - `msid`, the mean-squared internal distance <R^2(n)> at each bond separation,
   averaged with equal weight per same-chain pair (WP4, #11).
+- `normalized_msid` and `wlc_normalized_msid` in `polyequil.indices`: the MSID
+  as x = n l / l_K and y = <R^2(n)> / (n l l_K), and the worm-like-chain
+  reference y = 1 - (1 - exp(-2x)) / (2x), as plotted by Metcalfe et al.
+  (2026, Figs. 8-10); numerically stable for every x >= 0 (WP4, #13).
 - `pair_correlation`, the monomer-monomer pair correlation function g(r) of one
   frame (all pairs of distinct monomers, minimum image, normalized by the
   frame's own volume and bead count), with MDAnalysis as a dev-only test oracle
@@ -31,6 +35,9 @@ version and date.
 
 ### Fixed
 
+- D-007: `density_index`, `orientational_index`, and `normalized_msid` raise
+  `ValidationError` (not a bare `ValueError`/`TypeError`) for a length or
+  temperature that is not a real number (WP4, #13).
 - D-009: `msid` labels its values in the frame's units (`angstrom^2` for `real`
   frames), not always `sigma^2` (WP4, #N).
 

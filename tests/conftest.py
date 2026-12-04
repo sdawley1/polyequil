@@ -351,3 +351,19 @@ def write_dcd(
             body += mark + np.asarray(x[:, k], dtype="<f4").tobytes() + mark
     path.write_bytes(head + body)
     return path
+
+
+def frc_msid(n, c, b=1.0):
+    """Exact <R^2(n)> of a freely rotating chain with bond cosine c (T4)."""
+    return n * b**2 * ((1 + c) / (1 - c) - 2 * c * (1 - c**n) / (n * (1 - c) ** 2))
+
+
+def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
+    """Mean squared distance at separation n of each chain, by an explicit loop."""
+    x, top = frame.unwrapped(), frame.topology
+    return np.array(
+        [
+            np.mean([np.sum((x[s + i + n] - x[s + i]) ** 2) for i in range(length - n)])
+            for s, length in zip(top.chain_starts, top.chain_lengths, strict=True)
+        ]
+    )

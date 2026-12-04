@@ -16,7 +16,9 @@ from polyequil.topology import linear_chains
 from tests.conftest import (
     chain_frame,
     frame_from_unwrapped,
+    frc_msid,
     freely_rotating_frame,
+    per_chain_msid,
     random_walk_frame,
 )
 from tests.strategies import frames_with_separations, topologies
@@ -148,22 +150,6 @@ def _rods(spacings_and_lengths, box=BIG_BOX, start=(5.0, 5.0, 5.0)):
     return frame_from_unwrapped(np.vstack(pieces), topology, box)
 
 
-def _per_chain_msid(frame, n):
-    """Mean squared distance at separation n of each chain, by an explicit loop."""
-    x, top = frame.unwrapped(), frame.topology
-    return np.array(
-        [
-            np.mean([np.sum((x[s + i + n] - x[s + i]) ** 2) for i in range(length - n)])
-            for s, length in zip(top.chain_starts, top.chain_lengths, strict=True)
-        ]
-    )
-
-
-def _frc_msid(n, c, b=1.0):
-    """Exact <R^2(n)> of a freely rotating chain with bond cosine c (T4)."""
-    return n * b**2 * ((1 + c) / (1 - c) - 2 * c * (1 - c**n) / (n * (1 - c) ** 2))
-
-
 @given(topologies(), st.integers(1, 12))
 def test_same_chain_mask_selects_exactly_the_topology_pairs(top, n):
     """The flat-slice mask and ChainTopology.pairs_at_separation agree."""
@@ -219,7 +205,7 @@ def test_msid_of_freely_jointed_chains():
     frame = chain_frame(0, chain_lengths=(20,) * 200)
     ns = list(range(1, 20))
     got = msid(frame, separations=ns).values
-    per_chain = np.array([_per_chain_msid(frame, n) for n in ns])
+    per_chain = np.array([per_chain_msid(frame, n) for n in ns])
     se = per_chain.std(axis=1, ddof=1) / np.sqrt(per_chain.shape[1])
     assert np.all(np.abs(got - np.array(ns)) < 5 * se)
 
@@ -227,8 +213,8 @@ def test_msid_of_freely_jointed_chains():
 def test_frc_reference_formula():
     """The T4 formula itself: b^2 at n = 1 and 2 b^2 (1 + c) at n = 2."""
     for c in (-0.5, 0.3, 0.7):
-        assert _frc_msid(1, c) == pytest.approx(1.0, rel=1e-12)
-        assert _frc_msid(2, c) == pytest.approx(2 * (1 + c), rel=1e-12)
+        assert frc_msid(1, c) == pytest.approx(1.0, rel=1e-12)
+        assert frc_msid(2, c) == pytest.approx(2 * (1 + c), rel=1e-12)
 
 
 @pytest.mark.parametrize("c", [-0.5, 0.3, 0.7])
@@ -237,9 +223,9 @@ def test_msid_of_freely_rotating_chains(c):
     frame = freely_rotating_frame((20,) * 200, c, seed=1)
     ns = list(range(1, 20))
     got = msid(frame, separations=ns).values
-    per_chain = np.array([_per_chain_msid(frame, n) for n in ns])
+    per_chain = np.array([per_chain_msid(frame, n) for n in ns])
     se = per_chain.std(axis=1, ddof=1) / np.sqrt(per_chain.shape[1])
-    expected = np.array([_frc_msid(n, c) for n in ns])
+    expected = np.array([frc_msid(n, c) for n in ns])
     # n = 1 has no spread (every bond has length b), so allow round-off there.
     assert np.all(np.abs(got - expected) < 5 * se + 1e-12)
 

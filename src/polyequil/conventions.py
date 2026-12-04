@@ -75,6 +75,14 @@ S_Q_NORMALIZATION: str = (
 MSID_AVERAGE: str = (
     "mean over every same-chain bead pair (i, i + n), equal weight per pair"
 )
+# Metcalfe, Szukalo, and Webb, J. Chem. Theory Comput. 2026, 22, 441, Figs. 8-10 (axes)
+MSID_NORMALIZATION: str = (
+    "x = n l / l_K, y = <R^2(n)> / (n l l_K); l = contour length per bond, "
+    "l_K = Kuhn length"
+)
+WLC_NORMALIZED_MSID: str = (
+    "y = 1 - (1 - exp(-2x)) / (2x): worm-like chain with persistence length l_K / 2"
+)
 
 # ----- pair correlation -----
 PAIR_CORRELATION_NORMALIZATION: str = (

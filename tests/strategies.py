@@ -13,6 +13,18 @@ finite = st.floats(
     -1e3, 1e3, allow_nan=False, allow_infinity=False, allow_subnormal=False
 )
 lengths = st.floats(0.5, 50.0, allow_nan=False, allow_infinity=False)
+# Contour distances in Kuhn lengths, from deep in the small-x series to the plateau.
+contours = st.floats(1e-12, 1e3, allow_nan=False, allow_infinity=False)
+# Small contour distances, where the closed form of the WLC reference cancels.
+small_contours = st.floats(1e-12, 1e-4, allow_nan=False, allow_infinity=False)
+# Values that are not a real number: what a validated scalar argument must refuse.
+not_real_numbers = st.one_of(
+    st.text(max_size=5),
+    st.none(),
+    st.booleans(),
+    st.complex_numbers(allow_nan=False, allow_infinity=False),
+    st.lists(st.floats(0.1, 10.0), min_size=2, max_size=3),
+)
 
 
 @st.composite
