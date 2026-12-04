@@ -24,6 +24,10 @@ version and date.
   paths still work (WP11, #9).
 - `msid`, the mean-squared internal distance <R^2(n)> at each bond separation,
   averaged with equal weight per same-chain pair (WP4, #11).
+- `pair_correlation`, the monomer-monomer pair correlation function g(r) of one
+  frame (all pairs of distinct monomers, minimum image, normalized by the
+  frame's own volume and bead count), with MDAnalysis as a dev-only test oracle
+  (WP4, #N).
 
 ## [0.1.0] - 2026-11-25
 

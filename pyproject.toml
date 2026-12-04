@@ -28,6 +28,7 @@ atomistic = ["rdkit>=2024.3"]
 [dependency-groups]
 dev = [
   "hypothesis>=6.100",
+  "MDAnalysis>=2.7",  # independent g(r) oracle for the pair_correlation tests
   "mypy>=1.10",
   "pytest>=8.0",
   "pytest-cov>=7.1.0",
