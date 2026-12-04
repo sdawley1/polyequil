@@ -3,11 +3,17 @@ Single-chain observables of one frame.
 
 Sam Dawley
 10/2026
+
+Andrea Aude
+12/2026
 """
 
 # ============================================================
 # IMPORTS
 # ============================================================
+
+# ----- standard library -----
+from collections.abc import Sequence
 
 # ----- third party -----
 import numpy as np
@@ -15,10 +21,10 @@ from numpy.typing import NDArray
 
 # ----- local -----
 from polyequil.configuration import ChainConfiguration
-from polyequil.conventions import UNIT_SYSTEMS
+from polyequil.conventions import UNIT_SYSTEMS, MSID_AVERAGE
 from polyequil.errors import ValidationError
 from polyequil.observables._validation import check_threads
-from polyequil.results import ObservableResult
+from polyequil.results import ObservableResult, SeparableAxes
 
 # ============================================================
 # PUBLIC API
@@ -80,6 +86,86 @@ def radius_of_gyration(
     )
 
 
+def msid(
+    configuration: ChainConfiguration,
+    *,
+    separations: Sequence[int],
+    threads: int = 1,
+) -> ObservableResult:
+    """Return the mean-squared internal distance <R^2(n)> at each bond separation.
+
+    Parameters
+    ----------
+    configuration : ChainConfiguration
+        One frame; chains are unwrapped with the stored image flags.
+    separations : Sequence[int]
+        Distinct bond separations n, each in [1, N_min - 1] where N_min is the
+        shortest chain length. The output follows their order.
+    threads : int
+        Reserved by the execution layer; this observable is single-threaded.
+
+    Returns
+    -------
+    ObservableResult
+        Values (len(separations),) of <R^2(n)> in sigma^2 on axis ``n``,
+        averaged with equal weight over every same-chain pair (i, i + n)
+        (``conventions.MSID_AVERAGE``); ``auxiliary["pair_counts"]`` holds the
+        number of pairs at each n.
+
+    Raises
+    ------
+    ValidationError
+        If ``threads`` is not a positive int, or ``separations`` is not a
+        non-empty sequence of distinct ints in [1, N_min - 1].
+
+    Examples
+    --------
+    A straight three-bead rod with unit bonds that crosses the periodic
+    boundary; it is unwrapped first:
+
+    >>> import numpy as np
+    >>> from polyequil.box import Box
+    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil.observables import msid
+    >>> from polyequil.topology import linear_chains
+    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    >>> positions = np.array([[9.0, 5, 5], [0.0, 5, 5], [1.0, 5, 5]])
+    >>> images = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0]], dtype=np.int32)
+    >>> config = ChainConfiguration(box, positions, images, linear_chains([3]), 0, 0.0)
+    >>> result = msid(config, separations=[1, 2])
+    >>> result.values.tolist()
+    [1.0, 4.0]
+    >>> result.auxiliary["pair_counts"].tolist()
+    [2, 1]
+    """
+    check_threads(threads)
+    topology = configuration.topology
+    ns = _checked_separations(separations, int(np.min(topology.chain_lengths)))
+    x = configuration.unwrapped()
+    assert x.shape == (topology.n_beads, 3), "one unwrapped position per bead"
+    values = np.empty(len(ns), dtype=np.float64)
+    counts = np.empty(len(ns), dtype=np.int64)
+    for k, n in enumerate(ns):
+        # Chains are contiguous, so slicing the flat array pairs every bead with
+        # the one n later; masking drops pairs that span two chains. This avoids
+        # building index arrays and gathering positions for every n.
+        same = _same_chain(topology.chain_id, n)
+        step = x[n:] - x[:-n]
+        counts[k] = np.count_nonzero(same)
+        values[k] = np.mean(np.einsum("ij,ij->i", step, step)[same])
+    assert np.all(counts > 0), "every validated separation has pairs"
+    return ObservableResult(
+        values=values,
+        coordinates=SeparableAxes((("n", np.array(ns, dtype=np.float64)),)),
+        convention={
+            "quantity": "mean-squared internal distance",
+            "units": "sigma^2",
+            "average": MSID_AVERAGE,
+        },
+        auxiliary={"pair_counts": counts},
+    )
+
+
 def per_chain_rg2(
     positions: NDArray[np.float64], chain_id: NDArray[np.int64]
 ) -> NDArray[np.float64]:
@@ -97,3 +183,38 @@ def per_chain_rg2(
     squared = np.sum((positions - centres[chain_id]) ** 2, axis=1)
     rg2: NDArray[np.float64] = np.bincount(chain_id, weights=squared) / counts
     return rg2
+
+
+# ============================================================
+# PRIVATE HELPERS
+# ============================================================
+
+
+def _checked_separations(separations: Sequence[int], shortest: int) -> list[int]:
+    """Return ``separations`` as ints after checking them against the shortest chain."""
+    if isinstance(separations, (str, bytes)) or not isinstance(
+        separations, (Sequence, np.ndarray)
+    ):
+        raise ValidationError(
+            f"separations must be a sequence of ints, got {separations!r}"
+        )
+    if len(separations) == 0:
+        raise ValidationError("separations must not be empty")
+    for n in separations:
+        if isinstance(n, (bool, np.bool_)) or not isinstance(n, (int, np.integer)):
+            raise ValidationError(f"separation must be an int, got {n!r}")
+        if not 1 <= n <= shortest - 1:
+            raise ValidationError(
+                f"separation {n} is out of range: the shortest chain has "
+                f"{shortest} beads, so n must be in [1, {shortest - 1}]"
+            )
+    ns = [int(n) for n in separations]
+    if len(set(ns)) != len(ns):
+        raise ValidationError(f"separations must be distinct, got {ns}")
+    return ns
+
+
+def _same_chain(chain_id: NDArray[np.int64], n: int) -> NDArray[np.bool_]:
+    """Return which flat pairs (i, i + n) lie in one chain (as pairs_at_separation)."""
+    same: NDArray[np.bool_] = chain_id[n:] == chain_id[:-n]
+    return same

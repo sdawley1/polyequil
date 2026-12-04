@@ -71,6 +71,11 @@ S_Q_NORMALIZATION: str = (
     "<(sum_s P2(u_s.n))^2>/N_seg averaged over directions n; k = 0 included"
 )
 
+# ----- chain statistics -----
+MSID_AVERAGE: str = (
+    "mean over every same-chain bead pair (i, i + n), equal weight per pair"
+)
+
 # ----- small-k extrapolation -----
 SMALL_K_FORM: str = "S(k) = S0 + a k^2, weighted least squares over 0 < k <= k_fit"
 SMALL_K_WEIGHTS: str = "shell mode counts (geometry only, so the fit is linear in S)"

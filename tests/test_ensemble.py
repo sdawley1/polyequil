@@ -7,7 +7,7 @@ import pytest
 from polyequil.ensemble import TimeResolvedResult, TrajectoryEnsemble
 from polyequil.errors import EnsembleError, ValidationError
 from polyequil.execution import ExecutionPolicy
-from polyequil.observables.chain import radius_of_gyration
+from polyequil.observables.chain import msid, radius_of_gyration
 from tests import observable_fixtures as fx
 from tests.conftest import write_trajectory
 
@@ -41,6 +41,34 @@ def test_rg_on_reference_data_matches_numpy_and_is_mode_independent(ex_files):
         serial.standard_deviation, direct.std(1, ddof=1), rtol=1e-9
     )
     assert serial.replica_count == 3 and serial.kind == "frame"
+
+
+def _direct_msid(path, frame, separations):
+    with h5py.File(path) as h5:
+        length = h5["frames/box_hi"][frame] - h5["frames/box_lo"][frame]
+        x = h5["frames/positions"][frame] + h5["frames/images"][frame] * length
+    chains = x.reshape(100, 20, 3)
+    return [
+        np.mean(np.sum((chains[:, n:] - chains[:, :-n]) ** 2, axis=-1))
+        for n in separations
+    ]
+
+
+def test_msid_on_reference_data_matches_numpy_and_is_mode_independent(ex_files):
+    ensemble = TrajectoryEnsemble(ex_files)
+    ns = list(range(1, 20))
+    serial = ensemble.evaluate(msid, times=[0.0, 5000.0], separations=ns)
+    outer = ensemble.evaluate(
+        msid, times=[0.0, 5000.0], separations=ns, execution=OUTER
+    )
+    np.testing.assert_array_equal(serial.mean, outer.mean)
+    np.testing.assert_array_equal(serial.standard_error, outer.standard_error)
+    direct = np.array([[_direct_msid(p, f, ns) for p in ex_files] for f in (0, -1)])
+    np.testing.assert_allclose(serial.mean, direct.mean(1), rtol=1e-12)
+    np.testing.assert_allclose(
+        serial.standard_deviation, direct.std(1, ddof=1), rtol=1e-9
+    )
+    assert serial.coordinates.axes[0][1].tolist() == [float(n) for n in ns]
 
 
 def test_full_grid_and_coordinates(replicas):

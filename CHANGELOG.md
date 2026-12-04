@@ -22,6 +22,8 @@ version and date.
 - The public observables are importable from `polyequil.observables`
   (e.g. `from polyequil.observables import structure_factor`); the submodule
   paths still work (WP11, #9).
+- `msid`, the mean-squared internal distance <R^2(n)> at each bond separation,
+  averaged with equal weight per same-chain pair (WP4, #11).
 
 ## [0.1.0] - 2026-11-25
 

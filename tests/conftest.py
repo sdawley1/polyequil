@@ -58,12 +58,61 @@ def random_walk_frame(
     walked = np.cumsum(steps, axis=0)
     first = topology.chain_starts[topology.chain_id]
     unwrapped = walked - walked[first] + steps[first] + box.lo
+    v = rng.normal(size=(n, 3)) if velocities else None
+    return frame_from_unwrapped(unwrapped, topology, box, step=step, dt=dt, v=v, units=units)
+
+
+def frame_from_unwrapped(
+    unwrapped: np.ndarray,
+    topology: ChainTopology,
+    box: Box,
+    *,
+    step: int = 0,
+    dt: float = 0.01,
+    v: np.ndarray | None = None,
+    units: str = "lj",
+) -> ChainConfiguration:
+    """Return a frame storing ``unwrapped`` wrapped into the box, with exact images."""
     images = box.image_flags(unwrapped).astype(np.int32)
     wrapped = unwrapped - images * box.lengths
     v = rng.normal(size=(n, 3)) if velocities else None
     return ChainConfiguration(
         box, wrapped, images, topology, step, step * dt, v, units=units
     )
+
+
+def freely_rotating_frame(
+    chain_lengths: tuple[int, ...],
+    cos_gamma: float,
+    seed: int,
+    *,
+    bond: float = 1.0,
+    box_length: float = 10.0,
+) -> ChainConfiguration:
+    """Return freely rotating chains (T4): consecutive bonds have cosine ``cos_gamma``.
+
+    The first bond of each chain is isotropic; each next bond keeps the fixed
+    angle to the previous one with a uniformly random azimuth.
+    """
+    rng = np.random.default_rng(seed)
+    topology = linear_chains(chain_lengths)
+    box = Box(lo=np.zeros(3), lengths=np.full(3, box_length))
+    n_chains, n_bonds = len(chain_lengths), max(chain_lengths) - 1
+    bonds = np.empty((n_chains, max(n_bonds, 1), 3))
+    bonds[:, 0] = rng.normal(size=(n_chains, 3))
+    bonds[:, 0] /= np.linalg.norm(bonds[:, 0], axis=1, keepdims=True)
+    for b in range(1, n_bonds):
+        # The cross product with an isotropic vector is uniform in the plane
+        # normal to the previous bond, so the azimuth is uniform.
+        side = np.cross(bonds[:, b - 1], rng.normal(size=(n_chains, 3)))
+        side /= np.linalg.norm(side, axis=1, keepdims=True)
+        bonds[:, b] = cos_gamma * bonds[:, b - 1] + np.sqrt(1 - cos_gamma**2) * side
+    starts = rng.uniform(0.0, box_length, size=(n_chains, 1, 3))
+    walks = np.concatenate([starts, starts + bond * np.cumsum(bonds, axis=1)], axis=1)
+    unwrapped = np.concatenate(
+        [walks[c, :length] for c, length in enumerate(chain_lengths)]
+    )
+    return frame_from_unwrapped(unwrapped, topology, box)
 
 
 def write_trajectory(
