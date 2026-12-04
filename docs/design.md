@@ -105,7 +105,7 @@ Audited at `heteromorph` v0.9.0 (commit `3abe3ca`).
 | `box` | `cell`, `domain` | orthorhombic only; closed-form minimum image with the same `+L/2 -> -L/2` tie rule |
 | `ensemble` | `ensemble` | `TrajectoryEnsemble` / `TimeResolvedResult` replace `Ensemble` / `EnsembleResult` |
 
-`structure_factor` is ported when WP5 needs it; `pair_correlation` is written fresh for orthorhombic boxes (`observables/pair.py`), not ported.
+`pair_correlation` is written fresh for orthorhombic boxes (`observables/pair.py`), not ported.
 
 ### 5.2 Types (object-oriented layer, as implemented)
 
