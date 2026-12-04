@@ -84,6 +84,13 @@ WLC_NORMALIZED_MSID: str = (
     "y = 1 - (1 - exp(-2x)) / (2x): worm-like chain with persistence length l_K / 2"
 )
 
+# ----- pair correlation -----
+PAIR_CORRELATION_NORMALIZATION: str = (
+    "g(r) = 2 n(r) V / (N (N - 1) v_shell): n(r) unordered pairs of distinct "
+    "monomers (same-chain and bonded pairs included) at minimum-image distance in "
+    "[r_lo, r_hi), v_shell = (4 pi / 3)(r_hi^3 - r_lo^3), V and N of the frame"
+)
+
 # ----- small-k extrapolation -----
 SMALL_K_FORM: str = "S(k) = S0 + a k^2, weighted least squares over 0 < k <= k_fit"
 SMALL_K_WEIGHTS: str = "shell mode counts (geometry only, so the fit is linear in S)"

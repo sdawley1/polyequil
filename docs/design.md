@@ -89,7 +89,7 @@ Audited at `heteromorph` v0.9.0 (commit `3abe3ca`).
 | Observable contract `f(realization, *, threads, **params) -> ObservableResult` | Fits single-frame observables; window observables (fluctuations, MSD) need a window realization |
 | `ExecutionPolicy`: only `serial` and `outer` (process pool) are implemented | Fine for CPU. GPU observables must run `serial` to avoid device contention |
 | `PointConfiguration(cell, positions, radii, species)`; no topology, images, or velocities | Subclass it |
-| `structure_factor`, `pair_correlation` exist for `PointConfiguration` | Reuse for monomer $S(q)$ and $g(r)$; they double as CPU oracles for GPU kernels |
+| `structure_factor`, `pair_correlation` exist for `PointConfiguration` | Monomer $S(q)$ built on code ported from heteromorph (`reciprocal.py`); $g(r)$ written fresh instead (see below). Both can double as CPU oracles for GPU kernels |
 | No license selected upstream | Sam maintains both repositories; this repo is MIT-licensed |
 
 **Rewrite (decided, implemented in WP0–WP3).** `heteromorph` is neither a dependency nor vendored. The needed logic was rewritten into first-class `polyequil` modules, each naming its heteromorph source in its module docstring:
@@ -105,7 +105,7 @@ Audited at `heteromorph` v0.9.0 (commit `3abe3ca`).
 | `box` | `cell`, `domain` | orthorhombic only; closed-form minimum image with the same `+L/2 -> -L/2` tie rule |
 | `ensemble` | `ensemble` | `TrajectoryEnsemble` / `TimeResolvedResult` replace `Ensemble` / `EnsembleResult` |
 
-`structure_factor` and `pair_correlation` are ported when WP4/WP5 need them.
+`pair_correlation` is written fresh for orthorhombic boxes (`observables/pair.py`), not ported: a blocked minimum-image pair histogram needs nothing beyond `Box`, and a fresh version could be checked against independent references (a brute-force loop, SciPy, MDAnalysis).
 
 ### 5.2 Types (object-oriented layer, as implemented)
 
@@ -131,7 +131,7 @@ Parallelism: one task per (replica, frame) or (replica, window), executed in sli
 
 Pure functions with the heteromorph contract, returning `ObservableResult` with a `convention` that records normalization and estimator.
 
-- Frame: `density`, `pair_correlation`, `structure_factor`, `orientational_structure_factor`, `order_tensor` (implemented, `observables/structure.py`), `msid`, `radius_of_gyration` (implemented, `observables/chain.py`), `bond_angle_distribution`.
+- Frame: `density`, `pair_correlation` (implemented, `observables/pair.py`), `structure_factor`, `orientational_structure_factor`, `order_tensor` (implemented, `observables/structure.py`), `msid`, `radius_of_gyration` (implemented, `observables/chain.py`), `bond_angle_distribution`.
 - Frame or window: `small_k_limit` (implemented; S0 + a k² fit per replica, weights = shell mode counts, so the across-replica s.e. is honest), `window_mean` (implemented; time average within one replica), `block_average`, `msd` (stretch).
 - Derived (act on results, not frames): `density_index`, `orientational_index`, `estimate_from` (implemented, `indices.py`; κ_T and χ are inputs), `normalized_msid`, `wlc_normalized_msid` (implemented, `indices.py`; the normalized MSID and worm-like-chain reference of Metcalfe et al. 2026, Figs. 8–10), `kappa_T_from_response`, `chi_from_response`, `detection_threshold`.
 
