@@ -21,7 +21,7 @@ from numpy.typing import NDArray
 
 # ----- local -----
 from polyequil.configuration import ChainConfiguration
-from polyequil.conventions import UNIT_SYSTEMS, MSID_AVERAGE
+from polyequil.conventions import MSID_AVERAGE, UNIT_SYSTEMS
 from polyequil.errors import ValidationError
 from polyequil.observables._validation import check_threads
 from polyequil.results import ObservableResult, SeparableAxes
