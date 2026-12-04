@@ -83,8 +83,9 @@ def pair_correlation(
     ------
     ValidationError
         If ``threads`` or ``n_bins`` is not a positive int, ``r_max`` is not a
-        positive finite number or exceeds half the shortest box edge, or the
-        frame has fewer than two beads.
+        positive finite number, exceeds half the shortest box edge, or is so
+        small that a bin's shell volume is zero, or the frame has fewer than
+        two beads.
 
     Examples
     --------
@@ -159,6 +160,11 @@ def _checked_edges(r_max: float, n_bins: int, box: Box) -> NDArray[np.float64]:
             f"r_max {r_max} exceeds half the shortest box edge, {half}"
         )
     edges: NDArray[np.float64] = np.linspace(0.0, float(r_max), int(n_bins) + 1)
+    if not np.all(np.diff(edges**3) > 0.0):
+        # Shells whose volume underflows to zero would turn g(r) into NaN or inf.
+        raise ValidationError(
+            f"r_max {r_max} is too small for {n_bins} bins: a shell volume is zero"
+        )
     return edges
 
 
@@ -182,5 +188,8 @@ def _pair_counts(
         # The product can round across an edge; the edges define the bins.
         index -= r < edges[index]
         index += r >= edges[index + 1]
+        assert index.size == 0 or (index.min() >= 0 and index.max() < n_bins), (
+            "every kept pair lands in a bin"
+        )
         counts += np.bincount(index, minlength=n_bins)
     return counts

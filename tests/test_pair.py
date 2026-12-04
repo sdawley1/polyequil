@@ -297,6 +297,14 @@ def test_r_max_beyond_half_the_shortest_box_edge_raises():
         pair_correlation(frame, r_max=np.nextafter(3.0, 4.0), n_bins=4)
 
 
+@pytest.mark.parametrize(("r_max", "n_bins"), [(1e-300, 3), (5e-324, 3), (1e-110, 10)])
+def test_r_max_too_small_for_its_bins_raises(r_max, n_bins):
+    """Shell volumes that underflow to zero would give NaN or inf, not g(r)."""
+    frame = uniform_points(4, CUBE, 0)
+    with pytest.raises(ValidationError, match="r_max"):
+        pair_correlation(frame, r_max=r_max, n_bins=n_bins)
+
+
 def test_a_single_bead_raises():
     frame = uniform_points(1, CUBE, 0)
     with pytest.raises(ValidationError, match="at least two beads"):
