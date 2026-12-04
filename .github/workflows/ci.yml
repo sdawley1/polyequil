@@ -48,3 +48,35 @@ jobs:
           python-version: "3.13"
       - run: uv sync --locked --group docs
       - run: uv run sphinx-build -W --keep-going docs docs/_build/html
+      # The built site is attached to every run as a downloadable zip, so a
+      # reviewer can read the rendered docs for any commit or pull request.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: polyequil-docs-html
+          path: docs/_build/html
+          if-no-files-found: error
+          retention-days: 90
+      # On main, also hand the site to GitHub Pages (the deploy job below).
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/configure-pages@v6
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/_build/html
+
+  # Continuous deployment of the docs: every merge to main republishes
+  # https://sdawley1.github.io/polyequil/. Pull requests only build.
+  deploy-docs:
+    name: deploy docs to GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [check, docs]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

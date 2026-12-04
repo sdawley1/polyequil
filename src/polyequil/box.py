@@ -56,7 +56,38 @@ class Box:
 
     @classmethod
     def from_bounds(cls, lo: ArrayLike, hi: ArrayLike) -> "Box":
-        """Build a box from its lower and upper corners."""
+        """Build a box from its lower and upper corners.
+
+        Parameters
+        ----------
+        lo : ArrayLike
+            Lower corner, shape (3,), in sigma.
+        hi : ArrayLike
+            Upper corner, shape (3,), in sigma; every component must exceed
+            the matching component of ``lo``.
+
+        Returns
+        -------
+        Box
+            The box ``[lo, hi)`` with ``lengths = hi - lo``.
+
+        Raises
+        ------
+        ValidationError
+            If either corner is not shape (3,) or is not finite, or if any
+            component of ``hi`` is not greater than ``lo``.
+        ValueError
+            If ``lo`` and ``hi`` cannot be broadcast together (raised by
+            NumPy before validation).
+
+        Examples
+        --------
+        A box from a LAMMPS-style ``xlo xhi`` header:
+
+        >>> box = Box.from_bounds([-2.0, -2.0, -2.0], [2.0, 2.0, 2.0])
+        >>> box.lengths.tolist(), box.volume
+        ([4.0, 4.0, 4.0], 64.0)
+        """
         lo_array = np.asarray(lo, dtype=np.float64)
         return cls(lo=lo_array, lengths=np.asarray(hi, dtype=np.float64) - lo_array)
 
@@ -83,7 +114,38 @@ class Box:
         return np.floor(self.to_fractional(positions)).astype(np.int64)
 
     def wrap(self, positions: ArrayLike) -> FloatArray:
-        """Return positions mapped into ``[lo, lo + L)``; idempotent."""
+        """Return positions mapped into the primary cell ``[lo, lo + L)``.
+
+        Each coordinate is shifted by a whole number of box lengths, so
+        wrapping is idempotent and leaves positions already inside the box
+        unchanged. A non-finite coordinate stays NaN (or becomes NaN) rather
+        than raising.
+
+        Parameters
+        ----------
+        positions : ArrayLike
+            Cartesian positions in sigma, any shape whose last axis has
+            length 3, such as (n_atoms, 3).
+
+        Returns
+        -------
+        FloatArray
+            Wrapped positions, same shape as ``positions``, with every finite
+            coordinate in ``[lo, lo + L)``.
+
+        Raises
+        ------
+        ValidationError
+            If the last axis of ``positions`` does not have length 3.
+
+        Examples
+        --------
+        Beads that left a box of side 4 through opposite faces come back in:
+
+        >>> box = Box(lo=[0.0, 0.0, 0.0], lengths=[4.0, 4.0, 4.0])
+        >>> box.wrap([[5.0, -1.0, 2.0]]).tolist()
+        [[1.0, 3.0, 2.0]]
+        """
         fractional = self.to_fractional(positions)
         fractional -= np.floor(fractional)
         # floor() can leave exactly 1.0 when x is a hair below lo.
@@ -91,7 +153,38 @@ class Box:
         return self.to_cartesian(fractional)
 
     def minimum_image(self, separations: ArrayLike) -> FloatArray:
-        """Return separations mapped into ``[-L/2, L/2)``; ``+L/2`` maps to ``-L/2``."""
+        """Return the nearest periodic image of each separation vector.
+
+        Each component is mapped into ``[-L/2, L/2)``; a separation of
+        exactly ``+L/2`` maps to ``-L/2`` (the tie rule in
+        :mod:`polyequil.conventions`). A non-finite component becomes NaN
+        rather than raising.
+
+        Parameters
+        ----------
+        separations : ArrayLike
+            Separation vectors ``r_j - r_i`` in sigma, any shape whose last
+            axis has length 3.
+
+        Returns
+        -------
+        FloatArray
+            Minimum-image separations, same shape as ``separations``.
+
+        Raises
+        ------
+        ValidationError
+            If the last axis of ``separations`` does not have length 3.
+
+        Examples
+        --------
+        In a box of side 4, a separation of 3 is closer as -1 through the
+        boundary, and the tie at 2 maps to -2:
+
+        >>> box = Box(lo=[0.0, 0.0, 0.0], lengths=[4.0, 4.0, 4.0])
+        >>> box.minimum_image([[3.0, -3.0, 2.0]]).tolist()
+        [[-1.0, 1.0, -2.0]]
+        """
         d = _points(separations)
         return d - self.lengths * np.floor(d / self.lengths + 0.5)
 
