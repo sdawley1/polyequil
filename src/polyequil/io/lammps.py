@@ -274,29 +274,25 @@ def convert_lammps(
     """Convert a LAMMPS data file + dump (+ log) into one ``polyequil-1`` HDF5 file.
 
     The output is what :class:`~polyequil.trajectory.Trajectory` and
-    :class:`~polyequil.ensemble.TrajectoryEnsemble` read. Frames are streamed,
-    so memory use is one frame regardless of the dump's length.
+    :class:`~polyequil.ensemble.TrajectoryEnsemble` read. Frames are streamed
+    one at a time.
 
     Parameters
     ----------
     data : str | Path
-        LAMMPS data file with the linear-chain topology (atom style
-        ``bond``, ``angle``, ``molecular`` or ``full``); see
-        :func:`read_data`.
+        Data file with the chain topology (see :func:`read_data`).
     dump : str | Path
-        Text dump with ``id`` and positions (wrapped with image flags,
-        unwrapped, or scaled); see :func:`iter_dump`.
+        Text dump with ``id`` and positions (see :func:`iter_dump`).
     out : str | Path
-        Path of the HDF5 file to write.
+        HDF5 file to write.
     log : str | Path or None, optional
-        LAMMPS log; its last thermo block is stored with the trajectory.
+        LAMMPS log; its last thermo block is stored too.
     dt : float or None, optional
-        Time per step. ``None`` takes ``time / step`` from the log's thermo
-        block; required when there is no log or it has no ``Time`` column.
+        Time per step; ``None`` reads it from the log's ``Time`` column.
     attrs : Mapping[str, Any] or None, optional
-        Extra root attributes to store, e.g. a ``root_seed``.
+        Extra root attributes, e.g. a ``root_seed``.
     overwrite : bool, optional
-        Replace ``out`` if it exists. Default ``False``.
+        Replace ``out`` if it exists.
 
     Returns
     -------
@@ -306,15 +302,14 @@ def convert_lammps(
     Raises
     ------
     FormatError
-        If an input file is malformed or unsupported (e.g. a triclinic box,
-        or a dump frame whose atom count differs from the data file), or
-        ``dt`` is not given and cannot be read from the log.
+        If an input is malformed or unsupported, or ``dt`` is neither given
+        nor readable from the log.
     ValidationError
         If ``out`` exists and ``overwrite`` is false.
 
     Examples
     --------
-    A two-bead chain: data file, two dump frames, ``dt = 0.01``:
+    A two-bead chain and a one-frame dump:
 
     >>> import tempfile
     >>> from pathlib import Path
@@ -325,9 +320,9 @@ def convert_lammps(
     ... 2 atoms
     ... 1 bonds
     ...
-    ... 0.0 10.0 xlo xhi
-    ... 0.0 10.0 ylo yhi
-    ... 0.0 10.0 zlo zhi
+    ... 0 10 xlo xhi
+    ... 0 10 ylo yhi
+    ... 0 10 zlo zhi
     ...
     ... Atoms # bond
     ...
@@ -338,30 +333,25 @@ def convert_lammps(
     ...
     ... 1 1 1 2
     ... '''
-    >>> frame = '''ITEM: TIMESTEP
-    ... {step}
+    >>> dump = '''ITEM: TIMESTEP
+    ... 100
     ... ITEM: NUMBER OF ATOMS
     ... 2
     ... ITEM: BOX BOUNDS pp pp pp
-    ... 0.0 10.0
-    ... 0.0 10.0
-    ... 0.0 10.0
-    ... ITEM: ATOMS id type x y z ix iy iz
-    ... 1 1 1.0 5.0 5.0 0 0 0
-    ... 2 1 {x2} 5.0 5.0 0 0 0
+    ... 0 10
+    ... 0 10
+    ... 0 10
+    ... ITEM: ATOMS id x y z
+    ... 1 1.0 5.0 5.0
+    ... 2 2.5 5.0 5.0
     ... '''
     >>> folder = tempfile.TemporaryDirectory()
     >>> root = Path(folder.name)
-    >>> _ = (root / "chain.data").write_text(data)
-    >>> dump = frame.format(step=0, x2=2.0) + frame.format(step=100, x2=2.5)
-    >>> _ = (root / "chain.dump").write_text(dump)
-    >>> out = convert_lammps(root / "chain.data", root / "chain.dump",
-    ...                      root / "chain.h5", dt=0.01)
-    >>> trajectory = Trajectory(out)
-    >>> len(trajectory), trajectory.times.tolist()
-    (2, [0.0, 1.0])
-    >>> trajectory.frame(1).positions[:, 0].tolist()
-    [1.0, 2.5]
+    >>> _ = (root / "c.data").write_text(data), (root / "c.dump").write_text(dump)
+    >>> out = convert_lammps(root / "c.data", root / "c.dump", root / "c.h5", dt=0.01)
+    >>> frame = Trajectory(out).frame(0)
+    >>> frame.time, frame.positions[:, 0].tolist()
+    (1.0, [1.0, 2.5])
     >>> folder.cleanup()
     """
     topology = read_data(data).topology

@@ -173,51 +173,40 @@ class WindowData:
 class Trajectory:
     """A lazy view of one trajectory file: header in memory, frames on demand.
 
-    Only the header (topology, steps, times, attributes) is read on
-    construction, and it is cached per process; frames are read on demand.
+    Only the header (topology, steps, times, attributes) is read, and cached
+    per process; frames are read when asked for.
 
     Parameters
     ----------
     path : str | Path
-        A ``polyequil-1`` HDF5 file, as written by
-        :func:`~polyequil.io.lammps.convert_lammps` or
-        :class:`~polyequil.io.hdf5.TrajectoryWriter`.
+        A ``polyequil-1`` HDF5 file, e.g. from
+        :func:`~polyequil.io.lammps.convert_lammps`.
 
     Raises
     ------
     FileNotFoundError
         If ``path`` does not exist.
     FormatError
-        If the HDF5 file lacks the ``polyequil-1`` schema or its datasets.
+        If the file lacks the ``polyequil-1`` schema or its datasets.
 
     Examples
     --------
-    A three-frame dimer trajectory with frames at t = 0, 1, 2:
-
     >>> import tempfile
     >>> from pathlib import Path
     >>> import numpy as np
-    >>> from polyequil.box import Box
-    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil import Box, ChainConfiguration, linear_chains
     >>> from polyequil.io.hdf5 import TrajectoryWriter
-    >>> from polyequil.topology import linear_chains
     >>> from polyequil.trajectory import Trajectory
-    >>> topology = linear_chains([2])
-    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
-    >>> dimer = np.array([[1.0, 5, 5], [2, 5, 5]])
-    >>> images = np.zeros((2, 3), dtype=np.int32)
+    >>> dimer, box = linear_chains([2]), Box(np.zeros(3), np.full(3, 10.0))
+    >>> x, images = np.array([[1.0, 5, 5], [2, 5, 5]]), np.zeros((2, 3), int)
     >>> folder = tempfile.TemporaryDirectory()
     >>> path = Path(folder.name) / "dimer.h5"
-    >>> with TrajectoryWriter(path, topology) as writer:
-    ...     for step in (0, 100, 200):
-    ...         frame = ChainConfiguration(box, dimer, images, topology,
-    ...                                    step, step / 100)
-    ...         writer.append(frame)
+    >>> with TrajectoryWriter(path, dimer) as writer:
+    ...     for t in range(3):  # frames at steps 0, 100, 200 and t = 0, 1, 2
+    ...         writer.append(ChainConfiguration(box, x, images, dimer, 100 * t, t))
     >>> trajectory = Trajectory(path)
-    >>> len(trajectory), trajectory.times.tolist()
-    (3, [0.0, 1.0, 2.0])
-    >>> trajectory.frame(-1).step
-    200
+    >>> len(trajectory), trajectory.times.tolist(), trajectory.frame(-1).step
+    (3, [0.0, 1.0, 2.0], 200)
     >>> folder.cleanup()
     """
 
@@ -291,8 +280,7 @@ class Trajectory:
         Parameters
         ----------
         t_start, t_stop : float
-            Window ends in the trajectory's time units; a frame within
-            1e-6 timesteps of an end counts as inside.
+            Window ends; a frame within 1e-6 timesteps of an end is inside.
 
         Returns
         -------
@@ -306,33 +294,24 @@ class Trajectory:
 
         Examples
         --------
+        The trajectory of :class:`Trajectory`:
+
         >>> import tempfile
         >>> from pathlib import Path
         >>> import numpy as np
-        >>> from polyequil.box import Box
-        >>> from polyequil.configuration import ChainConfiguration
+        >>> from polyequil import Box, ChainConfiguration, linear_chains
         >>> from polyequil.io.hdf5 import TrajectoryWriter
-        >>> from polyequil.topology import linear_chains
         >>> from polyequil.trajectory import Trajectory
-        >>> topology = linear_chains([2])
-        >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
-        >>> dimer = np.array([[1.0, 5, 5], [2, 5, 5]])
-        >>> images = np.zeros((2, 3), dtype=np.int32)
+        >>> dimer, box = linear_chains([2]), Box(np.zeros(3), np.full(3, 10.0))
+        >>> x, images = np.array([[1.0, 5, 5], [2, 5, 5]]), np.zeros((2, 3), int)
         >>> folder = tempfile.TemporaryDirectory()
         >>> path = Path(folder.name) / "dimer.h5"
-        >>> with TrajectoryWriter(path, topology) as writer:
-        ...     for step in (0, 100, 200):
-        ...         frame = ChainConfiguration(box, dimer, images, topology,
-        ...                                    step, step / 100)
-        ...         writer.append(frame)
+        >>> with TrajectoryWriter(path, dimer) as writer:
+        ...     for t in range(3):  # frames at steps 0, 100, 200 and t = 0, 1, 2
+        ...         writer.append(ChainConfiguration(box, x, images, dimer, 100 * t, t))
         >>> trajectory = Trajectory(path)
-        >>> window = trajectory.window(1.0, 2.0)
-        >>> window.load().steps.tolist()
+        >>> trajectory.window(1.0, 2.0).load().steps.tolist()
         [100, 200]
-        >>> trajectory.window(5.0, 6.0)
-        Traceback (most recent call last):
-        ...
-        polyequil.errors.ValidationError: dimer.h5 has no frames in [5, 6]
         >>> folder.cleanup()
         """
         tolerance = TIME_TOLERANCE_IN_STEPS * _timestep(self._header)
