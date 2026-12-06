@@ -32,6 +32,13 @@ version and date.
   `Box.wrap` and `Box.minimum_image`; CI now publishes the built HTML site to
   GitHub Pages from `main` and uploads it as the `polyequil-docs-html` artifact
   on every run (WP11).
+- Full NumPy-style docstrings (parameters, returns, raises, and a runnable
+  example) for the remaining user-facing entry points:
+  `TrajectoryEnsemble.evaluate` and `evaluate_windows`, `TimeResolvedResult`,
+  `ExecutionPolicy`, `Estimate`, `estimate_from`, `orientational_index`,
+  `convert_lammps`, `MonomerMapping`, `Trajectory` and `Trajectory.window`; a
+  test keeps every function the README and examples call fully documented
+  (WP11).
 
 ### Fixed
 

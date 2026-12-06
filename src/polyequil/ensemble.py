@@ -73,11 +73,35 @@ Payload = tuple[
 class TimeResolvedResult:
     """The ensemble mean of one observable at each time slice.
 
-    ``kind`` is ``"frame"`` (``times`` has shape (T,)) or ``"window"``
-    (``times`` holds ``[t_start, t_stop]`` rows, shape (T, 2)). ``mean`` has
-    shape ``(T, *value_shape)``. With one replica there is no uncertainty and both
-    deviations are ``None``; an unavailable uncertainty is never reported as
-    zero. ``samples`` ``(T, M, *value_shape)`` is kept only on request.
+    Returned by :meth:`TrajectoryEnsemble.evaluate` and
+    :meth:`TrajectoryEnsemble.evaluate_windows`; arrays are read-only. With
+    one replica there is no uncertainty and both deviations are ``None``; an
+    unavailable uncertainty is never reported as zero.
+
+    Attributes
+    ----------
+    kind : str
+        ``"frame"`` or ``"window"``.
+    times : numpy.ndarray
+        Frame times, shape (T,), or ``[t_start, t_stop]`` rows, shape (T, 2).
+    mean : numpy.ndarray
+        Mean across replicas, shape ``(T, *value_shape)``.
+    standard_deviation : numpy.ndarray or None
+        Sample standard deviation across replicas (``ddof=1``), shape of
+        ``mean``; ``None`` for one replica.
+    standard_error : numpy.ndarray or None
+        ``standard_deviation / sqrt(replica_count)``; ``None`` for one
+        replica.
+    replica_count : int
+        Number of replicas M.
+    coordinates : Coordinates
+        What each axis of a value means (e.g. the ``k`` shells of a structure
+        factor), shared by every slice.
+    metadata : Mapping[str, Any]
+        Provenance: observable, parameters, replica files, execution policy.
+    samples : numpy.ndarray or None
+        Every replica's value, shape ``(T, M, *value_shape)``; kept only with
+        ``retain_samples=True``.
     """
 
     kind: str
@@ -218,9 +242,96 @@ class TrajectoryEnsemble:
     ) -> TimeResolvedResult:
         """Evaluate a frame observable at each time and average across replicas.
 
-        ``times=None`` uses every frame and requires all replicas to share one
-        step grid; explicit ``times`` must exist in every replica. The
-        observable receives a :class:`~polyequil.configuration.ChainConfiguration`.
+        Each (replica, time) pair is one task. The values of one time slice
+        are averaged across replicas only, never across times, because frames
+        of one trajectory are correlated.
+
+        Parameters
+        ----------
+        observable : Callable[..., ObservableResult]
+            Called as ``observable(frame, *, threads=1, **parameters)`` with
+            one :class:`~polyequil.configuration.ChainConfiguration`, e.g.
+            :func:`~polyequil.observables.chain.radius_of_gyration` or
+            :func:`~polyequil.observables.structure.structure_factor`.
+        times : Sequence[float] or None, optional
+            Times to evaluate, in the trajectories' time units; each must be
+            a frame time in every replica. ``None`` (the default) uses every
+            frame and requires all replicas to share one step grid.
+        execution : ExecutionPolicy or None, optional
+            How to spread the tasks over CPUs; ``None`` (the default) runs them
+            serially in this process. ``ExecutionPolicy("outer")`` runs one
+            worker process per CPU and gives bit-identical results.
+        retain_samples : bool, optional
+            Also keep every replica's value, as ``result.samples`` with shape
+            ``(T, M, *value_shape)``. Default ``False``.
+        random_seed : int, sequence of int, SeedSequence or None, optional
+            Only for observables that declare an ``rng`` keyword: each
+            (replica, time) task gets its own stream spawned from it.
+            ``None`` draws fresh entropy and records it in ``metadata``.
+        **parameters : Any
+            Passed as keywords to the observable on every call. ``threads`` and
+            ``rng`` are reserved: the ensemble supplies them.
+
+        Returns
+        -------
+        TimeResolvedResult
+            ``kind == "frame"``; ``times`` has shape (T,) and ``mean`` and
+            ``standard_error`` have shape ``(T, *value_shape)``. With a
+            single replica there is no uncertainty and both deviations are
+            ``None``.
+
+        Raises
+        ------
+        ValidationError
+            If ``times`` is empty or names a time missing from a replica, or
+            is ``None`` and the replicas' step grids differ; if the observable
+            takes no keyword ``threads`` or ``parameters`` set ``threads`` or
+            ``rng``; if ``random_seed`` is given for an observable without
+            ``rng`` or is a live generator; or, in ``outer`` mode, if the
+            observable or its parameters cannot be pickled.
+        EnsembleError
+            If the observable raises on a task, a worker process dies, or two
+            tasks return results that cannot be averaged (different shape or
+            coordinates); the message names the replica file and time.
+
+        Examples
+        --------
+        Two replicas of a three-bead rod, two frames each (t = 0 and 1).
+        ``R_g^2 = 2 b^2 / 3`` for bond length ``b``; replica 1 has bonds 1
+        then 2, replica 2 bonds 1 then 4. At t = 1 the mean of 8/3 and 32/3
+        is 20/3, with standard error ``|a - b| / 2 = 4``:
+
+        >>> import tempfile
+        >>> from pathlib import Path
+        >>> import numpy as np
+        >>> from polyequil.box import Box
+        >>> from polyequil.configuration import ChainConfiguration
+        >>> from polyequil.ensemble import TrajectoryEnsemble
+        >>> from polyequil.io.hdf5 import TrajectoryWriter
+        >>> from polyequil.observables.chain import radius_of_gyration
+        >>> from polyequil.topology import linear_chains
+        >>> topology = linear_chains([3])
+        >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+        >>> rod = np.array([[0.0, 0, 0], [1, 0, 0], [2, 0, 0]])
+        >>> images = np.zeros((3, 3), dtype=np.int32)
+        >>> folder = tempfile.TemporaryDirectory()
+        >>> paths = [Path(folder.name) / f"replica{r}.h5" for r in (1, 2)]
+        >>> for bonds, path in zip(((1.0, 2.0), (1.0, 4.0)), paths):
+        ...     with TrajectoryWriter(path, topology) as writer:
+        ...         for step, bond in zip((0, 100), bonds):
+        ...             time = step / 100
+        ...             frame = ChainConfiguration(box, bond * rod, images, topology,
+        ...                                        step, time)
+        ...             writer.append(frame)
+        >>> ensemble = TrajectoryEnsemble(paths)
+        >>> result = ensemble.evaluate(radius_of_gyration)
+        >>> result.times.tolist(), result.mean.round(12).tolist()
+        ([0.0, 1.0], [0.666666666667, 6.666666666667])
+        >>> result.standard_error.round(12).tolist()
+        [0.0, 4.0]
+        >>> ensemble.evaluate(radius_of_gyration, times=[1.0]).mean.round(12).tolist()
+        [6.666666666667]
+        >>> folder.cleanup()
         """
         indices, axis = self._frame_indices(times)
         grid = [
@@ -253,8 +364,94 @@ class TrajectoryEnsemble:
     ) -> TimeResolvedResult:
         """Evaluate a window observable on each ``[t_start, t_stop]`` window.
 
-        The observable receives a :class:`~polyequil.trajectory.WindowData`
-        holding every frame of the window from one replica.
+        Each (replica, window) pair is one task, and each window is averaged
+        across replicas, as in :meth:`evaluate`. Use it for quantities that
+        need several frames of one run, such as a time average or the
+        small-k limit of a time-averaged structure factor.
+
+        Parameters
+        ----------
+        observable : Callable[..., ObservableResult]
+            Called as ``observable(window, *, threads=1, **parameters)`` with
+            one :class:`~polyequil.trajectory.WindowData` holding every frame
+            of the window from one replica, e.g.
+            :func:`~polyequil.observables.window.window_mean` or
+            :func:`~polyequil.observables.extrapolation.small_k_limit`.
+        windows : Sequence[tuple[float, float]]
+            ``(t_start, t_stop)`` pairs, both ends inclusive, with
+            ``t_start <= t_stop``; every replica needs at least one frame in
+            each window.
+        execution : ExecutionPolicy or None, optional
+            How to spread the tasks over CPUs; ``None`` (the default) runs them
+            serially in this process. ``ExecutionPolicy("outer")`` runs one
+            worker process per CPU and gives bit-identical results.
+        retain_samples : bool, optional
+            Also keep every replica's value, as ``result.samples`` with shape
+            ``(T, M, *value_shape)``. Default ``False``.
+        random_seed : int, sequence of int, SeedSequence or None, optional
+            Only for observables that declare an ``rng`` keyword: each
+            (replica, window) task gets its own stream spawned from it.
+            ``None`` draws fresh entropy and records it in ``metadata``.
+        **parameters : Any
+            Passed as keywords to the observable on every call. ``threads`` and
+            ``rng`` are reserved: the ensemble supplies them.
+
+        Returns
+        -------
+        TimeResolvedResult
+            ``kind == "window"``; ``times`` holds the ``[t_start, t_stop]``
+            rows, shape (T, 2), and ``mean`` has shape ``(T, *value_shape)``.
+
+        Raises
+        ------
+        ValidationError
+            If ``windows`` is empty, a window has ``t_stop < t_start``, or a
+            replica has no frame in a window; and for the same observable and
+            argument errors as :meth:`evaluate`.
+        EnsembleError
+            If the observable raises on a task, a worker process dies, or two
+            tasks return results that cannot be averaged (different shape or
+            coordinates); the message names the replica file and time.
+
+        Examples
+        --------
+        The same two replicas as in :meth:`evaluate`, with ``R_g^2`` averaged
+        over the window [0, 1] in each replica first: replica 1 gives
+        (2/3 + 8/3) / 2 = 5/3 and replica 2 gives (2/3 + 32/3) / 2 = 17/3, so
+        the mean is 11/3 with standard error 2:
+
+        >>> import tempfile
+        >>> from pathlib import Path
+        >>> import numpy as np
+        >>> from polyequil.box import Box
+        >>> from polyequil.configuration import ChainConfiguration
+        >>> from polyequil.ensemble import TrajectoryEnsemble
+        >>> from polyequil.io.hdf5 import TrajectoryWriter
+        >>> from polyequil.observables.chain import radius_of_gyration
+        >>> from polyequil.topology import linear_chains
+        >>> topology = linear_chains([3])
+        >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+        >>> rod = np.array([[0.0, 0, 0], [1, 0, 0], [2, 0, 0]])
+        >>> images = np.zeros((3, 3), dtype=np.int32)
+        >>> folder = tempfile.TemporaryDirectory()
+        >>> paths = [Path(folder.name) / f"replica{r}.h5" for r in (1, 2)]
+        >>> for bonds, path in zip(((1.0, 2.0), (1.0, 4.0)), paths):
+        ...     with TrajectoryWriter(path, topology) as writer:
+        ...         for step, bond in zip((0, 100), bonds):
+        ...             time = step / 100
+        ...             frame = ChainConfiguration(box, bond * rod, images, topology,
+        ...                                        step, time)
+        ...             writer.append(frame)
+        >>> ensemble = TrajectoryEnsemble(paths)
+        >>> from polyequil.observables.window import window_mean
+        >>> result = ensemble.evaluate_windows(
+        ...     window_mean, windows=[(0.0, 1.0)], frame_observable=radius_of_gyration
+        ... )
+        >>> result.times.tolist(), result.mean.round(12).tolist()
+        ([[0.0, 1.0]], [3.666666666667])
+        >>> result.standard_error.round(12).tolist()
+        [2.0]
+        >>> folder.cleanup()
         """
         axis = np.array(windows, dtype=np.float64).reshape(-1, 2)
         if axis.shape[0] == 0 or np.any(axis[:, 1] < axis[:, 0]):

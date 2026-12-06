@@ -51,7 +51,36 @@ FloatArray = NDArray[np.float64]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Estimate:
-    """A value and its standard error; arrays broadcast (e.g. over time)."""
+    """A value and its standard error; arrays broadcast (e.g. over time).
+
+    The input and output type of the equilibrium indices. Both arrays are
+    stored as read-only float64.
+
+    Parameters
+    ----------
+    value : ArrayLike
+        The estimate, a scalar or an array (e.g. one entry per time slice).
+    error : ArrayLike
+        Its standard error; broadcastable against ``value``, finite, and
+        non-negative.
+
+    Raises
+    ------
+    ValidationError
+        If ``value`` and ``error`` do not broadcast, or any error is negative
+        or not finite.
+
+    Examples
+    --------
+    >>> from polyequil.indices import Estimate
+    >>> s0 = Estimate([0.30, 0.26], 0.01)
+    >>> s0.value.tolist(), float(s0.error)
+    ([0.3, 0.26], 0.01)
+    >>> Estimate(0.30, -0.01)
+    Traceback (most recent call last):
+    ...
+    polyequil.errors.ValidationError: an error must be finite and non-negative
+    """
 
     value: FloatArray
     error: FloatArray
@@ -85,6 +114,20 @@ def estimate_from(
     For a :func:`~polyequil.observables.extrapolation.small_k_limit` result,
     ``component=(0,)`` is S0; for an orientational structure factor,
     ``component=(0,)`` is S_Q(0).
+
+    Parameters
+    ----------
+    result : TimeResolvedResult
+        An ensemble result with at least two replicas.
+    component : tuple[int, ...], optional
+        Index into one value, i.e. into ``mean[t]``; ``()`` (the default)
+        takes the whole value.
+
+    Returns
+    -------
+    Estimate
+        ``mean[:, *component]`` and ``standard_error[:, *component]``, one
+        entry per time slice.
 
     Raises
     ------
@@ -171,9 +214,41 @@ def orientational_index(
 ) -> Estimate:
     """Return ``X_Q = S_Q(0) / (T chi) - 1`` with its propagated error.
 
-    ``sq0`` is the direct k = 0 value of the orientational structure factor
-    (or, as a cross-check, its small-k extrapolation); ``chi`` is the
-    per-segment susceptibility d<P2>/dh from the aligning-field response.
+    The orientational counterpart of :func:`density_index`: in equilibrium
+    the fluctuation-response relation gives ``S_Q(0) = T chi``, so the index
+    is zero.
+
+    Parameters
+    ----------
+    sq0 : Estimate
+        The direct k = 0 value of the orientational structure factor (or, as
+        a cross-check, its small-k extrapolation).
+    temperature : float
+        Temperature, epsilon / k_B (exact; set by the thermostat).
+    chi : Estimate
+        Per-segment susceptibility d<P2>/dh from the aligning-field response.
+
+    Returns
+    -------
+    Estimate
+        The index with first-order propagated error; zero in equilibrium.
+
+    Raises
+    ------
+    ValidationError
+        If ``temperature`` is not a positive, finite number, or any value of
+        ``chi`` is not positive and finite.
+
+    Examples
+    --------
+    S_Q(0) = 0.5 +/- 0.02 against T chi = 1.0 x (0.5 +/- 0.01):
+
+    >>> from polyequil.indices import Estimate, orientational_index
+    >>> index = orientational_index(
+    ...     Estimate(0.5, 0.02), temperature=1.0, chi=Estimate(0.5, 0.01)
+    ... )
+    >>> print(f"{float(index.value):.3f} +/- {float(index.error):.3f}")
+    0.000 +/- 0.045
     """
     return _ratio_index(sq0, _positive(temperature, "temperature"), chi, "chi")
 
