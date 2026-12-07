@@ -37,6 +37,10 @@ version and date.
   `Box.wrap` and `Box.minimum_image`; CI now publishes the built HTML site to
   GitHub Pages from `main` and uploads it as the `polyequil-docs-html` artifact
   on every run (WP11).
+- `pair_correlation`, the monomer-monomer pair correlation function g(r) of one
+  frame (all pairs of distinct monomers, minimum image, normalized by the
+  frame's own volume and bead count), with MDAnalysis as a dev-only test oracle
+  (WP4, #16).
 - Full NumPy-style docstrings (parameters, returns, raises, and a runnable
   example) for the remaining user-facing entry points:
   `TrajectoryEnsemble.evaluate` and `evaluate_windows`, `TimeResolvedResult`,
@@ -50,6 +54,8 @@ version and date.
 - D-007: `density_index`, `orientational_index`, and `normalized_msid` raise
   `ValidationError` (not a bare `ValueError`/`TypeError`) for a length or
   temperature that is not a real number (WP4, #13).
+- D-009: `msid` labels its values in the frame's units (`angstrom^2` for `real`
+  frames), not always `sigma^2` (WP4, #16).
 
 ## [0.1.0] - 2026-11-25
 

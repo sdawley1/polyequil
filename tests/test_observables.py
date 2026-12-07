@@ -1,10 +1,11 @@
 import pytest
 
 import polyequil.observables as observables
-from polyequil.observables import chain, extrapolation, structure, window
+from polyequil.observables import chain, extrapolation, pair, structure, window
 
 EXPORTED = {
     "msid": chain,
+    "pair_correlation": pair,
     "radius_of_gyration": chain,
     "small_k_limit": extrapolation,
     "order_tensor": structure,

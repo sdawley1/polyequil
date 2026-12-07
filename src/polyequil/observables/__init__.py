@@ -2,6 +2,7 @@
 
 from polyequil.observables.chain import msid, radius_of_gyration
 from polyequil.observables.extrapolation import small_k_limit
+from polyequil.observables.pair import pair_correlation
 from polyequil.observables.structure import (
     order_tensor,
     orientational_structure_factor,
@@ -13,6 +14,7 @@ __all__ = [
     "msid",
     "order_tensor",
     "orientational_structure_factor",
+    "pair_correlation",
     "radius_of_gyration",
     "small_k_limit",
     "structure_factor",

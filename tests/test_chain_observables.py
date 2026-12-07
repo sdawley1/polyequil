@@ -4,7 +4,7 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil.box import Box
-from polyequil.conventions import MSID_AVERAGE
+from polyequil.conventions import MSID_AVERAGE, UNIT_SYSTEMS
 from polyequil.errors import ValidationError
 from polyequil.observables import msid
 from polyequil.observables.chain import (
@@ -96,6 +96,29 @@ def test_rg_is_labelled_in_the_frame_units(units, label):
     top = linear_chains([4, 4])
     box = Box(lo=np.zeros(3), lengths=np.full(3, 9.0))
     frame = random_walk_frame(top, box, np.random.default_rng(3), units=units)
+    assert radius_of_gyration(frame).convention["units"] == label
+
+
+@pytest.mark.parametrize(
+    ("units", "label"), [("lj", "sigma^2"), ("real", "angstrom^2")]
+)
+def test_regression_D009_msid_is_labelled_in_the_frame_units(units, label):
+    top = linear_chains([4, 4])
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 9.0))
+    frame = random_walk_frame(top, box, np.random.default_rng(3), units=units)
+    assert msid(frame, separations=[1]).convention["units"] == label
+
+
+@given(
+    topologies(min_length=2),
+    st.integers(0, 2**32 - 1),
+    st.sampled_from(sorted(UNIT_SYSTEMS)),
+)
+@example(linear_chains([3]), 0, "real")  # D-009 repro
+def test_chain_observables_are_labelled_in_the_frame_units(top, seed, units):
+    frame = random_walk_frame(top, BIG_BOX, np.random.default_rng(seed), units=units)
+    label = f"{UNIT_SYSTEMS[units][0]}^2"
+    assert msid(frame, separations=[1]).convention["units"] == label
     assert radius_of_gyration(frame).convention["units"] == label
 
 

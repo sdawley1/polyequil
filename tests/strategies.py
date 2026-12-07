@@ -49,13 +49,19 @@ def points(n: int) -> st.SearchStrategy[np.ndarray]:
 
 
 @st.composite
+def frames(draw: st.DrawFn, box: Box) -> ChainConfiguration:
+    """Random-walk chains (bond 0.97, every chain at least two beads) in ``box``."""
+    top = draw(topologies(min_length=2))
+    seed = draw(st.integers(0, 2**32 - 1))
+    return random_walk_frame(top, box, np.random.default_rng(seed))
+
+
+@st.composite
 def frames_with_separations(
     draw: st.DrawFn, box: Box
 ) -> tuple[ChainConfiguration, list[int]]:
     """Random-walk chains (bond 0.97) in ``box`` and valid distinct msid separations."""
-    top = draw(topologies(min_length=2))
-    seed = draw(st.integers(0, 2**32 - 1))
-    frame = random_walk_frame(top, box, np.random.default_rng(seed))
-    shortest = int(np.min(top.chain_lengths))
+    frame = draw(frames(box))
+    shortest = int(np.min(frame.topology.chain_lengths))
     ns = draw(st.lists(st.integers(1, shortest - 1), min_size=1, unique=True))
     return frame, ns
