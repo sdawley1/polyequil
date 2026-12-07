@@ -45,9 +45,12 @@ the melt relaxes, and t ≥ 1000 τ is taken as equilibrated for N = 20
 difference is about 1.3 standard errors; more replicas shrink the error bars
 as 1/√M.
 
-Options: `--out PATH` names the figure, `--data DIR` points at another folder
-of replica `.h5` files (e.g. from `polyequil.io.lammps.convert_lammps`), and
-`--parallel` evaluates with one worker process per CPU
-(`ExecutionPolicy("outer")`), which gives the same numbers.
+Options: `--out PATH` names the figure; `--data DIR` points at another folder
+of replica `.h5` files (at least two, e.g. from
+`polyequil.io.lammps.convert_lammps`); `--window T0 T1`, repeated, replaces the
+three default windows; and `--parallel` evaluates with one worker process per
+CPU (`ExecutionPolicy("outer")`), which gives the same numbers. The bond
+separations follow the shortest chain in the data, so no setting depends on
+N = 20.
 
 `tests/test_examples.py` runs this script on every `uv run pytest` and in CI.
