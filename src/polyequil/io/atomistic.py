@@ -143,7 +143,46 @@ class AtomisticTopology:
 
 @dataclass(frozen=True, slots=True)
 class MonomerMapping:
-    """A repeat-unit SMILES (two ``*``, optional atom-map numbers) and end groups."""
+    """A repeat-unit SMILES (two ``*``, optional atom-map numbers) and end groups.
+
+    Tells :func:`map_monomers`, :func:`convert_dcd` and
+    :func:`convert_lammps_atomistic` how to cut an all-atom chain into one bead
+    per monomer. Constructing one needs no RDKit; the SMILES are parsed when
+    a mapping is applied.
+
+    Parameters
+    ----------
+    repeat_unit : str
+        SMILES of one monomer with exactly two ``*`` attachment points.
+        Atom-map numbers on heavy atoms (``[CH2:1]``) pick the atoms whose
+        mass-weighted centre is the bead, hydrogens following their heavy
+        atom; without them the whole monomer is the bead.
+    end_groups : tuple[str, ...]
+        SMILES of the chain-end groups, each with exactly one ``*``; their
+        atoms are recorded and left out of the beads.
+
+    Raises
+    ------
+    ValidationError
+        If ``repeat_unit`` is not a string with two ``*``, or an end group
+        is not a string with one ``*``.
+
+    Examples
+    --------
+    Polystyrene mapped to its backbone (CH2 and CH; the phenyl ring left
+    out), with hydrogen end caps:
+
+    >>> from polyequil.io.atomistic import MonomerMapping
+    >>> backbone = MonomerMapping("*[CH2:1][CH:1](*)c1ccccc1", end_groups=("[H]*",))
+    >>> backbone.end_groups
+    ('[H]*',)
+    >>> from polyequil.errors import ValidationError
+    >>> try:
+    ...     MonomerMapping("*CC", end_groups=())
+    ... except ValidationError as error:
+    ...     print(error)
+    repeat_unit must be a SMILES with two '*', got '*CC'
+    """
 
     repeat_unit: str
     end_groups: tuple[str, ...]

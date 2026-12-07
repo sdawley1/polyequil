@@ -273,8 +273,86 @@ def convert_lammps(
 ) -> Path:
     """Convert a LAMMPS data file + dump (+ log) into one ``polyequil-1`` HDF5 file.
 
-    ``dt`` defaults to ``time / step`` from the log's thermo block and must be
-    given when there is no log or the log has no ``Time`` column.
+    The output is what :class:`~polyequil.trajectory.Trajectory` and
+    :class:`~polyequil.ensemble.TrajectoryEnsemble` read. Frames are streamed
+    one at a time.
+
+    Parameters
+    ----------
+    data : str | Path
+        Data file with the chain topology (see :func:`read_data`).
+    dump : str | Path
+        Text dump with ``id`` and positions (see :func:`iter_dump`).
+    out : str | Path
+        HDF5 file to write.
+    log : str | Path or None, optional
+        LAMMPS log; its last thermo block is stored too.
+    dt : float or None, optional
+        Time per step; ``None`` reads it from the log's ``Time`` column.
+    attrs : Mapping[str, Any] or None, optional
+        Extra root attributes, e.g. a ``root_seed``.
+    overwrite : bool, optional
+        Replace ``out`` if it exists.
+
+    Returns
+    -------
+    Path
+        ``out``.
+
+    Raises
+    ------
+    FormatError
+        If an input is malformed or unsupported, or ``dt`` is neither given
+        nor readable from the log.
+    ValidationError
+        If ``out`` exists and ``overwrite`` is false.
+
+    Examples
+    --------
+    A two-bead chain and a one-frame dump:
+
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> from polyequil.io.lammps import convert_lammps
+    >>> from polyequil.trajectory import Trajectory
+    >>> data = '''LAMMPS data file
+    ...
+    ... 2 atoms
+    ... 1 bonds
+    ...
+    ... 0 10 xlo xhi
+    ... 0 10 ylo yhi
+    ... 0 10 zlo zhi
+    ...
+    ... Atoms # bond
+    ...
+    ... 1 1 1 1.0 5.0 5.0
+    ... 2 1 1 2.0 5.0 5.0
+    ...
+    ... Bonds
+    ...
+    ... 1 1 1 2
+    ... '''
+    >>> dump = '''ITEM: TIMESTEP
+    ... 100
+    ... ITEM: NUMBER OF ATOMS
+    ... 2
+    ... ITEM: BOX BOUNDS pp pp pp
+    ... 0 10
+    ... 0 10
+    ... 0 10
+    ... ITEM: ATOMS id x y z
+    ... 1 1.0 5.0 5.0
+    ... 2 2.5 5.0 5.0
+    ... '''
+    >>> folder = tempfile.TemporaryDirectory()
+    >>> root = Path(folder.name)
+    >>> _ = (root / "c.data").write_text(data), (root / "c.dump").write_text(dump)
+    >>> out = convert_lammps(root / "c.data", root / "c.dump", root / "c.h5", dt=0.01)
+    >>> frame = Trajectory(out).frame(0)
+    >>> frame.time, frame.positions[:, 0].tolist()
+    (1.0, [1.0, 2.5])
+    >>> folder.cleanup()
     """
     topology = read_data(data).topology
     thermo = read_log(log) if log is not None else None

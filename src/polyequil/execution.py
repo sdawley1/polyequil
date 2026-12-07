@@ -53,12 +53,49 @@ THREAD_VARIABLES: tuple[str, ...] = (
 class ExecutionPolicy:
     """An explicit CPU budget for evaluating tasks.
 
-    ``serial`` (the default and the reference) runs in-process; ``outer`` runs
-    one single-threaded worker process per CPU, up to ``ensemble_workers``.
-    Every field is resolved to a concrete value at construction, and
-    ``ensemble_workers * threads_per_worker <= total_cpus`` is enforced. The
-    CPU budget comes from the argument, else ``SLURM_CPUS_PER_TASK``, else the
-    process affinity mask, else ``os.cpu_count()``.
+    Pass one to :meth:`~polyequil.ensemble.TrajectoryEnsemble.evaluate` as
+    ``execution=``. Every mode reduces results in the same order, so serial
+    and parallel runs give bit-identical answers. Every field is resolved to a
+    concrete value at construction, and
+    ``ensemble_workers * threads_per_worker <= total_cpus`` is enforced.
+
+    Parameters
+    ----------
+    mode : str, optional
+        ``"serial"`` (the default and the reference) runs every task in this
+        process; ``"outer"`` runs one single-threaded worker process per CPU.
+    total_cpus : int or None, optional
+        CPU budget. ``None`` takes ``SLURM_CPUS_PER_TASK``, else the process
+        affinity mask, else ``os.cpu_count()``.
+    ensemble_workers : int or None, optional
+        Worker processes in ``outer`` mode; ``None`` uses ``total_cpus``.
+        Must be ``None`` or 1 in ``serial`` mode.
+    threads_per_worker : int or None, optional
+        Must be ``None`` or 1: each task runs single-threaded.
+    start_method : str or None, optional
+        ``"forkserver"`` or ``"spawn"``; ``None`` picks ``"forkserver"`` on
+        Linux and ``"spawn"`` elsewhere. Plain ``fork`` is refused.
+
+    Raises
+    ------
+    ValidationError
+        If ``mode`` or ``start_method`` is unknown; if ``total_cpus`` or
+        ``ensemble_workers`` is not a positive int; if ``ensemble_workers``
+        exceeds the CPU budget or is not 1 in serial mode; or if
+        ``threads_per_worker`` is not ``None`` or 1.
+
+    Examples
+    --------
+    >>> from polyequil.execution import ExecutionPolicy
+    >>> ExecutionPolicy().ensemble_workers
+    1
+    >>> policy = ExecutionPolicy("outer", total_cpus=4)
+    >>> policy.ensemble_workers, policy.worker_count(task_count=3)
+    (4, 3)
+    >>> ExecutionPolicy("outer", total_cpus=2, ensemble_workers=3)
+    Traceback (most recent call last):
+    ...
+    polyequil.errors.ValidationError: ensemble_workers (3) exceeds the CPU budget (2)
     """
 
     mode: str = "serial"
