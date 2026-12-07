@@ -10,6 +10,11 @@ version and date.
 
 ### Added
 
+- `examples/check_equilibration.py`: loads the reference replicas, evaluates
+  R_g^2 over time and <R^2(n)>/n over early, middle and late windows with
+  error bars across replicas, and saves a figure; `examples/README.md`
+  explains the result, and `tests/test_examples.py` runs it in CI
+  (matplotlib joins the `dev` group) (WP11).
 - `polyequil.io.atomistic`: all-atom DCD + PDB and LAMMPS `full` data + dump
   trajectories mapped to one bead per monomer (mass-weighted centre of the atoms
   chosen by atom-map numbers in a repeat-unit SMILES); end groups identified,

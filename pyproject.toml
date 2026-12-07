@@ -28,6 +28,7 @@ atomistic = ["rdkit>=2024.3"]
 [dependency-groups]
 dev = [
   "hypothesis>=6.100",
+  "matplotlib>=3.8",  # examples/ plots (and the test that runs them)
   "mypy>=1.10",
   "pytest>=8.0",
   "pytest-cov>=7.1.0",
@@ -79,7 +80,7 @@ known-first-party = ["polyequil"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["src/polyequil", "tests"]
+files = ["src/polyequil", "tests", "examples"]
 
 [[tool.mypy.overrides]]
 module = ["h5py", "h5py.*", "threadpoolctl"]
