@@ -39,6 +39,13 @@ runs):
 The examples above are run as doctests by `uv run pytest`, so they stay in
 sync with the code.
 
+For a complete, runnable example with a figure, see
+[`examples/`](examples/README.md):
+
+```bash
+uv run python examples/check_equilibration.py
+```
+
 LAMMPS output converts with
 `polyequil.io.lammps.convert_lammps(data, dump, out, log=log)`.
 

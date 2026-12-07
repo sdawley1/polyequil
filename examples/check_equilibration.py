@@ -1,0 +1,167 @@
+"""
+Has the example polymer melt relaxed? A first look with polyequil.
+
+Loads the three bundled Kremer-Grest replicas (``trajectories/ex``), then
+evaluates two chain-scale diagnostics over the ensemble, with error bars from
+the independent replicas:
+
+1. the squared radius of gyration R_g^2 at every saved frame, and
+2. the mean-squared internal distance per bond, <R^2(n)> / n, at every
+   separation n along the chains, averaged over an early, a middle, and a late
+   time window (t >= 1000 tau is taken as equilibrated for these N = 20
+   chains; see ``trajectories/ex/README.md``).
+
+Writes ``equilibration.png`` and prints a short summary. Run from the
+repository root after ``uv sync``::
+
+    uv run python examples/check_equilibration.py
+
+``--data`` and ``--window`` point it at another set of replicas (for example
+converted with ``polyequil.io.lammps.convert_lammps``) and their time windows.
+
+Hong-Ye Wang
+12/2026
+"""
+
+# ============================================================
+# IMPORTS
+# ============================================================
+
+# ----- standard library -----
+import argparse
+from collections.abc import Sequence
+from pathlib import Path
+
+# ----- third party -----
+import matplotlib.pyplot as plt
+import numpy as np
+from numpy.typing import NDArray
+
+# ----- local -----
+from polyequil import ExecutionPolicy, TimeResolvedResult, TrajectoryEnsemble
+from polyequil.errors import ValidationError
+from polyequil.observables import msid, radius_of_gyration, window_mean
+from polyequil.results import SeparableAxes
+
+# ============================================================
+# CONSTANTS
+# ============================================================
+
+DATA = Path(__file__).resolve().parent.parent / "trajectories" / "ex"
+WINDOWS: tuple[tuple[float, float], ...] = (  # early, middle, late (in tau)
+    (0.0, 95.0),
+    (100.0, 900.0),
+    (1000.0, 5000.0),
+)
+
+# ============================================================
+# ANALYSIS
+# ============================================================
+
+
+def analyse(
+    data: Path = DATA,
+    *,
+    windows: Sequence[tuple[float, float]] = WINDOWS,
+    parallel: bool = False,
+) -> tuple[TimeResolvedResult, TimeResolvedResult]:
+    """Return R_g^2 at every frame and the windowed <R^2(n)> of the ensemble.
+
+    Raises ``ValidationError`` unless ``data`` holds at least two replicas:
+    the error bars are the spread across independent replicas.
+    """
+    paths = sorted(data.glob("*.h5"))
+    if len(paths) < 2:
+        raise ValidationError(
+            f"{data} holds {len(paths)} .h5 replica(s); error bars need at least 2"
+        )
+    ensemble = TrajectoryEnsemble(paths)
+    execution = ExecutionPolicy("outer") if parallel else None
+    shortest = int(min(ensemble.topology.chain_lengths))
+    rg2 = ensemble.evaluate(radius_of_gyration, execution=execution)
+    r2 = ensemble.evaluate_windows(
+        window_mean,
+        windows=windows,
+        frame_observable=msid,
+        separations=range(1, shortest),  # every n that fits on every chain
+        execution=execution,
+    )
+    return rg2, r2
+
+
+def plot(rg2: TimeResolvedResult, r2: TimeResolvedResult, out: Path) -> None:
+    """Draw R_g^2(t) and <R^2(n)>/n per window side by side and save to ``out``."""
+    assert rg2.standard_error is not None
+    assert r2.standard_error is not None
+    fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+    left.errorbar(rg2.times, rg2.mean, yerr=rg2.standard_error, fmt="o", ms=3, c="k")
+    left.set_xscale("symlog", linthresh=10.0)  # t = 0 stays on a log-like axis
+    left.set(xlabel=r"time $t$ ($\tau$)", ylabel=r"$R_g^2$ ($\sigma^2$)")
+    left.set_title(f"Radius of gyration (mean ± s.e., {rg2.replica_count} replicas)")
+    n = separations(r2)
+    for k, ((t0, t1), mean, error) in enumerate(
+        zip(r2.times, r2.mean, r2.standard_error, strict=True)
+    ):
+        label = rf"$t \in [{t0:g}, {t1:g}]\,\tau$"
+        left.axvspan(t0, t1, color=f"C{k}", alpha=0.15)  # same colour as its curve
+        right.errorbar(
+            n, mean / n, yerr=error / n, fmt="o-", ms=3, c=f"C{k}", label=label
+        )
+    right.set(
+        xlabel="bond separation $n$", ylabel=r"$\langle R^2(n)\rangle / n$ ($\sigma^2$)"
+    )
+    right.set_title("Internal distances per bond")
+    right.legend()
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+
+
+def separations(r2: TimeResolvedResult) -> NDArray[np.float64]:
+    """Return the bond separations n of a windowed msid result, shape (k,)."""
+    assert isinstance(r2.coordinates, SeparableAxes)  # msid bins on one n axis
+    return r2.coordinates.axes[0][1]
+
+
+def summary(r2: TimeResolvedResult) -> str:
+    """Return one line per window: <R^2(n)>/n at the largest n, with its s.e."""
+    assert r2.standard_error is not None
+    n = int(separations(r2)[-1])
+    lines = [f"<R^2({n})>/{n} per window (mean ± standard error over replicas):"]
+    for (t0, t1), mean, error in zip(r2.times, r2.mean, r2.standard_error, strict=True):
+        lines.append(
+            f"  t in [{t0:g}, {t1:g}] tau: {mean[-1] / n:.3f} ± {error[-1] / n:.3f}"
+        )
+    return "\n".join(lines)
+
+
+# ============================================================
+# ENTRY POINT
+# ============================================================
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Parse arguments, run the analysis, save the figure, print the summary."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    parser.add_argument(
+        "--data", type=Path, default=DATA, help="folder of replica .h5 files"
+    )
+    parser.add_argument(
+        "--window",
+        type=float,
+        nargs=2,
+        action="append",
+        metavar=("T0", "T1"),
+        help="time window in tau; repeat for several (default: early, middle, late)",
+    )
+    parser.add_argument("--out", type=Path, default=Path("equilibration.png"))
+    parser.add_argument("--parallel", action="store_true", help="one process per CPU")
+    args = parser.parse_args(argv)
+    windows = [tuple(w) for w in args.window] if args.window else WINDOWS
+    rg2, r2 = analyse(args.data, windows=windows, parallel=args.parallel)
+    plot(rg2, r2, args.out)
+    print(summary(r2), flush=True)
+    print(f"Figure written to {args.out}", flush=True)
+
+
+if __name__ == "__main__":  # required: --parallel starts worker processes
+    main()

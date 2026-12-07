@@ -1,0 +1,56 @@
+# Examples
+
+Scripts that run right after installing the project. Run them from the
+repository root: they read the reference trajectories in `trajectories/ex/`,
+which come with the repository (they are not part of the installed package).
+
+```bash
+git clone https://github.com/sdawley1/polyequil.git
+cd polyequil
+uv sync                                          # installs polyequil + matplotlib
+uv run python examples/check_equilibration.py    # about 2 s
+```
+
+## `check_equilibration.py`: has the melt relaxed?
+
+The three replicas in `trajectories/ex/` are independent runs of the same
+Kremer–Grest melt (100 chains of N = 20 beads). Each starts from a crudely
+prepared configuration at t = 0 and runs to t = 5000 τ. The script asks
+whether the chains have relaxed, using the package's main entry points:
+
+| Step | Call |
+|---|---|
+| Load the replicas | `TrajectoryEnsemble(paths)` |
+| R_g² at every frame | `ensemble.evaluate(radius_of_gyration)` |
+| ⟨R²(n)⟩ averaged over each time window | `ensemble.evaluate_windows(window_mean, windows=..., frame_observable=msid, separations=...)` |
+
+Each value is averaged across replicas only; the error bars are standard
+errors over the three independent replicas.
+
+It writes `equilibration.png` (left: R_g² against time, with the three windows
+shaded; right: ⟨R²(n)⟩/n against bond separation n, one curve per window)
+and prints:
+
+```text
+<R^2(19)>/19 per window (mean ± standard error over replicas):
+  t in [0, 95] tau: 1.637 ± 0.061
+  t in [100, 900] tau: 1.589 ± 0.031
+  t in [1000, 5000] tau: 1.557 ± 0.014
+```
+
+**Reading it.** Early on the chains are stretched at large n: ⟨R²(n)⟩/n
+overshoots, as is typical of crude preparation. It falls towards a plateau as
+the melt relaxes, and t ≥ 1000 τ is taken as equilibrated for N = 20
+(`trajectories/ex/README.md`). With only three replicas the early-versus-late
+difference is about 1.3 standard errors; more replicas shrink the error bars
+as 1/√M.
+
+Options: `--out PATH` names the figure; `--data DIR` points at another folder
+of replica `.h5` files (at least two, e.g. from
+`polyequil.io.lammps.convert_lammps`); `--window T0 T1`, repeated, replaces the
+three default windows; and `--parallel` evaluates with one worker process per
+CPU (`ExecutionPolicy("outer")`), which gives the same numbers. The bond
+separations follow the shortest chain in the data, so no setting depends on
+N = 20.
+
+`tests/test_examples.py` runs this script on every `uv run pytest` and in CI.
