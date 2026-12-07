@@ -69,6 +69,62 @@ def test_full_docstrings_have_examples(obj):
     assert ">>>" in (obj.__doc__ or "")
 
 
+# ----- entry points -----
+
+# Everything the README, the docs quick start, and the examples call. The
+# course rubric asks that each be documented; these must keep a full NumPy
+# docstring (parameters or attributes, and a runnable example).
+ENTRY_POINTS: tuple[str, ...] = (
+    "polyequil.box.Box.from_bounds",
+    "polyequil.box.Box.minimum_image",
+    "polyequil.box.Box.wrap",
+    "polyequil.ensemble.TimeResolvedResult",
+    "polyequil.ensemble.TrajectoryEnsemble",
+    "polyequil.ensemble.TrajectoryEnsemble.evaluate",
+    "polyequil.ensemble.TrajectoryEnsemble.evaluate_windows",
+    "polyequil.execution.ExecutionPolicy",
+    "polyequil.indices.Estimate",
+    "polyequil.indices.density_index",
+    "polyequil.indices.estimate_from",
+    "polyequil.indices.normalized_msid",
+    "polyequil.indices.orientational_index",
+    "polyequil.io.atomistic.MonomerMapping",
+    "polyequil.io.atomistic.convert_dcd",
+    "polyequil.io.lammps.convert_lammps",
+    "polyequil.observables.chain.msid",
+    "polyequil.observables.chain.radius_of_gyration",
+    "polyequil.observables.extrapolation.small_k_limit",
+    "polyequil.observables.structure.orientational_structure_factor",
+    "polyequil.observables.structure.structure_factor",
+    "polyequil.observables.window.window_mean",
+    "polyequil.trajectory.Trajectory",
+    "polyequil.trajectory.Trajectory.window",
+)
+
+
+def resolve(dotted: str) -> object:
+    """Import ``package.module.Name[.attribute]`` and return the object."""
+    parts = dotted.split(".")
+    for split in range(len(parts) - 1, 0, -1):
+        try:
+            obj: object = importlib.import_module(".".join(parts[:split]))
+        except ModuleNotFoundError:
+            continue
+        for attr in parts[split:]:
+            obj = getattr(obj, attr)
+        return obj
+    raise ModuleNotFoundError(dotted)
+
+
+@pytest.mark.parametrize("name", ENTRY_POINTS)
+def test_entry_points_are_fully_documented(name):
+    """Rubric: every function a usage example calls is documented in full."""
+    found = sections(resolve(name))
+    assert found & {"Parameters", "Attributes"}, f"{name} lists no parameters"
+    if "Parameters" in found:
+        assert "Examples" in found, f"{name} has no Examples section"
+
+
 # ----- D-003 -----
 
 D003_FUNCTIONS: tuple[Callable[..., object], ...] = (
