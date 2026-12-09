@@ -1,0 +1,100 @@
+# Kremer-Grest melt preparation protocol: fast push-off, then brute-force
+# relaxation in NVT production.
+#
+# Overlaps between the randomly placed chains of build_melt are removed in
+# 125 tau: a 100 tau soft push-off (bounded cosine repulsion ramped from 0 to
+# 100 epsilon, harmonic bonds), then 25 tau of FENE + WCA with displacements
+# limited to 0.05 sigma per step. This is the "standard method" that Auhl et al.
+# (J. Chem. Phys. 119, 12718, 2003) showed distorts chains at intermediate
+# scales, more so for long chains. Any such distortion, and any mismatch
+# between the starting walks and the melt's chain statistics, then relaxes
+# only through ordinary MD during production, which takes a few Rouse times
+# (about 5000 tau for N = 50). Early production frames are deliberately out of
+# equilibrium: late frames of a long enough run are a brute-force equilibrium
+# reference, early frames show the effect of the fast push-off.
+#
+# polyequil-kg records this file's name as "protocol" in each replica's
+# seeds.json.
+#
+# Identical physics to polyequil's trajectories/ex (Sam's in.kg, stored in each
+# reference file's input_script attribute). Only change: frames are dumped on a
+# non-uniform grid -- every `dumpevery` steps until step `fastuntil`, then every
+# `slowevery` steps -- so long runs stay small on disk. The push-off bond length
+# is also a variable, r0push; its default 0.97 keeps the physics identical.
+#
+# Required variables (pass with -var NAME VALUE):
+#   vseed   velocity seed           lseed   Langevin seed
+#   nprod   production steps
+#   kg      this directory (production.in is included from it)
+# Optional (defaults below): ktheta (bending, flexible = 0), thermoevery, npush,
+#   dumpevery, fastuntil, slowevery, r0push (push-off harmonic bond length;
+#   0.97 matches build_melt's default freely jointed walks, polyequil-kg passes
+#   0.965 for --start-kuhn-length walks so the push-off does not stretch their
+#   bonds)
+#
+# Run from inside the replica directory containing initial.data.
+
+variable    ktheta      index 0.0
+variable    r0push      index 0.97
+variable    thermoevery index 100
+variable    npush       index 20000
+variable    dumpevery   index 500
+variable    fastuntil   index 10000
+variable    slowevery   index 10000
+
+units       lj
+atom_style  angle
+boundary    p p p
+read_data   initial.data
+
+# ============================================================
+# STAGE 1: soft push-off (harmonic bonds, ramped soft repulsion)
+# ============================================================
+log         log.pushoff.lammps
+
+bond_style  harmonic
+bond_coeff  1 100.0 ${r0push}
+angle_style cosine
+angle_coeff 1 ${ktheta}
+special_bonds lj 0.0 1.0 1.0
+
+pair_style  soft 1.122462048309373
+pair_coeff  * * 0.0
+variable    prefactor equal ramp(0.0,100.0)
+fix         push all adapt 1 pair soft a * * v_prefactor
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+
+velocity    all create 1.0 ${vseed} dist gaussian mom yes rot yes
+fix         integrate all nve
+fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
+
+thermo_style custom step temp press pe ebond eangle
+thermo      1000
+timestep    0.005
+run         ${npush}
+unfix       push
+
+# ============================================================
+# STAGE 2: switch to FENE + WCA, displacement-limited relaxation
+# ============================================================
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+special_bonds fene
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+
+unfix       integrate
+fix         integrate all nve/limit 0.05
+timestep    0.005
+run         5000
+unfix       integrate
+fix         integrate all nve
+
+# ============================================================
+# STAGE 3: production (t = 0 is the end of the push-off)
+# ============================================================
+include     "${kg}/production.in"

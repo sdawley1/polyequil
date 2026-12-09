@@ -1,0 +1,231 @@
+# Kremer-Grest melt preparation protocol: the 21-step compression/decompression
+# scheme (Larsen, Lin, Hart and Colina, Macromolecules 44, 6944 (2011); Abbott,
+# Hart and Colina, Theor. Chem. Acc. 132, 1334 (2013); design.md preparation
+# (c)), translated from atomistic to Kremer-Grest units, then production.
+#
+# The published scheme (atomistic; full table in e.g. the SI of the papers
+# that use it) is seven cycles of three MD steps: NVT at Tmax, NVT at Tfinal,
+# NPT at Tfinal and a pressure that rises to Pmax and falls again:
+#
+#   cycle  NVT Tmax  NVT Tfinal  NPT Tfinal, pressure
+#   1      50 ps     100 ps      0.02 Pmax, 50 ps
+#   2      50 ps     100 ps      0.6  Pmax, 50 ps
+#   3      50 ps     100 ps      1.0  Pmax, 50 ps
+#   4      50 ps     100 ps      0.5  Pmax, 5 ps
+#   5       5 ps      10 ps      0.1  Pmax, 5 ps
+#   6       5 ps      10 ps      0.01 Pmax, 5 ps
+#   7       5 ps      10 ps      Pfinal,  800 ps
+#
+# with Pmax = 5e4 bar, Pfinal = 1 bar and, originally, Tmax = 1000 K for
+# Tfinal = 300 K, Nose-Hoover thermostat/barostat. Sources disagree on step 2
+# (50 ps in some later tables, 100 ps in others and in pysimm's implementation,
+# where every Tfinal NVT step is twice the Tmax step); we use 100 ps.
+#
+# Translation to KG units (our choices; none of the sources treats KG):
+# - Time: equal numbers of integration steps. Atomistic 1 fs steps, so 1 ps =
+#   1000 steps; here 1 ps -> stepsperps steps of dt = 0.01 tau (default 1000,
+#   i.e. 1 ps -> 10 tau; the whole scheme is 1.61e6 steps = 16100 tau).
+#   Nose-Hoover damping the same way: 0.1 ps -> 100 steps = 1 tau (Tdamp),
+#   1 ps -> 10 tau (Pdamp).
+# - Temperature: Tfinal = 1 (our state point) and Tmax = tmax, default 2.0,
+#   the GAMERS paper's choice (Metcalfe et al. 2026, protocol 4: Tmax = 2 T);
+#   the original 1000 K / 300 K ratio would be 3.33.
+# - Pressure: a purely repulsive KG melt has no cohesion: its pressure at the
+#   target state (rho = 0.85, T = 1) is about 5, not ~0 like an atomistic melt
+#   at 1 bar, and it expands without limit as P -> 0. Pressures in bar do not
+#   carry over, but what they do to the melt does: each NPT step compresses the
+#   melt by a definite factor c = rho(P)/rho(Pfinal). We apply the same
+#   compression profile to the KG melt (our choice: matching compression, not
+#   pressure over bulk modulus), set by one choice, the peak compression cmax
+#   (default 1.35: our simulated PBD melt is 1.36 denser at Pmax). The other
+#   steps follow from the Tait equation, used here only as a one-parameter
+#   interpolation shape: C = 0.0894 by convention, and B is an effective value
+#   set by cmax. Tait is fitted to data up to a few kbar, far below Pmax, and
+#   typical low-pressure melt B values (~1-2 kbar) would give a larger cmax.
+#
+#     1/c = 1 - C ln(1 + P/B),   B fixed by c(Pmax) = cmax (1.35 -> 2911 bar)
+#
+#     published step  P (bar)  c (Tait, cmax 1.35)  PBD measured  KG dP
+#     0.02 Pmax         1000     1.03                 1.036          0.7
+#     0.6  Pmax        30000     1.28                 1.292         11.3
+#     1.0  Pmax        50000     1.35                 1.363         17.1
+#     0.5  Pmax        25000     1.25                 1.269          9.7
+#     0.1  Pmax         5000     1.10                 1.114          2.7
+#     0.01 Pmax          500     1.01                 1.021          0.3
+#     Pfinal               1     1                    1              0
+#
+#   PBD measured: a check, not an input. Our GAMERS PBD melt (OpenFF Sage
+#   2.0.0, 298 K, 200 ps NPT per pressure from an equilibrated state, mean of
+#   the last 100 ps; polyequil_sims gamers_pilot/compression_test.py,
+#   runs/PBD_rep000/compression_test) follows the generic Tait profile within
+#   1.5% at every step.
+#   KG dP: the pressure above p0 that compresses a KG melt by c, from the KG
+#   equation of state, fitted with round coefficients as
+#
+#     dP = 24 y + 22 y^2 + 139 y^3,   y = c - 1,  c = rho/0.85,
+#
+#   to NPT runs (N = 50, T = 1, 200 tau per pressure from an equilibrated
+#   rho = 0.85 state, P from about p0 to 26) at kappa = 0 (p0 = 4.95) and
+#   kappa = 1.5 (p0 = 5.05) together, with the same anchoring as this script:
+#   c relative to rho = 0.85 and dP relative to that kappa's p0. dP(c) is the
+#   same for both kappas within 0.3, and the fit is within 0.3 of every point.
+#   Only N = 50 was measured; that dP(c) does not depend on N is assumed (the
+#   pressure is set by local packing). The data reach c = 1.39 (one more
+#   point, P = 30, gives c = 1.42 and lies 0.7 above the fit, i.e. the fit
+#   compresses less than asked there), so keep cmax at or below 1.4; the
+#   script warns above that. Note that a single linear mapping P = p0 + f (Pmax - p0)
+#   would not reproduce these compressions: the KG and atomistic equations of
+#   state have different shapes.
+#   p0 is the KG pressure at rho = 0.85, T = 1 for this kappa and chain length.
+#   By default it is measured in this run: after the minimization, ncal steps
+#   of NVT at rho = 0.85, T = 1 (default 10000 = 100 tau), averaging the
+#   pressure over the second half. Pressure is set by local packing and settles
+#   within tens of tau, long before chain statistics do (our N = 50 runs: 4.95
+#   at kappa = 0, 5.05 at kappa = 1.5, from 20000 tau averages). Passing
+#   -var p0 <value> skips the measurement.
+# - Start: our cells (build_melt) overlap, unlike the published starting
+#   structures, so the overlaps are first removed by energy minimization with
+#   the full KG force field, exactly as in bruteforce.in.
+# - End: after step 21 (NPT at p0) the box is rescaled affinely to the
+#   density of the data file it was given (rho0 = atoms / vol right after
+#   read_data; 0.85, the design's state point, for cells built with the
+#   default --density), so production runs at the state point the cell was
+#   built for, like every other protocol; t = 0 is the end of that
+#   rescaling. All three edges are scaled by one factor,
+#   s = (atoms / (rho0 vol))^(1/3), so a box that is not cubic (the aligned
+#   cells of build_melt --alignment) keeps its shape.
+#   The pressure steps are calibrated at rho = 0.85 only (KG dP above, the
+#   measured p0 excepted): for a cell at another density the script still
+#   runs and returns to that density, with a warning, but its compression
+#   profile is then not the published one.
+# - Box shape: the NPT steps use iso, not aniso: iso scales the three edges
+#   together, so it also keeps the aspect ratio of a box that is not cubic.
+#
+# Required variables: vseed, lseed, nprod, kg (as in fast_pushoff.in).
+# Optional (defaults below): ktheta, tmax, cmax, p0 (negative = measure it),
+#   ncal, stepsperps, the minimizer settings (as in bruteforce.in), and production's thermoevery,
+#   dumpevery, fastuntil, slowevery.
+#
+# Run from inside the replica directory containing initial.data.
+
+variable    ktheta      index 0.0
+variable    tmax        index 2.0
+variable    cmax        index 1.35
+variable    p0          index -1
+variable    ncal        index 10000
+variable    stepsperps  index 1000
+variable    thermoevery index 100
+variable    dumpevery   index 500
+variable    fastuntil   index 10000
+variable    slowevery   index 10000
+variable    minstyle    index cg
+variable    dmax        index 0.1
+variable    etol        index 1.0e-8
+variable    ftol        index 1.0e-3
+variable    maxiter     index 100000
+variable    maxeval     index 1000000
+
+units       lj
+atom_style  angle
+boundary    p p p
+read_data   initial.data
+# The density the cell was built at: STAGE 3 returns to it.
+variable    rho0        equal $(atoms/vol:%.15g)
+if "$(abs(v_rho0-0.85) > 1.0e-6)" then &
+  "print 'WARNING: the cell has density $(v_rho0), not 0.85: the pressure steps are calibrated at 0.85 only'"
+
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+angle_style cosine
+angle_coeff 1 ${ktheta}
+special_bonds fene
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+
+# ============================================================
+# STAGE 1: energy minimization (removes the overlaps)
+# ============================================================
+log         log.minimize.lammps
+thermo_style custom step pe ebond eangle evdwl press fmax
+thermo      100
+min_style   ${minstyle}
+min_modify  dmax ${dmax}
+minimize    ${etol} ${ftol} ${maxiter} ${maxeval}
+
+# ============================================================
+# STAGE 2: the 21 steps
+# ============================================================
+log         log.21step.lammps
+reset_timestep 0
+timestep    0.01
+thermo_style custom step temp press density pe
+thermo      1000
+velocity    all create 1.0 ${vseed} dist gaussian mom yes rot yes
+
+variable    tdamp equal 1.0
+variable    pdamp equal 10.0
+
+# p0: the pressure at rho = 0.85, T = 1, measured unless given.
+if "${p0} < 0" then &
+  "variable ncalhalf equal round(${ncal}/2)" &
+  "fix calnvt all nvt temp 1.0 1.0 ${tdamp}" &
+  "run ${ncalhalf}" &
+  "fix calp all ave/time 10 $(v_ncalhalf/10) ${ncalhalf} c_thermo_press" &
+  "run ${ncalhalf}" &
+  "variable p0 delete" &
+  "variable p0 equal $(f_calp)" &
+  "unfix calp" &
+  "unfix calnvt"
+variable    plo   equal ${p0}
+print       "21-step: p0 = ${plo}"
+
+# Tait B (bar) for the chosen peak compression (Pmax = 5e4 bar, C = 0.0894).
+variable    taitb equal 50000.0/(exp((1.0-1.0/${cmax})/0.0894)-1.0)
+print       "21-step: cmax = ${cmax}, Tait B = $(v_taitb) bar"
+if "${cmax} > 1.4" then &
+  "print 'WARNING: cmax = ${cmax} is beyond the KG equation-of-state data (c <= 1.39); the fit extrapolates'"
+
+# One cycle: NVT at tmax for a ps, NVT at 1 for b ps, NPT at 1 for tc ps at the
+# pressure that compresses the KG melt as much as f Pmax compresses a Tait melt
+# (durations in ps of the published scheme). The last cycle has f = 0, i.e.
+# NPT at p0 (the published Pfinal).
+label       cycle
+variable    f index 0.02 0.6 1.0 0.5 0.1 0.01 0.0
+variable    a index 50 50 50 50 5 5 5
+variable    b index 100 100 100 100 10 10 10
+variable    tc index 50 50 50 5 5 5 800
+variable    comp equal 1.0/(1.0-0.0894*ln(1.0+${f}*50000.0/v_taitb))
+variable    y equal v_comp-1.0
+variable    pnow equal ${plo}+24.0*v_y+22.0*v_y^2+139.0*v_y^3
+variable    na equal round(${a}*${stepsperps})
+variable    nb equal round(${b}*${stepsperps})
+variable    nc equal round(${tc}*${stepsperps})
+print       "21-step cycle: f = ${f}, c = $(v_comp:%.3f), Tmax ${tmax} for ${na} steps, T 1 for ${nb}, NPT P = $(v_pnow) for ${nc}"
+fix         nvt1 all nvt temp ${tmax} ${tmax} ${tdamp}
+run         ${na}
+unfix       nvt1
+fix         nvt2 all nvt temp 1.0 1.0 ${tdamp}
+run         ${nb}
+unfix       nvt2
+fix         npt all npt temp 1.0 1.0 ${tdamp} iso $(v_pnow) $(v_pnow) ${pdamp}
+run         ${nc}
+unfix       npt
+next        f a b tc
+jump        SELF cycle
+
+# ============================================================
+# STAGE 3: rescale to the density of initial.data, then production
+# ============================================================
+variable    scale equal (atoms/(v_rho0*vol))^(1.0/3.0)
+variable    lxnew equal v_scale*lx
+variable    lynew equal v_scale*ly
+variable    lznew equal v_scale*lz
+change_box  all x final 0.0 ${lxnew} y final 0.0 ${lynew} z final 0.0 ${lznew} remap units box
+fix         integrate all nve
+fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
+include     "${kg}/production.in"

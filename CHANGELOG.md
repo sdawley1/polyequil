@@ -53,6 +53,27 @@ version and date.
   `convert_lammps`, `MonomerMapping`, `Trajectory` and `Trajectory.window`; a
   test keeps every function the README and examples call fully documented
   (WP11).
+- `polyequil.kg` and the `polyequil-kg` command: build and run ensembles of
+  Kremer-Grest melts with LAMMPS. Starting cells are freely jointed or
+  Kuhn-length random walks (`build_melt`), optionally pre-packed by the method
+  of Auhl et al. 2003 or by our own take on the idea of the GAMERS code's
+  pre-packing (`prepack`); the preparation protocol is a fast push-off,
+  energy minimization alone, the 21-step compression scheme of Larsen et al.
+  2011 in Kremer-Grest units, the force-capped protocols of Svaneborg et al.
+  2016 and of GAMERS (Metcalfe, Szukalo and Webb 2026, implemented from the
+  paper's description), or the slow push-off of Auhl et al. 2003, followed by
+  one shared production stage
+  with checkpoints, from which an interrupted run continues. NumPy, SciPy and
+  Numba are now runtime dependencies (WP7, #20).
+- `polyequil.kg.build_melt --alignment S`: cells whose bonds start aligned
+  along z with bond orientational order S (biased growth for 0 < S < 1,
+  straight chains for S = 1), in an orthorhombic box long enough along z that
+  no chain meets its own image, and `--max-beads`. Boxes are three lengths
+  throughout `polyequil.kg` (`seeds.json` gains `box_lengths`), and
+  `21step.in` returns to the density of the cell it is given without
+  changing the box shape.
+  `polyequil-kg --alignment S` builds such sets, named `..._align<S>...`
+  (WP7, #20).
 
 ### Fixed
 
@@ -61,6 +82,10 @@ version and date.
   temperature that is not a real number (WP4, #13).
 - D-009: `msid` labels its values in the frame's units (`angstrom^2` for `real`
   frames), not always `sigma^2` (WP4, #16).
+- D-012: `polyequil.kg.prepack` records the structure factor of a cell that
+  is not cubic in groups of one |q|, split into wavevectors along and across
+  z (`q_axial`, `q_transverse`, `n_modes`), and prints the longest wavelength
+  across z; the record of a cubic cell is unchanged (WP7, #20).
 
 ## [0.1.0] - 2026-11-25
 

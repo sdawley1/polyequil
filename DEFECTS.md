@@ -101,3 +101,34 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** auxiliary data only; the averaged g(r) values are correct. A caller reading `pair_counts` from a window result gets one frame's counts, not the window's.
 - **Regression test:** none yet.
 - **Fix:** — (options: sum or drop auxiliary arrays that differ between frames; changes `window_mean`, so for the maintainer)
+
+## D-011 — pair_correlation invariance test assumes distances are bit-identical under an axis permutation
+- **Found:** 2026-12-08, while working on WP7 (`polyequil.kg`); unrelated to it
+- **Status:** open
+- **Where:** tests/test_pair.py (`test_invariant_under_axis_permutation_reversal_and_images`)
+- **Symptom:** the test requires equal `pair_counts` after permuting the box axes. Permuting the axes changes the order in which the squared components are summed, so a distance can differ in its last bit. The test frames have bonds of exactly 0.97 and the `binnings` strategy can draw `r_max = 0.97`, which puts every bonded pair on the last bin edge: one pair then falls inside for one axis order and outside for another.
+- **Repro:** Hypothesis found it in the default `dev` profile: 7 beads in chains of 2, 2 and 3, `binning=(0.97, 1)`, `axes=[0, 2, 1]`, `image_shift=0` gives `pair_counts` `[3]` against `[2]`. Once found, the example is replayed from the local `.hypothesis` database on every run.
+- **Also seen (2026-12-08):** the same knife edge in a second test of that file, `test_histogram_matches_a_brute_force_double_loop` (and, in later runs the same day, in `test_counts_do_not_depend_on_the_block_size` and `test_invariant_under_translation_and_lattice_shifts`, again with `r_max = 0.97`): with `binning=(0.97, 1)` (9 beads in chains of 2, 5 and 2) the histogram and the test's double loop disagree by one bonded pair that sits on the bin edge, because the two compute the distance in a different order of operations. Found by Hypothesis during a full-suite run and replayed from the local database since.
+- **Impact:** a test that fails intermittently (and then persistently on that machine). `pair_correlation` itself counts each pair consistently within one call; only the cross-orientation comparison at a knife-edge distance is affected.
+- **Regression test:** none yet.
+- **Fix:** — (options: keep `r_max` and the bin edges off the bond length in the strategy, or compare counts only away from bin edges; changes a WP4 test, so not done here)
+
+## D-012 — prepack's shell structure factor averaged wavevectors of different length in a box that is not cubic
+- **Found:** 2026-12-08, physics review of `polyequil.kg` (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/kg/prepack.py (`shell_structure_factor`, and the "lowest-shell S(q)" line `main` prints)
+- **Symptom:** the diagnostic grouped the 26 lowest wavevectors by |n|^2. In a cubic box that is a shell of one |q|; in the orthorhombic box of `build_melt --alignment` one |n|^2 holds wavevectors of different length and of different direction relative to the alignment axis, and "q" was recorded as their mean. The printed "lowest-shell" number was therefore an average of S along z and S across z, which differ by construction in an aligned cell.
+- **Repro:** box (23.09, 23.09, 194.15), the cell of 200 straight chains of 200 beads: the |n|^2 = 1 "shell" averaged q = 0.032 (along z) with q = 0.272 (across z) and reported q = 0.192, a wavevector at which nothing was measured.
+- **Impact:** diagnostic only (seeds.json `structure_factor_before` / `structure_factor_after` and one printed line); no positions or moves depend on it. Cubic cells were never affected, and their record is unchanged. Records of aligned cells written before the fix are by |n|^2 and have no `q_axial` key.
+- **Regression test:** `test_regression_D012_shell_groups_hold_wavevectors_of_one_length` and, generalizing it with the repro pinned, `test_shell_structure_factor_matches_a_brute_force_double_loop` (tests/test_kg_structure_factor.py); `test_a_cubic_box_gives_the_previous_shells_and_values` holds the cubic record fixed.
+- **Fix:** groups of equal |q| from `polyequil.reciprocal.reciprocal_shells`, split by |n_z| in a box that is not cubic (5 groups if L_x = L_y, 7 otherwise), each with `q_axial`, `q_transverse` and `n_modes`; the printed number is the longest wavelength across z.
+
+## D-013 — polyequil-kg --stretch with --protocol auhl2003 can fail with "Bad FENE bond" at the protocol's default timestep
+- **Found:** 2026-12-08, running the stretched cells of WP7 (`polyequil-kg --stretch`) through every protocol in LAMMPS
+- **Status:** fixed
+- **Where:** src/polyequil/kg/auhl2003.in with cells deformed by src/polyequil/kg/affine.py (driver option `--stretch`)
+- **Symptom:** auhl2003.in integrates FENE bonds with dt = 0.012 from its first step, with no minimisation before. In a cell deformed by an affine stretch the longest bonds start well above 0.97 sigma (1.12 at lambda = 0.15, 1.30 at 0.3, for 0.965 before), and with the kicks of the capped pair forces some pass R0 = 1.5 within the first 20 to 40 steps: LAMMPS stops with `Bad FENE bond` and the replica is reported FAILED. `affine` accepted the stretch, because every bond was below 1.5 when it wrote the cell.
+- **Repro:** `polyequil-kg --kappa 1.5 --replicas 1 --n-chains 40 --n-beads 20 --production-steps 200 --start-kuhn-length --protocol auhl2003 --pushoff-time 12 --n-stages 4 --stretch 0.3` fails; so does `--stretch 0.15`, while 0.1, 0.2 and 0.25 ran, so it is not a clean threshold in lambda. With `--dt 0.006` (or 0.003) 0.15, 0.3 and 0.4 all run. The other five protocols ran at `--stretch 0.3` unchanged.
+- **Impact:** a failed replica with a clear LAMMPS error, never a wrong result. Only the tiny test system and its short push-off (12 tau, 4 stages) were tried; whether a production-size run with the default 5000 tau and 50 stages is affected is not known.
+- **Regression test:** `test_regression_D013_auhl2003_gets_a_smaller_dt_for_stretched_cells` (the timestep the driver passes on) and, in LAMMPS, `test_a_stretched_cell_runs_end_to_end[auhl2003]` at stretch 0.3 (tests/test_kg.py).
+- **Fix:** with `--stretch`, the driver's default `--dt` for auhl2003 is 0.006 (`AUHL_STRETCH_DT`), recorded in set.json; an explicit `--dt` is kept, and `--stretch 0` gets it too so that the control runs like its series. The protocol file and `make_protocol`'s own default (0.012) are unchanged, so `python -m polyequil.kg.make_protocol` on a cell stretched by hand still needs `--dt`. The value rests on the small test system only (0.15, 0.3 and 0.4 ran at 0.006 and 0.003).

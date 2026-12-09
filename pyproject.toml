@@ -17,9 +17,14 @@ authors = [
 ]
 dependencies = [
   "h5py>=3.10",
+  "numba>=0.60",  # polyequil.kg.prepack (first release that supports numpy 2)
   "numpy>=2.0",
+  "scipy>=1.13",  # polyequil.kg.make_protocol (first release that supports numpy 2)
   "threadpoolctl>=3.0",
 ]
+
+[project.scripts]
+polyequil-kg = "polyequil.kg.driver:main"  # build and run Kremer-Grest melts
 
 [project.optional-dependencies]
 # polyequil.io.atomistic: map all-atom trajectories to monomer beads by SMILES
@@ -86,7 +91,7 @@ python_version = "3.11"
 files = ["src/polyequil", "tests", "examples"]
 
 [[tool.mypy.overrides]]
-module = ["h5py", "h5py.*", "threadpoolctl"]
+module = ["h5py", "h5py.*", "numba", "numba.*", "scipy", "scipy.*", "threadpoolctl"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -126,6 +131,9 @@ markers = [
 [tool.coverage.run]
 source = ["polyequil"]
 branch = true
+patch = ["subprocess"]  # polyequil.kg runs its steps as child processes
+parallel = true
+sigterm = true  # the polyequil-kg signal tests end a measured process
 
 [tool.coverage.report]
 fail_under = 85  # current total is 87% (branch coverage); do not let it slide
@@ -134,4 +142,5 @@ skip_covered = true
 exclude_also = [
   "if TYPE_CHECKING:",
   "raise NotImplementedError",
+  "@_jit",  # numba-compiled: the tracer never sees these lines (tested through callers)
 ]

@@ -1,0 +1,40 @@
+# Hand a finished preparation protocol over to production.in.
+#
+# Included at the end of gamers.in, svaneborg2016.in and auhl2003.in, just
+# before production.in, so that production is the same for every protocol.
+# It saves positions, image flags and velocities, clears LAMMPS (which drops
+# every protocol-specific setting: newton, tables, extra bond types, fixes,
+# neighbour and thermo settings), reads initial.data again for the topology,
+# restores the saved state, and then sets exactly what fast_pushoff.in has set
+# when it reaches production.in: FENE + WCA, cosine bending at ktheta, the same
+# neighbour settings, fix nve and fix langevin (Gamma = 0.5, damp 2.0, not GJF).
+# Variables survive `clear`. Our construction; it is in none of the papers.
+#
+# Variables: ktheta, lseed (as in fast_pushoff.in).
+
+reset_timestep 0
+write_dump  all custom protocol_end.lammpstrj id x y z ix iy iz vx vy vz &
+            modify sort id format float %.17g
+clear
+
+units       lj
+atom_style  angle
+boundary    p p p
+read_data   initial.data
+read_dump   protocol_end.lammpstrj 0 x y z ix iy iz vx vy vz box no replace yes
+
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+angle_style cosine
+angle_coeff 1 ${ktheta}
+special_bonds fene
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+
+fix         integrate all nve
+fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
