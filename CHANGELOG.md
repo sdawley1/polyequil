@@ -17,7 +17,9 @@ version and date.
   with `--alignment`. `polyequil-kg --stretch LAMBDA [--stretch-frame
   cell|chains]` runs it after any pre-packing and before the protocol, in
   sets named `..._affine<LAMBDA>[_chains]...`; `prepack --method auhl` refuses
-  a stretched cell as it does an aligned one (WP7).
+  a stretched cell as it does an aligned one, and `--protocol auhl2003` then
+  defaults to `--dt 0.006`, since stretched FENE bonds break at 0.012 (D-013)
+  (WP7).
 - `examples/check_equilibration.py`: loads the reference replicas, evaluates
   R_g^2 over time and <R^2(n)>/n over early, middle and late windows with
   error bars across replicas, and saves a figure; `examples/README.md`

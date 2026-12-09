@@ -1273,6 +1273,33 @@ def test_stretch_names_the_set_and_deforms_the_cell_before_the_protocol(tmp_path
     )
 
 
+@pytest.mark.parametrize(
+    ("extra", "name", "dt"),
+    [
+        (["--stretch", "0.2"], "_affine0.2", 0.006),
+        (["--stretch", "0"], "_affine0", 0.006),  # the control runs like its series
+        (["--stretch", "0.2", "--dt", "0.012"], "_affine0.2", 0.012),
+        ([], "", 0.012),
+    ],
+)
+def test_regression_D013_auhl2003_gets_a_smaller_dt_for_stretched_cells(
+    tmp_path, extra, name, dt
+):
+    done = run_driver(
+        tmp_path, "--kappa", "1.5", "--replicas", "1", "--start-kuhn-length",
+        "--protocol", "auhl2003", "--pushoff-time", "12", "--n-stages", "4", *extra,
+    )  # fmt: skip
+    assert done.returncode == 1 and done.stderr.count("FAILED") == 1  # no LAMMPS
+    set_dir = tmp_path / f"N20_k1.5_msid_matching_fixed{name}_auhl2003"
+    seeds = json.loads((set_dir / "rep000/seeds.json").read_text())
+    assert seeds["protocol_parameters"]["timestep"] == dt
+    assert (
+        f"variable dt index {dt}\n" in (set_dir / "rep000/protocol_vars.in").read_text()
+    )
+    recorded = json.loads((set_dir / "set.json").read_text())["dt"]
+    assert recorded == (dt if extra else None)
+
+
 def test_stretch_frame_chains_keeps_the_box(tmp_path):
     done = run_driver(
         tmp_path, "--kappa", "1.5", "--replicas", "1", "--stretch", "0.1",
@@ -1477,9 +1504,8 @@ def test_a_stretched_cell_runs_end_to_end(tmp_path, protocol):
     command += ["--protocol", protocol, "--stretch", "0.3"]
     if protocol in ("gamers", "svaneborg2016"):
         command += ["--mainsteps", "500"]
-    if protocol == "auhl2003":
-        # D-013: at its dt = 0.012 the stretched FENE bonds break in the first steps
-        command += ["--pushoff-time", "12", "--n-stages", "4", "--dt", "0.006"]
+    if protocol == "auhl2003":  # D-013: runs because the driver halves its dt
+        command += ["--pushoff-time", "12", "--n-stages", "4"]
     if protocol == "21step":
         command += ["--steps-per-ps", "1"]
     subprocess.run(command, check=True, capture_output=True)

@@ -26,8 +26,9 @@ How a system is prepared is chosen by four groups of flags:
   cell gets one alignment artifact. A stretch that would bring a bond to the
   FENE limit of 1.5 sigma is refused by affine and the replica fails
   (LAMBDA < 0.43 for the starting bonds). --protocol auhl2003 integrates the
-  FENE bonds with dt = 0.012 from its first step, where stretched bonds can
-  break ("Bad FENE bond"): give it a smaller --dt, e.g. 0.006;
+  FENE bonds from its first step, where stretched bonds break at its usual
+  dt = 0.012 ("Bad FENE bond"), so with --stretch (0 too: the control runs
+  like its series) its default --dt is 0.006, recorded in set.json;
 - --protocol fast_pushoff (default), bruteforce, 21step, gamers,
   svaneborg2016 or auhl2003: the LAMMPS file <protocol>.in in this directory;
   each file's header describes it. --steps-per-ps (21step), --mainsteps
@@ -156,6 +157,9 @@ SEED_SCHEME = (
     "numpy SeedSequence(root_seed, spawn_key=(n_beads, round(1e6 kappa) mod 2^32, "
     "replica)), first uint32"
 )
+# auhl2003's default dt for cells deformed with --stretch: half of
+# make_protocol's 0.012, at which stretched FENE bonds break (DEFECTS.md D-013).
+AUHL_STRETCH_DT = 0.006
 # Options that change a set's results: recorded in set.json and compared.
 SET_OPTIONS: tuple[str, ...] = ("n_beads", "n_chains", "min_beads", "root_seed")
 SET_OPTIONS += ("start_kuhn_length", "alignment")
@@ -241,7 +245,10 @@ def _add_preparation_arguments(ap: argparse.ArgumentParser) -> None:
     )  # fmt: skip
     g.add_argument("--pushoff-time", type=float, help="auhl2003: push-off, tau")
     g.add_argument("--n-stages", type=int, help="auhl2003: number of r_fc stages")
-    g.add_argument("--dt", type=float, help="auhl2003: push-off timestep, tau")
+    g.add_argument(
+        "--dt", type=float,
+        help="auhl2003: push-off timestep, tau (default: 0.012; 0.006 with --stretch)",
+    )  # fmt: skip
     g.add_argument("--gamma", type=float, help="auhl2003: Langevin friction")
 
 
@@ -321,7 +328,11 @@ def _lammps_info(command: list[str]) -> tuple[str, set[str]]:
 
 
 def _check_stretch(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
-    """Exit with a usage error if --stretch or --stretch-frame is misplaced."""
+    """Exit with a usage error if --stretch or --stretch-frame is misplaced.
+
+    Sets a.dt to AUHL_STRETCH_DT for --protocol auhl2003 with --stretch and
+    no --dt.
+    """
     if a.stretch is None:
         if a.stretch_frame is not None:
             ap.error("--stretch-frame needs --stretch")
@@ -333,6 +344,8 @@ def _check_stretch(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
             "--stretch and --alignment are two alignment artifacts; a cell "
             "gets one of them"
         )
+    if a.protocol == "auhl2003" and a.dt is None:
+        a.dt = AUHL_STRETCH_DT
 
 
 def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:

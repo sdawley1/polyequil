@@ -125,10 +125,10 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 
 ## D-013 — polyequil-kg --stretch with --protocol auhl2003 can fail with "Bad FENE bond" at the protocol's default timestep
 - **Found:** 2026-12-08, running the stretched cells of WP7 (`polyequil-kg --stretch`) through every protocol in LAMMPS
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/kg/auhl2003.in with cells deformed by src/polyequil/kg/affine.py (driver option `--stretch`)
 - **Symptom:** auhl2003.in integrates FENE bonds with dt = 0.012 from its first step, with no minimisation before. In a cell deformed by an affine stretch the longest bonds start well above 0.97 sigma (1.12 at lambda = 0.15, 1.30 at 0.3, for 0.965 before), and with the kicks of the capped pair forces some pass R0 = 1.5 within the first 20 to 40 steps: LAMMPS stops with `Bad FENE bond` and the replica is reported FAILED. `affine` accepted the stretch, because every bond was below 1.5 when it wrote the cell.
 - **Repro:** `polyequil-kg --kappa 1.5 --replicas 1 --n-chains 40 --n-beads 20 --production-steps 200 --start-kuhn-length --protocol auhl2003 --pushoff-time 12 --n-stages 4 --stretch 0.3` fails; so does `--stretch 0.15`, while 0.1, 0.2 and 0.25 ran, so it is not a clean threshold in lambda. With `--dt 0.006` (or 0.003) 0.15, 0.3 and 0.4 all run. The other five protocols ran at `--stretch 0.3` unchanged.
 - **Impact:** a failed replica with a clear LAMMPS error, never a wrong result. Only the tiny test system and its short push-off (12 tau, 4 stages) were tried; whether a production-size run with the default 5000 tau and 50 stages is affected is not known.
-- **Regression test:** none; `test_a_stretched_cell_runs_end_to_end[auhl2003]` (tests/test_kg.py) runs the combination with `--dt 0.006`.
-- **Fix:** — (options: the driver lowers auhl2003's default dt for stretched cells, or refuses the pair above a tested stretch; for now the driver's header says to pass a smaller `--dt`)
+- **Regression test:** `test_regression_D013_auhl2003_gets_a_smaller_dt_for_stretched_cells` (the timestep the driver passes on) and, in LAMMPS, `test_a_stretched_cell_runs_end_to_end[auhl2003]` at stretch 0.3 (tests/test_kg.py).
+- **Fix:** with `--stretch`, the driver's default `--dt` for auhl2003 is 0.006 (`AUHL_STRETCH_DT`), recorded in set.json; an explicit `--dt` is kept, and `--stretch 0` gets it too so that the control runs like its series. The protocol file and `make_protocol`'s own default (0.012) are unchanged, so `python -m polyequil.kg.make_protocol` on a cell stretched by hand still needs `--dt`. The value rests on the small test system only (0.15, 0.3 and 0.4 ran at 0.006 and 0.003).
