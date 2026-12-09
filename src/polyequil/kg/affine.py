@@ -226,8 +226,10 @@ def affine_stretch(
 
     Every vector between beads of one chain is multiplied by
     stretch_factors(stretch, axis). In frame "cell" the bead positions and
-    the box are too; in frame "chains" each chain is deformed about its
-    centre of mass and the box is unchanged (module docstring).
+    the box are too, so the cell stays as homogeneous as it was and only the
+    orientation changes. In frame "chains" each chain is deformed about its
+    centre of mass and the box is unchanged; the chains then fill space less
+    evenly, which disturbs the density as well (module docstring).
 
     Parameters
     ----------
@@ -241,7 +243,7 @@ def affine_stretch(
     axis : int
         Stretch axis: 0, 1 or 2 for x, y or z.
     frame : str
-        "cell" or "chains".
+        "cell" (orientation only) or "chains" (orientation and density).
     max_bond : float
         Refuse a deformation whose longest bond reaches this, sigma
         (math.inf: no limit). Not checked at stretch 0.
@@ -541,8 +543,9 @@ def _parser() -> argparse.ArgumentParser:
         "--frame",
         choices=FRAMES,
         default="cell",
-        help="deform the whole cell with its box, or each chain about its "
-        "centre of mass in the unchanged box",
+        help="cell: deform the whole cell with its box, which changes only "
+        "the orientation; chains: deform each chain about its centre of mass "
+        "in the unchanged box, which also disturbs the density",
     )
     ap.add_argument(
         "--max-bond",
