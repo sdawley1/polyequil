@@ -10,6 +10,11 @@ version and date.
 
 ### Added
 
+- `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
+  style sheet, a palette built only from the blue_orange gradient (a four-color
+  line cycle that stays distinguishable for colour-blind readers, one-hue blue
+  and orange ramps, a diverging map), and TeX Gyre Heros, a bundled free
+  Helvetica clone; matplotlib as the optional extra `polyequil[plot]` (WP13, #19).
 - `examples/check_equilibration.py`: loads the reference replicas, evaluates
   R_g^2 over time and <R^2(n)>/n over early, middle and late windows with
   error bars across replicas, and saves a figure; `examples/README.md`
