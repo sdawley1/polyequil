@@ -242,3 +242,13 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** wasted run time and misleading messages and resume records; the trajectory was cut back further than needed. Needs a checkpoint inside the window, which stage.in does not write (a file left by hand or by an older version).
 - **Regression test:** `test_regression_D026_a_failed_resume_after_a_new_checkpoint_does_not_go_back`; property test `test_the_newest_usable_checkpoint_ignores_the_window` with the repro pinned (tests/test_attractive_driver.py; seen failing).
 - **Fix:** progress is "the newest usable checkpoint (not after the last step before the window) is newer after the attempt than before it" (`_newest`), for stages and productions alike.
+## D-014 — kg's production.in stops with "Invalid math function" when nprod is below the default fastuntil
+- **Found:** 2026-12-09, while working on WP7 (Grest model, LAMMPS smoke tests in tests/test_grest.py)
+- **Status:** open
+- **Where:** src/polyequil/kg/production.in (`variable dumpnext equal stride2(0,${nprod},${slowevery},0,${fastuntil},${dumpevery})`)
+- **Symptom:** the header lists nprod as the only required variable and gives the others defaults, but with nprod < fastuntil (default 10000) the inner range of `stride2` ends after the outer one and LAMMPS stops at the first production step with `ERROR on proc 0: Invalid math function in variable formula (src/variable.cpp:4144)`. The constraint fastuntil <= nprod is written nowhere in the file.
+- **Repro:** in a directory with a build_melt `initial.data`: `lmp -in src/polyequil/kg/fast_pushoff.in -var kg src/polyequil/kg -var vseed 11 -var lseed 12 -var ktheta 0.0 -var nprod 5000` fails as above after the push-off; adding `-var fastuntil 5000` runs (LAMMPS 22 Jul 2025).
+- **Impact:** only runs that include the .in files by hand with a short production: `polyequil-kg` always passes `fastuntil = min(10000, production steps)` (driver.py, `_simulate`). A loud stop, never a wrong result. Any file that reuses production.in's dump grid with its defaults (the stages of polyequil.attractive) has the same constraint.
+- **Regression test:** none yet (the fix belongs in src/polyequil/kg/, which WP7's model branches do not modify); the `melt` fixture of tests/test_grest.py passes `fastuntil` explicitly.
+- **Fix:** not fixed. Either state the constraint in production.in's header or clamp there (`fastuntil` to at most `nprod`).
+

@@ -19,6 +19,11 @@ version and date.
   per age and pooled over the ages together with a paired t test of whether
   the ages agree. The pooled `Estimate` is the `kappa_t` input of
   `density_index` (WP7, #22).
+- `polyequil.grest`: the model folder of Grest's attractive Kremer-Grest melts
+  (J. Chem. Phys. 145, 141101, 2016): `forcefield.in` (LJ truncated and
+  shifted at 2.5 sigma) and `polyequil.grest.model` with the pair energy and
+  force, the paper's Table I densities and T_g, and the `check_kappa` and
+  `write_files` hooks for the shared driver of the attractive models (WP7).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
