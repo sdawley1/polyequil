@@ -86,11 +86,18 @@
 # - Start: our cells (build_melt) overlap, unlike the published starting
 #   structures, so the overlaps are first removed by energy minimization with
 #   the full KG force field, exactly as in bruteforce.in.
-# - End: after step 21 (NPT at p0) the box is rescaled affinely to
-#   rho = 0.85, so production runs at the design's state point like every
-#   other protocol; t = 0 is the end of that rescaling. All three edges are
-#   scaled by one factor, s = (atoms / (0.85 vol))^(1/3), so a box that is not
-#   cubic (the aligned cells of build_melt --alignment) keeps its shape.
+# - End: after step 21 (NPT at p0) the box is rescaled affinely to the
+#   density of the data file it was given (rho0 = atoms / vol right after
+#   read_data; 0.85, the design's state point, for cells built with the
+#   default --density), so production runs at the state point the cell was
+#   built for, like every other protocol; t = 0 is the end of that
+#   rescaling. All three edges are scaled by one factor,
+#   s = (atoms / (rho0 vol))^(1/3), so a box that is not cubic (the aligned
+#   cells of build_melt --alignment) keeps its shape.
+#   The pressure steps are calibrated at rho = 0.85 only (KG dP above, the
+#   measured p0 excepted): for a cell at another density the script still
+#   runs and returns to that density, with a warning, but its compression
+#   profile is then not the published one.
 # - Box shape: the NPT steps use iso, not aniso: iso scales the three edges
 #   together, so it also keeps the aspect ratio of a box that is not cubic.
 #
@@ -122,6 +129,10 @@ units       lj
 atom_style  angle
 boundary    p p p
 read_data   initial.data
+# The density the cell was built at: STAGE 3 returns to it.
+variable    rho0        equal $(atoms/vol:%.15g)
+if "$(abs(v_rho0-0.85) > 1.0e-6)" then &
+  "print 'WARNING: the cell has density $(v_rho0), not 0.85: the pressure steps are calibrated at 0.85 only'"
 
 bond_style  fene
 bond_coeff  1 30.0 1.5 1.0 1.0
@@ -208,9 +219,9 @@ next        f a b tc
 jump        SELF cycle
 
 # ============================================================
-# STAGE 3: rescale to rho = 0.85, then production
+# STAGE 3: rescale to the density of initial.data, then production
 # ============================================================
-variable    scale equal (atoms/(0.85*vol))^(1.0/3.0)
+variable    scale equal (atoms/(v_rho0*vol))^(1.0/3.0)
 variable    lxnew equal v_scale*lx
 variable    lynew equal v_scale*ly
 variable    lznew equal v_scale*lz

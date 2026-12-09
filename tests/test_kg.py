@@ -274,6 +274,7 @@ def test_no_alignment_builds_the_cell_as_before(tmp_path, distribution):
     assert {key: seeds[key] for key in before} == before
     assert seeds["box_lengths"] == [box, box, box]
     assert (seeds["alignment"], seeds["alignment_eta"]) == (0.0, None)
+    assert seeds["alignment_bias"] is seeds["alignment_candidates"] is None
     measured = {key: seeds[key] for key in build_melt.chain_statistics(x)}
     assert measured == pytest.approx(build_melt.chain_statistics(x))
     assert seeds["alignment_achieved"] == pytest.approx(bond_order_about_z(x))
@@ -346,7 +347,8 @@ def test_partial_alignment_reaches_the_target(tmp_path, target, kappa, kuhn):
     extent = np.ptp(x[:, :, 2], axis=1).max()
     assert seeds["max_chain_z_extent"] == pytest.approx(extent, abs=1e-8)
     assert box[2] >= extent + 2 ** (1 / 6) - 1e-9 and box[0] == box[1]
-    assert box[2] >= (200 * 50 / 0.85) ** (1 / 3) - 1e-9
+    step = 0.965 if kuhn else 0.97
+    assert box[2] == max((200 * 50 / 0.85) ** (1 / 3), 49 * step + 2 ** (1 / 6))
     assert len(flat) / box.prod() == pytest.approx(0.85, rel=1e-12)
     sampler = ("boltzmann" if target > 0.5 else "fixed") if kuhn else "fjc"
     assert seeds["preparation"] == f"aligned_{sampler}"
@@ -361,6 +363,69 @@ def test_partial_alignment_reaches_the_target(tmp_path, target, kappa, kuhn):
         )
     if sampler == "boltzmann":  # the bias also picks the straighter candidates
         assert seeds["mean_bond_cosine"] > seeds["sampler_mean_cos_theta"]
+
+
+def test_replicas_of_an_aligned_set_share_one_box():
+    # The box follows from the options alone (contour length), not from the
+    # chains grown: other seeds give the same box and so the same wavevectors.
+    options = ["--kappa", "1.5", "--alignment", "0.5", "--start-kuhn-length"]
+    options += ["--angle-distribution", "boltzmann"]
+    cells = [
+        json.loads(dry_run(*options, "--root-seed", str(seed)).stdout)
+        for seed in (1, 2, 3)
+    ]
+    lz = 49 * 0.965 + 2 ** (1 / 6)
+    assert cells[0]["box_lengths"][2] == lz > (200 * 50 / 0.85) ** (1 / 3)
+    assert all(c["box_lengths"] == cells[0]["box_lengths"] for c in cells)
+    extents = [c["max_chain_z_extent"] for c in cells]
+    assert len(set(extents)) == 3 and max(extents) + 2 ** (1 / 6) <= lz
+    assert all(c["same_chain_close_pairs_through_image_by_axis"][2] == 0 for c in cells)
+    # ... and the bias is recorded in full
+    assert cells[0]["alignment_candidates"] == build_melt.ALIGNMENT_CANDIDATES
+    assert "exp(alignment_eta P2(cos theta_z))" in cells[0]["alignment_bias"]
+    rods = json.loads(dry_run("--alignment", "1", "--root-seed", "1").stdout)
+    assert rods["alignment_bias"] == build_melt.ALIGNMENT_STRAIGHT
+    assert rods["alignment_eta"] is rods["alignment_candidates"] is None
+    plain = json.loads(dry_run("--root-seed", "1", "--n-chains", "20").stdout)
+    assert "alignment_bias" not in plain  # nothing is grown in this dry run
+
+
+def test_a_needle_box_is_refused_and_images_are_warned_about(tmp_path):
+    # 4 rods of 50 beads at rho = 0.85 would be 2.2 sigma across.
+    done = dry_run("--n-chains", "4", "--alignment", "1", "--root-seed", "1")
+    assert done.returncode == 2
+    needed = math.ceil(0.85 * 16 * (49 * 0.97 + 2 ** (1 / 6)) / 50)
+    assert f"narrower than 4 sigma; use at least {needed} chains" in done.stderr
+    fits = dry_run("--n-chains", str(needed), "--alignment", "1", "--root-seed", "1")
+    assert json.loads(fits.stdout)["box_lengths"][0] >= 4.0
+    assert dry_run(
+        "--n-chains", str(needed - 1), "--alignment", "1", "--root-seed", "1"
+    ).returncode == 2  # fmt: skip
+    # Coils wider than a narrow box: a warning names the axis, nothing is refused.
+    wide = dry_run("--n-chains", "20", "--alignment", "0.3", "--root-seed", "1")
+    assert wide.returncode == 0
+    assert re.search(r"warning: a chain spans [\d.]+ sigma along x", wide.stderr)
+    assert "along z" not in wide.stderr
+
+
+def test_a_stiffness_outside_the_fitted_range_is_warned_about():
+    low, high = build_melt.KUHN_FIT_KAPPA_RANGE
+    for kappa in (low, 0.0, high):
+        assert "outside" not in dry_run("--kappa", str(kappa)).stderr
+    for kappa in (low - 0.1, high + 0.1):
+        done = dry_run("--kappa", str(kappa))
+        assert done.returncode == 0
+        assert f"kappa = {kappa:g} is outside -1 <= kappa <= 2.5" in done.stderr
+
+
+def test_aligned_cells_do_not_reuse_the_stream_of_plain_walks():
+    # numpy pads a seed list with zeros: default_rng([s, 0]) is default_rng(s).
+    state = 12345
+    plain = np.random.default_rng(state).random(4)
+    assert np.array_equal(np.random.default_rng([state, 0]).random(4), plain)
+    streams = [build_melt._stream(state, key).random(4) for key in (0, 1)]
+    assert not np.array_equal(streams[0], streams[1])
+    assert not any(np.array_equal(stream, plain) for stream in streams)
 
 
 def dry_run(*arguments):
@@ -543,17 +608,17 @@ def test_aligned_default_walks_keep_their_size():
 def test_find_eta_meets_the_tolerance(target, rate):
     eta, achieved = build_melt.find_eta(lambda eta: math.tanh(rate * eta), target)
     assert achieved == math.tanh(rate * eta)
-    assert abs(achieved - target) <= build_melt.ALIGNMENT_TOLERANCE / 2
+    assert abs(achieved - target) <= build_melt.ALIGNMENT_TOLERANCE
 
 
 def test_find_eta_reference_and_failures():
     # 1 - exp(-eta) within the tolerance of 0.5 brackets eta around log 2
     eta, _ = build_melt.find_eta(lambda eta: 1.0 - math.exp(-eta), 0.5)
-    half = build_melt.ALIGNMENT_TOLERANCE / 2
-    assert -math.log(0.5 + half) <= eta <= -math.log(0.5 - half)
+    tolerance = build_melt.ALIGNMENT_TOLERANCE
+    assert -math.log(0.5 + tolerance) <= eta <= -math.log(0.5 - tolerance)
     with pytest.raises(ValidationError, match="out of reach"):
         build_melt.find_eta(lambda eta: 0.4 * math.tanh(eta), 0.7)
-    with pytest.raises(ValidationError, match="too noisy"):  # a jump over the target
+    with pytest.raises(ValidationError, match="in steps"):  # a jump over the target
         build_melt.find_eta(lambda eta: 0.2 if eta < 0.5 else 0.6, 0.4)
     with pytest.raises(ValidationError, match=r"\(0, 1\)"):
         build_melt.find_eta(lambda eta: eta, 1.0)
@@ -600,16 +665,20 @@ def test_close_pairs_reference():
     # A straight chain of 6 beads, one sigma apart, along z.
     x = np.zeros((1, 6, 3))
     x[0, :, 2] = np.arange(6)
-    assert build_melt.close_pairs(x, 9.0) == (0, 0)
+    assert build_melt.close_pairs(x, 9.0) == (0, 0, [0, 0, 0])
     # L_z = 5: beads 0 and 5 coincide through the image; no other pair is close.
-    assert build_melt.close_pairs(x, np.array([9.0, 9.0, 5.0])) == (1, 1)
+    assert build_melt.close_pairs(x, np.array([9.0, 9.0, 5.0])) == (1, 1, [0, 0, 1])
     # L_z = 3: every pair 3 bonds apart coincides (3 pairs), as does 0 with 5
     # (two images away is 1 sigma: not close), so 3 pairs.
-    assert build_melt.close_pairs(x, np.array([9.0, 9.0, 3.0])) == (3, 3)
+    assert build_melt.close_pairs(x, np.array([9.0, 9.0, 3.0])) == (3, 3, [0, 0, 3])
     # Folded back onto itself in free space: close without any image.
     x[0, 3:, 2] = [2.0, 1.0, 0.0]
     x[0, 3:, 0] = 0.5
-    assert build_melt.close_pairs(x, 9.0) == (2, 0)
+    assert build_melt.close_pairs(x, 9.0) == (2, 0, [0, 0, 0])
+    # The same rod along x in a box of 5 along x and y: the image lies along x.
+    rod = np.zeros((1, 6, 3))
+    rod[0, :, 0] = np.arange(6)
+    assert build_melt.close_pairs(rod, np.array([5.0, 5.0, 9.0])) == (1, 1, [1, 0, 0])
     with pytest.raises(ValidationError, match="shape"):
         build_melt.close_pairs(x[0], 9.0)
 
@@ -622,15 +691,20 @@ def test_close_pairs_match_brute_force(seed, box):
     # every periodic image a pair of this chain can be close through
     shifts = (np.array(list(np.ndindex(13, 13, 13))) - 6) * np.array(box)
     close = through_image = 0
+    by_axis = [0, 0, 0]
     for chain in x:
         for i in range(9):
             for j in range(i + 3, 9):
                 d = chain[i] - chain[j]
                 assert np.all(np.abs(d) < 5.5 * np.array(box))
-                image = np.linalg.norm(d + shifts, axis=1).min()
+                distances = np.linalg.norm(d + shifts, axis=1)
+                image = distances.min()
                 close += int(image < 0.8)
-                through_image += int(image < 0.8 <= np.linalg.norm(d))
-    assert build_melt.close_pairs(x, np.array(box)) == (close, through_image)
+                if image < 0.8 <= np.linalg.norm(d):
+                    through_image += 1
+                    for axis in range(3):  # the nearest image is displaced along it
+                        by_axis[axis] += int(shifts[distances.argmin(), axis] != 0.0)
+    assert build_melt.close_pairs(x, np.array(box)) == (close, through_image, by_axis)
 
 
 # ----- prepack -----
@@ -1282,10 +1356,11 @@ def test_protocols_run_end_to_end(tmp_path, protocol):
 
 
 @pytest.mark.lammps
-def test_21step_keeps_the_shape_of_an_orthorhombic_box(tmp_path):
+@pytest.mark.parametrize("density", [0.85, 0.7])
+def test_21step_returns_to_the_density_and_shape_of_its_cell(tmp_path, density):
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
-    replica = cell(tmp_path, "--alignment", 1, n_chains=60)
+    replica = cell(tmp_path, "--alignment", 1, "--density", density, n_chains=60)
     seeds = json.loads((replica / "seeds.json").read_text())
     box = np.array(seeds["box_lengths"])
     assert box[2] > 1.5 * box[0]
@@ -1298,7 +1373,11 @@ def test_21step_keeps_the_shape_of_an_orthorhombic_box(tmp_path):
     subprocess.run(command, check=True, capture_output=True, cwd=replica)
     _, final, _ = _data.read_cell(replica / "final.data")
     assert final / final[2] == pytest.approx(box / box[2], rel=1e-9)
-    assert 60 * 20 / final.prod() == pytest.approx(0.85, rel=1e-9)
+    assert 60 * 20 / final.prod() == pytest.approx(density, rel=1e-9)
+    # the log also echoes the command, so match the printed line only
+    logs = (replica / "log.lammps").read_text()
+    warned = re.search(r"^WARNING: the cell has density", logs, re.MULTILINE)
+    assert bool(warned) == (density != 0.85)
 
 
 @pytest.mark.lammps

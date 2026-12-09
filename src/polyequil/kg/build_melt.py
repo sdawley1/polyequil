@@ -65,7 +65,10 @@ and is the step length of the --start-kuhn-length walks, so those start with
 exactly the target asymptotic Kuhn length.
 
 Box size (docs/design.md, section 4): the box must be at least 3 R_g across,
-so a chain cannot meet its own periodic image, and hold at least --min-beads
+which limits how often a chain meets its own periodic image (it does not
+exclude it: a coil's span along one axis is about 2.3 R_g on average and
+exceeds 3 R_g for some chains, noticeably so when 3 R_g sets the box, i.e.
+for long chains), and hold at least --min-beads
 beads (default 5e4, a [PILOT] value), so S(q -> 0) has enough low-q modes.
 Without --n-chains, the script uses the fewest chains that meet both, with R_g
 estimated from the KG Kuhn length l_K(kappa) of Svaneborg and Everaers
@@ -126,33 +129,42 @@ as without the option (same random numbers, same cubic box).
   kappa = 0, 0.60 at kappa = 2, because two successive bonds at a fixed
   angle cannot both lie along z; boltzmann and cone reach further, and all
   three reach further for stiffer chains). A target out of reach is refused
-  with the largest bond order found. That ceiling, the bond order of the
+  with the largest bond order found. That value, the bond order of the
   cell's chains grown at the largest bias (eta = 4096), is always reported:
   --dry-run prints it and seeds.json records it as "alignment_ceiling", so
   --dry-run without --alignment shows how far a later --alignment can go. It
-  varies by about 0.01 with the seed (--dry-run without --root-seed uses
-  seed 0 for it).
+  is the largest S that this growth rule reaches (each bond the best of 8
+  candidates, chosen one bond at a time), not the largest order the sampler
+  allows: fixed-angle chains at kappa = 0 could zigzag in a plane at
+  P2 = 0.49, and the rule reaches 0.40. It varies by about 0.01 with the
+  seed (--dry-run without --root-seed uses seed 0 for it).
 - S = 1: straight chains along +z or -z (a random sign per chain), with the
   bond length of the active sampler.
 
 Box of aligned cells (S > 0; aligned_box): orthorhombic, L_x = L_y, with L_z
-along the alignment axis. The chains are grown in free space, then
-L_z = max(L_iso, E + 2^(1/6)), with E the largest z-extent of any chain and
-L_iso the cubic edge of the rule above, so no chain wraps onto itself along z
-or touches its own periodic image end to start. L_x = L_y keeps both rules
-above (>= 3 R_g, >= --min-beads beads), the chain count is rounded up, and
-L_x = L_y is reset so the density is exact. If that needs more chains than
-were grown, more are grown and the box is sized again. With --n-chains,
-L_x = L_y follows from the density (a warning if it is below 3 R_g). At
-N = 50, S = 1 needs L_z ~ 49 sigma and still 5e4 beads; at N = 200,
-L_z ~ 194 sigma and 0.9e5 (kappa = 0) to 1.4e5 (kappa = 1.5) beads.
---max-beads (default 5e5) refuses larger cells. At S = 0 the box stays the
-cubic box above whatever E is (with few or long chains E can exceed it, as
-before). After placement, the pairs of beads of one chain more than 2 bonds
-apart and closer than 0.8 sigma under the minimum image are counted and
-reported (close_pairs), together with how many of them are close only
-through a periodic image; phantom walks cross themselves, so only the second
-number is expected to vanish.
+along the alignment axis, L_z = max(L_iso, E + 2^(1/6)). E is the contour
+length (N - 1) b of a chain, which no chain's z-extent can exceed, and L_iso
+the cubic edge of the rule above, so no chain wraps onto itself along z or
+touches its own periodic image end to start, whatever S is. E is the bound
+and not the largest extent of the chains actually grown, so that the box
+and the chain count depend only on the options: every replica of a run set
+has the same box, hence the same wavevectors, and their S(q) can be averaged
+mode by mode. L_x = L_y keeps both rules above (>= 3 R_g, >= --min-beads
+beads), the chain count is rounded up, and L_x = L_y is reset so the density
+is exact. With --n-chains, L_x = L_y follows from the density; a box
+narrower than 3 R_g gets a warning and one narrower than
+MIN_ALIGNED_BOX_EDGE (4 sigma) is refused. At N = 50 this is L_z ~ 49 sigma
+and still 5e4 beads; at N = 200, L_z ~ 194 sigma and 0.9e5 (kappa = 0) to
+1.4e5 (kappa = 1.5) beads. --max-beads (default 5e5) refuses larger cells.
+At S = 0 the box stays the cubic box above. Across x and y (and along every
+axis at S = 0) only the 3 R_g rule applies, so a chain can still reach its
+own image there: a warning says so when the largest extent of any chain
+plus 2^(1/6) exceeds the box along an axis. After placement, the pairs of
+beads of one chain more than 2 bonds apart and closer than 0.8 sigma under
+the minimum image are counted and reported (close_pairs), together with how
+many of them are close only through a periodic image, in total and through
+each axis; phantom walks cross themselves, so only the through-image numbers
+can be expected to vanish.
 
 --dry-run prints the R_g estimate, chain count, box size and the rest of the
 system parameters without writing anything; OUTDIR and --root-seed are then
@@ -166,12 +178,17 @@ parameters (n_chains, n_beads_per_chain, density, box_lengths
 [L_x, L_y, L_z], plus box_length only when the box is cubic, for older
 readers, kappa, kuhn_length_estimate, rg_estimate, min_beads,
 min_chains_default), the alignment (alignment, the target S;
-alignment_achieved, the measured bond order about z; alignment_eta, null for
-S = 0 and S = 1; alignment_ceiling, the largest S that biased growth
-reaches for these chains; alignment_axis, "z"; max_chain_z_extent, E;
+alignment_achieved, the measured bond order about z; alignment_bias, how
+the bonds were chosen: null for S = 0, the weight exp(eta P2) among
+candidates for 0 < S < 1, straight chains for S = 1; alignment_eta and
+alignment_candidates, the eta and the number of candidates of that weight,
+null unless 0 < S < 1; alignment_ceiling, the largest S that this growth
+rule reaches for these chains; alignment_axis, "z"; max_chain_z_extent, the
+largest z-extent of any chain as built;
 bond_order_eigenvalues, the eigenvalues of Q = <(3 u u - I) / 2> over the
 unit bonds u, ascending: about (0, 0, 0) when isotropic, (-S/2, -S/2, S) when
-aligned; same_chain_close_pairs and same_chain_close_pairs_through_image),
+aligned; same_chain_close_pairs, same_chain_close_pairs_through_image and
+same_chain_close_pairs_through_image_by_axis),
 the measured chain statistics of the built cell (chain_statistics:
 mean_square_end_to_end, end_to_end_z_fraction, mean_bond_cosine,
 radius_of_gyration) and the
@@ -257,9 +274,21 @@ ALIGNMENT_TOLERANCE = 0.01
 # pick is the best of the candidates; then ALIGNMENT_BISECTIONS halvings.
 ALIGNMENT_DOUBLINGS = 12
 ALIGNMENT_BISECTIONS = 60
+# seeds.json "alignment_bias": how the bonds of each kind of cell were chosen.
+ALIGNMENT_BIAS = (
+    "each bond picked among alignment_candidates candidates of the sampler "
+    "with probability proportional to exp(alignment_eta P2(cos theta_z))"
+)
+ALIGNMENT_STRAIGHT = "straight chains along +z or -z, sign random per chain"
 ALIGNMENT_MAX_ETA = 2.0**ALIGNMENT_DOUBLINGS
 WCA_CUTOFF = 2.0 ** (1.0 / 6.0)  # range of the bead repulsion, sigma
 MAX_BEADS = 500_000  # --max-beads default
+# Narrowest aligned box allowed, sigma: twice the 2 sigma that the protocol
+# files communicate between processors (comm_modify cutoff 2.0).
+MIN_ALIGNED_BOX_EDGE = 4.0
+# Stiffness range of the simulations behind the Kuhn-length fit (Svaneborg
+# and Everaers 2020, eq. 57); outside it l_K(kappa) is an extrapolation.
+KUHN_FIT_KAPPA_RANGE = (-1.0, 2.5)
 # Same-chain beads closer than this count as overlapping (close_pairs), sigma.
 CLOSE_PAIR_DISTANCE = 0.8
 
@@ -488,10 +517,19 @@ def rg_estimate(n_beads: int, kappa: float) -> float:
 
     Then R_g^2 = <R^2> / 6 (section 2.2), which holds for random walks. A rod
     has R_g^2 = <R^2> / 12, so for short or stiff chains this overestimates
-    R_g, but that just means a bigger, more conservative box. For flexible
-    chains it is not a strict upper bound: compared with the exact R_g of the
-    discrete freely rotating chain with the same l_K, it is 0.04% low at
-    kappa = -1 (N = 200) and 0.03-1% high for kappa = 0 to 3.
+    R_g, but that just means a bigger, more conservative box. Compared with
+    the exact R_g of the discrete freely rotating chain with the same l_K,
+    the estimate is
+
+        N       kappa = -1     0      1.5     2.5      3
+        10          -2.0%   -0.8%   +3.9%   +8.2%  +10.2%
+        50          -0.2%   +0.1%   +1.4%   +2.8%   +3.6%
+        200         -0.0%   +0.0%   +0.4%   +0.7%   +1.0%
+        1000        -0.0%   +0.0%   +0.1%   +0.1%   +0.2%
+
+    so it is not a strict upper bound: it is slightly low for short chains
+    at kappa <= 0, and high, by more the shorter and stiffer the chain,
+    otherwise.
 
     Parameters
     ----------
@@ -1181,8 +1219,16 @@ def find_eta(order: Callable[[float], float], target: float) -> tuple[float, flo
     of a finite cell, so eta is doubled from 1 until order(eta) passes the
     target (up to 2^ALIGNMENT_DOUBLINGS, where the pick is the best of the
     candidates) and then found by bisection. The search stops at the first
-    eta within ALIGNMENT_TOLERANCE / 2 of the target, which leaves the other
-    half of the tolerance for chains grown later with the same eta.
+    eta within ALIGNMENT_TOLERANCE of the target.
+
+    The random numbers are fixed, so order(eta) is a step function: it
+    changes only where one bond's pick changes, and in walks with memory
+    that one pick changes the rest of its chain, a step of up to about
+    1.5 / n_chains. The bisection closes in on one such step, and if the
+    tolerance window lies inside it no eta can meet the target: the search
+    then stalls and fails after ALIGNMENT_BISECTIONS halvings. That needs a
+    small cell (steps comparable to the tolerance); more chains make the
+    steps smaller, and another seed moves them.
 
     The target, not eta, is the input of --alignment because stiff chains
     respond much more strongly to a given eta than flexible ones.
@@ -1199,15 +1245,15 @@ def find_eta(order: Callable[[float], float], target: float) -> tuple[float, flo
     eta : float
         The bias.
     achieved : float
-        order(eta), within ALIGNMENT_TOLERANCE / 2 of target.
+        order(eta), within ALIGNMENT_TOLERANCE of target.
 
     Raises
     ------
     ValidationError
         If target is not in (0, 1); if the largest eta does not reach it (the
-        conformation sampler cannot align that far); or if the bisection ends
-        without meeting the tolerance (the cell is too small, so order(eta)
-        is too noisy). Errors raised by order propagate unchanged.
+        growth rule cannot align these chains that far); or if the bisection
+        stalls on a step of order(eta) without meeting the tolerance (see
+        above). Errors raised by order propagate unchanged.
 
     Examples
     --------
@@ -1217,7 +1263,7 @@ def find_eta(order: Callable[[float], float], target: float) -> tuple[float, flo
     """
     if not 0.0 < target < 1.0:
         raise ValidationError(f"the target bond order must be in (0, 1), got {target}")
-    tolerance = ALIGNMENT_TOLERANCE / 2
+    tolerance = ALIGNMENT_TOLERANCE
     lo, hi, value = 0.0, 1.0, order(1.0)
     for _ in range(ALIGNMENT_DOUBLINGS):
         if value >= target - tolerance:
@@ -1228,7 +1274,8 @@ def find_eta(order: Callable[[float], float], target: float) -> tuple[float, flo
         raise ValidationError(
             f"--alignment {target:g} is out of reach: the bond order is "
             f"{value:.3f} at eta = {hi:g}, where each bond is the most aligned "
-            f"of {ALIGNMENT_CANDIDATES} candidates of this conformation sampler"
+            f"of {ALIGNMENT_CANDIDATES} candidates of this conformation sampler: "
+            "the largest this growth rule reaches for these chains"
         )
     eta = hi
     for _ in range(ALIGNMENT_BISECTIONS):
@@ -1242,8 +1289,9 @@ def find_eta(order: Callable[[float], float], target: float) -> tuple[float, flo
         value = order(eta)
     raise ValidationError(
         f"--alignment {target:g}: no eta gives a bond order within {tolerance:g} "
-        f"(closest tried: {value:.4f} at eta = {eta:g}); the bond order of so "
-        "small a cell is too noisy, use more chains"
+        f"(last tried: {value:.4f} at eta = {eta:g}): the bond order of so "
+        "small a cell changes in steps larger than that. Use more chains or "
+        "another --root-seed"
     )
 
 
@@ -1263,7 +1311,9 @@ def aligned_box(
 
         L_z = max(L_iso, E + 2^(1/6))
 
-    with E the largest unwrapped z-extent of any chain (extent), 2^(1/6)
+    with E an upper bound of the z-extent of any chain (extent; the builder
+    passes the contour length, so the box does not depend on the chains
+    grown and is the same for every replica), 2^(1/6)
     sigma the range of the bead repulsion and L_iso the edge of the cubic
     box the same arguments give without alignment: (n N / rho)^(1/3) for
     n = min_chains(...) chains, or for the explicit n_chains.
@@ -1279,7 +1329,7 @@ def aligned_box(
     Parameters
     ----------
     extent : float
-        Largest z-extent of any chain, E, sigma.
+        Upper bound of the z-extent of any chain, E, sigma.
     n_beads : int
         Beads per chain, N.
     kappa : float
@@ -1335,15 +1385,17 @@ def aligned_box(
 
 def close_pairs(
     x: FloatArray, box: float | FloatArray, distance: float = CLOSE_PAIR_DISTANCE
-) -> tuple[int, int]:
+) -> tuple[int, int, list[int]]:
     """Count the pairs of beads of one chain that overlap in the periodic box.
 
     A pair counts if its beads are more than 2 bonds apart along the chain
     and closer than distance under the minimum image. The second count is the
     part that is close only through a periodic image (farther than distance
     in unwrapped coordinates): a chain wrapped onto itself. Phantom walks
-    cross themselves, so the first count is large for them; the second is
-    what the box rule of aligned cells (aligned_box) keeps at zero along z.
+    cross themselves, so the first count is large for them. The third result
+    splits the second by the axis the image lies along (a pair whose image
+    is displaced along two axes counts for both); the box rule of aligned
+    cells (aligned_box) keeps its z entry at zero.
     A diagnostic: nothing is rejected.
 
     Parameters
@@ -1361,6 +1413,9 @@ def close_pairs(
         Pairs closer than distance under the minimum image.
     through_image : int
         Those of them farther apart than distance in unwrapped coordinates.
+    by_axis : list[int]
+        Of through_image, the pairs whose nearest image is displaced along
+        x, y and z.
 
     Raises
     ------
@@ -1375,22 +1430,26 @@ def close_pairs(
     >>> x = np.zeros((1, 6, 3))
     >>> x[0, :, 2] = np.arange(6)
     >>> close_pairs(x, np.array([9.0, 9.0, 5.0]))
-    (1, 1)
+    (1, 1, [0, 0, 1])
     >>> close_pairs(x, 9.0)
-    (0, 0)
+    (0, 0, [0, 0, 0])
     """
     lengths = box_lengths(box)
     if x.ndim != 3 or x.shape[2] != 3:
         raise ValidationError(f"need x of shape (n_chains, n_beads, 3), got {x.shape}")
     i, j = np.triu_indices(x.shape[1], k=3)
     close = through_image = 0
+    by_axis = np.zeros(3, dtype=np.int64)
     for chain in x:
         free = chain[i] - chain[j]
-        image = free - lengths * np.round(free / lengths)
+        shift = np.round(free / lengths)
+        image = free - lengths * shift
         near = (image**2).sum(axis=1) < distance**2
+        wrapped = near & ((free**2).sum(axis=1) >= distance**2)
         close += int(near.sum())
-        through_image += int((near & ((free**2).sum(axis=1) >= distance**2)).sum())
-    return close, through_image
+        through_image += int(wrapped.sum())
+        by_axis += (shift[wrapped] != 0.0).sum(axis=0)
+    return close, through_image, by_axis.tolist()
 
 
 def write_data(path: Path, x: FloatArray, box: float | FloatArray) -> None:
@@ -1536,31 +1595,43 @@ def _check_size(n_chains: int, n_beads: int, max_beads: int) -> None:
         )
 
 
+def _stream(walk_state: int, key: int) -> np.random.Generator:
+    """Return one of the independent random streams of an aligned cell.
+
+    Key 0 places the chains and key 1 grows them. The streams are spawned
+    from the walk seed, so neither is the stream of the walks of a cell
+    without alignment (default_rng(walk_state)).
+    """
+    return np.random.default_rng(np.random.SeedSequence(walk_state, spawn_key=(key,)))
+
+
+def _step_length(sample_cosines: CosineSampler | None) -> float:
+    """Return the bond length of the active walks, sigma."""
+    return INITIAL_WALK_STEP_LENGTH if sample_cosines is None else MELT_MEAN_BOND_LENGTH
+
+
 def _shapes(
     a: argparse.Namespace,
     walk_state: int,
     sample_cosines: CosineSampler | None,
     eta: float | None,
     n_chains: int,
-    batch: int,
 ) -> FloatArray:
-    """Grow one batch of aligned chains in free space, first beads at the origin.
+    """Grow aligned chains in free space, first beads at the origin.
 
     Parameters
     ----------
     a : argparse.Namespace
-        Parsed command line (alignment, n_beads).
+        Parsed command line (n_beads).
     walk_state : int
-        Walk seed (_seeds); each batch has its own random stream, so growing
-        more batches leaves the earlier ones as they are.
+        Walk seed (_seeds); the same seed gives the same random numbers for
+        every eta.
     sample_cosines : CosineSampler or None
         Bond cosine sampler of the --start-kuhn-length walks, or None.
     eta : float or None
         Bias of the walks; None builds straight chains (--alignment 1).
     n_chains : int
-        Chains in the batch.
-    batch : int
-        Index of the batch, from 1 (0 is the stream of the start points).
+        Number of chains.
 
     Returns
     -------
@@ -1568,18 +1639,13 @@ def _shapes(
         Positions relative to each chain's first bead, shape
         (n_chains, n_beads, 3), sigma.
     """
-    rng = np.random.default_rng([walk_state, batch])
+    rng = _stream(walk_state, 1)
     if eta is None:
         # Straight chains along +z or -z, with the bond length of the walks.
-        step = (
-            INITIAL_WALK_STEP_LENGTH
-            if sample_cosines is None
-            else MELT_MEAN_BOND_LENGTH
-        )
+        step = _step_length(sample_cosines)
         x = np.zeros((n_chains, a.n_beads, 3))
-        x[:, :, 2] = rng.choice([-step, step], size=(n_chains, 1)) * np.arange(
-            a.n_beads
-        )
+        signs = rng.choice([-step, step], size=(n_chains, 1))
+        x[:, :, 2] = signs * np.arange(a.n_beads)
         return x
     if sample_cosines is None:
         x = random_walks(rng, n_chains, a.n_beads, 1.0, eta)
@@ -1588,37 +1654,61 @@ def _shapes(
     return x - x[:, :1]
 
 
+def _aligned_size(
+    a: argparse.Namespace, sample_cosines: CosineSampler | None
+) -> tuple[FloatArray, int]:
+    """Return the box and chain count of an aligned cell (--alignment > 0).
+
+    aligned_box with the contour length as the bound on the z-extent, so the
+    result depends only on the options, not on the chains grown.
+
+    Raises
+    ------
+    ValidationError
+        If the cell exceeds --max-beads, or --n-chains makes the box
+        narrower than MIN_ALIGNED_BOX_EDGE.
+    """
+    contour = (a.n_beads - 1) * _step_length(sample_cosines)
+    box, n_chains = aligned_box(
+        contour, a.n_beads, a.kappa, a.density, a.min_beads, a.n_chains
+    )
+    _check_size(n_chains, a.n_beads, a.max_beads)
+    if box[0] < MIN_ALIGNED_BOX_EDGE:
+        enough = math.ceil(a.density * MIN_ALIGNED_BOX_EDGE**2 * box[2] / a.n_beads)
+        raise ValidationError(
+            f"--n-chains {n_chains} gives an aligned box {box[0]:.2f} sigma "
+            f"across (L_x = L_y; L_z = {box[2]:.2f}), narrower than "
+            f"{MIN_ALIGNED_BOX_EDGE:g} sigma; use at least {enough} chains"
+        )
+    return box, n_chains
+
+
 def _ceiling(
     a: argparse.Namespace,
-    needed: int,
+    n_chains: int,
     walk_state: int,
     sample_cosines: CosineSampler | None,
 ) -> float:
-    """Return the largest bond order that biased growth reaches for this cell.
+    """Return the largest bond order that this growth rule reaches for a cell.
 
-    The bond order about z of the cell's first batch of chains grown at
-    ALIGNMENT_MAX_ETA, where each bond is the most aligned of its candidates:
-    the value at which find_eta gives up. Its random stream is that batch's,
-    so it does not disturb the walks of a cell without alignment.
+    The bond order about z of n_chains chains grown at ALIGNMENT_MAX_ETA,
+    where each bond is the most aligned of its candidates: the value at
+    which find_eta gives up. It is not the largest order the sampler allows
+    (module docstring). Its random stream is an aligned cell's, so it does
+    not disturb the walks of a cell without alignment.
     """
-    n_chains = needed if a.n_chains is None else a.n_chains
-    x = _shapes(a, walk_state, sample_cosines, ALIGNMENT_MAX_ETA, n_chains, 1)
+    x = _shapes(a, walk_state, sample_cosines, ALIGNMENT_MAX_ETA, n_chains)
     return float(bond_order_tensor(x)[2, 2])
 
 
 def _aligned_cell(
-    a: argparse.Namespace,
-    needed: int,
-    walk_state: int,
-    sample_cosines: CosineSampler | None,
+    a: argparse.Namespace, walk_state: int, sample_cosines: CosineSampler | None
 ) -> tuple[FloatArray, FloatArray, float | None]:
     """Grow and place the chains of an aligned cell (--alignment > 0).
 
-    The chains are grown in free space, the box is sized from their largest
-    z-extent (aligned_box), and, if the box needs more chains than were
-    grown, more are grown with the same bias and the box is sized again: the
-    extent can only grow, so this ends. Then the chains are placed at
-    uniformly random points of the box.
+    The box and the chain count are fixed first (_aligned_size); then the
+    chains are grown in free space, with the bias that gives the target bond
+    order (find_eta), and placed at uniformly random points of the box.
 
     Returns
     -------
@@ -1632,41 +1722,18 @@ def _aligned_cell(
     Raises
     ------
     ValidationError
-        As find_eta; if the cell exceeds --max-beads; if the chains grown
-        after the search move the bond order out of ALIGNMENT_TOLERANCE; or
-        if the box does not settle (it always does: an internal check).
+        As _aligned_size and find_eta.
     """
+    box, n_chains = _aligned_size(a, sample_cosines)
     shapes = functools.partial(_shapes, a, walk_state, sample_cosines)
-    n_chains = needed if a.n_chains is None else a.n_chains
-    _check_size(n_chains, a.n_beads, a.max_beads)
     eta = None
     if a.alignment < 1.0:
         eta, _ = find_eta(
-            lambda eta: float(bond_order_tensor(shapes(eta, n_chains, 1))[2, 2]),
+            lambda eta: float(bond_order_tensor(shapes(eta, n_chains))[2, 2]),
             a.alignment,
         )
-    x = shapes(eta, n_chains, 1)
-    # Every round but the last adds a chain, and _check_size stops the growth
-    # at --max-beads, so max_beads // n_beads rounds are enough.
-    for batch in range(2, a.max_beads // a.n_beads + 3):
-        box, n_chains = aligned_box(
-            _z_extent(x), a.n_beads, a.kappa, a.density, a.min_beads, a.n_chains
-        )
-        _check_size(n_chains, a.n_beads, a.max_beads)
-        if n_chains <= len(x):
-            break
-        x = np.concatenate([x, shapes(eta, n_chains - len(x), batch)])
-    else:
-        raise ValidationError("the box of the aligned cell did not settle")
-    achieved = float(bond_order_tensor(x)[2, 2])
-    if abs(achieved - a.alignment) > ALIGNMENT_TOLERANCE:
-        raise ValidationError(
-            f"--alignment {a.alignment:g}: the bond order is {achieved:.4f} after "
-            "growing the extra chains of the longer box; use more chains"
-        )
-    start = np.random.default_rng([walk_state, 0]).uniform(
-        0.0, box, size=(len(x), 1, 3)
-    )
+    x = shapes(eta, n_chains)
+    start = _stream(walk_state, 0).uniform(0.0, box, size=(n_chains, 1, 3))
     return x + start, box, eta
 
 
@@ -1724,7 +1791,7 @@ def _cell(
     """
     eta = None
     if a.alignment > 0.0:
-        x, box, eta = _aligned_cell(a, needed, walk_state, sample_cosines)
+        x, box, eta = _aligned_cell(a, walk_state, sample_cosines)
     else:
         # Exactly the builder without --alignment: one stream, cubic box.
         n_chains, edge = _cubic_cell(a, needed)
@@ -1735,18 +1802,25 @@ def _cell(
             x = random_walks(rng, n_chains, a.n_beads, edge)
         box = box_lengths(edge)
     q = bond_order_tensor(x)
-    close, through_image = close_pairs(x, box)
+    close, through_image, by_axis = close_pairs(x, box)
+    biased = eta is not None
     record = {
         "alignment": a.alignment,
         "alignment_achieved": float(q[2, 2]),
+        "alignment_bias": ALIGNMENT_BIAS if biased else None,
         "alignment_eta": eta,
-        "alignment_ceiling": _ceiling(a, needed, walk_state, sample_cosines),
+        "alignment_candidates": ALIGNMENT_CANDIDATES if biased else None,
+        "alignment_ceiling": _ceiling(a, len(x), walk_state, sample_cosines),
         "alignment_axis": "z",
         "max_chain_z_extent": _z_extent(x),
         "bond_order_eigenvalues": np.linalg.eigvalsh(q).tolist(),
         "same_chain_close_pairs": close,
         "same_chain_close_pairs_through_image": through_image,
+        "same_chain_close_pairs_through_image_by_axis": by_axis,
     }
+    if a.alignment == 1.0:
+        record["alignment_bias"] = ALIGNMENT_STRAIGHT
+    _warn_images(x, box, by_axis)
     return x, box, record | chain_statistics(x)
 
 
@@ -1927,7 +2001,36 @@ def _write_replica(
             f"{a.alignment:g}, eta = {seeds['alignment_eta']}); same-chain pairs "
             f"more than 2 bonds apart within {CLOSE_PAIR_DISTANCE:g} sigma: "
             f"{seeds['same_chain_close_pairs']}, of which "
-            f"{seeds['same_chain_close_pairs_through_image']} through a periodic image",
+            f"{seeds['same_chain_close_pairs_through_image']} through a periodic "
+            f"image (x, y, z: {seeds['same_chain_close_pairs_through_image_by_axis']})",
+            flush=True,
+        )
+
+
+def _warn_images(x: FloatArray, box: FloatArray, by_axis: list[int]) -> None:
+    """Warn about each axis along which a chain can reach its own image."""
+    extents = np.ptp(x, axis=1).max(axis=0)
+    for axis in range(3):
+        if extents[axis] + WCA_CUTOFF > box[axis]:
+            print(
+                f"warning: a chain spans {extents[axis]:.2f} sigma along "
+                f"{'xyz'[axis]}, where the box is {box[axis]:.2f}: chains can "
+                f"reach their own periodic image there ({by_axis[axis]} "
+                f"same-chain pairs within {CLOSE_PAIR_DISTANCE:g} sigma through it)",
+                file=sys.stderr,
+                flush=True,
+            )
+
+
+def _warn_kappa(kappa: float) -> None:
+    """Warn if kappa is outside the range the Kuhn-length fit was made for."""
+    low, high = KUHN_FIT_KAPPA_RANGE
+    if not low <= kappa <= high:
+        print(
+            f"warning: kappa = {kappa:g} is outside {low:g} <= kappa <= {high:g}, "
+            "the range of the Kuhn-length fit (Svaneborg and Everaers 2020, "
+            "eq. 57): the Kuhn length, R_g and box size are extrapolated",
+            file=sys.stderr,
             flush=True,
         )
 
@@ -1964,6 +2067,7 @@ def main() -> None:
     ap = _parser()
     a = ap.parse_args()
     _check(ap, a)
+    _warn_kappa(a.kappa)
     rg = rg_estimate(a.n_beads, a.kappa)
     needed = min_chains(a.n_beads, a.kappa, a.density, a.min_beads)
     # The preparation names the run set (polyequil-kg). polyequil-kg passes
@@ -1982,7 +2086,7 @@ def main() -> None:
             _warn_small(a, box_lengths(edge), rg, needed)
             params = _dry_run(a, n_chains, box_lengths(edge), rg, needed)
             state = 0 if a.root_seed is None else _seeds(a.root_seed)[0]
-            ceiling = _ceiling(a, needed, state, sample_cosines)
+            ceiling = _ceiling(a, n_chains, state, sample_cosines)
             params |= preparation | {"alignment_ceiling": ceiling}
             print(json.dumps(params, indent=2), flush=True)
             return
