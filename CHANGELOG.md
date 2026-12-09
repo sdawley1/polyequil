@@ -89,7 +89,7 @@ version and date.
 - D-014: `prepack --method gamers_style` uses probes a sixth of the shortest
   box edge wide, not half of it, for chains longer than the box is wide
   (`build_melt --alignment`); probes of half the width left the density
-  fluctuations across the box in place (WP7, #20).
+  fluctuations across the box in place (WP7, #21).
 
 ## [0.1.0] - 2026-11-25
 
