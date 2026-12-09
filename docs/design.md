@@ -32,7 +32,9 @@ $X_\rho$ is the nonequilibrium index of Hopkins, Stillinger, and Torquato (2012)
 - **H2 (stiffness).** The sensitivity of $X_Q$ to a preparation artifact of fixed amplitude increases with chain stiffness; that of $X_\rho$ does not.
 - **H3 (density channel is nearly blind in the melt).** Well above $T_g$, long-wavelength density relaxes far faster than chain conformations, so $X_\rho \approx 0$ within error almost immediately. $X_\rho$ becomes informative only near $T_g$.
 
-H3 may well hold. That is a reportable result, not a failure, and is why the orientational channel carries the project.
+- **H4 (the density channel has its own clock near $T_g$).** After a temperature jump from $T=1$ to a temperature above but close to $T_g$, at constant pressure, $X_\rho(t)$ relaxes to zero on the structural ($\alpha$) relaxation time, later than $\rho$ and $P$ become stationary. This is H1's ordering in the regime where H3 says the density channel is informative, and unlike a glass below $T_g$ it has a reachable equilibrium reference: the same melt at long times.
+
+H3 may well hold. That is a reportable result, not a failure, and is why the orientational channel carries the project. H3 is tested on melts cooled to temperatures above and below $T_g$; H4 on the quench. Below $T_g$ a positive $X_\rho$ is expected for a simple reason (the structure, hence $S(0)$, is frozen while $T\kappa_T$ keeps falling; Marcotte et al. 2013, Ikeda and Berthier 2015), so the result there is the size and cooling-rate dependence of $X_\rho$, not its sign.
 
 **Sensitivity** is defined operationally: the minimum artifact amplitude $\lambda^*$ at which a diagnostic differs from the equilibrium reference by more than $z=3$ standard errors, as a function of the number of replicas $M$ and the time $t$ since preparation. A $\lambda=0$ control fixes the false-positive rate.
 
@@ -43,6 +45,7 @@ These are the points the draft left undefined; each is a place an implementation
 1. **$S(q\to0)$ cannot be read off at $q=0$.** At fixed $N$, $S(0)\equiv0$. Compute $S(\mathbf q)$ on reciprocal-lattice vectors, then extrapolate with $S(q)=S_0+a q^2$ over $q<q_{\max}$ **[PILOT]**. Report $S_0$ with the fit uncertainty and the sensitivity to $q_{\max}$.
 2. **Statistical cost.** A single mode's $|\rho_{\mathbf q}|^2/N$ has relative standard deviation $\approx 1$. The lowest shell has 3 independent modes, so one frame from $M=16$ replicas gives $\sim 14\%$ at $q_{\min}$. Time-resolved $X_\rho(t)$ therefore needs a window average; the window length versus time resolution trade-off must be reported, not hidden.
 3. **$\kappa_T$ is measured as a response**: finite difference of $P(\rho)$ from short runs at $\rho(1\pm\epsilon)$ at fixed $T$. NPT volume fluctuations, $\kappa_T=\langle\delta V^2\rangle/(k_BT\langle V\rangle)$, are a cross-check only (they are themselves a fluctuation estimate). Thermostat and barostat must sample the correct ensemble (Nosé–Hoover/MTK or Langevin; never Berendsen).
+   Above $T_g$, $\kappa_T$ is the *relaxed* response: the runs at $\rho(1\pm\epsilon)$ are long enough for the pressure to relax. Below $T_g$ that is not reachable, and the short-time (glassy) response is a different, smaller number; both are reported there, each labelled, because $X_\rho$ depends on which is used.
 4. **Orientation is not conserved**, so $S_Q$ is evaluated directly at $q=0$ with no extrapolation. In the isotropic phase all five independent components of $\mathsf Q=\sum_b(\hat u_b\hat u_b-\mathsf I/3)$ are equivalent and $\langle(\sum_b P_2)^2\rangle = \tfrac{3}{10}\langle\mathsf Q{:}\mathsf Q\rangle$; use the full contraction for a fivefold gain in statistics. A nonzero mean $\langle\mathsf Q\rangle$ or unequal components is itself a (cheaper) anisotropy diagnostic and is always reported alongside $X_Q$. *Implemented (WP5):* $S_Q(k)$ is computed on the same reciprocal-lattice shells as $S(k)$, including $k=0$; the direct $S_Q(0)$ is the estimator, and the $S_0+ak^2$ extrapolation of $S_Q(k>0)$ is reported as a cross-check (the two agree within error on `trajectories/ex`).
 5. **Segment scale.** $\hat u_b$ is the unit vector spanning $n_s$ consecutive bonds; $n_s=1$ and $n_s\approx$ one Kuhn length are both computed.
 6. **The draft's orientational relation is inconsistent** (one version carries a factor $\rho$, the struck-out version does not). With per-bond normalization, as above, there is no $\rho$.
@@ -53,7 +56,20 @@ These are the points the draft left undefined; each is a place an implementation
 
 ## 4. Study design
 
-**Model.** Kremer–Grest bead–spring melt (FENE + WCA) with a bending potential $U=k_\theta(1+\cos\theta)$ in LJ units, at the standard state point $\rho=0.85$, $T=1$. An additional near-$T_g$ state point with attractive LJ tests H3 **[PILOT]**.
+**Model.** Kremer–Grest bead–spring melt (FENE + WCA) with a bending potential $U=k_\theta(1+\cos\theta)$ in LJ units, at the standard state point $\rho=0.85$, $T=1$. Additional state points near $T_g$, with attractive interactions, test H3 and H4 **[PILOT]**.
+
+**Attractive models.** The purely repulsive melt has no glass transition at accessible pressure, so the near-$T_g$ state points use two published attractive variants of the same bead–spring chain, each in its own subpackage next to `polyequil.kg`:
+
+| Model | Change from Kremer–Grest | Reported $T_g$ | Use |
+|---|---|---|---|
+| Grest (2016) | LJ cutoff $2.5\,\sigma$ instead of $2^{1/6}\sigma$, truncated and shifted | $\approx0.43$ ($k_\theta=0$), $\approx0.48$ ($k_\theta=1.5$) | Minimal change; flexible chains. With $k_\theta>0$ the chains stretch on cooling ($\langle R^2\rangle$ grows by 73% from $T=1$ to $0.5$ at $k_\theta=1.5$) |
+| Hsu and Kremer (2019) | Short cosine well added to WCA between non-bonded beads; bending potential replaced by one that keeps conformations temperature-independent | $\approx0.64$ ($N=50$), $\approx0.67$ (long chains) | Stiff chains; $P=0$ at $\rho=0.85$, $T=1$ with the Kremer–Grest conformations |
+
+- *Constant pressure, not constant density.* With attraction, $\rho=0.85$ at $T=1$ lies in the two-phase region (Grest 2016) and cavitates on cooling (Bennemann et al. 1998), which would corrupt $S(q\to0)$. Every attractive state point is reached at constant pressure ($P=0$ by default; Grest used $P=0.02$) and then run in NVT at the mean volume of its set of replicas, so the replicas share one box and one set of wavevectors.
+- *Preparation.* Chains are prepared exactly as for the repulsive melt (any protocol of the table above, WCA, $T=1$, $\rho=0.85$); only then is the attraction switched on. Both papers report unchanged conformations at $T=1$.
+- *Thermal histories.* (i) isothermal: jump to $T$, hold, production: the equilibrium reference above $T_g$; (ii) continuous cooling at a fixed rate through $T_g$ (H3); (iii) quench: the same jump with the relaxation itself recorded from $t=0$ (H4); (iv) stepwise cooling with a production segment at each temperature (Hsu and Kremer's schedule).
+
+Temperatures, cooling rates, hold times and chain length are **[PILOT]**.
 
 | Factor | Levels (defaults) |
 |---|---|
@@ -245,6 +261,14 @@ Carried over from the draft:
 - M. J. Abraham *et al.*, SoftwareX **1–2**, 19 (2015).
 - D. Chandler, *Introduction to Modern Statistical Mechanics* (Oxford, 1987).
 - R. Zwanzig, *Nonequilibrium Statistical Mechanics* (Oxford, 2001).
+
+Added for the attractive models and the near-$T_g$ tests:
+
+- G. S. Grest, J. Chem. Phys. **145**, 141101 (2016) — Kremer–Grest with attractive LJ ($r_c=2.5\,\sigma$).
+- H.-P. Hsu and K. Kremer, J. Chem. Phys. **150**, 091101 (2019) — bead–spring model for the glass transition.
+- C. Bennemann, W. Paul, K. Binder, and B. Dünweg, Phys. Rev. E **57**, 843 (1998) — attractive bead–spring glass former; cavitation at fixed density.
+- É. Marcotte, F. H. Stillinger, and S. Torquato, J. Chem. Phys. **138**, 12A508 (2013) — $X$ on cooling through the glass transition.
+- A. Ikeda and L. Berthier, Phys. Rev. E **92**, 012309 (2015) — frozen and thermal parts of $S(k)$ in a solid (journal reference from memory — **verify**).
 
 Added here from memory — **verify each before submission**:
 
