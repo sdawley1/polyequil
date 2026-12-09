@@ -115,9 +115,12 @@ ours:
   integer p sum n^2 - (sum n)^2 over the p probes.
 - R (--probe-radius) defaults to the root-mean-square radius of gyration of
   the chains in the cell: random placement creates density fluctuations on
-  the scale of a chain. If that exceeds half the shortest box edge (aligned
-  chains in the narrow box of build_melt --alignment), the default is that
-  half edge, the largest radius allowed.
+  the scale of a chain. If that exceeds half the shortest box edge, the
+  largest radius allowed (aligned chains in the narrow box of build_melt
+  --alignment), the default is a sixth of that edge (default_probe_radius):
+  probes as wide as half the box hardly respond to a density wave across it,
+  and the pre-packing would leave it in place (DEFECTS.md, D-014). The radius
+  sets what is evened: wavelengths above about three radii.
 - A move puts the chain's centre (mean bead position) at a point uniform in
   the box. --attempts-per-chain (default 30) times the number of chains moves
   are attempted.
@@ -190,6 +193,11 @@ from polyequil.reciprocal import collective_amplitudes, reciprocal_shells
 # ============================================================
 
 MOVES = ("translation", "rotation", "reflection", "inversion", "exchange")
+# gamers_style's default probe radius, as a fraction of the shortest box edge,
+# for chains whose radius of gyration exceeds half that edge: the largest of
+# the fractions tried (1/2, 1/3, 1/4, 1/6) that evened the four longest
+# density waves across the box (DEFECTS.md, D-014).
+PROBE_EDGE_FRACTION = 1 / 6
 AUHL = (
     "Auhl, Everaers, Grest, Kremer and Plimpton, J. Chem. Phys. 119, 12718 "
     "(2003), section VI.A"
@@ -539,6 +547,53 @@ def probe_centres(box: float | FloatArray, radius: float) -> FloatArray:
     ]
     grid = np.meshgrid(*lines, indexing="ij")
     return np.stack(grid, axis=-1).reshape(-1, 3)
+
+
+def default_probe_radius(x: FloatArray, box: float | FloatArray) -> float:
+    """Return the probe radius gamers_style uses when none is given.
+
+    This is the root-mean-square radius of gyration of the chains, the scale
+    of the density fluctuations that random placement creates. Chains longer
+    than the box is wide (build_melt --alignment) can have a radius of
+    gyration above half the shortest edge, the largest radius probe_centres
+    allows; the radius is then PROBE_EDGE_FRACTION of that edge, because
+    probes near half the box width leave the density wave across the box in
+    place (DEFECTS.md, D-014).
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Unwrapped positions, shape (n_chains, n_beads, 3), sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
+
+    Returns
+    -------
+    float
+        Probe radius, sigma, in (0, shortest box edge / 2].
+
+    Raises
+    ------
+    ValidationError
+        If x does not have shape (n_chains, n_beads, 3); as box_lengths.
+
+    Examples
+    --------
+    Rods of 3 beads have R_g = sqrt(2 / 3), which fits a box of 4 but not a
+    box 1 wide:
+
+    >>> x = np.array([[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]]])
+    >>> round(default_probe_radius(x, 4.0), 4)
+    0.8165
+    >>> default_probe_radius(x, np.array([1.0, 1.0, 6.0])) == 1.0 / 6
+    True
+    """
+    if x.ndim != 3 or x.shape[2] != 3:
+        raise ValidationError(f"need x of shape (n_chains, n_beads, 3), got {x.shape}")
+    shortest = float(np.min(box_lengths(box)))
+    spread = x - x.mean(axis=1, keepdims=True)
+    radius = float(np.sqrt((spread**2).sum(axis=2).mean()))
+    return radius if radius <= shortest / 2 else shortest * PROBE_EDGE_FRACTION
 
 
 def probe_counts(
@@ -1244,7 +1299,8 @@ def _add_gamers_style_arguments(ap: argparse.ArgumentParser) -> None:
     g.add_argument(
         "--probe-radius",
         type=float,
-        help="probe radius, sigma (default: the chains' radius of gyration)",
+        help="probe radius, sigma (default: the chains' radius of gyration, or "
+        "a sixth of the shortest box edge if that exceeds half the edge)",
     )
 
 
@@ -1271,12 +1327,8 @@ def _run_gamers_style(
         Entries of the "prepack" record of seeds.json.
     """
     radius = a.probe_radius
-    if radius is None:  # root-mean-square radius of gyration of the chains
-        spread = x - x.mean(axis=1, keepdims=True)
-        radius = float(np.sqrt((spread**2).sum(axis=2).mean()))
-        # Aligned chains can be longer than the box is wide (build_melt
-        # --alignment): no probe may exceed half the shortest edge.
-        radius = min(radius, float(np.min(box)) / 2)
+    if radius is None:
+        radius = default_probe_radius(x, box)
     n_attempts = round(a.attempts_per_chain * len(x))
     record: dict[str, Any] = {
         "citation": GAMERS_STYLE,
@@ -1287,7 +1339,8 @@ def _run_gamers_style(
             "probes": "fixed lattice of spheres, spacing <= radius; the "
             "variance is exact and compared between the same probes",
             "probe_radius": radius,
-            "probe_radius_default": "radius of gyration of the chains",
+            "probe_radius_default": "radius of gyration of the chains, or a "
+            "sixth of the shortest box edge if that exceeds half the edge",
             "attempts_per_chain": a.attempts_per_chain,
             "move": "chain centre to a uniformly random point of the box",
         },
