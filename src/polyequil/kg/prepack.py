@@ -114,7 +114,9 @@ ours:
   integer p sum n^2 - (sum n)^2 over the p probes.
 - R (--probe-radius) defaults to the root-mean-square radius of gyration of
   the chains in the cell: random placement creates density fluctuations on
-  the scale of a chain.
+  the scale of a chain. If that exceeds half the shortest box edge (aligned
+  chains in the narrow box of build_melt --alignment), the default is that
+  half edge, the largest radius allowed.
 - A move puts the chain's centre (mean bead position) at a point uniform in
   the box. --attempts-per-chain (default 30) times the number of chains moves
   are attempted.
@@ -1201,6 +1203,9 @@ def _run_gamers_style(
     if radius is None:  # root-mean-square radius of gyration of the chains
         spread = x - x.mean(axis=1, keepdims=True)
         radius = float(np.sqrt((spread**2).sum(axis=2).mean()))
+        # Aligned chains can be longer than the box is wide (build_melt
+        # --alignment): no probe may exceed half the shortest edge.
+        radius = min(radius, float(np.min(box)) / 2)
     n_attempts = round(a.attempts_per_chain * len(x))
     record: dict[str, Any] = {
         "citation": GAMERS_STYLE,

@@ -843,6 +843,10 @@ def test_set_suffix_names_the_preparation():
         "--prepack", "auhl", "--protocol", "gamers",
     )  # fmt: skip
     assert driver._set_suffix(full) == "_msid_matching_cone_prepack_auhl_gamers"
+    assert driver._set_suffix(options("--alignment", "0")) == "_fjc"
+    assert driver._set_suffix(options("--alignment", "0.5")) == "_fjc_align0.5"
+    aligned = options("--start-kuhn-length", "--alignment", "1.0", "--prepack", "auhl")
+    assert driver._set_suffix(aligned) == "_msid_matching_fixed_align1_prepack_auhl"
 
 
 @pytest.mark.parametrize(
@@ -854,6 +858,8 @@ def test_set_suffix_names_the_preparation():
         ["--protocol", "21step", "--steps-per-ps", "0"],
         ["--angle-distribution", "cone"],
         ["--protocol", "auhl2003"],
+        ["--alignment", "1.5"],
+        ["--alignment", "0.5", "--prepack", "auhl"],
         ["--kappa", "abc"],
         ["--kappa", "nan"],
         ["--kappa", "1_5"],
@@ -931,6 +937,34 @@ def test_a_set_refuses_other_options(tmp_path):
     # The same options again: the prepared replica is kept as it is.
     assert run_driver(tmp_path, "--kappa", "1.5", "--replicas", "1").returncode == 1
     assert cell_file.read_bytes() == before
+
+
+def test_alignment_names_the_set_and_reaches_the_builder(tmp_path):
+    done = run_driver(
+        tmp_path, "--kappa", "1.5", "--replicas", "2", "--alignment", "1",
+        "--prepack", "gamers_style",
+    )  # fmt: skip
+    assert done.returncode == 1 and done.stderr.count("FAILED") == 2  # no LAMMPS
+    set_dir = tmp_path / "N20_k1.5_fjc_align1_prepack_gamers_style"
+    assert json.loads((set_dir / "set.json").read_text())["alignment"] == 1.0
+    for replica in ("rep000", "rep001"):
+        seeds = json.loads((set_dir / replica / "seeds.json").read_text())
+        assert seeds["alignment_achieved"] == 1.0 and seeds["n_chains"] == 40
+        lx, ly, lz = seeds["box_lengths"]
+        assert lx == ly < lz and "box_length" not in seeds
+        # rods longer than the box is wide: the probe radius is capped
+        assert seeds["prepack"]["our_choices"]["probe_radius"] == lx / 2
+
+
+def test_a_set_recorded_before_alignment_is_still_accepted(tmp_path):
+    assert run_driver(tmp_path, "--kappa", "1.5", "--replicas", "1").returncode == 1
+    record = tmp_path / "N20_k1.5_fjc/set.json"
+    options_then = json.loads(record.read_text())
+    del options_then["alignment"]
+    record.write_text(json.dumps(options_then))
+    done = run_driver(tmp_path, "--kappa", "1.5", "--replicas", "2")
+    assert "other options" not in done.stderr
+    assert (tmp_path / "N20_k1.5_fjc/rep001/initial.data").exists()
 
 
 def test_a_locked_replica_is_skipped(tmp_path):

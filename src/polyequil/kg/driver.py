@@ -23,9 +23,11 @@ How a system is prepared is chosen by three groups of flags:
   make_protocol's. auhl2003 needs --start-kuhn-length.
 
 Runs go to RUNS (--runs; default kg_runs in the current directory), in
-RUNS/N<n-beads>_k<kappa>_<preparation>[_prepack_<method>]
+RUNS/N<n-beads>_k<kappa>_<preparation>[_align<S>][_prepack_<method>]
 [_<protocol>]/rep<NNN>, where <preparation> is the "preparation" recorded in
-seeds.json (fjc or msid_matching_<distribution>) and the protocol is named
+seeds.json (fjc or msid_matching_<distribution>), _align<S> marks cells built
+with --alignment S > 0 (build_melt: bonds start aligned along z, in a box
+longer along z; e.g. _align0.5, _align1) and the protocol is named
 only when it is not fast_pushoff. Preparations therefore never share a set,
 and new replicas of a set are built like its existing ones: without
 --n-chains they reuse the set's chain count. The first invocation writes the
@@ -137,7 +139,9 @@ SEED_SCHEME = (
 )
 # Options that change a set's results: recorded in set.json and compared.
 SET_OPTIONS: tuple[str, ...] = ("n_beads", "n_chains", "min_beads", "root_seed")
-SET_OPTIONS += ("start_kuhn_length",)
+SET_OPTIONS += ("start_kuhn_length", "alignment")
+# Options newer than some recorded sets: the value a set without them had.
+SET_DEFAULTS = {"alignment": 0.0}
 SET_OPTIONS += ("angle_distribution", "prepack", "protocol", *PROTOCOL_OPTIONS)
 SET_OPTIONS += ("production_steps",)
 
@@ -182,6 +186,11 @@ def _add_preparation_arguments(ap: argparse.ArgumentParser) -> None:
     g.add_argument(
         "--angle-distribution", choices=("fixed", "cone", "boltzmann"),
         help="bond angles of the --start-kuhn-length walks (default: fixed)",
+    )  # fmt: skip
+    g.add_argument(
+        "--alignment", type=float, default=0.0,
+        help="start with the bonds aligned along z at this bond orientational "
+        "order, in [0, 1] (build_melt; default 0: isotropic)",
     )  # fmt: skip
     g.add_argument(
         "--prepack", choices=("auhl", "gamers_style"),
@@ -291,6 +300,13 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
             ap.error(f"{flag} is only for --protocol {' or '.join(protocols)}")
         if value is not None and not value > 0:
             ap.error(f"{flag} must be positive, got {value}")
+    if not 0.0 <= a.alignment <= 1.0:
+        ap.error(f"--alignment must be in [0, 1], got {a.alignment}")
+    if a.alignment > 0.0 and a.prepack == "auhl":
+        ap.error(
+            "--prepack auhl rotates and reflects chains, which would undo "
+            "--alignment; use --prepack gamers_style"
+        )
     if a.protocol == "auhl2003" and not a.start_kuhn_length:
         ap.error(
             "--protocol auhl2003 needs --start-kuhn-length: beads i and i + 2 "
@@ -336,6 +352,8 @@ def _set_suffix(a: argparse.Namespace) -> str:
     suffix = "_fjc"  # seeds.json "preparation"
     if a.start_kuhn_length:
         suffix = f"_msid_matching_{a.angle_distribution or 'fixed'}"
+    if a.alignment > 0.0:
+        suffix += f"_align{a.alignment:g}"
     if a.prepack:
         suffix += f"_prepack_{a.prepack}"
     if a.protocol != PROTOCOLS[0]:
@@ -377,7 +395,7 @@ def _check_set(a: argparse.Namespace, kappa: float, set_dir: Path) -> None:
     different = [
         f"{name}: set has {recorded.get(name)!r}, now {value!r}"
         for name, value in now.items()
-        if value is not None and recorded.get(name) != value
+        if value is not None and recorded.get(name, SET_DEFAULTS.get(name)) != value
     ]
     if different:
         raise SystemExit(
@@ -484,6 +502,8 @@ def _build(session: _Session, kappa: float, replica: Path, r: int) -> bool:
     if a.start_kuhn_length:
         build += ["--start-kuhn-length"]
         build += ["--angle-distribution", a.angle_distribution or "fixed"]
+    if a.alignment > 0.0:
+        build += ["--alignment", a.alignment]
     if n_chains is not None:
         build += ["--n-chains", n_chains]
     if not _module(session, "build_melt", replica, *build):
