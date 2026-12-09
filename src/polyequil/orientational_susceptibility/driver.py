@@ -19,8 +19,13 @@ body diagonal probe two classes of the order tensor that need not respond
 equally at finite size, while S_Q(0) averages both. Parents with an even
 replica number therefore get the field along [001] and the odd ones along
 [111], and chi = (2 chi_axis + 3 chi_diagonal) / 5
-(``conventions.CHI_COMBINATION``). A set needs at least two parents per
-direction, so four in all; eight is the recommended number.
+(``conventions.CHI_COMBINATION``). The number is the one in the directory
+name repNNN, so a parent keeps its direction and seeds whichever other
+replicas are finished. A set needs at least two parents per direction; eight
+in all is the recommended number. The weights hold for a cubic box. With so
+few parents an error bar has few degrees of freedom: with four per
+direction, a difference of 3 standard errors occurs by chance in 2 to 6 % of
+cases, not 0.3 %.
 
 Run length. The parents must be equilibrated: the melt can only respond as
 fast as its chains reorient, which is also why chi cannot be measured this
@@ -30,14 +35,19 @@ times of the chains, since the slowest chain mode carries part of the static
 response: the default, 9000 tau, is three Rouse times at N = 50,
 k_theta = 1.5 (about 2800 tau from the fits of Svaneborg and Everaers,
 Macromolecules 53, 1917, 2020), and is too short for longer or stiffer
-chains. Whether it was enough is checked, not assumed: chi from the first
-and from the second half of the kept time must agree (reported).
+chains. chi from the first and from the second half of the kept time is
+reported, as a paired difference across parents. That exposes a response
+still rising on the scale of the run, not one much slower than the run, and
+no bias smaller than about twice the error of chi: the discard has to be
+chosen from the chains' relaxation time, and this check only guards it.
 
 Defaults. Strengths 0.05, 0.1 and 0.2: for independent bonds
 <P2> = a/5 + a^2/35 - a^3/175 with a = h / T, so the quadratic fit over
 +-0.2 is biased by about a^2/35, 0.1 %, while one field of 0.1 at 5000 beads
-gives chi to about 2 % in 1e4 tau. The fields being weak enough for the melt
-is checked too: a cubic fit and the weakest +-pair must give the same chi.
+gives chi to a few percent in 1e4 tau (an estimate, not yet measured). For
+the melt, a cubic fit and the weakest +-pair are reported next to chi; both
+are two to five times noisier than chi, so they expose only a gross
+nonlinearity.
 
 The field runs inside LAMMPS in Python by default (field.py; PYTHON package
 with NumPy, one process per run, about three times slower than no field).
@@ -48,10 +58,11 @@ Output, in OUT (default <set>/chi): one LAMMPS log per run in
 OUT/rep<NNN>/h<strength>/, and OUT/chi.json with chi, the two directions'
 fits and per-parent values, and the checks: isotropy (axis against
 diagonal), nonlinearity, plateau, the order at h = 0, the part of the order
-tensor the field does not drive (zero by symmetry), and the kinetic
-temperatures. Re-running skips finished runs and repeats the analysis; a set
-keeps the options of its first invocation (recorded in the JSON file), and
-other options are refused.
+tensor the field does not drive, as its mean and as its slope against h
+(both zero by symmetry), and the kinetic temperatures. Re-running skips
+finished runs and repeats the analysis; a set keeps the options of its first
+invocation (OUT/options.json, written before the first run), and other
+options are refused.
 
 Usage:
     polyequil-chi kg_runs/N50_k0.0_fjc
@@ -70,6 +81,7 @@ Andrea Aude
 import argparse
 import json
 import math
+import re
 import shlex
 import shutil
 import subprocess
@@ -94,15 +106,19 @@ from polyequil.errors import FormatError, ValidationError
 from polyequil.indices import Estimate
 from polyequil.io.lammps import read_log
 from polyequil.kg._data import write_json
-from polyequil.kg.driver import MAX_SEED, _default_jobs, _lammps_info
+from polyequil.kg.driver import MAX_SEED, _default_jobs, _lammps_info, _read_json
 from polyequil.orientational_susceptibility.estimate import (
     ResponseFit,
     chi_from_response,
+    fit_response,
     response_fit,
     run_means,
 )
 from polyequil.orientational_susceptibility.field import (
+    TENSOR_COLUMNS,
     TENSOR_COMPONENTS,
+    TENSOR_ROWS,
+    component_weights,
     unit_direction,
 )
 
@@ -121,6 +137,8 @@ MIN_PARENTS: int = 2  # per direction: the fewest that give an error bar
 # What LAMMPS logs, and nothing more, when it loads a plugin built for
 # another version (PLUGIN/plugin.cpp): the run goes on with an unsafe fix.
 PLUGIN_MISMATCH = "compiled for LAMMPS version"
+LOG_HEAD: int = 20_000  # bytes of a log that surely hold the plugin message
+LOG_TAIL: int = 500  # bytes that hold LAMMPS's closing line
 # The -var names the driver passes to response.in.
 LAMMPS_VARIABLES: tuple[str, ...] = (
     "parent", "h", "nx", "ny", "nz", "here", "ktheta", "lseed", "nsteps", "dt",
@@ -131,7 +149,7 @@ RECORDED_OPTIONS: tuple[str, ...] = (
     "strengths", "run_time", "discard", "dt", "ktheta", "root_seed",
 )  # fmt: skip
 SEED_SCHEME = (
-    "numpy SeedSequence(root_seed, spawn_key=(replica, field index)), "
+    "numpy SeedSequence(root_seed, spawn_key=(replica number, field index)), "
     "first uint32 mod MAX_SEED, plus 1"
 )
 
@@ -150,6 +168,29 @@ def field_strengths(strengths: Sequence[float]) -> list[float]:
     [-0.1, -0.05, 0.0, 0.05, 0.1]
     """
     return sorted({0.0, *strengths, *(-s for s in strengths)})
+
+
+def replica_number(name: str) -> int:
+    """Return the number in a replica directory name ``repNNN``.
+
+    A parent's field direction and seeds follow from this number, never from
+    its place among the replicas that happen to be finished (DEFECTS.md D-017).
+
+    Raises
+    ------
+    ValidationError
+        If the name is not ``rep`` followed by digits only.
+
+    Examples
+    --------
+    >>> from polyequil.orientational_susceptibility.driver import replica_number
+    >>> replica_number("rep012")
+    12
+    """
+    match = re.fullmatch(r"rep(\d+)", name)
+    if match is None:
+        raise ValidationError(f"not a replica directory name (repNNN): {name!r}")
+    return int(match.group(1))
 
 
 def direction_name(replica: int) -> str:
@@ -203,9 +244,12 @@ def run_summary(
     ------
     FormatError
         If the log has no thermo block or lacks a column.
+    OSError
+        If the log cannot be opened.
     ValidationError
-        If fewer than two rows are kept, or the direction is not a non-zero
-        vector of three finite numbers.
+        If fewer than two rows are kept, ``discard`` is negative or not
+        finite, or the direction is not a non-zero vector of three finite
+        numbers.
 
     Examples
     --------
@@ -230,15 +274,12 @@ def run_summary(
         n = unit_direction(direction)
     except ValueError as exc:
         raise ValidationError(str(exc)) from exc
-    # n.q.n over the six stored components: off-diagonal ones count twice
-    rows = ["xyz".index(c[0]) for c in TENSOR_COMPONENTS]
-    columns = ["xyz".index(c[1]) for c in TENSOR_COMPONENTS]
-    weights = n[rows] * n[columns] * np.where(np.equal(rows, columns), 1.0, 2.0)
     tensor = np.stack([thermo[name] for name in names], axis=1)
     time = thermo["time"]
-    mean, first, second = run_means(time, 1.5 * tensor @ weights, discard=discard)
+    order = tensor @ component_weights(n)
+    mean, first, second = run_means(time, order, discard=discard)
     kept = time >= discard
-    uniaxial = (np.outer(n, n) - np.eye(3) / 3.0)[rows, columns]
+    uniaxial = (np.outer(n, n) - np.eye(3) / 3.0)[TENSOR_ROWS, TENSOR_COLUMNS]
     residual = (tensor[kept].mean(axis=0) - mean * uniaxial).tolist()
     return {
         "order": mean,
@@ -261,8 +302,8 @@ def analyse(plan: dict[str, Any]) -> dict[str, Any]:
     halves: dict[str, list[Any]] = {name: [] for name in CHI_DIRECTIONS}
     residual: dict[str, list[Any]] = {name: [] for name in CHI_DIRECTIONS}
     temperatures = []
-    for r, parent in enumerate(plan["parents"]):
-        name = direction_name(r)
+    for parent in plan["parents"]:
+        name = direction_name(replica_number(parent.name))
         runs = [
             run_summary(
                 run_directory(plan["out"], parent.name, h) / "log.lammps",
@@ -273,7 +314,7 @@ def analyse(plan: dict[str, Any]) -> dict[str, Any]:
         ]
         order[name].append([run["order"] for run in runs])
         halves[name].append([run["order_halves"] for run in runs])
-        residual[name].append(np.mean([run["residual"] for run in runs], axis=0))
+        residual[name].append([run["residual"] for run in runs])
         temperatures += [run["temperature"] for run in runs]
     result = chi_from_response(fields, order["axis"], order["diagonal"])
     report: dict[str, Any] = {
@@ -290,7 +331,9 @@ def analyse(plan: dict[str, Any]) -> dict[str, Any]:
             fit, fields, np.asarray(halves[name]), np.asarray(residual[name])
         )
         report[name]["parents"] = [
-            p.name for r, p in enumerate(plan["parents"]) if direction_name(r) == name
+            p.name
+            for p in plan["parents"]
+            if direction_name(replica_number(p.name)) == name
         ]
         report[name]["direction"] = list(CHI_DIRECTIONS[name])
     report |= {
@@ -356,12 +399,17 @@ def _direction_report(
     halves: NDArray[np.float64],
     residual: NDArray[np.float64],
 ) -> dict[str, Any]:
-    """Return one direction's fit and checks; halves (R, H, 2), residual (R, 6)."""
+    """Return one direction's fit and checks; halves (R, H, 2), residual (R, H, 6)."""
     first = response_fit(fields, halves[:, :, 0]).per_replica
     second = response_fit(fields, halves[:, :, 1]).per_replica
-    drift = second - first
-    count = residual.shape[0]
-    error = residual.std(axis=0, ddof=1) / math.sqrt(count)
+    # The undriven part of the order tensor, per parent: its mean over the
+    # fields, and its slope against h. The mean alone cannot see a response
+    # along a wrong axis, which is odd in h and cancels (DEFECTS.md D-018).
+    mean = residual.mean(axis=1)
+    slope = np.stack(
+        [fit_response(fields, residual[:, :, k], degree=1)[:, 1] for k in range(6)],
+        axis=1,
+    )
     return {
         "chi": _json(fit.chi),
         "chi_per_parent": fit.per_replica.tolist(),
@@ -369,16 +417,18 @@ def _direction_report(
         "curvature": _json(fit.curvature),
         "chi_cubic_fit": _json(fit.chi_cubic),
         "chi_weakest_pair": _json(fit.chi_pair),
-        "chi_second_half_minus_first": {
-            "value": float(drift.mean()),
-            "error": float(drift.std(ddof=1) / math.sqrt(drift.size)),
-        },
-        "undriven_order": {
-            "components": list(TENSOR_COMPONENTS),
-            "value": residual.mean(axis=0).tolist(),
-            "error": error.tolist(),
-        },
+        "chi_second_half_minus_first": _across_parents(second - first),
+        "undriven_order": _across_parents(mean)
+        | {"components": list(TENSOR_COMPONENTS)},
+        "undriven_response": _across_parents(slope)
+        | {"components": list(TENSOR_COMPONENTS)},
     }
+
+
+def _across_parents(values: NDArray[np.float64]) -> dict[str, Any]:
+    """Return the mean and standard error over the first axis, as JSON values."""
+    error = values.std(axis=0, ddof=1) / math.sqrt(values.shape[0])
+    return {"value": values.mean(axis=0).tolist(), "error": error.tolist()}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -388,7 +438,13 @@ def _parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    # ----- what to measure -----
+    _add_measurement_arguments(ap)
+    _add_run_arguments(ap)
+    return ap
+
+
+def _add_measurement_arguments(ap: argparse.ArgumentParser) -> None:
+    """Add the options that say what is measured (recorded with the result)."""
     ap.add_argument(
         "sets",
         nargs="+",
@@ -438,7 +494,10 @@ def _parser() -> argparse.ArgumentParser:
         default=0,
         help="root of the Langevin seeds (default: %(default)s)",
     )
-    # ----- how to run -----
+
+
+def _add_run_arguments(ap: argparse.ArgumentParser) -> None:
+    """Add the options that say how the runs are made."""
     ap.add_argument(
         "--plugin",
         type=Path,
@@ -459,7 +518,6 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="output directory (default: <set>/chi; one set only)",
     )
-    return ap  # fmt: skip
 
 
 def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
@@ -474,9 +532,12 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
             or value < 0.0
             or (name != "discard" and value == 0)
         ):
-            ap.error(f"--{name.replace('_', '-')} must be positive, got {value}")
-    if a.root_seed < 0 or (a.jobs is not None and a.jobs < 1):
-        ap.error("--root-seed must be >= 0 and --jobs >= 1")
+            least = ">= 0" if name == "discard" else "positive"
+            ap.error(f"--{name.replace('_', '-')} must be {least}, got {value}")
+    if a.root_seed < 0:
+        ap.error(f"--root-seed must be >= 0, got {a.root_seed}")
+    if a.jobs is not None and a.jobs < 1:
+        ap.error(f"--jobs must be >= 1, got {a.jobs}")
     if a.out is not None and len(a.sets) > 1:
         ap.error("--out takes one set; the default is <set>/chi for each")
     if a.plugin is not None and not a.plugin.is_file():
@@ -509,12 +570,15 @@ def _ktheta(a: argparse.Namespace, parents: Sequence[Path]) -> float:
 
 
 def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
-    """Return what to run for one set; refuse options other than the recorded."""
+    """Return what to run for one set; record its options or refuse other ones."""
     parents = sorted(p.parent for p in set_dir.glob("rep*/final.restart"))
-    if len(parents) < 2 * MIN_PARENTS:
+    names = [direction_name(replica_number(p.name)) for p in parents]
+    counts = {name: names.count(name) for name in CHI_DIRECTIONS}
+    if min(counts.values()) < MIN_PARENTS:
         raise ValidationError(
-            f"found {len(parents)} finished replicas (rep*/final.restart); need at "
-            f"least {2 * MIN_PARENTS}, {MIN_PARENTS} per field direction"
+            f"found {len(parents)} finished replicas (rep*/final.restart): "
+            f"{counts['axis']} with an even number and {counts['diagonal']} with an "
+            f"odd one; need at least {MIN_PARENTS} of each, one field direction each"
         )
     options = {
         "strengths": a.strengths, "run_time": a.run_time, "discard": a.discard,
@@ -522,16 +586,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     }  # fmt: skip
     assert tuple(options) == RECORDED_OPTIONS, "one value per recorded option"
     out = (a.out or set_dir / "chi").resolve()
-    path = out / "chi.json"
-    if path.exists():
-        recorded = json.loads(path.read_text()).get("options", {})
-        changed = {k: (recorded.get(k), v) for k, v in options.items()
-                   if recorded.get(k) != v}  # fmt: skip
-        if changed:
-            raise ValidationError(
-                f"{path} was made with other options (recorded, now): {changed}; "
-                "use another --out"
-            )
+    _record_options(out / "options.json", options)
     return {
         "out": out,
         "parents": parents,
@@ -541,10 +596,55 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     }
 
 
-def _finished(run: Path) -> bool:
-    """Return whether a run's log ends as a completed LAMMPS run does."""
+def _record_options(path: Path, options: dict[str, Any]) -> None:
+    """Write the options of a set's first invocation, or refuse other ones.
+
+    Written before any run starts, so that the runs of an invocation that
+    failed or was stopped are never reused under other options (D-016).
+    """
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, options)
+        return
+    recorded = _read_json(path)
+    if recorded is None:
+        raise ValidationError(
+            f"{path} is not a readable JSON object; use another --out"
+        )
+    changed = {
+        k: (recorded.get(k), v) for k, v in options.items() if recorded.get(k) != v
+    }
+    if changed:
+        raise ValidationError(
+            f"{path} was made with other options (recorded, now): {changed}; "
+            "use another --out"
+        )
+
+
+def _log_ends(run: Path) -> tuple[str, str]:
+    """Return the start and the end of a run's log (empty if there is none).
+
+    A production log has some 1e5 thermo rows; the plugin message is near its
+    top and the closing line at its bottom.
+    """
     log = run / "log.lammps"
-    return log.exists() and "Total wall time" in log.read_text()[-500:]
+    if not log.exists():
+        return "", ""
+    with log.open("rb") as stream:
+        head = stream.read(LOG_HEAD)
+        stream.seek(max(0, log.stat().st_size - LOG_TAIL))
+        tail = stream.read()
+    return head.decode(errors="replace"), tail.decode(errors="replace")
+
+
+def _finished(run: Path) -> bool:
+    """Return whether a run completed with a field that can be trusted.
+
+    A run whose plugin was built for another LAMMPS version is never
+    finished: it is not analysed and is run again (DEFECTS.md D-015).
+    """
+    head, tail = _log_ends(run)
+    return "Total wall time" in tail and PLUGIN_MISMATCH not in head
 
 
 def _commands(
@@ -553,8 +653,9 @@ def _commands(
     """Return (directory, LAMMPS command) of every run that is not finished."""
     options = plan["options"]
     todo = []
-    for r, parent in enumerate(plan["parents"]):
-        nx, ny, nz = CHI_DIRECTIONS[direction_name(r)]
+    for parent in plan["parents"]:
+        number = replica_number(parent.name)
+        nx, ny, nz = CHI_DIRECTIONS[direction_name(number)]
         for k, strength in enumerate(plan["fields"]):
             run = run_directory(plan["out"], parent.name, strength)
             if _finished(run):
@@ -562,7 +663,7 @@ def _commands(
             values = {
                 "parent": parent, "h": repr(strength), "nx": nx, "ny": ny, "nz": nz,
                 "here": HERE, "ktheta": repr(options["ktheta"]),
-                "lseed": langevin_seed(options["root_seed"], r, k),
+                "lseed": langevin_seed(options["root_seed"], number, k),
                 "nsteps": plan["nsteps"], "dt": repr(options["dt"]),
                 "thermoevery": THERMO_EVERY,
                 "fieldfix": "plugin" if a.plugin else "python",
@@ -586,14 +687,13 @@ def _run(task: tuple[Path, list[str]]) -> bool:
     except OSError as exc:
         print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
         return False
-    if _finished(run) and PLUGIN_MISMATCH in (run / "log.lammps").read_text():
+    if PLUGIN_MISMATCH in _log_ends(run)[0]:
         print(
             f"{run}: the plugin was built for another LAMMPS version than the one "
             "that loaded it; rebuild it against this version's source",
             file=sys.stderr,
             flush=True,
         )
-        return False
     return _finished(run)
 
 
@@ -614,6 +714,15 @@ def _print_report(set_dir: Path, report: dict[str, Any]) -> None:
             f"weakest pair {text(d['chi_weakest_pair'])}; second half minus first "
             f"{text(d['chi_second_half_minus_first'])}; order at h = 0 "
             f"{text(d['order_at_zero_field'])}",
+            flush=True,
+        )
+    for name in CHI_DIRECTIONS:
+        undriven = report[name]["undriven_response"]
+        worst = int(np.argmax(np.abs(undriven["value"])))
+        print(
+            f"  {name:8s} largest undriven response (zero by symmetry): "
+            f"{undriven['value'][worst]:.2g} +/- {undriven['error'][worst]:.2g} "
+            f"({undriven['components'][worst]})",
             flush=True,
         )
     t = report["temperature"]

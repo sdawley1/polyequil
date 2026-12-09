@@ -34,8 +34,8 @@ from numpy.typing import ArrayLike, NDArray
 
 # Order of the six components of the mean order tensor in every output.
 TENSOR_COMPONENTS: tuple[str, ...] = ("xx", "yy", "zz", "xy", "xz", "yz")
-_ROWS: tuple[int, ...] = (0, 1, 2, 0, 0, 1)
-_COLUMNS: tuple[int, ...] = (0, 1, 2, 1, 2, 2)
+TENSOR_ROWS: tuple[int, ...] = (0, 1, 2, 0, 0, 1)
+TENSOR_COLUMNS: tuple[int, ...] = (0, 1, 2, 1, 2, 2)
 
 # Field settings and last measurement of the LAMMPS run this interpreter
 # serves (see the module docstring); written by lammps_setup and
@@ -119,7 +119,8 @@ def field_forces(
     ------
     ValueError
         If ``direction`` is not a non-zero vector of three finite numbers, the
-        shapes are inconsistent, there is no segment, or a segment has zero
+        shapes are inconsistent, a box length is not positive and finite, an
+        index is out of range, there is no segment, or a segment has zero
         length.
 
     Examples
@@ -142,10 +143,15 @@ def field_forces(
     box = np.asarray(lengths, dtype=np.float64)
     if x.ndim != 2 or x.shape[1] != 3 or box.shape != (3,):
         raise ValueError(f"positions {x.shape} must be (n, 3) and lengths (3,)")
+    if not np.all(np.isfinite(box)) or np.any(box <= 0.0):
+        raise ValueError(f"lengths must be positive and finite, got {box.tolist()}")
     if i.ndim != 1 or i.shape != j.shape or i.size == 0:
         raise ValueError(f"first {i.shape} and last {j.shape} must be equal, non-empty")
+    ends = np.concatenate([i, j])
+    if ends.min() < 0 or ends.max() >= x.shape[0]:
+        raise ValueError(f"first and last must index the {x.shape[0]} positions")
     span = x[j] - x[i]
-    span -= box * np.round(span / box)
+    span -= box * np.floor(span / box + 0.5)  # conventions: minimum image
     r = np.linalg.norm(span, axis=1, keepdims=True)
     if np.any(r == 0.0):
         raise ValueError("a segment has zero length; its orientation is undefined")
@@ -178,6 +184,30 @@ def mean_p2(tensor: ArrayLike, direction: ArrayLike) -> float:
     """
     n = unit_direction(direction)
     return float(1.5 * n @ np.asarray(tensor, dtype=np.float64) @ n)
+
+
+def component_weights(direction: ArrayLike) -> FloatArray:
+    """Return w with ``w . q = (3/2) n.tensor.n`` for the six stored components.
+
+    ``q`` holds the tensor as ``TENSOR_COMPONENTS`` orders it, so the mean of
+    P2 along n can be taken from rows of a LAMMPS log without rebuilding the
+    3 x 3 tensor: off-diagonal components count twice.
+
+    Raises
+    ------
+    ValueError
+        If ``direction`` is not a non-zero vector of three finite numbers.
+
+    Examples
+    --------
+    >>> from polyequil.orientational_susceptibility.field import component_weights
+    >>> component_weights([0, 0, 2]).tolist()
+    [0.0, 0.0, 1.5, 0.0, 0.0, 0.0]
+    """
+    n = unit_direction(direction)
+    rows, columns = np.array(TENSOR_ROWS), np.array(TENSOR_COLUMNS)
+    weights: FloatArray = 1.5 * n[rows] * n[columns] * np.where(rows == columns, 1, 2)
+    return weights
 
 
 def chain_segments(molecule: ArrayLike) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
@@ -241,7 +271,7 @@ def lammps_post_force(pointer: Any, vflag: int) -> None:
         direction=_STATE["direction"],
     )
     lmp.numpy.extract_atom("f")[order] += forces
-    _STATE["values"] = (energy, *tensor[_ROWS, _COLUMNS].tolist())
+    _STATE["values"] = (energy, *tensor[TENSOR_ROWS, TENSOR_COLUMNS].tolist())
 
 
 def lammps_value(index: int) -> float:

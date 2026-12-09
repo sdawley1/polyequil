@@ -139,7 +139,7 @@ Pure functions with the heteromorph contract, returning `ObservableResult` with 
 
 - **Backends.** One array-namespace switch (`numpy` | `cupy`) for three kernels: direct $S(\mathbf q)$ sum, pair histogram, $\mathsf Q$ accumulation. GPU results must match CPU to a stated tolerance. GitHub Actions has no GPU: GPU tests carry a marker and run on Della by a documented manual command.
 - **I/O.** Readers for LAMMPS data files (topology) and dump files (frames); canonical on-disk store is chunked HDF5, one file per trajectory, with frame-level random access.
-- **Simulation.** LAMMPS input generators for the Section 4 matrix and SLURM submission for Della. The aligning field has no stock LAMMPS equivalent: implement a small C++ `fix` (the project's compiled-language component), prototyped and cross-checked against a Python `fix external` callback.
+- **Simulation.** LAMMPS input generators for the Section 4 matrix and SLURM submission for Della. The aligning field has no stock LAMMPS equivalent: implement a small C++ `fix` (the project's compiled-language component), prototyped and cross-checked against the same field in Python (`fix python/invoke`, which runs from a stock LAMMPS executable; `orientational_susceptibility/field.py`).
 - **Tooling.** `uv`, `src/` layout, Python $\geq3.11$, NumPy $\geq2$, h5py, threadpoolctl (SciPy added when first used); `ruff`, `mypy --strict`, `pytest` + Hypothesis; Sphinx (MyST, autodoc, furo); GitHub Actions for lint, types, CPU tests, docs build.
 
 ## 6. Work packages

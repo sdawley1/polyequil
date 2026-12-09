@@ -15,13 +15,15 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
 from polyequil.box import Box
 from polyequil.conventions import CHI_DIRECTIONS, CHI_WEIGHTS
 from polyequil.errors import ValidationError
+from polyequil.io.lammps import read_log
+from polyequil.kg.driver import _lammps_info
 from polyequil.observables.structure import order_tensor, q_components, segments
 from polyequil.orientational_susceptibility import driver
 from polyequil.orientational_susceptibility.estimate import (
@@ -31,30 +33,23 @@ from polyequil.orientational_susceptibility.estimate import (
     run_means,
 )
 from polyequil.orientational_susceptibility.field import (
+    TENSOR_COLUMNS,
+    TENSOR_ROWS,
     chain_segments,
+    component_weights,
     field_forces,
     mean_p2,
     unit_direction,
 )
-from tests.strategies import frames
+from tests.conftest import rod_order
+from tests.strategies import directions, frames
 
 HERE = Path(driver.__file__).resolve().parent
 KG = HERE.parent / "kg"
 BIG_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 20.0))
 strengths = st.floats(-2.0, 2.0, allow_nan=False)
-directions = hnp.arrays(
-    np.float64, 3, elements=st.floats(-1.0, 1.0, allow_nan=False)
-).filter(lambda n: float(np.linalg.norm(n)) > 0.1)
 SERIES = (1 / 5, 1 / 35, -1 / 175)  # <P2> = a/5 + a^2/35 - a^3/175, design T8
 STANDARD_FIELDS = np.array(driver.field_strengths(driver.DEFAULT_STRENGTHS))
-
-
-def rod_order(a: float) -> float:
-    """<P2> of one rod in the field, a = h / T, by quadrature (the reference)."""
-    x = np.linspace(0.0, 1.0, 200_001)
-    p2 = 1.5 * x * x - 0.5
-    weight = np.exp(a * p2)
-    return float(np.trapezoid(p2 * weight, x) / np.trapezoid(weight, x))
 
 
 def field_of(frame, h, n):
@@ -71,7 +66,7 @@ def field_of(frame, h, n):
 
 
 @settings(deadline=None)
-@given(frames(BIG_BOX), strengths, directions)
+@given(frames(BIG_BOX), strengths, directions())
 def test_force_is_minus_the_gradient_of_the_energy(frame, h, n):
     forces, _, _ = field_of(frame, h, n)
     x = np.array(frame.positions)
@@ -93,7 +88,7 @@ def test_force_is_minus_the_gradient_of_the_energy(frame, h, n):
 
 
 @settings(deadline=None)
-@given(frames(BIG_BOX), strengths, directions)
+@given(frames(BIG_BOX), strengths, directions())
 def test_field_exerts_no_net_force_and_no_force_along_a_bond(frame, h, n):
     forces, energy, tensor = field_of(frame, h, n)
     np.testing.assert_allclose(forces.sum(axis=0), 0.0, atol=1e-9)
@@ -109,18 +104,19 @@ def test_field_exerts_no_net_force_and_no_force_along_a_bond(frame, h, n):
             direction=n,
         )
         assert abs(pair[last[s]] @ u[s]) < 1e-9
-    assert energy == pytest.approx(-h * first.size * mean_p2(tensor, n), abs=1e-9)
+    cosines = u @ (n / np.linalg.norm(n))  # U summed bond by bond, independently
+    assert energy == pytest.approx(-h * np.sum(1.5 * cosines**2 - 0.5), abs=1e-9)
     assert -0.5 - 1e-12 <= mean_p2(tensor, n) <= 1.0 + 1e-12
 
 
-@given(frames(BIG_BOX), directions)
+@given(frames(BIG_BOX), directions())
 def test_zero_field_exerts_no_force(frame, n):
     forces, energy, _ = field_of(frame, 0.0, n)
     assert not forces.any() and energy == 0.0
 
 
 @settings(deadline=None)
-@given(frames(BIG_BOX), strengths, directions, st.integers(-2, 2))
+@given(frames(BIG_BOX), strengths, directions(), st.integers(-2, 2))
 def test_field_is_unchanged_by_image_shifts_and_by_reversing_the_axis(
     frame, h, n, shift
 ):
@@ -195,7 +191,17 @@ def test_field_refuses_bad_input(bad):
         field_forces(**arguments, strength=0.1, direction=direction)
 
 
-@given(directions)
+@given(frames(BIG_BOX), directions())
+def test_component_weights_project_the_stored_components(frame, n):
+    """The log's six components give the same <P2> as the 3 x 3 tensor."""
+    _, _, tensor = field_of(frame, 0.0, n)
+    stored = tensor[TENSOR_ROWS, TENSOR_COLUMNS]
+    assert stored @ component_weights(n) == pytest.approx(mean_p2(tensor, n), abs=1e-12)
+    u = segments(frame, 1)[0] @ (n / np.linalg.norm(n))  # and as the mean of P2
+    assert mean_p2(tensor, n) == pytest.approx(np.mean(1.5 * u**2 - 0.5), abs=1e-12)
+
+
+@given(directions())
 def test_unit_direction_has_unit_length(n):
     assert np.linalg.norm(unit_direction(n)) == pytest.approx(1.0)
 
@@ -231,7 +237,7 @@ def test_series_matches_quadrature():
     """The T8 coefficients against an independent integral, to the next order."""
     for a in (-0.2, -0.05, 0.05, 0.2):
         series = sum(c * a ** (k + 1) for k, c in enumerate(SERIES))
-        assert rod_order(a) == pytest.approx(series, abs=2.0 * abs(a) ** 4 / 175)
+        assert rod_order(a)[0] == pytest.approx(series, abs=2.0 * abs(a) ** 4 / 175)
 
 
 coefficients = hnp.arrays(
@@ -402,10 +408,94 @@ def test_command_refuses_a_plugin_built_for_another_lammps(tmp_path):
     assert not (set_dir / "chi" / "chi.json").exists()
 
 
+MISMATCH = '"  compiled for LAMMPS version 1, loaded into LAMMPS version 2", "Step'
+
+
+def test_regression_D015_a_mismatched_plugin_is_refused_again_on_a_rerun(tmp_path):
+    """D-015: the logs of an unsafe plugin are never analysed, however often asked."""
+    set_dir, fake = fake_set(tmp_path)
+    good = fake.read_text()
+    fake.write_text(good.replace('"Step', MISMATCH))
+    for _ in range(2):  # the second call used to find the runs "finished"
+        done = run_chi(set_dir, fake)
+        assert done.returncode == 1 and "another LAMMPS version" in done.stderr
+        assert not (set_dir / "chi" / "chi.json").exists()
+    fake.write_text(good)  # a plugin of the right version: every run is made again
+    done = run_chi(set_dir, fake)
+    assert done.returncode == 0 and "28 runs to do" in done.stdout
+
+
+def test_regression_D016_options_are_recorded_before_the_first_run(tmp_path):
+    """D-016: runs of an invocation that failed are not reused under other options."""
+    set_dir, fake = fake_set(tmp_path)
+    good = fake.read_text()
+    # a LAMMPS that dies at the strongest field, after the other runs finished
+    fake.write_text(good.replace("norm = sum", "h < 0.15 or sys.exit(1)\nnorm = sum"))
+    assert run_chi(set_dir, fake).returncode == 1
+    assert not (set_dir / "chi" / "chi.json").exists()
+    fake.write_text(good)
+    for other in (["--root-seed", "5"], ["--ktheta", "3.0"], ["--strengths", "0.3"]):
+        refused = run_chi(set_dir, fake, *other)
+        assert refused.returncode == 1 and "other options" in refused.stderr
+    (set_dir / "chi" / "options.json").write_text("{")  # unreadable: refused by name
+    broken = run_chi(set_dir, fake)
+    assert broken.returncode == 1 and "options.json" in broken.stderr
+
+
+def test_regression_D017_direction_follows_the_replica_number(tmp_path):
+    """D-017: a replica that finishes later does not relabel the others' runs."""
+    set_dir, fake = fake_set(tmp_path, replicas=6)
+    late = set_dir / "rep003" / "final.restart"
+    late.unlink()
+    first = run_chi(set_dir, fake)
+    assert first.returncode == 0, first.stderr
+    report = json.loads((set_dir / "chi" / "chi.json").read_text())
+    assert report["axis"]["parents"] == ["rep000", "rep002", "rep004"]
+    assert report["diagonal"]["parents"] == ["rep001", "rep005"]
+    late.write_bytes(b"")
+    second = run_chi(set_dir, fake)
+    assert second.returncode == 0 and "7 runs to do" in second.stdout
+    report = json.loads((set_dir / "chi" / "chi.json").read_text())
+    assert report["axis"]["parents"] == ["rep000", "rep002", "rep004"]
+    assert report["diagonal"]["parents"] == ["rep001", "rep003", "rep005"]
+    assert report["chi"]["value"] == pytest.approx(0.26, abs=1e-9)  # was 0.173
+    assert report["axis"]["chi_per_parent"] == pytest.approx([0.2] * 3, abs=1e-9)
+
+
+@example([0, 1, 2, 4, 5])
+@given(st.lists(st.integers(0, 999), min_size=1, max_size=12, unique=True))
+def test_direction_and_seed_depend_only_on_the_replica_number(numbers):
+    """Generalizes D-017: whichever replicas are present, each keeps its own."""
+    for number in numbers:
+        name = f"rep{number:03d}"
+        assert driver.replica_number(name) == number
+        assert driver.direction_name(number) == ("axis", "diagonal")[number % 2]
+    with pytest.raises(ValidationError, match="rep"):
+        driver.replica_number("replica7")
+
+
+def test_regression_D018_a_response_off_the_field_axis_is_reported(tmp_path):
+    """D-018: a field that drives the wrong axis shows in the undriven response."""
+    set_dir, fake = fake_set(tmp_path)
+    # a LAMMPS whose field is along z whatever direction it is given
+    wrong = fake.read_text().replace("norm = sum", "n = [0.0, 0.0, 1.0]\nnorm = sum")
+    assert wrong != fake.read_text()
+    fake.write_text(wrong)
+    done = run_chi(set_dir, fake)
+    assert done.returncode == 0, done.stderr
+    report = json.loads((set_dir / "chi" / "chi.json").read_text())
+    undriven = report["diagonal"]["undriven_response"]
+    assert max(np.abs(undriven["value"])) > 0.05  # of the order of chi itself
+    assert max(np.abs(report["axis"]["undriven_response"]["value"])) < 1e-9
+    # the average over +-h, the only check before, sees next to nothing
+    assert max(np.abs(report["diagonal"]["undriven_order"]["value"])) < 1e-3
+    assert "undriven response" in done.stdout
+
+
 def test_command_needs_two_parents_per_direction(tmp_path):
     set_dir, fake = fake_set(tmp_path, replicas=3)
     done = run_chi(set_dir, fake)
-    assert done.returncode == 1 and "need at least 4" in done.stderr
+    assert done.returncode == 1 and "need at least 2 of each" in done.stderr
 
 
 @pytest.mark.parametrize(
@@ -489,17 +579,22 @@ run         ${nsteps}
 def need_lammps(package):
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
-    if package not in driver._lammps_info(["lmp"])[1]:
+    if package not in _lammps_info(["lmp"])[1]:
         pytest.skip(f"lmp lacks the {package} package")
 
 
-def write_rods(directory, seed=1):
-    """Dumbbells of unit length at random places and orientations, wrapped."""
+def write_rods(directory, seed=1, lengths=(1.0, 1.0)):
+    """Dumbbells at random places and orientations, wrapped into the box.
+
+    Their lengths are uniform in ``lengths``: unequal ones where the 1/r of
+    the field's force has to be seen (DEFECTS.md D-019).
+    """
     rng = np.random.default_rng(seed)
     centre = rng.uniform(0.0, ROD_BOX, (RODS, 3))
     u = rng.normal(size=(RODS, 3))
     u /= np.linalg.norm(u, axis=1, keepdims=True)
-    ends = np.stack([centre - 0.5 * u, centre + 0.5 * u], axis=1).reshape(-1, 3)
+    half = 0.5 * rng.uniform(*lengths, (RODS, 1)) * u
+    ends = np.stack([centre - half, centre + half], axis=1).reshape(-1, 3)
     lines = ["rods", "", f"{2 * RODS} atoms", f"{RODS} bonds", "1 atom types"]
     lines += ["1 bond types", ""]
     lines += [f"0 {ROD_BOX} {a}lo {a}hi" for a in "xyz"]
@@ -524,7 +619,7 @@ def run_rods(directory, **variables):
     for name, value in values.items():
         command += ["-var", name, str(value)]
     subprocess.run(command, check=True, capture_output=True, cwd=directory)
-    return driver.read_log(directory / "log.lammps")
+    return read_log(directory / "log.lammps")
 
 
 @pytest.mark.lammps
@@ -543,7 +638,7 @@ def test_energy_is_conserved_with_the_field_on(tmp_path):
 def test_lammps_applies_the_reference_forces(tmp_path):
     """The Python hook gives LAMMPS exactly field_forces of the same positions."""
     need_lammps("PYTHON")
-    ends = write_rods(tmp_path)
+    ends = write_rods(tmp_path, lengths=(0.6, 1.4))
     thermo = run_rods(tmp_path, dump=1, h=0.37, nx=1, ny=2, nz=-0.5, bondk=0)
     dumped = np.loadtxt(tmp_path / "forces.dump", skiprows=9)[:, 1:4]
     first, last = np.arange(0, 2 * RODS, 2), np.arange(1, 2 * RODS, 2)
@@ -553,9 +648,7 @@ def test_lammps_applies_the_reference_forces(tmp_path):
     np.testing.assert_allclose(dumped, forces, atol=1e-12)
     assert thermo["v_efield"][0] == pytest.approx(energy, abs=1e-10)
     logged = [thermo[f"v_q{c}"][0] for c in ("xx", "yy", "zz", "xy", "xz", "yz")]
-    np.testing.assert_allclose(
-        logged, tensor[(0, 1, 2, 0, 0, 1), (0, 1, 2, 1, 2, 2)], atol=1e-13
-    )
+    np.testing.assert_allclose(logged, tensor[TENSOR_ROWS, TENSOR_COLUMNS], atol=1e-13)
 
 
 @pytest.fixture(scope="module")
@@ -582,7 +675,7 @@ def test_cpp_fix_matches_the_python_field_to_round_off(tmp_path, plugin):
     for name in ("python", "plugin"):
         directory = tmp_path / name
         directory.mkdir()
-        write_rods(directory)
+        write_rods(directory, lengths=(0.6, 1.4))
         thermo = run_rods(
             directory, dump=1, h=0.37, nx=1, ny=2, nz=-0.5, fieldfix=name,
             plugin=plugin, bondk=0, addfield=0,
@@ -617,8 +710,7 @@ def test_cpp_fix_conserves_energy(tmp_path, plugin):
 def test_T8_rods_in_lammps_respond_as_the_exact_result(tmp_path):
     """<P2>(h) of thermostatted dumbbells against quadrature, at +-h (design T8)."""
     need_lammps("PYTHON")
-    samples_every, discard, total = 2.0, 20.0, 420.0  # tau
-    variance = 0.3  # of P2 of one rod; 1/5 at h = 0, more in an aligning field
+    samples_every, discard, total, blocks = 2.0, 20.0, 420.0, 10  # tau
     for a in (1.0, -1.0):
         directory = tmp_path / f"a{a:+.0f}"
         directory.mkdir()
@@ -627,12 +719,16 @@ def test_T8_rods_in_lammps_respond_as_the_exact_result(tmp_path):
             directory, h=a, langevin=1, dt=0.005, nsteps=round(total / 0.005),
             thermoevery=round(samples_every / 0.005), bondk=200.0,
         )  # fmt: skip
-        kept = thermo["time"] >= discard
-        order = 1.5 * thermo["v_qzz"][kept].mean()
-        # orientations decorrelate within about 1 tau: the samples are independent
-        error = np.sqrt(variance / (RODS * kept.sum()))
-        assert abs(order - rod_order(a)) < 5.0 * error
-        assert abs(order - a * SERIES[0]) > 5.0 * error  # not the linear term alone
+        samples = 1.5 * thermo["v_qzz"][thermo["time"] >= discard]
+        exact, variance = rod_order(a)
+        # error from block means of this one trajectory (AGENTS.md rule 2) ...
+        means = samples[: samples.size // blocks * blocks].reshape(blocks, -1).mean(1)
+        error = means.std(ddof=1) / np.sqrt(blocks)
+        # ... which must be near that of independent samples of RODS rods, or
+        # the run was too correlated for the comparison below to mean much
+        assert error < 2.0 * np.sqrt(variance / (RODS * samples.size))
+        assert abs(samples.mean() - exact) < 5.0 * error
+        assert abs(samples.mean() - a * SERIES[0]) > 5.0 * error  # not linear alone
 
 
 @pytest.mark.lammps
