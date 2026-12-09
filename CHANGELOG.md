@@ -14,7 +14,10 @@ version and date.
   LAMBDA`): a volume-preserving uniaxial stretch of a built cell by a Hencky
   strain, which orients whole chains as well as bonds; refuses a stretch that
   would bring a bond to the FENE limit, and cells already deformed or built
-  with `--alignment` (WP7).
+  with `--alignment`. `polyequil-kg --stretch LAMBDA [--stretch-frame
+  cell|chains]` runs it after any pre-packing and before the protocol, in
+  sets named `..._affine<LAMBDA>[_chains]...`; `prepack --method auhl` refuses
+  a stretched cell as it does an aligned one (WP7).
 - `examples/check_equilibration.py`: loads the reference replicas, evaluates
   R_g^2 over time and <R^2(n)>/n over early, middle and late windows with
   error bars across replicas, and saves a figure; `examples/README.md`

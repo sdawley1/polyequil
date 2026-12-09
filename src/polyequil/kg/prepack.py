@@ -78,8 +78,9 @@ options):
 - Rotation (--max-rotation, default 180 degrees): axis uniform on the sphere,
   angle uniform in [-max, max).
 - Reflection: plane normal uniform on the sphere.
-- Aligned cells (build_melt --alignment): rotations and reflections turn
-  chains away from the alignment axis, so a cell built with --alignment > 0 is
+- Aligned cells (build_melt --alignment, or deformed by affine with a
+  stretch other than 0): rotations and reflections turn chains away from the
+  alignment axis, so such a cell is
   refused unless both have weight 0 (--move-weights 1 0 0 1 1); translation,
   inversion and exchange keep every bond on its axis. (gamers_style only
   translates chains.)
@@ -1299,9 +1300,16 @@ def _check_aligned(
 ) -> None:
     """Exit with a usage error if the moves would undo the cell's alignment."""
     turning = a.move_weights[1] + a.move_weights[2]  # rotation, reflection
-    if a.method == "auhl" and seeds.get("alignment", 0.0) > 0.0 and turning > 0.0:
+    if a.method != "auhl" or not turning > 0.0:
+        return
+    aligned = ""
+    if seeds.get("alignment", 0.0) > 0.0:
+        aligned = f"alignment {seeds['alignment']:g}"
+    elif seeds.get("affine", {}).get("stretch", 0.0) != 0.0:
+        aligned = f"affine stretch {seeds['affine']['stretch']:g}"
+    if aligned:
         ap.error(
-            f"{a.replica} is an aligned cell (alignment {seeds['alignment']:g}): "
+            f"{a.replica} is an aligned cell ({aligned}): "
             "rotations and reflections would turn its chains away from the "
             "axis. Use --move-weights 1 0 0 1 1 or --method gamers_style"
         )

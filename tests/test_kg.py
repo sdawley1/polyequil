@@ -925,6 +925,24 @@ def test_prepack_keeps_the_alignment_of_an_aligned_cell(tmp_path, method, option
     assert after[0]["S"] < start[0]["S"]
 
 
+@pytest.mark.parametrize(("stretch", "refused"), [(0.2, True), (0.0, False)])
+def test_prepack_auhl_refuses_a_cell_aligned_by_an_affine_stretch(
+    tmp_path, stretch, refused
+):
+    # 120 chains: the stretched box must still be 3 d = 12 sigma across for auhl
+    replica = cell(tmp_path, n_chains=120)
+    command = [sys.executable, "-m", "polyequil.kg.affine", str(replica)]
+    subprocess.run([*command, "--stretch", str(stretch)], check=True)
+    command = [sys.executable, "-m", "polyequil.kg.prepack", str(replica)]
+    done = subprocess.run(command, capture_output=True, text=True)
+    if refused:  # its rotations and reflections would undo the stretch
+        assert done.returncode == 2 and "affine stretch 0.2" in done.stderr
+        done = subprocess.run(
+            [*command, "--move-weights", "1", "0", "0", "1", "1"], capture_output=True
+        )
+    assert done.returncode == 0
+
+
 @pytest.mark.parametrize("method", ["auhl", "gamers_style"])
 def test_prepack_is_reproducible_and_keeps_the_topology(tmp_path, method):
     outputs = []
@@ -1088,6 +1106,19 @@ def test_set_suffix_names_the_preparation():
     assert driver._set_suffix(options("--alignment", "0.5")) == "_fjc_align0.5"
     aligned = options("--start-kuhn-length", "--alignment", "1.0", "--prepack", "auhl")
     assert driver._set_suffix(aligned) == "_msid_matching_fixed_align1_prepack_auhl"
+    # --stretch: after the pre-packing, as in the order of the steps; 0 is named too
+    assert driver._set_suffix(options("--stretch", "0.2")) == "_fjc_affine0.2"
+    assert driver._set_suffix(options("--stretch", "0")) == "_fjc_affine0"
+    assert driver._set_suffix(options("--stretch=-0.25")) == "_fjc_affine-0.25"
+    chains = options("--stretch", "0.2", "--stretch-frame", "chains")
+    assert driver._set_suffix(chains) == "_fjc_affine0.2_chains"
+    full = options(
+        "--start-kuhn-length", "--prepack", "auhl", "--stretch", "0.2",
+        "--protocol", "gamers",
+    )  # fmt: skip
+    assert (
+        driver._set_suffix(full) == "_msid_matching_fixed_prepack_auhl_affine0.2_gamers"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1101,6 +1132,10 @@ def test_set_suffix_names_the_preparation():
         ["--protocol", "auhl2003"],
         ["--alignment", "1.5"],
         ["--alignment", "0.5", "--prepack", "auhl"],
+        ["--stretch", "nan"],
+        ["--stretch", "inf"],
+        ["--stretch", "0.2", "--alignment", "0.5"],
+        ["--stretch-frame", "chains"],
         ["--kappa", "abc"],
         ["--kappa", "nan"],
         ["--kappa", "1_5"],
@@ -1195,6 +1230,68 @@ def test_alignment_names_the_set_and_reaches_the_builder(tmp_path):
         assert lx == ly < lz and "box_length" not in seeds
         # rods longer than the box is wide: the probe radius is capped
         assert seeds["prepack"]["our_choices"]["probe_radius"] == lx / 2
+
+
+def test_stretch_names_the_set_and_deforms_the_cell_before_the_protocol(tmp_path):
+    kuhn = ["--kappa", "1.5", "--replicas", "1", "--start-kuhn-length"]
+    kuhn += ["--prepack", "gamers_style", "--protocol", "gamers", "--mainsteps", "100"]
+    done = run_driver(tmp_path, *kuhn, "--stretch", "0.2")
+    assert done.returncode == 1 and done.stderr.count("FAILED") == 1  # no LAMMPS
+    name = "N20_k1.5_msid_matching_fixed_prepack_gamers_style"
+    set_dir = tmp_path / f"{name}_affine0.2_gamers"
+    assert json.loads((set_dir / "set.json").read_text())["stretch"] == 0.2
+    replica = set_dir / "rep000"
+    seeds = json.loads((replica / "seeds.json").read_text())
+    affine = seeds["affine"]
+    assert (affine["stretch"], affine["frame"], affine["axis"]) == (0.2, "cell", "z")
+    # the pre-packed cell is the one deformed, and the protocol files follow it
+    assert "prepack" in seeds and "protocol_parameters" in seeds
+    packed, cube, _ = _data.read_cell(replica / "initial_undeformed.data")
+    flat, box, _ = _data.read_cell(replica / "initial.data")
+    factors = np.exp([-0.1, -0.1, 0.2])
+    assert box == pytest.approx(cube * factors, rel=1e-12)
+    assert seeds["box_lengths"] == box.tolist() and "box_length" not in seeds
+    bonds = np.diff(flat.reshape(40, 20, 3), axis=1) / box
+    bonds_before = np.diff(packed.reshape(40, 20, 3), axis=1) / cube
+    # fractional coordinates are kept (bonds to the nearest image, to round-off)
+    assert bonds - np.round(bonds) == pytest.approx(
+        bonds_before - np.round(bonds_before), abs=1e-9
+    )
+    assert "affine.py" in seeds["provenance"]["sha256"]
+    # the same command with another stretch, or none, is another set
+    run_driver(tmp_path, *kuhn, "--stretch", "0")
+    run_driver(tmp_path, *kuhn)
+    control = tmp_path / f"{name}_affine0_gamers/rep000"
+    plain = tmp_path / f"{name}_gamers/rep000"
+    assert (control / "initial.data").read_bytes() == (
+        plain / "initial.data"
+    ).read_bytes()
+    assert "affine" not in json.loads((plain / "seeds.json").read_text())
+    assert (
+        "affine.py"
+        not in json.loads((plain / "seeds.json").read_text())["provenance"]["sha256"]
+    )
+
+
+def test_stretch_frame_chains_keeps_the_box(tmp_path):
+    done = run_driver(
+        tmp_path, "--kappa", "1.5", "--replicas", "1", "--stretch", "0.1",
+        "--stretch-frame", "chains",
+    )  # fmt: skip
+    assert done.returncode == 1 and done.stderr.count("FAILED") == 1  # no LAMMPS
+    replica = tmp_path / "N20_k1.5_fjc_affine0.1_chains/rep000"
+    seeds = json.loads((replica / "seeds.json").read_text())
+    assert seeds["affine"]["frame"] == "chains"
+    assert len(set(seeds["box_lengths"])) == 1 and "box_length" in seeds
+
+
+def test_a_stretch_that_breaks_bonds_fails_the_replica(tmp_path):
+    # bonds of 0.97 sigma reach the FENE limit 1.5 at lambda = ln(1.5 / 0.97) = 0.436
+    done = run_driver(tmp_path, "--kappa", "1.5", "--replicas", "1", "--stretch", "0.5")
+    assert done.returncode == 1 and "1.5" in done.stderr
+    replica = tmp_path / "N20_k1.5_fjc_affine0.5/rep000"
+    assert not (replica / ".prepared").exists()
+    assert not (replica / "initial_undeformed.data").exists()
 
 
 def test_a_set_recorded_before_alignment_is_still_accepted(tmp_path):
@@ -1365,6 +1462,34 @@ def test_protocols_run_end_to_end(tmp_path, protocol):
     assert "skip (done)" in again.stdout
     seeds = json.loads((replica / "seeds.json").read_text())
     assert "Simulator" in seeds["provenance"]["lammps_version"]
+
+
+@pytest.mark.lammps
+@pytest.mark.parametrize(
+    "protocol", [name.removesuffix(".in") for name in PROTOCOL_FILES]
+)
+def test_a_stretched_cell_runs_end_to_end(tmp_path, protocol):
+    if shutil.which("lmp") is None:
+        pytest.skip("no lmp on PATH")
+    command = [sys.executable, "-m", "polyequil.kg.driver", "--runs", str(tmp_path)]
+    command += ["--kappa", "1.5", "--replicas", "1", "--n-chains", "40"]
+    command += ["--n-beads", "20", "--production-steps", "200", "--start-kuhn-length"]
+    command += ["--protocol", protocol, "--stretch", "0.3"]
+    if protocol in ("gamers", "svaneborg2016"):
+        command += ["--mainsteps", "500"]
+    if protocol == "auhl2003":
+        # D-013: at its dt = 0.012 the stretched FENE bonds break in the first steps
+        command += ["--pushoff-time", "12", "--n-stages", "4", "--dt", "0.006"]
+    if protocol == "21step":
+        command += ["--steps-per-ps", "1"]
+    subprocess.run(command, check=True, capture_output=True)
+    (replica,) = tmp_path.glob("*_affine0.3*/rep000")
+    assert "ERROR" not in (replica / "log.production.lammps").read_text()
+    seeds = json.loads((replica / "seeds.json").read_text())
+    _, box, _ = _data.read_cell(replica / "final.data")
+    # every protocol returns the box it was given: the stretched one
+    assert box == pytest.approx(seeds["box_lengths"], rel=1e-6)
+    assert box[2] / box[0] == pytest.approx(math.exp(0.45), rel=1e-6)
 
 
 @pytest.mark.lammps

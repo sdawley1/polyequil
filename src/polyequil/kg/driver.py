@@ -2,19 +2,32 @@
 Build and run an ensemble of Kremer-Grest melts: the one command to prepare them.
 
 For every bending stiffness and replica this module builds the starting cell
-(build_melt), optionally pre-packs the chains (prepack), writes the
-tables of the chosen preparation protocol (make_protocol) and runs LAMMPS
-on the protocol file, which removes the overlaps and then runs production
-(production.in, the same for every protocol). Replicas run one LAMMPS process
-each, several at once. Re-running skips replicas that already finished.
+(build_melt), optionally pre-packs the chains (prepack) and stretches the
+cell (affine), writes the tables of the chosen preparation protocol
+(make_protocol) and runs LAMMPS on the protocol file, which removes the
+overlaps and then runs production (production.in, the same for every
+protocol). Replicas run one LAMMPS process each, several at once. Re-running
+skips replicas that already finished.
 
-How a system is prepared is chosen by three groups of flags:
+How a system is prepared is chosen by four groups of flags:
 
 - the starting chains: freely jointed walks by default, or
   --start-kuhn-length (walks with the melt Kuhn length) with
   --angle-distribution fixed, cone or boltzmann (build_melt's header);
 - --prepack auhl or gamers_style: rearrange whole chains to reduce density
   fluctuations before LAMMPS (prepack's header); default: none;
+- --stretch LAMBDA: deform the cell, after any pre-packing, by a
+  volume-preserving uniaxial stretch along z of Hencky strain LAMBDA, which
+  orients whole chains (affine's header); default: no such step. 0 runs the
+  step and leaves the cell as it is, the control of a series. --stretch-frame
+  cell (default) deforms the box with the chains and changes only the
+  orientation; chains deforms each chain about its centre of mass in the
+  unchanged box, which also disturbs the density. Not with --alignment: a
+  cell gets one alignment artifact. A stretch that would bring a bond to the
+  FENE limit of 1.5 sigma is refused by affine and the replica fails
+  (LAMBDA < 0.43 for the starting bonds). --protocol auhl2003 integrates the
+  FENE bonds with dt = 0.012 from its first step, where stretched bonds can
+  break ("Bad FENE bond"): give it a smaller --dt, e.g. 0.006;
 - --protocol fast_pushoff (default), bruteforce, 21step, gamers,
   svaneborg2016 or auhl2003: the LAMMPS file <protocol>.in in this directory;
   each file's header describes it. --steps-per-ps (21step), --mainsteps
@@ -24,12 +37,15 @@ How a system is prepared is chosen by three groups of flags:
 
 Runs go to RUNS (--runs; default kg_runs in the current directory), in
 RUNS/N<n-beads>_k<kappa>_<preparation>[_align<S>][_prepack_<method>]
-[_<protocol>]/rep<NNN>, where <preparation> is the "preparation" recorded in
+[_affine<LAMBDA>[_chains]][_<protocol>]/rep<NNN>, where <preparation> is the
+"preparation" recorded in
 seeds.json (fjc or msid_matching_<distribution>), _align<S> marks cells built
 with --alignment S > 0 (build_melt: bonds start aligned along z, in a box
 longer along z; e.g. _align0.5, _align1; the name keeps the sampler's
 unaligned label, while seeds.json then records "aligned_<sampler>", because
-aligned cells do not match the melt's internal distances) and the protocol
+aligned cells do not match the melt's internal distances),
+_affine<LAMBDA> marks cells deformed with --stretch LAMBDA (e.g. _affine0.2,
+_affine0 for the control; _chains for --stretch-frame chains) and the protocol
 is named only when it is not fast_pushoff. Preparations therefore never share a set,
 and new replicas of a set are built like its existing ones: without
 --n-chains they reuse the set's chain count. The first invocation writes the
@@ -75,6 +91,7 @@ Usage:
     polyequil-kg
     polyequil-kg --replicas 8 --production-steps 1000000
     polyequil-kg --start-kuhn-length --prepack auhl
+    polyequil-kg --start-kuhn-length --stretch 0.2
     polyequil-kg --start-kuhn-length --protocol gamers --kappa 0.0 1.5 2.5
     polyequil-kg --lammps "mpirun -np 4 lmp" --jobs 1
     polyequil-kg --help
@@ -144,7 +161,8 @@ SET_OPTIONS: tuple[str, ...] = ("n_beads", "n_chains", "min_beads", "root_seed")
 SET_OPTIONS += ("start_kuhn_length", "alignment")
 # Options newer than some recorded sets: the value a set without them had.
 SET_DEFAULTS = {"alignment": 0.0}
-SET_OPTIONS += ("angle_distribution", "prepack", "protocol", *PROTOCOL_OPTIONS)
+SET_OPTIONS += ("angle_distribution", "prepack", "stretch", "stretch_frame")
+SET_OPTIONS += ("protocol", *PROTOCOL_OPTIONS)
 SET_OPTIONS += ("production_steps",)
 
 # ============================================================
@@ -197,6 +215,17 @@ def _add_preparation_arguments(ap: argparse.ArgumentParser) -> None:
     g.add_argument(
         "--prepack", choices=("auhl", "gamers_style"),
         help="rearrange whole chains before LAMMPS (default: no pre-packing)",
+    )  # fmt: skip
+    g.add_argument(
+        "--stretch", type=float,
+        help="deform the cell by a volume-preserving stretch along z of this "
+        "Hencky strain, after any pre-packing (affine; default: no such step)",
+    )  # fmt: skip
+    g.add_argument(
+        "--stretch-frame", choices=("cell", "chains"),
+        help="cell: deform the box with the chains, which changes only the "
+        "orientation; chains: deform each chain in the unchanged box, which "
+        "also disturbs the density (default: cell)",
     )  # fmt: skip
     g.add_argument(
         "--protocol", choices=PROTOCOLS, default=PROTOCOLS[0],
@@ -291,6 +320,21 @@ def _lammps_info(command: list[str]) -> tuple[str, set[str]]:
     return version, set(done.stdout.split())
 
 
+def _check_stretch(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    """Exit with a usage error if --stretch or --stretch-frame is misplaced."""
+    if a.stretch is None:
+        if a.stretch_frame is not None:
+            ap.error("--stretch-frame needs --stretch")
+        return
+    if not math.isfinite(a.stretch):
+        ap.error(f"--stretch must be a finite number, got {a.stretch}")
+    if a.alignment > 0.0:
+        ap.error(
+            "--stretch and --alignment are two alignment artifacts; a cell "
+            "gets one of them"
+        )
+
+
 def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Exit with a usage error if an option is out of range or misplaced."""
     if a.angle_distribution is not None and not a.start_kuhn_length:
@@ -309,6 +353,7 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
             "--prepack auhl rotates and reflects chains, which would undo "
             "--alignment; use --prepack gamers_style"
         )
+    _check_stretch(ap, a)
     if a.protocol == "auhl2003" and not a.start_kuhn_length:
         ap.error(
             "--protocol auhl2003 needs --start-kuhn-length: beads i and i + 2 "
@@ -358,6 +403,9 @@ def _set_suffix(a: argparse.Namespace) -> str:
         suffix += f"_align{a.alignment:g}"
     if a.prepack:
         suffix += f"_prepack_{a.prepack}"
+    if a.stretch is not None:
+        suffix += f"_affine{a.stretch:g}"
+        suffix += "_chains" if a.stretch_frame == "chains" else ""
     if a.protocol != PROTOCOLS[0]:
         suffix += f"_{a.protocol}"
     return suffix
@@ -473,6 +521,8 @@ def _provenance(a: argparse.Namespace) -> dict[str, Any]:
     files.append(f"{a.protocol}.in")
     if a.prepack:
         files.append("prepack.py")
+    if a.stretch is not None:
+        files.append("affine.py")
     if a.protocol in TABLE_PROTOCOLS:
         files += ["make_protocol.py", "handover.in"]
     return {
@@ -514,6 +564,11 @@ def _build(session: _Session, kappa: float, replica: Path, r: int) -> bool:
     seeds |= {"protocol": f"{a.protocol}.in", "seed_scheme": SEED_SCHEME}
     write_json(seeds_path, seeds)
     if a.prepack and not _module(session, "prepack", replica, "--method", a.prepack):
+        return False
+    if a.stretch is not None and not _module(
+        session, "affine", replica, f"--stretch={a.stretch!r}",
+        "--frame", a.stretch_frame or "cell",
+    ):  # fmt: skip
         return False
     if a.protocol not in TABLE_PROTOCOLS:
         return True
