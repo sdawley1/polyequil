@@ -329,6 +329,34 @@ def test_partial_alignment_reaches_the_target(tmp_path, target, kappa, kuhn):
     assert seeds["same_chain_close_pairs"] == build_melt.close_pairs(x, box)[0]
 
 
+def dry_run(*arguments):
+    command = [sys.executable, "-m", "polyequil.kg.build_melt", "--dry-run"]
+    command += ["--n-beads", "50", "--n-chains", "200", *arguments]
+    return subprocess.run(command, capture_output=True, text=True)
+
+
+def test_the_alignment_ceiling_is_reported(tmp_path):
+    # Freely jointed: the best of 8 isotropic bonds has <cos^2> = 8/10, P2 = 0.7.
+    assert json.loads(dry_run().stdout)["alignment_ceiling"] == pytest.approx(
+        0.7, abs=0.01
+    )
+    # The ceiling is the bond order a target out of reach is refused with.
+    kuhn = ["--kappa", "0", "--root-seed", "7", "--start-kuhn-length"]
+    ceiling = json.loads(dry_run(*kuhn).stdout)["alignment_ceiling"]
+    assert 0.3 < ceiling < 0.5
+    refused = dry_run(*kuhn, "--alignment", "0.7")
+    assert f"the bond order is {ceiling:.3f} at eta = 4096" in refused.stderr
+    reachable = json.loads(dry_run(*kuhn, "--alignment", "0.3").stdout)
+    assert reachable["alignment_ceiling"] == ceiling
+    # Stiffer chains, and a wider angle distribution, reach further.
+    stiff = ["--kappa", "3", "--root-seed", "7", "--start-kuhn-length"]
+    wide = [*kuhn, "--angle-distribution", "boltzmann"]
+    assert json.loads(dry_run(*stiff).stdout)["alignment_ceiling"] > ceiling + 0.2
+    assert json.loads(dry_run(*wide).stdout)["alignment_ceiling"] > ceiling + 0.2
+    seeds = json.loads((cell(tmp_path, "--alignment", 1) / "seeds.json").read_text())
+    assert 0.4 < seeds["alignment_ceiling"] < 0.7  # 40 chains of 20, kappa 1.5
+
+
 def test_alignment_out_of_reach_is_refused(tmp_path):
     command = [sys.executable, "-m", "polyequil.kg.build_melt", str(tmp_path / "a")]
     command += ["--n-beads", "50", "--n-chains", "200", "--kappa", "0"]

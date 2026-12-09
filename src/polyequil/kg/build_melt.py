@@ -98,8 +98,14 @@ as without the option (same random numbers, same cubic box).
   candidates. The default walks reach S = 0.70; --start-kuhn-length walks
   reach less the narrower their angle distribution is (fixed: 0.40 at
   kappa = 0, 0.60 at kappa = 2, because two successive bonds at a fixed
-  angle cannot both lie along z; boltzmann and cone reach further). A target
-  out of reach is refused with the largest bond order found.
+  angle cannot both lie along z; boltzmann and cone reach further, and all
+  three reach further for stiffer chains). A target out of reach is refused
+  with the largest bond order found. That ceiling, the bond order of the
+  cell's chains grown at the largest bias (eta = 4096), is always reported:
+  --dry-run prints it and seeds.json records it as "alignment_ceiling", so
+  --dry-run without --alignment shows how far a later --alignment can go. It
+  varies by about 0.01 with the seed (--dry-run without --root-seed uses
+  seed 0 for it).
 - S = 1: straight chains along +z or -z (a random sign per chain), with the
   bond length of the active sampler.
 
@@ -135,7 +141,8 @@ parameters (n_chains, n_beads_per_chain, density, box_lengths
 readers, kappa, kuhn_length_estimate, rg_estimate, min_beads,
 min_chains_default), the alignment (alignment, the target S;
 alignment_achieved, the measured bond order about z; alignment_eta, null for
-S = 0 and S = 1; alignment_axis, "z"; max_chain_z_extent, E;
+S = 0 and S = 1; alignment_ceiling, the largest S that biased growth
+reaches for these chains; alignment_axis, "z"; max_chain_z_extent, E;
 bond_order_eigenvalues, the eigenvalues of Q = <(3 u u - I) / 2> over the
 unit bonds u, ascending: about (0, 0, 0) when isotropic, (-S/2, -S/2, S) when
 aligned; same_chain_close_pairs and same_chain_close_pairs_through_image) and
@@ -220,6 +227,7 @@ ALIGNMENT_TOLERANCE = 0.01
 # pick is the best of the candidates; then ALIGNMENT_BISECTIONS halvings.
 ALIGNMENT_DOUBLINGS = 12
 ALIGNMENT_BISECTIONS = 60
+ALIGNMENT_MAX_ETA = 2.0**ALIGNMENT_DOUBLINGS
 WCA_CUTOFF = 2.0 ** (1.0 / 6.0)  # range of the bead repulsion, sigma
 MAX_BEADS = 500_000  # --max-beads default
 # Same-chain beads closer than this count as overlapping (close_pairs), sigma.
@@ -1487,6 +1495,24 @@ def _shapes(
     return x - x[:, :1]
 
 
+def _ceiling(
+    a: argparse.Namespace,
+    needed: int,
+    walk_state: int,
+    sample_cosines: CosineSampler | None,
+) -> float:
+    """Return the largest bond order that biased growth reaches for this cell.
+
+    The bond order about z of the cell's first batch of chains grown at
+    ALIGNMENT_MAX_ETA, where each bond is the most aligned of its candidates:
+    the value at which find_eta gives up. Its random stream is that batch's,
+    so it does not disturb the walks of a cell without alignment.
+    """
+    n_chains = needed if a.n_chains is None else a.n_chains
+    x = _shapes(a, walk_state, sample_cosines, ALIGNMENT_MAX_ETA, n_chains, 1)
+    return float(bond_order_tensor(x)[2, 2])
+
+
 def _aligned_cell(
     a: argparse.Namespace, walk_state: int, sample_cosines: CosineSampler | None
 ) -> tuple[FloatArray, FloatArray, float | None]:
@@ -1602,6 +1628,7 @@ def _cell(
         "alignment": a.alignment,
         "alignment_achieved": float(q[2, 2]),
         "alignment_eta": eta,
+        "alignment_ceiling": _ceiling(a, needed, walk_state, sample_cosines),
         "alignment_axis": "z",
         "max_chain_z_extent": float(np.max(np.ptp(x[:, :, 2], axis=1))),
         "bond_order_eigenvalues": np.linalg.eigvalsh(q).tolist(),
@@ -1835,7 +1862,10 @@ def main() -> None:
             n_chains, edge = _cubic_cell(a, needed)
             _warn_small(a, box_lengths(edge), rg, needed)
             params = _dry_run(a, n_chains, box_lengths(edge), rg, needed)
-            print(json.dumps(params | preparation, indent=2), flush=True)
+            state = 0 if a.root_seed is None else _seeds(a.root_seed)[0]
+            ceiling = _ceiling(a, needed, state, sample_cosines)
+            params |= preparation | {"alignment_ceiling": ceiling}
+            print(json.dumps(params, indent=2), flush=True)
             return
         walk_state, vseed, lseed = _seeds(a.root_seed)
         x, box, record = _cell(a, needed, walk_state, sample_cosines)
