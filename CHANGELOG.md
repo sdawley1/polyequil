@@ -19,7 +19,7 @@ version and date.
   sets named `..._affine<LAMBDA>[_chains]...`; `prepack --method auhl` refuses
   a stretched cell as it does an aligned one, and `--protocol auhl2003` then
   defaults to `--dt 0.006`, since stretched FENE bonds break at 0.012 (D-013)
-  (WP7).
+  (WP7, #20).
 - `examples/check_equilibration.py`: loads the reference replicas, evaluates
   R_g^2 over time and <R^2(n)>/n over early, middle and late windows with
   error bars across replicas, and saves a figure; `examples/README.md`
@@ -69,7 +69,7 @@ version and date.
   paper's description), or the slow push-off of Auhl et al. 2003, followed by
   one shared production stage
   with checkpoints, from which an interrupted run continues. NumPy, SciPy and
-  Numba are now runtime dependencies (WP7).
+  Numba are now runtime dependencies (WP7, #20).
 - `polyequil.kg.build_melt --alignment S`: cells whose bonds start aligned
   along z with bond orientational order S (biased growth for 0 < S < 1,
   straight chains for S = 1), in an orthorhombic box long enough along z that
@@ -78,7 +78,7 @@ version and date.
   `21step.in` returns to the density of the cell it is given without
   changing the box shape.
   `polyequil-kg --alignment S` builds such sets, named `..._align<S>...`
-  (WP7).
+  (WP7, #20).
 
 ### Fixed
 
@@ -90,7 +90,7 @@ version and date.
 - D-012: `polyequil.kg.prepack` records the structure factor of a cell that
   is not cubic in groups of one |q|, split into wavevectors along and across
   z (`q_axial`, `q_transverse`, `n_modes`), and prints the longest wavelength
-  across z; the record of a cubic cell is unchanged (WP7).
+  across z; the record of a cubic cell is unchanged (WP7, #20).
 
 ## [0.1.0] - 2026-11-25
 
