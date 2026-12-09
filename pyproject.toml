@@ -25,6 +25,8 @@ dependencies = [
 
 [project.scripts]
 polyequil-kg = "polyequil.kg.driver:main"  # build and run Kremer-Grest melts
+# chi of finished run sets, as the response to an aligning field
+polyequil-chi = "polyequil.orientational_susceptibility.driver:main"
 
 [project.optional-dependencies]
 # polyequil.io.atomistic: map all-atom trajectories to monomer beads by SMILES

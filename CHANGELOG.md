@@ -10,6 +10,14 @@ version and date.
 
 ### Added
 
+- `polyequil.orientational_susceptibility` and the command `polyequil-chi`:
+  the susceptibility chi of finished Kremer-Grest run sets, measured as the
+  response of the mean bond order to an aligning field of three strengths and
+  both signs, with the field along a box axis for half the replicas and along
+  a body diagonal for the others (`chi = (2 chi_axis + 3 chi_diagonal) / 5`),
+  error bars across replicas, and checks of linearity, plateau and isotropy.
+  The field runs inside LAMMPS in Python (`field.py`) or as the C++ plugin
+  `fix orient/field`, which is tested against it (WP7).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
