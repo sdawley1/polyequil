@@ -1224,6 +1224,19 @@ def _run_gamers_style(
     return record | gamers_style_prepack(x, box, rng, n_attempts, radius)
 
 
+def _check_aligned(
+    ap: argparse.ArgumentParser, a: argparse.Namespace, seeds: dict[str, Any]
+) -> None:
+    """Exit with a usage error if the moves would undo the cell's alignment."""
+    turning = a.move_weights[1] + a.move_weights[2]  # rotation, reflection
+    if a.method == "auhl" and seeds.get("alignment", 0.0) > 0.0 and turning > 0.0:
+        ap.error(
+            f"{a.replica} is an aligned cell (alignment {seeds['alignment']:g}): "
+            "rotations and reflections would turn its chains away from the "
+            "axis. Use --move-weights 1 0 0 1 1 or --method gamers_style"
+        )
+
+
 def _check(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Exit with a usage error if an option is out of range."""
     for name in ("d_start", "d_end", "max_rotation", "n_stages", "sweeps_per_stage"):
@@ -1328,13 +1341,7 @@ def main() -> None:
             f"{a.replica}: make_protocol has already run; pre-pack before it, "
             "or its files would describe the unpacked cell"
         )
-    turning = a.move_weights[1] + a.move_weights[2]  # rotation, reflection
-    if a.method == "auhl" and seeds.get("alignment", 0.0) > 0.0 and turning > 0.0:
-        ap.error(
-            f"{a.replica} is an aligned cell (alignment {seeds['alignment']:g}): "
-            "rotations and reflections would turn its chains away from the "
-            "axis. Use --move-weights 1 0 0 1 1 or --method gamers_style"
-        )
+    _check_aligned(ap, a, seeds)
     n_chains, n_beads = seeds["n_chains"], seeds["n_beads_per_chain"]
     flat, box, cell = read_cell(data)
     if not np.array_equal(cell.topology.chain_id, np.arange(len(flat)) // n_beads):

@@ -1119,7 +1119,7 @@ def find_eta(order: Callable[[float], float], target: float) -> tuple[float, flo
         If target is not in (0, 1); if the largest eta does not reach it (the
         conformation sampler cannot align that far); or if the bisection ends
         without meeting the tolerance (the cell is too small, so order(eta)
-        is too noisy).
+        is too noisy). Errors raised by order propagate unchanged.
 
     Examples
     --------
@@ -1424,6 +1424,11 @@ def _tilted(
     return tilt_bonds(u, c, phi)
 
 
+def _z_extent(x: FloatArray) -> float:
+    """Return the largest z-extent of any chain of x, sigma."""
+    return float(np.max(np.ptp(x[:, :, 2], axis=1)))
+
+
 def _seeds(root_seed: int) -> tuple[int, int, int]:
     """Split the root seed into the walk seed and LAMMPS's two seeds."""
     walk_state, vseed, lseed = np.random.SeedSequence(root_seed).generate_state(
@@ -1514,7 +1519,10 @@ def _ceiling(
 
 
 def _aligned_cell(
-    a: argparse.Namespace, walk_state: int, sample_cosines: CosineSampler | None
+    a: argparse.Namespace,
+    needed: int,
+    walk_state: int,
+    sample_cosines: CosineSampler | None,
 ) -> tuple[FloatArray, FloatArray, float | None]:
     """Grow and place the chains of an aligned cell (--alignment > 0).
 
@@ -1536,13 +1544,12 @@ def _aligned_cell(
     Raises
     ------
     ValidationError
-        As find_eta; if the cell exceeds --max-beads; or if the chains grown
-        after the search move the bond order out of ALIGNMENT_TOLERANCE.
+        As find_eta; if the cell exceeds --max-beads; if the chains grown
+        after the search move the bond order out of ALIGNMENT_TOLERANCE; or
+        if the box does not settle (it always does: an internal check).
     """
     shapes = functools.partial(_shapes, a, walk_state, sample_cosines)
-    n_chains = a.n_chains
-    if n_chains is None:
-        n_chains = min_chains(a.n_beads, a.kappa, a.density, a.min_beads)
+    n_chains = needed if a.n_chains is None else a.n_chains
     _check_size(n_chains, a.n_beads, a.max_beads)
     eta = None
     if a.alignment < 1.0:
@@ -1551,17 +1558,18 @@ def _aligned_cell(
             a.alignment,
         )
     x = shapes(eta, n_chains, 1)
-    batch = 1
-    while True:  # ends: the chain count only grows, up to --max-beads
-        extent = float(np.max(np.ptp(x[:, :, 2], axis=1)))
+    # Every round but the last adds a chain, and _check_size stops the growth
+    # at --max-beads, so max_beads // n_beads rounds are enough.
+    for batch in range(2, a.max_beads // a.n_beads + 3):
         box, n_chains = aligned_box(
-            extent, a.n_beads, a.kappa, a.density, a.min_beads, a.n_chains
+            _z_extent(x), a.n_beads, a.kappa, a.density, a.min_beads, a.n_chains
         )
         _check_size(n_chains, a.n_beads, a.max_beads)
         if n_chains <= len(x):
             break
-        batch += 1
         x = np.concatenate([x, shapes(eta, n_chains - len(x), batch)])
+    else:
+        raise ValidationError("the box of the aligned cell did not settle")
     achieved = float(bond_order_tensor(x)[2, 2])
     if abs(achieved - a.alignment) > ALIGNMENT_TOLERANCE:
         raise ValidationError(
@@ -1612,7 +1620,7 @@ def _cell(
     """
     eta = None
     if a.alignment > 0.0:
-        x, box, eta = _aligned_cell(a, walk_state, sample_cosines)
+        x, box, eta = _aligned_cell(a, needed, walk_state, sample_cosines)
     else:
         # Exactly the builder without --alignment: one stream, cubic box.
         n_chains, edge = _cubic_cell(a, needed)
@@ -1630,7 +1638,7 @@ def _cell(
         "alignment_eta": eta,
         "alignment_ceiling": _ceiling(a, needed, walk_state, sample_cosines),
         "alignment_axis": "z",
-        "max_chain_z_extent": float(np.max(np.ptp(x[:, :, 2], axis=1))),
+        "max_chain_z_extent": _z_extent(x),
         "bond_order_eigenvalues": np.linalg.eigvalsh(q).tolist(),
         "same_chain_close_pairs": close,
         "same_chain_close_pairs_through_image": through_image,
@@ -1670,6 +1678,24 @@ def _dry_run(
         "box_side_length_divided_by_estimated_Rg": float(np.min(box)) / rg,
         "total_beads": n_chains * a.n_beads,
     }
+
+
+def _add_alignment_arguments(ap: argparse.ArgumentParser) -> None:
+    """Add --alignment and --max-beads."""
+    ap.add_argument(
+        "--alignment",
+        type=float,
+        default=0.0,
+        help="target bond orientational order <P2(cos theta_z)> of the built "
+        "cell, in [0, 1]: 0 (default) is the ordinary isotropic melt, 1 is "
+        "straight chains along z; the box is then longer along z",
+    )
+    ap.add_argument(
+        "--max-beads",
+        type=int,
+        default=MAX_BEADS,
+        help="refuse to build a cell with more beads than this",
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1727,20 +1753,7 @@ def _parser() -> argparse.ArgumentParser:
         "(phantom chains at kappa_tilde, Svaneborg and Everaers 2020, "
         "section 2.4)",
     )
-    ap.add_argument(
-        "--alignment",
-        type=float,
-        default=0.0,
-        help="target bond orientational order <P2(cos theta_z)> of the built "
-        "cell, in [0, 1]: 0 (default) is the ordinary isotropic melt, 1 is "
-        "straight chains along z; the box is then longer along z",
-    )
-    ap.add_argument(
-        "--max-beads",
-        type=int,
-        default=MAX_BEADS,
-        help="refuse to build a cell with more beads than this",
-    )
+    _add_alignment_arguments(ap)
     return ap
 
 

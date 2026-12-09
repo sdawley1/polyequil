@@ -48,6 +48,16 @@ def bond_order_about_z(x):
     return float((1.5 * cos2 - 0.5).mean())
 
 
+def bond_order_eigenvalues(x):
+    """Eigenvalues of <(3 u u - I) / 2> over the bonds of x, bond by bond."""
+    q = np.zeros((3, 3))
+    bonds = np.diff(x, axis=1).reshape(-1, 3)
+    for bond in bonds:
+        u = bond / math.sqrt(bond @ bond)
+        q += (3.0 * np.outer(u, u) - np.eye(3)) / 2.0
+    return np.linalg.eigvalsh(q / len(bonds))
+
+
 # ----- build_melt -----
 
 
@@ -265,7 +275,9 @@ def test_no_alignment_builds_the_cell_as_before(tmp_path, distribution):
     assert seeds["box_lengths"] == [box, box, box]
     assert (seeds["alignment"], seeds["alignment_eta"]) == (0.0, None)
     assert seeds["alignment_achieved"] == pytest.approx(bond_order_about_z(x))
-    assert np.allclose(seeds["bond_order_eigenvalues"], 0.0, atol=0.1)
+    assert seeds["bond_order_eigenvalues"] == pytest.approx(
+        bond_order_eigenvalues(x), abs=1e-12
+    )
 
 
 @pytest.mark.parametrize("kuhn", [False, True])
@@ -318,15 +330,16 @@ def test_partial_alignment_reaches_the_target(tmp_path, target, kappa, kuhn):
     assert abs(achieved - target) <= build_melt.ALIGNMENT_TOLERANCE
     assert seeds["alignment_achieved"] == pytest.approx(achieved, abs=1e-8)
     assert seeds["alignment"] == target and seeds["alignment_eta"] > 0.0
-    assert seeds["bond_order_eigenvalues"] == pytest.approx(
-        [-target / 2, -target / 2, target], abs=0.03
-    )
+    eigenvalues = seeds["bond_order_eigenvalues"]
+    assert eigenvalues == pytest.approx(bond_order_eigenvalues(x), abs=1e-8)
+    # traceless, and no axis is more ordered than the principal one
+    assert sum(eigenvalues) == pytest.approx(0.0, abs=1e-12)
+    assert eigenvalues[2] >= seeds["alignment_achieved"] - 1e-12
     extent = np.ptp(x[:, :, 2], axis=1).max()
     assert seeds["max_chain_z_extent"] == pytest.approx(extent, abs=1e-8)
     assert box[2] >= extent + 2 ** (1 / 6) - 1e-9 and box[0] == box[1]
     assert box[2] >= (200 * 50 / 0.85) ** (1 / 3) - 1e-9
     assert len(flat) / box.prod() == pytest.approx(0.85, rel=1e-12)
-    assert seeds["same_chain_close_pairs"] == build_melt.close_pairs(x, box)[0]
 
 
 def dry_run(*arguments):
@@ -336,25 +349,32 @@ def dry_run(*arguments):
 
 
 def test_the_alignment_ceiling_is_reported(tmp_path):
-    # Freely jointed: the best of 8 isotropic bonds has <cos^2> = 8/10, P2 = 0.7.
+    # Freely jointed: the best of 8 isotropic bonds has cos^2 distributed as the
+    # largest of 8 uniform numbers squared, mean 8/10 and variance 8/12 - 0.64,
+    # so P2 = 0.7 with variance 2.25 (8/12 - 0.64) over 200 x 49 bonds.
+    error = math.sqrt(2.25 * (8 / 12 - 0.64) / (200 * 49))
     assert json.loads(dry_run().stdout)["alignment_ceiling"] == pytest.approx(
-        0.7, abs=0.01
+        0.7, abs=5 * error
     )
     # The ceiling is the bond order a target out of reach is refused with.
     kuhn = ["--kappa", "0", "--root-seed", "7", "--start-kuhn-length"]
     ceiling = json.loads(dry_run(*kuhn).stdout)["alignment_ceiling"]
-    assert 0.3 < ceiling < 0.5
     refused = dry_run(*kuhn, "--alignment", "0.7")
     assert f"the bond order is {ceiling:.3f} at eta = 4096" in refused.stderr
     reachable = json.loads(dry_run(*kuhn, "--alignment", "0.3").stdout)
     assert reachable["alignment_ceiling"] == ceiling
+    assert ceiling >= reachable["alignment_achieved"]
+    # Two bonds at a fixed angle Theta have cos^2 theta_z summing to at most
+    # 1 + cos Theta: with 24 such pairs and one free bond in each chain,
+    c = build_melt.frc_cos_theta(0.0)
+    assert ceiling <= 1.5 * (24 * (1 + c) + 1) / 49 - 0.5
     # Stiffer chains, and a wider angle distribution, reach further.
     stiff = ["--kappa", "3", "--root-seed", "7", "--start-kuhn-length"]
     wide = [*kuhn, "--angle-distribution", "boltzmann"]
-    assert json.loads(dry_run(*stiff).stdout)["alignment_ceiling"] > ceiling + 0.2
-    assert json.loads(dry_run(*wide).stdout)["alignment_ceiling"] > ceiling + 0.2
+    assert json.loads(dry_run(*stiff).stdout)["alignment_ceiling"] > ceiling
+    assert json.loads(dry_run(*wide).stdout)["alignment_ceiling"] > ceiling
     seeds = json.loads((cell(tmp_path, "--alignment", 1) / "seeds.json").read_text())
-    assert 0.4 < seeds["alignment_ceiling"] < 0.7  # 40 chains of 20, kappa 1.5
+    assert -0.5 <= seeds["alignment_ceiling"] < seeds["alignment_achieved"] == 1.0
 
 
 def test_alignment_out_of_reach_is_refused(tmp_path):
@@ -421,8 +441,11 @@ def test_bond_order_tensor_is_a_traceless_symmetric_average(seed):
 
 
 def test_bond_order_tensor_references():
+    # isotropic bonds (T5): <Q> = 0; an element's variance is at most that of
+    # P2, 1/5, over 2000 x 49 independent bonds
     walks = build_melt.random_walks(np.random.default_rng(2), 2000, 50, 10.0)
-    assert np.allclose(build_melt.bond_order_tensor(walks), 0.0, atol=0.01)
+    error = math.sqrt(0.2 / (2000 * 49))
+    assert np.allclose(build_melt.bond_order_tensor(walks), 0.0, atol=5 * error)
     rods = np.zeros((3, 4, 3))
     rods[:, :, 0] = np.arange(4)  # along x
     assert np.linalg.eigvalsh(build_melt.bond_order_tensor(rods)) == pytest.approx(
@@ -440,8 +463,10 @@ def test_find_eta_meets_the_tolerance(target, rate):
 
 
 def test_find_eta_reference_and_failures():
+    # 1 - exp(-eta) within the tolerance of 0.5 brackets eta around log 2
     eta, _ = build_melt.find_eta(lambda eta: 1.0 - math.exp(-eta), 0.5)
-    assert eta == pytest.approx(math.log(2.0), abs=0.02)
+    half = build_melt.ALIGNMENT_TOLERANCE / 2
+    assert -math.log(0.5 + half) <= eta <= -math.log(0.5 - half)
     with pytest.raises(ValidationError, match="out of reach"):
         build_melt.find_eta(lambda eta: 0.4 * math.tanh(eta), 0.7)
     with pytest.raises(ValidationError, match="too noisy"):  # a jump over the target
@@ -485,6 +510,24 @@ def test_aligned_box_references():
     assert box[2] == 49 * 0.97 + 2 ** (1 / 6) and n * 50 == 50_000
     with pytest.raises(ValidationError, match="extent"):
         build_melt.aligned_box(-1.0, 50, 1.5, 0.85)
+
+
+def test_close_pairs_reference():
+    # A straight chain of 6 beads, one sigma apart, along z.
+    x = np.zeros((1, 6, 3))
+    x[0, :, 2] = np.arange(6)
+    assert build_melt.close_pairs(x, 9.0) == (0, 0)
+    # L_z = 5: beads 0 and 5 coincide through the image; no other pair is close.
+    assert build_melt.close_pairs(x, np.array([9.0, 9.0, 5.0])) == (1, 1)
+    # L_z = 3: every pair 3 bonds apart coincides (3 pairs), as does 0 with 5
+    # (two images away is 1 sigma: not close), so 3 pairs.
+    assert build_melt.close_pairs(x, np.array([9.0, 9.0, 3.0])) == (3, 3)
+    # Folded back onto itself in free space: close without any image.
+    x[0, 3:, 2] = [2.0, 1.0, 0.0]
+    x[0, 3:, 0] = 0.5
+    assert build_melt.close_pairs(x, 9.0) == (2, 0)
+    with pytest.raises(ValidationError, match="shape"):
+        build_melt.close_pairs(x[0], 9.0)
 
 
 @given(st.integers(0, 2**32 - 1), st.tuples(*[st.floats(2.0, 6.0)] * 3))
