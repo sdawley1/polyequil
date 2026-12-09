@@ -27,8 +27,10 @@ RUNS/N<n-beads>_k<kappa>_<preparation>[_align<S>][_prepack_<method>]
 [_<protocol>]/rep<NNN>, where <preparation> is the "preparation" recorded in
 seeds.json (fjc or msid_matching_<distribution>), _align<S> marks cells built
 with --alignment S > 0 (build_melt: bonds start aligned along z, in a box
-longer along z; e.g. _align0.5, _align1) and the protocol is named
-only when it is not fast_pushoff. Preparations therefore never share a set,
+longer along z; e.g. _align0.5, _align1; the name keeps the sampler's
+unaligned label, while seeds.json then records "aligned_<sampler>", because
+aligned cells do not match the melt's internal distances) and the protocol
+is named only when it is not fast_pushoff. Preparations therefore never share a set,
 and new replicas of a set are built like its existing ones: without
 --n-chains they reuse the set's chain count. The first invocation writes the
 options that change the results to <set>/set.json; a later one with other

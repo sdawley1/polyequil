@@ -92,8 +92,34 @@ as without the option (same random numbers, same cubic box).
   P2 is even, so +z and -z count the same. The bias eta is not an input:
   stiff chains respond much more to a given eta than flexible ones, so eta is
   searched (find_eta) until the built cell's bond order is within
-  ALIGNMENT_TOLERANCE (0.01) of S. The bias also distorts the local
-  bond-angle distribution, which is acceptable for a deliberate artifact.
+  ALIGNMENT_TOLERANCE (0.01) of S.
+- S is a bond-level, nematic order: it says how close the bonds lie to the
+  z axis, not which way they point and not how far the chains are stretched.
+  What the same S does to a chain depends on the sampler:
+  - Default walks: bonds are independent, so each one picks up or down
+    afresh. The chain keeps its unbiased size, <R^2> = n b^2; only the share
+    of R^2 along z rises, <R_z^2> / <R^2> = (1 + 2 S) / 3. The order sits in
+    single bonds and in fold-backs (beads i and i + 2 on top of each other
+    more often than without the bias), so it can relax by local
+    rearrangement.
+  - --start-kuhn-length walks: candidates are drawn around the previous
+    bond, so a chain that heads up keeps heading up, and the bias stretches
+    the whole chain along z (<R^2> several times to tens of times the
+    unbiased value). The less a distribution lets a bond turn back (fixed
+    and cone less than boltzmann), the stronger the stretch at a given S.
+  Cells with the same S from different samplers are therefore different
+  states. seeds.json records what was built: the measured <R^2>, its share
+  along z, the mean cosine between successive bonds and R_g
+  (chain_statistics). The bias also changes the local bond-angle
+  distribution (cone and boltzmann: straighter candidates are picked more
+  often; fixed keeps its one angle and is steered through the azimuth only)
+  and, for the Kuhn-length walks, the internal distances, so an
+  aligned cell does not match the melt's <R^2(n)>: its "preparation" is
+  "aligned_fjc" or "aligned_<distribution>", not "msid_matching_...", and the
+  sampler's own mean cosine is recorded as "sampler_mean_cos_theta" (the
+  measured one is "mean_bond_cosine"). rg_estimate still sizes the box and
+  is the unaligned estimate. All of this is acceptable for a deliberate
+  non-equilibrium artifact, but it must be known when one is interpreted.
 - Not every S is in reach: each bond is at best the most aligned of 8
   candidates. The default walks reach S = 0.70; --start-kuhn-length walks
   reach less the narrower their angle distribution is (fixed: 0.40 at
@@ -145,11 +171,15 @@ S = 0 and S = 1; alignment_ceiling, the largest S that biased growth
 reaches for these chains; alignment_axis, "z"; max_chain_z_extent, E;
 bond_order_eigenvalues, the eigenvalues of Q = <(3 u u - I) / 2> over the
 unit bonds u, ascending: about (0, 0, 0) when isotropic, (-S/2, -S/2, S) when
-aligned; same_chain_close_pairs and same_chain_close_pairs_through_image) and
-the
+aligned; same_chain_close_pairs and same_chain_close_pairs_through_image),
+the measured chain statistics of the built cell (chain_statistics:
+mean_square_end_to_end, end_to_end_z_fraction, mean_bond_cosine,
+radius_of_gyration) and the
 preparation ("fjc" for the default freely jointed walks; for
 --start-kuhn-length, "msid_matching_<distribution>" plus angle_distribution,
-mean_cos_theta, cone_cos_theta_max or phantom_kappa, and initial_step_length).
+mean_cos_theta, cone_cos_theta_max or phantom_kappa, and initial_step_length;
+with --alignment > 0, "aligned_fjc" or "aligned_<distribution>", and
+sampler_mean_cos_theta in place of mean_cos_theta).
 Later steps add "protocol" (polyequil-kg), "prepack" (prepack) and
 "protocol_parameters" (make_protocol). The rest of the pipeline reads it:
 - polyequil-kg passes velocity_seed and langevin_seed to the protocol file
@@ -1085,6 +1115,64 @@ def bond_order_tensor(x: FloatArray) -> FloatArray:
     return q
 
 
+def chain_statistics(x: FloatArray) -> dict[str, float | None]:
+    """Measure the size and stiffness of the chains of a cell as built.
+
+    These describe the chains themselves, whatever sampler and bias grew
+    them, so cells with the same bond order but different chain shapes
+    (module docstring, Alignment) can be told apart.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Unwrapped positions, shape (n_chains, n_beads, 3), n_beads >= 2, sigma.
+
+    Returns
+    -------
+    dict[str, float | None]
+        "mean_square_end_to_end": <R^2> over chains, sigma^2.
+        "end_to_end_z_fraction": <R_z^2> / <R^2>; 1/3 when isotropic, 1 for
+        chains along z.
+        "mean_bond_cosine": mean cosine of the angle between successive
+        bonds (1 is straight); None for chains of one bond.
+        "radius_of_gyration": sqrt(<R_g^2>) over chains, sigma.
+
+    Raises
+    ------
+    ValidationError
+        If x does not have shape (n_chains >= 1, n_beads >= 2, 3).
+
+    Examples
+    --------
+    One straight chain of three beads along z, one sigma apart:
+
+    >>> x = np.array([[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]]])
+    >>> stats = chain_statistics(x)
+    >>> stats["mean_square_end_to_end"], stats["end_to_end_z_fraction"]
+    (4.0, 1.0)
+    >>> stats["mean_bond_cosine"], round(stats["radius_of_gyration"] ** 2, 12)
+    (1.0, 0.666666666667)
+    """
+    if x.ndim != 3 or x.shape[2] != 3 or x.shape[0] < 1 or x.shape[1] < 2:
+        raise ValidationError(
+            f"need x of shape (n_chains, n_beads >= 2, 3), got {x.shape}"
+        )
+    end_to_end = x[:, -1] - x[:, 0]
+    r2 = float((end_to_end**2).sum(axis=1).mean())
+    bonds = np.diff(x, axis=1)
+    u = bonds / np.linalg.norm(bonds, axis=-1, keepdims=True)
+    cosine = None
+    if u.shape[1] > 1:
+        cosine = float((u[:, 1:] * u[:, :-1]).sum(axis=-1).mean())
+    spread = x - x.mean(axis=1, keepdims=True)
+    return {
+        "mean_square_end_to_end": r2,
+        "end_to_end_z_fraction": float((end_to_end[:, 2] ** 2).mean()) / r2,
+        "mean_bond_cosine": cosine,
+        "radius_of_gyration": math.sqrt(float((spread**2).sum(axis=2).mean())),
+    }
+
+
 def find_eta(order: Callable[[float], float], target: float) -> tuple[float, float]:
     """Return the bias eta at which a cell has the bond order target.
 
@@ -1582,6 +1670,22 @@ def _aligned_cell(
     return x + start, box, eta
 
 
+def _aligned_labels(preparation: dict[str, str | float]) -> dict[str, str | float]:
+    """Return the preparation entries of seeds.json for an aligned cell.
+
+    The bias changes the internal distances (and, except for the fixed
+    angle, the mean bond cosine), so the cell is not "msid_matching": the
+    preparation names the sampler the candidates came from, and its mean
+    cosine is marked as the sampler's.
+    """
+    labels = dict(preparation)
+    sampler = labels.get("angle_distribution", "fjc")
+    labels["preparation"] = f"aligned_{sampler}"
+    if "mean_cos_theta" in labels:
+        labels["sampler_mean_cos_theta"] = labels.pop("mean_cos_theta")
+    return labels
+
+
 def _cubic_cell(a: argparse.Namespace, needed: int) -> tuple[int, float]:
     """Return the chain count and edge of the cubic box (no alignment)."""
     n_chains = needed if a.n_chains is None else a.n_chains
@@ -1643,7 +1747,7 @@ def _cell(
         "same_chain_close_pairs": close,
         "same_chain_close_pairs_through_image": through_image,
     }
-    return x, box, record
+    return x, box, record | chain_statistics(x)
 
 
 def _parameters(
@@ -1870,6 +1974,8 @@ def main() -> None:
         sample_cosines, preparation = bond_cosine_sampler(
             a.angle_distribution or ANGLE_DISTRIBUTIONS[0], a.kappa
         )
+    if a.alignment > 0.0:
+        preparation = _aligned_labels(preparation)
     try:
         if a.dry_run and a.alignment == 0.0:  # nothing is grown: no seed needed
             n_chains, edge = _cubic_cell(a, needed)

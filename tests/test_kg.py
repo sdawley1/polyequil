@@ -274,6 +274,8 @@ def test_no_alignment_builds_the_cell_as_before(tmp_path, distribution):
     assert {key: seeds[key] for key in before} == before
     assert seeds["box_lengths"] == [box, box, box]
     assert (seeds["alignment"], seeds["alignment_eta"]) == (0.0, None)
+    measured = {key: seeds[key] for key in build_melt.chain_statistics(x)}
+    assert measured == pytest.approx(build_melt.chain_statistics(x))
     assert seeds["alignment_achieved"] == pytest.approx(bond_order_about_z(x))
     assert seeds["bond_order_eigenvalues"] == pytest.approx(
         bond_order_eigenvalues(x), abs=1e-12
@@ -307,6 +309,12 @@ def test_full_alignment_builds_straight_chains(tmp_path, kuhn, n_chains):
     assert len(x) * n_beads / box.prod() == pytest.approx(0.85, rel=1e-12)
     assert seeds["n_chains"] == len(x) == (n_chains or len(x))
     assert seeds["same_chain_close_pairs"] == 0
+    # labelled and measured as what it is: rods, not melt-like walks
+    assert seeds["preparation"] == ("aligned_fixed" if kuhn else "aligned_fjc")
+    assert "mean_cos_theta" not in seeds
+    assert ("sampler_mean_cos_theta" in seeds) == kuhn
+    assert seeds["mean_bond_cosine"] == seeds["end_to_end_z_fraction"] == 1.0
+    assert seeds["mean_square_end_to_end"] == pytest.approx(((n_beads - 1) * step) ** 2)
     if n_chains is None:  # the default count keeps both rules of the cubic box
         assert len(x) * n_beads >= min_beads
         assert box[0] >= 3 * seeds["rg_estimate"] - 1e-9
@@ -340,6 +348,19 @@ def test_partial_alignment_reaches_the_target(tmp_path, target, kappa, kuhn):
     assert box[2] >= extent + 2 ** (1 / 6) - 1e-9 and box[0] == box[1]
     assert box[2] >= (200 * 50 / 0.85) ** (1 / 3) - 1e-9
     assert len(flat) / box.prod() == pytest.approx(0.85, rel=1e-12)
+    sampler = ("boltzmann" if target > 0.5 else "fixed") if kuhn else "fjc"
+    assert seeds["preparation"] == f"aligned_{sampler}"
+    assert "mean_cos_theta" not in seeds
+    ends = x[:, -1] - x[:, 0]
+    assert seeds["mean_square_end_to_end"] == pytest.approx(
+        (ends**2).sum(axis=1).mean(), rel=1e-8
+    )
+    if sampler == "fixed":  # one bond angle: the bias only steers the azimuth
+        assert seeds["mean_bond_cosine"] == pytest.approx(
+            seeds["sampler_mean_cos_theta"], abs=1e-8
+        )
+    if sampler == "boltzmann":  # the bias also picks the straighter candidates
+        assert seeds["mean_bond_cosine"] > seeds["sampler_mean_cos_theta"]
 
 
 def dry_run(*arguments):
@@ -453,6 +474,69 @@ def test_bond_order_tensor_references():
     )
     with pytest.raises(ValidationError, match="n_beads >= 2"):
         build_melt.bond_order_tensor(rods[:, :1])
+
+
+@given(st.integers(0, 2**32 - 1), st.floats(-5.0, 5.0), st.floats(0.0, 2 * np.pi))
+def test_chain_statistics_ignore_where_the_cell_is_and_turns_about_z(seed, shift, a):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(5, 6, 3)).cumsum(axis=1)
+    turn = np.array(
+        [[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]]
+    )
+    stats = build_melt.chain_statistics(x)
+    moved = build_melt.chain_statistics(x @ turn.T + shift)
+    assert moved == pytest.approx(stats, rel=1e-9, abs=1e-9)
+    assert 0.0 <= stats["end_to_end_z_fraction"] <= 1.0
+    assert -1.0 <= stats["mean_bond_cosine"] <= 1.0
+    # R_g^2 of a chain is at most its largest squared distance between beads
+    spans = ((x[:, :, None] - x[:, None]) ** 2).sum(axis=-1).max(axis=(1, 2))
+    assert stats["radius_of_gyration"] ** 2 <= spans.mean() + 1e-12
+
+
+def test_chain_statistics_references():
+    # Rods of N beads along x: R^2 = (N - 1)^2 b^2, R_g^2 = (N^2 - 1) b^2 / 12.
+    rods = np.zeros((3, 7, 3))
+    rods[:, :, 0] = 0.5 * np.arange(7)
+    assert build_melt.chain_statistics(rods) == pytest.approx(
+        {
+            "mean_square_end_to_end": 9.0,
+            "end_to_end_z_fraction": 0.0,
+            "mean_bond_cosine": 1.0,
+            "radius_of_gyration": math.sqrt(48 * 0.25 / 12),
+        }
+    )
+    assert build_melt.chain_statistics(rods[:, :2])["mean_bond_cosine"] is None
+    with pytest.raises(ValidationError, match="n_beads >= 2"):
+        build_melt.chain_statistics(rods[:, :1])
+    # Freely rotating chains (T4): every bond cosine is c.
+    sampler, record = build_melt.bond_cosine_sampler("fixed", 1.5)
+    walks = build_melt.kuhn_length_walks(np.random.default_rng(5), 50, 20, 9.0, sampler)
+    assert build_melt.chain_statistics(walks)["mean_bond_cosine"] == pytest.approx(
+        record["mean_cos_theta"], abs=1e-9
+    )
+
+
+def test_aligned_default_walks_keep_their_size():
+    # Independent bonds with <P2> = S have <cos^2 theta_z> = (1 + 2 S) / 3, so
+    # <R^2> = n b^2 as without the bias, and <R_z^2> / <R^2> = (1 + 2 S) / 3.
+    # R_z is close to Gaussian, so the mean of R_z^2 (and of R^2, less) over
+    # n chains has relative standard error sqrt(2 / n).
+    n_chains, n_beads = 20_000, 30
+    x = build_melt.random_walks(np.random.default_rng(6), n_chains, n_beads, 9.0, 3.0)
+    stats = build_melt.chain_statistics(x)
+    order = bond_order_about_z(x)
+    error = math.sqrt(2.0 / n_chains)
+    assert order > 0.4
+    assert stats["mean_square_end_to_end"] == pytest.approx(
+        (n_beads - 1) * 0.97**2, rel=5 * error
+    )
+    assert stats["end_to_end_z_fraction"] == pytest.approx(
+        (1 + 2 * order) / 3, rel=5 * 2 * error
+    )
+    # no memory between bonds, in either direction
+    assert stats["mean_bond_cosine"] == pytest.approx(
+        0.0, abs=5 / math.sqrt(n_chains * (n_beads - 2))
+    )
 
 
 @given(st.floats(0.02, 0.98), st.floats(0.05, 5.0))
