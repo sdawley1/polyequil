@@ -4,9 +4,13 @@
 #   cmake --build build
 #
 # LAMMPS_HEADER_DIR is the src directory of the LAMMPS source tree of exactly
-# the version of the executable that will load the plugin (lmp -h prints it;
-# LAMMPS refuses a plugin of another version), and the build must use the
-# same integer sizes (-D LAMMPS_SIZES=smallbig|bigbig; lmp -h prints them).
+# the version of the executable that will load the plugin (lmp -h prints it),
+# and the build must use the same integer sizes
+# (-D LAMMPS_SIZES=smallbig|bigbig; lmp -h prints them). LAMMPS does not
+# refuse a plugin built for another version: it only logs "compiled for
+# LAMMPS version ..., loaded into LAMMPS version ..." and loads it, and such a
+# plugin can crash or compute nonsense. polyequil-chi treats a run whose log
+# has that line as failed.
 # The executable needs the PLUGIN package. A serial executable ("MPI STUBS" in
 # lmp -h) needs the default LAMMPS_MPI=OFF; for one built with MPI pass
 # -D LAMMPS_MPI=ON.

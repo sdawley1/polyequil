@@ -388,6 +388,20 @@ def test_command_runs_every_field_and_combines_the_directions(tmp_path):
     assert refused.returncode == 1 and "other options" in refused.stderr
 
 
+def test_command_refuses_a_plugin_built_for_another_lammps(tmp_path):
+    """LAMMPS only logs the mismatch and loads the plugin; the command must stop."""
+    set_dir, fake = fake_set(tmp_path)
+    text = fake.read_text().replace(
+        'rows = ["Step',
+        'rows = ["  compiled for LAMMPS version 1, loaded into 2", "Step',
+    )
+    assert text != fake.read_text()
+    fake.write_text(text)
+    done = run_chi(set_dir, fake)
+    assert done.returncode == 1 and "another LAMMPS version" in done.stderr
+    assert not (set_dir / "chi" / "chi.json").exists()
+
+
 def test_command_needs_two_parents_per_direction(tmp_path):
     set_dir, fake = fake_set(tmp_path, replicas=3)
     done = run_chi(set_dir, fake)

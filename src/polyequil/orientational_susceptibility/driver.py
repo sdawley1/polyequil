@@ -118,6 +118,9 @@ PRODUCTION_DT: float = 0.01  # the timestep of polyequil.kg's production.in
 THERMO_EVERY: int = 10  # steps between logged order tensors
 MAX_STRENGTH: float = 1.0  # epsilon; far beyond any linear response
 MIN_PARENTS: int = 2  # per direction: the fewest that give an error bar
+# What LAMMPS logs, and nothing more, when it loads a plugin built for
+# another version (PLUGIN/plugin.cpp): the run goes on with an unsafe fix.
+PLUGIN_MISMATCH = "compiled for LAMMPS version"
 # The -var names the driver passes to response.in.
 LAMMPS_VARIABLES: tuple[str, ...] = (
     "parent", "h", "nx", "ny", "nz", "here", "ktheta", "lseed", "nsteps", "dt",
@@ -582,6 +585,14 @@ def _run(task: tuple[Path, list[str]]) -> bool:
         subprocess.run(command, cwd=run, check=False)
     except OSError as exc:
         print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
+        return False
+    if _finished(run) and PLUGIN_MISMATCH in (run / "log.lammps").read_text():
+        print(
+            f"{run}: the plugin was built for another LAMMPS version than the one "
+            "that loaded it; rebuild it against this version's source",
+            file=sys.stderr,
+            flush=True,
+        )
         return False
     return _finished(run)
 
