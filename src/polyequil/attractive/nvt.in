@@ -1,0 +1,91 @@
+# NVT production of an attractive bead-spring model at a given volume.
+#
+# The box of restartin (the end of a constant-pressure stage) is rescaled to
+# the volume `volume`: the three edges by one factor, the beads moved affinely
+# with it, the box put at 0 <= x < L as kg's cells are. Every replica of a set
+# is given the same volume (the set's mean), so all share one box. Then the
+# step counter is set to 0 and nprod steps run at temperature temp with fix nve
+# and the Langevin thermostat of kg's production (Gamma = 1/tdamp = 0.5,
+# zero yes), dumping and checkpointing exactly as kg's production.in does:
+# frames every dumpevery steps until step fastuntil, then every slowevery
+# steps; checkpoint.<step>.restart every checkpointevery steps. (One addition:
+# a fastuntil beyond nprod is cut back to nprod instead of stopping LAMMPS.)
+#
+# With resume = 1 (set by resume.in, which includes this file) the run
+# continues from the restart file `checkpoint` instead: no rescaling (a
+# checkpoint has the production box), the step counter is kept, and the log
+# and the trajectory are appended to.
+#
+# Expects restartin (or checkpoint). The model's forcefield.in is included
+# again after reading it, always. Leaves log.production.lammps,
+# traj.lammpstrj, checkpoint.<step>.restart, final.data and final.restart in
+# the working directory.
+#
+# Choices that are ours: the rescaling is instantaneous (velocities are kept,
+# positions scaled by (volume/V)^(1/3), a fraction of a percent when volume is
+# the mean of the stage this state ended); the beads' relaxation from it is in
+# the first frames of the trajectory. The thermo columns are kg's with vol
+# added at the end.
+#
+# Variables
+#   required: model (directory holding the model's forcefield.in), restartin,
+#             volume, temp, nprod (production steps), lseed (Langevin seed,
+#             not used before), and whatever forcefield.in uses (ktheta,
+#             tables, the model's own)
+#   required instead of restartin and volume when resume = 1: checkpoint
+#   defaulted: tdamp (2.0), dt (0.01), thermoevery (100), dumpevery (500),
+#             fastuntil (10000), slowevery (10000), checkpointevery (200000),
+#             resume (0)
+#
+# Run from inside the directory that holds, or is to hold, the production.
+
+variable    tdamp           index 2.0
+variable    dt              index 0.01
+variable    thermoevery     index 100
+variable    dumpevery       index 500
+variable    fastuntil       index 10000
+variable    slowevery       index 10000
+variable    checkpointevery index 200000
+variable    resume          index 0
+
+if "${resume} == 1" then &
+  "log log.production.lammps append" &
+  "read_restart ${checkpoint}" &
+else &
+  "log log.production.lammps" &
+  "read_restart ${restartin}"
+include     "${model}/forcefield.in"
+
+if "${resume} != 1" then &
+  "variable scale equal (${volume}/vol)^(1.0/3.0)" &
+  "variable lxnew equal v_scale*lx" &
+  "variable lynew equal v_scale*ly" &
+  "variable lznew equal v_scale*lz" &
+  "change_box all x final 0.0 ${lxnew} y final 0.0 ${lynew} z final 0.0 ${lznew} remap units box" &
+  "reset_timestep 0"
+timestep    ${dt}
+
+fix         integrate all nve
+fix         thermostat all langevin ${temp} ${temp} ${tdamp} ${lseed} zero yes
+
+thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond eangle density vol
+thermo_modify norm yes flush yes
+thermo      ${thermoevery}
+
+# stride2 refuses a dense part that ends after the run does.
+variable    fastend equal ${fastuntil}*(${fastuntil}<${nprod})+${nprod}*(${fastuntil}>=${nprod})
+variable    dumpnext equal stride2(0,${nprod},${slowevery},0,${fastend},${dumpevery})
+dump        traj all custom 1 traj.lammpstrj id mol type x y z ix iy iz vx vy vz
+dump_modify traj sort id format float %.12g every v_dumpnext
+# A resumed run appends: the frame of its first step is already in the file.
+if "${resume} == 1" then &
+  "dump_modify traj append yes first no" &
+else &
+  "dump_modify traj first yes"
+
+restart     ${checkpointevery} checkpoint.*.restart
+run         ${nprod} upto
+restart     0
+
+write_data    final.data
+write_restart final.restart

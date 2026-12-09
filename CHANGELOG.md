@@ -83,6 +83,16 @@ version and date.
   changing the box shape.
   `polyequil-kg --alignment S` builds such sets, named `..._align<S>...`
   (WP7, #20).
+- `polyequil.attractive`: the layer shared by attractive bead-spring models.
+  Its driver prepares an ensemble with the unchanged Kremer-Grest pipeline,
+  switches the model's interactions on at constant pressure, takes every
+  replica through a thermal history (isothermal, quench, continuous cooling
+  or stepwise cooling) and runs NVT production at the mean volume of the set,
+  so its replicas share one box; stages are resumable and seeds, volumes and
+  provenance are recorded. LAMMPS stages: `production.in` (switch-on after any
+  Kremer-Grest protocol), `stage.in` (`fix nph` with a Langevin temperature
+  ramp and hold, mean volume over the end of the hold), `nvt.in` and
+  `resume.in` (production with checkpoints) (WP7).
 
 ### Fixed
 

@@ -1,0 +1,129 @@
+# One constant-pressure stage of a thermal history of an attractive
+# bead-spring model: a linear temperature ramp, then a hold, with the mean
+# volume of the end of the hold.
+#
+# The temperature set by the thermostat goes from tstart to tstop linearly in
+# time over the first rampsteps steps and stays at tstop for holdsteps more.
+# rampsteps = 0 is a jump: the thermostat is at tstop from the first step (and
+# tstart is not used). Isothermal relaxation, an instant quench, continuous
+# cooling and one step of stepwise cooling are all this file with different
+# numbers. The step counter starts at 0, so t = 0 is the start of the ramp (the
+# jump, for a quench), and frames are dumped on the grid of kg's production.in
+# (every dumpevery steps until step fastuntil, then every slowevery steps;
+# fastuntil = 0 leaves the slowevery grid only, and a fastuntil beyond the end
+# of the stage is cut back to it, which LAMMPS would otherwise refuse).
+#
+# Expects restartin: a restart file written by production.in of this directory
+# (switchon.restart) or by an earlier stage (its restartout). The model's
+# forcefield.in is included again after reading it, always: a restart file
+# keeps neither tabulated potentials nor neighbour settings nor fixes.
+# Leaves, in the working directory: restartout (the state at the end of the
+# hold, still at constant pressure; the next stage or nvt.in starts from it),
+# volfile, log.stage.lammps and traj.stage.lammpstrj.
+#
+# volfile is one line, `<mean volume> <mean density> <n samples>`: the time
+# averages of the volume and of the number density atoms/volume (the mean of
+# the density, not atoms over the mean volume) over the last avgsteps steps of
+# the hold, sampled every step, so n samples = avgsteps. avgsteps = 0 asks for
+# no average and no volfile is written (our choice: a file holding a number
+# that is not an average would be read as one). avgsteps > holdsteps stops
+# LAMMPS with an error message and exit code 1 before anything is run, as does
+# rampsteps + holdsteps = 0.
+#
+# Choices that are ours:
+# - Constant pressure is fix nph (isotropic: the three edges change by one
+#   factor, so the box keeps its shape) with fix langevin as the thermostat,
+#   the pair LAMMPS documents for constant pressure with Langevin dynamics.
+#   fix nph integrates positions and velocities itself: there is no fix nve.
+# - The thermostat is one fix langevin for the whole stage, with its
+#   temperature an equal-style variable of the step (zero yes: the random
+#   forces sum to zero, so the centre of mass does not drift, as in kg).
+# - The pressure the barostat sees is computed by fix nph's own computes, with
+#   the kinetic part from the instantaneous temperature of all atoms (not the
+#   thermostat's target), which is the pressure the thermo output shows.
+# - ptemp = tstop: without a thermostat of its own, fix nph takes the
+#   temperature that sets the barostat's mass and its chain thermostat from the
+#   instantaneous temperature at the first step. Giving tstop makes that
+#   independent of the starting state, and right for the hold, where the
+#   volume is averaged.
+# - pdamp = 10 tau (2000 steps at dtnpt = 0.005), the value of kg's 21step.in.
+#   Hsu and Kremer (J. Chem. Phys. 150, 091101, 2019) do not state theirs;
+#   Frey et al. (2015) used Pdamp = 75 with Nose-Hoover in LAMMPS at
+#   dt = 0.005. A shorter time lets the box follow a temperature ramp and makes
+#   more volume oscillations fit in the averaging window; 10 tau is still
+#   2000 steps, far above the few hundred below which the barostat is unstable,
+#   and the Langevin friction (tdamp = 2 tau) damps the oscillations.
+# - The barostat's state is kept from one stage to the next: LAMMPS stores it
+#   in the restart file and gives it back to the fix of the same ID
+#   (`barostat`).
+# - No checkpoints: an interrupted stage starts again from restartin.
+# - The two refusals above print a line starting with ERROR and `quit 1`. The
+#   line is in log.lammps (and on the screen), where the echoed `if` commands
+#   also hold the word: match it at the start of a line.
+#
+# Variables
+#   required: model (directory holding the model's forcefield.in), restartin,
+#             restartout, volfile, tstart, tstop, rampsteps, holdsteps,
+#             avgsteps, lseed (Langevin seed, not used before), and whatever
+#             forcefield.in uses (ktheta, tables, the model's own)
+#   defaulted: press (0.0), pdamp (10.0), tdamp (2.0), dtnpt (0.005),
+#             thermoevery (100), dumpevery (500), fastuntil (10000),
+#             slowevery (10000)
+
+variable    press       index 0.0
+variable    pdamp       index 10.0
+variable    tdamp       index 2.0
+variable    dtnpt       index 0.005
+variable    thermoevery index 100
+variable    dumpevery   index 500
+variable    fastuntil   index 10000
+variable    slowevery   index 10000
+
+variable    nstage equal ${rampsteps}+${holdsteps}
+if "${avgsteps} > ${holdsteps}" then &
+  "print 'ERROR: stage.in: avgsteps = ${avgsteps} is more than holdsteps = ${holdsteps}; the volume is averaged over the hold only'" &
+  "quit 1"
+if "${nstage} == 0" then &
+  "print 'ERROR: stage.in: rampsteps + holdsteps = 0, nothing to run'" &
+  "quit 1"
+
+log         log.stage.lammps
+read_restart ${restartin}
+include     "${model}/forcefield.in"
+
+reset_timestep 0
+timestep    ${dtnpt}
+
+# Linear in time from tstart at step 0 to tstop at step rampsteps, then tstop.
+# (step < rampsteps is 1 or 0; a formula with rampsteps = 0 would divide by it.)
+if "${rampsteps} == 0" then &
+  "variable tnow equal ${tstop}" &
+else &
+  "variable tnow equal ${tstop}+(${tstart}-${tstop})*(1.0-step/${rampsteps})*(step<${rampsteps})"
+
+# With a variable as the temperature, fix langevin ignores its second one.
+fix         thermostat all langevin v_tnow ${tstop} ${tdamp} ${lseed} zero yes
+fix         barostat all nph iso ${press} ${press} ${pdamp} ptemp ${tstop}
+
+thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond eangle density vol
+thermo_modify norm yes flush yes
+thermo      ${thermoevery}
+
+# stride2 refuses a dense part that ends after the run does.
+variable    fastend equal ${fastuntil}*(${fastuntil}<${nstage})+${nstage}*(${fastuntil}>=${nstage})
+variable    dumpnext equal stride2(0,${nstage},${slowevery},0,${fastend},${dumpevery})
+dump        traj all custom 1 traj.stage.lammpstrj id mol type x y z ix iy iz vx vy vz
+dump_modify traj sort id format float %.12g every v_dumpnext first yes
+
+# One average, over steps nstage - avgsteps + 1 to nstage.
+variable    volnow equal vol
+variable    rhonow equal atoms/vol
+if "${avgsteps} > 0" then &
+  "fix volavg all ave/time 1 ${avgsteps} ${nstage} v_volnow v_rhonow"
+
+run         ${nstage}
+
+if "${avgsteps} > 0" then &
+  "print '$(f_volavg[1]:%.17g) $(f_volavg[2]:%.17g) ${avgsteps}' file ${volfile} screen no"
+
+write_restart ${restartout}
