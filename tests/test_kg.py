@@ -21,7 +21,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from polyequil.errors import ValidationError
+from polyequil.errors import FormatError, ValidationError
 from polyequil.kg import _data, build_melt, driver, make_protocol, prepack
 
 KG = Path(driver.__file__).resolve().parent
@@ -30,14 +30,22 @@ PROTOCOL_FILES = ("fast_pushoff.in", "bruteforce.in", "21step.in", *TABLE_FILES)
 kappas = st.floats(-1.0, 5.0)
 
 
-def cell(tmp_path, *, kuhn=True, kappa=1.5, n_chains=40, n_beads=20, seed=7):
+def cell(tmp_path, *extra, kuhn=True, kappa=1.5, n_chains=40, n_beads=20, seed=7):
     """Build a small replica directory with build_melt and return it."""
     command = [sys.executable, "-m", "polyequil.kg.build_melt", str(tmp_path)]
-    command += ["--n-beads", str(n_beads), "--n-chains", str(n_chains)]
-    command += ["--kappa", str(kappa), "--root-seed", str(seed)]
+    command += ["--n-beads", str(n_beads), "--kappa", str(kappa)]
+    command += ["--n-chains", str(n_chains)] if n_chains else []
+    command += ["--root-seed", str(seed), *map(str, extra)]
     command += ["--start-kuhn-length"] if kuhn else []
     subprocess.run(command, check=True, capture_output=True)
     return tmp_path
+
+
+def bond_order_about_z(x):
+    """<P2(cos theta_z)> over the bonds of x, shape (n_chains, n_beads, 3)."""
+    bonds = np.diff(x, axis=1).reshape(-1, 3)
+    cos2 = bonds[:, 2] ** 2 / (bonds**2).sum(axis=1)
+    return float((1.5 * cos2 - 0.5).mean())
 
 
 # ----- build_melt -----
@@ -115,14 +123,21 @@ def test_min_chains_meets_both_rules():
         build_melt.min_chains(50, 1.5, -0.85)
 
 
-@given(st.integers(0, 2**32 - 1), st.floats(3.0, 30.0))
-@settings(max_examples=25, deadline=None)
+box_edges = st.floats(3.0, 30.0)
+
+
+@given(
+    st.integers(0, 2**32 - 1),
+    st.one_of(box_edges, st.tuples(box_edges, box_edges, box_edges).map(np.array)),
+)
+@settings(max_examples=40, deadline=None)
 def test_data_file_round_trip(tmp_path_factory, seed, box):
     tmp = tmp_path_factory.mktemp("data")
-    x = np.random.default_rng(seed).uniform(-2 * box, 3 * box, size=(3, 4, 3))
+    lengths = _data.box_lengths(box)
+    x = np.random.default_rng(seed).uniform(-2 * lengths, 3 * lengths, size=(3, 4, 3))
     build_melt.write_data(tmp / "initial.data", x, box)
     read, read_box, data = _data.read_cell(tmp / "initial.data")
-    assert read_box == box
+    assert read_box.tolist() == lengths.tolist()
     assert np.allclose(read, x.reshape(-1, 3), atol=2e-10)
     assert np.array_equal(data.topology.chain_id, np.arange(12) // 4)
     lines = (tmp / "initial.data").read_text().split("\n")
@@ -133,13 +148,36 @@ def test_data_file_round_trip(tmp_path_factory, seed, box):
     assert np.allclose(wrapped + images * box, x.reshape(-1, 3))
 
 
-def test_read_cell_rejects_a_box_that_is_not_cubic(tmp_path):
+def test_orthorhombic_data_file_reference(tmp_path):
+    # one bead, one image out along each axis of a 4 x 5 x 9 box
+    x = np.array([[[0.5, 0.5, 0.5], [4.5, -0.5, 9.5]]])
+    build_melt.write_data(tmp_path / "initial.data", x, np.array([4.0, 5.0, 9.0]))
+    lines = (tmp_path / "initial.data").read_text().split("\n")
+    assert lines[9:12] == ["0.0 4.0 xlo xhi", "0.0 5.0 ylo yhi", "0.0 9.0 zlo zhi"]
+    assert lines[20] == "2 1 1 0.5000000000 4.5000000000 0.5000000000 1 -1 1"
+    read, box, _ = _data.read_cell(tmp_path / "initial.data")
+    assert box.tolist() == [4.0, 5.0, 9.0]
+    assert np.allclose(read, x[0], atol=1e-12)
+
+
+def test_read_cell_rejects_a_tilted_box_and_a_box_not_from_zero(tmp_path):
     x = np.random.default_rng(0).uniform(0.0, 4.0, size=(1, 4, 3))
-    build_melt.write_data(tmp_path / "initial.data", x, 4.0)
+    build_melt.write_data(tmp_path / "initial.data", x, np.array([4.0, 5.0, 6.0]))
     text = (tmp_path / "initial.data").read_text()
-    (tmp_path / "initial.data").write_text(text.replace("4.0 ylo", "5.0 ylo"))
-    with pytest.raises(ValidationError, match="cubic"):
-        _data.read_cell(tmp_path / "initial.data")
+    assert "0.0 6.0 zlo zhi\n" in text
+    tilted = text.replace("zlo zhi\n", "zlo zhi\n0.5 0.0 0.0 xy xz yz\n")
+    (tmp_path / "tilted.data").write_text(tilted)
+    with pytest.raises(FormatError, match="triclinic"):
+        _data.read_cell(tmp_path / "tilted.data")
+    (tmp_path / "moved.data").write_text(text.replace("0.0 5.0 ylo", "1.0 6.0 ylo"))
+    with pytest.raises(ValidationError, match="box from 0"):
+        _data.read_cell(tmp_path / "moved.data")
+
+
+@pytest.mark.parametrize("box", [-1.0, np.array([4.0, 4.0]), np.array([4.0, 0.0, 4.0])])
+def test_box_lengths_validates(box):
+    with pytest.raises(ValidationError, match="box lengths"):
+        _data.box_lengths(box)
 
 
 def test_build_melt_is_reproducible(tmp_path):
@@ -158,6 +196,286 @@ def test_build_melt_rejects_bad_options(arguments):
     command = [sys.executable, "-m", "polyequil.kg.build_melt", "--n-beads", "20"]
     done = subprocess.run([*command, "--dry-run", *arguments], capture_output=True)
     assert done.returncode == 2
+
+
+# ----- build_melt: alignment -----
+
+
+def walks_before_alignment(rng, n_chains, n_beads, box, sample_cosines=None):
+    """The walks as build_melt grew them before --alignment existed."""
+    if sample_cosines is None:
+        steps = rng.normal(size=(n_chains, n_beads - 1, 3))
+        steps *= build_melt.INITIAL_WALK_STEP_LENGTH / np.linalg.norm(
+            steps, axis=-1, keepdims=True
+        )
+    else:
+        u = rng.normal(size=(n_chains, 3))
+        u /= np.linalg.norm(u, axis=-1, keepdims=True)
+        bonds = [u]
+        for _ in range(1, n_beads - 1):
+            c = sample_cosines(rng, n_chains)[:, None]
+            phi = rng.uniform(0.0, 2.0 * np.pi, size=(n_chains, 1))
+            u = build_melt.tilt_bonds(u, c, phi)
+            bonds.append(u)
+        steps = build_melt.MELT_MEAN_BOND_LENGTH * np.stack(bonds, axis=1)
+    start = rng.uniform(0.0, box, size=(n_chains, 1, 3))
+    return np.concatenate([start, start + np.cumsum(steps, axis=1)], axis=1)
+
+
+@pytest.mark.parametrize("distribution", [None, *build_melt.ANGLE_DISTRIBUTIONS])
+def test_no_alignment_builds_the_cell_as_before(tmp_path, distribution):
+    n_chains, n_beads, kappa, seed = 40, 20, 1.5, 7
+    extra = ["--angle-distribution", distribution] if distribution else []
+    replica = cell(tmp_path, "--alignment", 0, *extra, kuhn=distribution is not None)
+    sampler, preparation = None, {"preparation": "fjc"}
+    if distribution:
+        sampler, preparation = build_melt.bond_cosine_sampler(distribution, kappa)
+    states = np.random.SeedSequence(seed).generate_state(3, dtype=np.uint32)
+    box = (n_chains * n_beads / 0.85) ** (1.0 / 3.0)
+    x = walks_before_alignment(
+        np.random.default_rng(states[0]), n_chains, n_beads, box, sampler
+    )
+    for walks in (build_melt.random_walks, build_melt.kuhn_length_walks):
+        if (walks is build_melt.random_walks) == (sampler is None):
+            arguments = [sampler] if sampler else []
+            rng = np.random.default_rng(states[0])
+            assert np.array_equal(walks(rng, n_chains, n_beads, box, *arguments), x)
+    lines = (replica / "initial.data").read_text().split("\n")
+    assert lines[9:12] == [f"0.0 {box!r} {a}lo {a}hi" for a in "xyz"]
+    start = lines.index("Atoms # angle") + 2
+    assert lines[start : start + n_chains * n_beads] == _data.atom_lines(
+        x.reshape(-1, 3), box, n_beads
+    )
+    seeds = json.loads((replica / "seeds.json").read_text())
+    before = {
+        "root_seed": seed,
+        "velocity_seed": int(states[1] % 900_000_000) + 1,
+        "langevin_seed": int(states[2] % 900_000_000) + 1,
+        "n_chains": n_chains,
+        "n_beads_per_chain": n_beads,
+        "density": 0.85,
+        "box_length": box,
+        "kappa": kappa,
+        "kuhn_length_estimate": build_melt.kuhn_length(kappa),
+        "rg_estimate": build_melt.rg_estimate(n_beads, kappa),
+        "min_beads": build_melt.MIN_BEADS,
+        "min_chains_default": build_melt.min_chains(n_beads, kappa, 0.85),
+    } | preparation
+    assert {key: seeds[key] for key in before} == before
+    assert seeds["box_lengths"] == [box, box, box]
+    assert (seeds["alignment"], seeds["alignment_eta"]) == (0.0, None)
+    assert seeds["alignment_achieved"] == pytest.approx(bond_order_about_z(x))
+    assert np.allclose(seeds["bond_order_eigenvalues"], 0.0, atol=0.1)
+
+
+@pytest.mark.parametrize("kuhn", [False, True])
+@pytest.mark.parametrize("n_chains", [30, None])
+def test_full_alignment_builds_straight_chains(tmp_path, kuhn, n_chains):
+    n_beads, min_beads = 20, 3000
+    replica = cell(
+        tmp_path, "--alignment", 1, "--min-beads", min_beads, kuhn=kuhn,
+        n_chains=n_chains, n_beads=n_beads,
+    )  # fmt: skip
+    seeds = json.loads((replica / "seeds.json").read_text())
+    flat, box, _ = _data.read_cell(replica / "initial.data")
+    x = flat.reshape(-1, n_beads, 3)
+    bonds = np.diff(x, axis=1)
+    step = 0.965 if kuhn else 0.97
+    assert np.allclose(np.abs(bonds[:, :, 2]), step, atol=1e-9)
+    assert np.allclose(bonds[:, :, :2], 0.0, atol=1e-9)
+    assert {-1.0, 1.0} == set(np.sign(bonds[:, 0, 2]).tolist())  # both directions
+    assert seeds["alignment_achieved"] == 1.0
+    assert seeds["alignment_eta"] is None and seeds["alignment_axis"] == "z"
+    assert seeds["bond_order_eigenvalues"] == pytest.approx([-0.5, -0.5, 1.0])
+    extent = np.ptp(x[:, :, 2], axis=1).max()
+    assert seeds["max_chain_z_extent"] == pytest.approx((n_beads - 1) * step)
+    assert extent <= box[2] and box[2] >= (n_beads - 1) * step + 2 ** (1 / 6) - 1e-12
+    assert box[0] == box[1] and "box_length" not in seeds
+    assert seeds["box_lengths"] == box.tolist()
+    assert len(x) * n_beads / box.prod() == pytest.approx(0.85, rel=1e-12)
+    assert seeds["n_chains"] == len(x) == (n_chains or len(x))
+    assert seeds["same_chain_close_pairs"] == 0
+    if n_chains is None:  # the default count keeps both rules of the cubic box
+        assert len(x) * n_beads >= min_beads
+        assert box[0] >= 3 * seeds["rg_estimate"] - 1e-9
+
+
+@pytest.mark.parametrize("target", [0.3, 0.7])
+@pytest.mark.parametrize("kappa", [0.0, 2.0])
+@pytest.mark.parametrize("kuhn", [False, True])
+def test_partial_alignment_reaches_the_target(tmp_path, target, kappa, kuhn):
+    # The default --start-kuhn-length walks (one fixed bond angle) cannot reach
+    # 0.7 (test_alignment_out_of_reach_is_refused), so 0.7 uses boltzmann.
+    extra = ["--angle-distribution", "boltzmann"] if kuhn and target > 0.5 else []
+    replica = cell(
+        tmp_path, "--alignment", target, *extra, kuhn=kuhn, kappa=kappa,
+        n_chains=200, n_beads=50,
+    )  # fmt: skip
+    seeds = json.loads((replica / "seeds.json").read_text())
+    flat, box, _ = _data.read_cell(replica / "initial.data")
+    x = flat.reshape(-1, 50, 3)
+    achieved = bond_order_about_z(x)
+    assert abs(achieved - target) <= build_melt.ALIGNMENT_TOLERANCE
+    assert seeds["alignment_achieved"] == pytest.approx(achieved, abs=1e-8)
+    assert seeds["alignment"] == target and seeds["alignment_eta"] > 0.0
+    assert seeds["bond_order_eigenvalues"] == pytest.approx(
+        [-target / 2, -target / 2, target], abs=0.03
+    )
+    extent = np.ptp(x[:, :, 2], axis=1).max()
+    assert seeds["max_chain_z_extent"] == pytest.approx(extent, abs=1e-8)
+    assert box[2] >= extent + 2 ** (1 / 6) - 1e-9 and box[0] == box[1]
+    assert box[2] >= (200 * 50 / 0.85) ** (1 / 3) - 1e-9
+    assert len(flat) / box.prod() == pytest.approx(0.85, rel=1e-12)
+    assert seeds["same_chain_close_pairs"] == build_melt.close_pairs(x, box)[0]
+
+
+def test_alignment_out_of_reach_is_refused(tmp_path):
+    command = [sys.executable, "-m", "polyequil.kg.build_melt", str(tmp_path / "a")]
+    command += ["--n-beads", "50", "--n-chains", "200", "--kappa", "0"]
+    command += ["--root-seed", "7", "--start-kuhn-length", "--alignment", "0.7"]
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 2 and "out of reach" in done.stderr
+    assert not (tmp_path / "a").exists()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--n-chains", "100", "--max-beads", "1999"],
+        ["--min-beads", "3000", "--max-beads", "2999"],
+        # 300 beads when cubic, but the box of rods of 20 beads needs more
+        ["--min-beads", "300", "--max-beads", "400", "--alignment", "1"],
+    ],
+)
+def test_max_beads_refuses_an_oversized_cell(tmp_path, arguments):
+    command = [sys.executable, "-m", "polyequil.kg.build_melt", str(tmp_path / "a")]
+    command += ["--n-beads", "20", "--root-seed", "7", *arguments]
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 2 and not (tmp_path / "a").exists()
+    assert re.search(r"needs \d+ beads .* raise --max-beads", done.stderr)
+
+
+@given(st.integers(0, 2**32 - 1), st.floats(0.0, 50.0), st.integers(1, 6))
+def test_choose_aligned_picks_one_of_the_candidates(seed, eta, k):
+    rng = np.random.default_rng(seed)
+    candidates = rng.normal(size=(k, 5, 2, 3))
+    picked = build_melt.choose_aligned(rng, candidates, eta)
+    assert picked.shape == (5, 2, 3)
+    assert np.all((picked == candidates).all(axis=-1).any(axis=0))
+
+
+@pytest.mark.parametrize("eta", [0.0, 0.7, 3.0])
+def test_choose_aligned_has_the_boltzmann_odds(eta):
+    # candidates along z (P2 = 1) and x (P2 = -1/2), in either order
+    n = 200_000
+    candidates = np.zeros((2, n, 3))
+    candidates[0, : n // 2, 2] = candidates[1, n // 2 :, 2] = -2.0
+    candidates[1, : n // 2, 0] = candidates[0, n // 2 :, 0] = 1.0
+    picked = build_melt.choose_aligned(np.random.default_rng(4), candidates, eta)
+    exact = 1.0 / (1.0 + math.exp(-1.5 * eta))
+    assert (picked[:, 2] != 0.0).mean() == pytest.approx(exact, abs=5 * 0.5 / n**0.5)
+    with pytest.raises(ValidationError, match="eta"):
+        build_melt.choose_aligned(np.random.default_rng(4), candidates, -1.0)
+    with pytest.raises(ValidationError, match="candidates"):
+        build_melt.choose_aligned(np.random.default_rng(4), np.zeros((2, 2)), 1.0)
+
+
+@given(st.integers(0, 2**32 - 1))
+def test_bond_order_tensor_is_a_traceless_symmetric_average(seed):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(6, 5, 3)).cumsum(axis=1)
+    q = build_melt.bond_order_tensor(x)
+    assert np.allclose(q, q.T) and abs(np.trace(q)) < 1e-12
+    assert q[2, 2] == pytest.approx(bond_order_about_z(x))
+    eigenvalues = np.linalg.eigvalsh(q)
+    assert eigenvalues[0] >= -0.5 - 1e-12 and eigenvalues[-1] <= 1.0 + 1e-12
+    assert np.allclose(build_melt.bond_order_tensor(x[:, ::-1] * 3.0), q)
+
+
+def test_bond_order_tensor_references():
+    walks = build_melt.random_walks(np.random.default_rng(2), 2000, 50, 10.0)
+    assert np.allclose(build_melt.bond_order_tensor(walks), 0.0, atol=0.01)
+    rods = np.zeros((3, 4, 3))
+    rods[:, :, 0] = np.arange(4)  # along x
+    assert np.linalg.eigvalsh(build_melt.bond_order_tensor(rods)) == pytest.approx(
+        [-0.5, -0.5, 1.0]
+    )
+    with pytest.raises(ValidationError, match="n_beads >= 2"):
+        build_melt.bond_order_tensor(rods[:, :1])
+
+
+@given(st.floats(0.02, 0.98), st.floats(0.05, 5.0))
+def test_find_eta_meets_the_tolerance(target, rate):
+    eta, achieved = build_melt.find_eta(lambda eta: math.tanh(rate * eta), target)
+    assert achieved == math.tanh(rate * eta)
+    assert abs(achieved - target) <= build_melt.ALIGNMENT_TOLERANCE / 2
+
+
+def test_find_eta_reference_and_failures():
+    eta, _ = build_melt.find_eta(lambda eta: 1.0 - math.exp(-eta), 0.5)
+    assert eta == pytest.approx(math.log(2.0), abs=0.02)
+    with pytest.raises(ValidationError, match="out of reach"):
+        build_melt.find_eta(lambda eta: 0.4 * math.tanh(eta), 0.7)
+    with pytest.raises(ValidationError, match="too noisy"):  # a jump over the target
+        build_melt.find_eta(lambda eta: 0.2 if eta < 0.5 else 0.6, 0.4)
+    with pytest.raises(ValidationError, match=r"\(0, 1\)"):
+        build_melt.find_eta(lambda eta: eta, 1.0)
+
+
+@given(
+    st.floats(0.0, 300.0),
+    st.integers(2, 200),
+    st.floats(-1.0, 3.0),
+    st.integers(100, 60_000),
+    st.one_of(st.none(), st.integers(1, 2000)),
+)
+def test_aligned_box_meets_its_rules(extent, n_beads, kappa, min_beads, n_chains):
+    box, n = build_melt.aligned_box(extent, n_beads, kappa, 0.85, min_beads, n_chains)
+    needed = build_melt.min_chains(n_beads, kappa, 0.85, min_beads)
+    cubic = ((n_chains or needed) * n_beads / 0.85) ** (1 / 3)
+    assert box[0] == box[1]
+    assert box[2] == max(cubic, extent + 2 ** (1 / 6))
+    assert n * n_beads / box.prod() == pytest.approx(0.85, rel=1e-12)
+    if n_chains is not None:
+        assert n == n_chains
+    else:
+        assert n >= needed and n * n_beads >= min_beads
+        assert box[0] >= 3 * build_melt.rg_estimate(n_beads, kappa) * (1 - 1e-9)
+        # one chain fewer would break a rule: the count is the smallest
+        fewer = math.sqrt((n - 1) * n_beads / (0.85 * box[2]))
+        assert (n - 1) * n_beads < min_beads or fewer < 3 * build_melt.rg_estimate(
+            n_beads, kappa
+        ) * (1 + 1e-9)
+
+
+def test_aligned_box_references():
+    # chains short along z: the cubic box of min_chains, exactly
+    box, n = build_melt.aligned_box(5.0, 50, 1.5, 0.85)
+    assert n == 1000 and box.tolist() == [(1000 * 50 / 0.85) ** (1 / 3)] * 3
+    # N = 50 rods: L_z = 49 bonds + 2^(1/6), still 5e4 beads
+    box, n = build_melt.aligned_box(49 * 0.97, 50, 0.0, 0.85)
+    assert box[2] == 49 * 0.97 + 2 ** (1 / 6) and n * 50 == 50_000
+    with pytest.raises(ValidationError, match="extent"):
+        build_melt.aligned_box(-1.0, 50, 1.5, 0.85)
+
+
+@given(st.integers(0, 2**32 - 1), st.tuples(*[st.floats(2.0, 6.0)] * 3))
+@settings(max_examples=30, deadline=None)
+def test_close_pairs_match_brute_force(seed, box):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(scale=0.5, size=(4, 9, 3)).cumsum(axis=1)
+    # every periodic image a pair of this chain can be close through
+    shifts = (np.array(list(np.ndindex(13, 13, 13))) - 6) * np.array(box)
+    close = through_image = 0
+    for chain in x:
+        for i in range(9):
+            for j in range(i + 3, 9):
+                d = chain[i] - chain[j]
+                assert np.all(np.abs(d) < 5.5 * np.array(box))
+                image = np.linalg.norm(d + shifts, axis=1).min()
+                close += int(image < 0.8)
+                through_image += int(image < 0.8 <= np.linalg.norm(d))
+    assert build_melt.close_pairs(x, np.array(box)) == (close, through_image)
 
 
 # ----- prepack -----
@@ -263,6 +581,107 @@ def test_shell_structure_factor_of_a_lattice_vanishes():
     assert [s["S"] for s in prepack.shell_structure_factor(x, 8.0)] == (
         pytest.approx([0.0, 0.0, 0.0], abs=1e-9)
     )
+
+
+ORTHORHOMBIC = np.array([12.0, 13.5, 17.0])
+
+
+def orthorhombic_chains(seed):
+    x, box, rng = rigid_chains(seed)
+    return x * (ORTHORHOMBIC / box), ORTHORHOMBIC, rng
+
+
+@given(st.integers(0, 2**32 - 1), st.floats(1.0, 4.0))
+@settings(max_examples=20, deadline=None)
+def test_auhl_merit_matches_brute_force_in_an_orthorhombic_box(seed, d):
+    x, box, _ = orthorhombic_chains(seed)
+    n = brute_force_counts(x, box, d)
+    assert prepack.auhl_merit(x, box, d) == pytest.approx(n.var(), abs=1e-9)
+    with pytest.raises(ValidationError, match="at least 3 d"):
+        prepack.auhl_merit(x, box, 4.1)  # the shortest edge is 12
+
+
+def test_auhl_prepack_lowers_the_merit_in_an_orthorhombic_box():
+    x, box, rng = orthorhombic_chains(1)
+    before = prepack.auhl_merit(x, box, 3.0)
+    # the neighbour counts it updates move by move are recounted at the end
+    record = prepack.auhl_prepack(x, box, rng, [3.0], 10, 0.0, 6.0, np.pi, [1.0] * 5)
+    assert sum(record["accepted"].values()) > 0
+    assert prepack.auhl_merit(x, box, 3.0) < before
+
+
+@given(st.integers(0, 2**32 - 1), st.floats(1.0, 6.0))
+@settings(max_examples=20, deadline=None)
+def test_probe_counts_match_brute_force_in_an_orthorhombic_box(seed, radius):
+    x, box, _ = orthorhombic_chains(seed)
+    beads = x.reshape(-1, 3)
+    centres = prepack.probe_centres(box, radius)
+    cells = [math.ceil(edge / radius) for edge in box]
+    assert len(centres) == math.prod(cells)
+    assert np.all((centres > 0.0) & (centres < box))
+    # the lattice spacing along each edge is at most the radius
+    assert np.allclose(np.unique(centres[:, 2])[0] * 2, box[2] / cells[2])
+    expected = []
+    for centre in centres:
+        d = np.abs(beads - centre) % box
+        d = np.minimum(d, box - d)
+        expected.append(int(((d**2).sum(axis=1) < radius**2).sum()))
+    assert prepack.probe_counts(beads, centres, radius, box).tolist() == expected
+    with pytest.raises(ValidationError, match="probe radius"):
+        prepack.probe_centres(box, 6.1)  # more than half the shortest edge
+
+
+def test_gamers_style_prepack_lowers_the_merit_in_an_orthorhombic_box():
+    x, box, rng = orthorhombic_chains(2)
+    shapes = x - x.mean(axis=1, keepdims=True)
+    record = prepack.gamers_style_prepack(x, box, rng, 200, 3.0)
+    assert record["accepted"] > 0 and record["merit_after"] < record["merit_before"]
+    assert np.allclose(x - x.mean(axis=1, keepdims=True), shapes)  # chains not turned
+    centres = x.mean(axis=1)
+    assert np.all((centres > -1e-9) & (centres < box + 1e-9))
+
+
+def test_shell_structure_factor_in_an_orthorhombic_box():
+    # A lattice with 4 sites along each edge has no density mode below 4.
+    box = np.array([8.0, 10.0, 20.0])
+    grid = np.array(list(np.ndindex(4, 4, 4))) * (box / 4)
+    shells = prepack.shell_structure_factor(grid[None], box)
+    assert [s["S"] for s in shells] == pytest.approx([0.0, 0.0, 0.0], abs=1e-9)
+    # "q" is the mean |q| of the shell: 2 pi / L_a along the three axes
+    assert shells[0]["q"] == pytest.approx(2 * np.pi * (1 / 8 + 1 / 10 + 1 / 20) / 3)
+    cubic = prepack.shell_structure_factor(grid[None], 8.0)
+    assert [s["q"] for s in cubic] == pytest.approx(
+        [2 * np.pi * math.sqrt(k) / 8.0 for k in (1, 2, 3)]
+    )
+    # one bead: S = 1 on every shell, in any box
+    one = prepack.shell_structure_factor(np.ones((1, 1, 3)), box)
+    assert [s["S"] for s in one] == pytest.approx([1.0, 1.0, 1.0])
+
+
+@pytest.mark.parametrize(
+    ("method", "options"),
+    [("gamers_style", []), ("auhl", ["--move-weights", "1", "0", "0", "1", "1"])],
+)
+def test_prepack_keeps_the_alignment_of_an_aligned_cell(tmp_path, method, options):
+    # 200 rods of 20 beads: a 15.5 x 15.5 x 19.5 box, enough for auhl's 3 d = 12
+    replica = cell(tmp_path, "--alignment", 1, n_chains=200)
+    box = json.loads((replica / "seeds.json").read_text())["box_lengths"]
+    assert box[0] == box[1] < box[2]
+    command = [sys.executable, "-m", "polyequil.kg.prepack", str(replica)]
+    if method == "auhl":  # its rotations and reflections would turn the rods
+        refused = subprocess.run(command, capture_output=True, text=True)
+        assert refused.returncode == 2 and "aligned cell" in refused.stderr
+    subprocess.run(
+        [*command, "--method", method, *options], check=True, capture_output=True
+    )
+    flat, read_box, _ = _data.read_cell(replica / "initial.data")
+    before, _, _ = _data.read_cell(replica / "initial_unpacked.data")
+    assert read_box.tolist() == box
+    assert not np.allclose(flat, before)
+    assert bond_order_about_z(flat.reshape(200, 20, 3)) == pytest.approx(1.0)
+    record = json.loads((replica / "seeds.json").read_text())["prepack"]
+    after, start = record["structure_factor_after"], record["structure_factor_before"]
+    assert after[0]["S"] < start[0]["S"]
 
 
 @pytest.mark.parametrize("method", ["auhl", "gamers_style"])
@@ -671,6 +1090,26 @@ def test_protocols_run_end_to_end(tmp_path, protocol):
     assert "skip (done)" in again.stdout
     seeds = json.loads((replica / "seeds.json").read_text())
     assert "Simulator" in seeds["provenance"]["lammps_version"]
+
+
+@pytest.mark.lammps
+def test_21step_keeps_the_shape_of_an_orthorhombic_box(tmp_path):
+    if shutil.which("lmp") is None:
+        pytest.skip("no lmp on PATH")
+    replica = cell(tmp_path, "--alignment", 1, n_chains=60)
+    seeds = json.loads((replica / "seeds.json").read_text())
+    box = np.array(seeds["box_lengths"])
+    assert box[2] > 1.5 * box[0]
+    command = ["lmp", "-in", str(KG / "21step.in"), "-nocite", "-screen", "none"]
+    variables = {"kg": KG, "ktheta": 1.5, "nprod": 100, "stepsperps": 1}
+    variables |= {"fastuntil": 100, "checkpointevery": 100}
+    variables |= {"vseed": seeds["velocity_seed"], "lseed": seeds["langevin_seed"]}
+    for name, value in variables.items():
+        command += ["-var", name, str(value)]
+    subprocess.run(command, check=True, capture_output=True, cwd=replica)
+    _, final, _ = _data.read_cell(replica / "final.data")
+    assert final / final[2] == pytest.approx(box / box[2], rel=1e-9)
+    assert 60 * 20 / final.prod() == pytest.approx(0.85, rel=1e-9)
 
 
 @pytest.mark.lammps

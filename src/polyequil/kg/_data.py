@@ -1,9 +1,10 @@
 """
-Read and write the cubic-cell LAMMPS data files of the Kremer-Grest scripts.
+Read and write the LAMMPS data files of the Kremer-Grest scripts.
 
 Reading goes through polyequil.io.lammps.read_data; this module adds what the
 preparation scripts share on top of it: the checks that a file is a cell as
-build_melt writes it (cubic box from 0, atoms numbered chain by chain), the
+build_melt writes it (orthorhombic box from 0, atoms numbered chain by chain),
+the
 wrapping of unwrapped positions into the box, and the Atoms lines.
 
 Andrea Aude
@@ -40,8 +41,41 @@ IntArray = NDArray[np.int64]
 # ============================================================
 
 
-def read_cell(path: Path) -> tuple[FloatArray, float, LammpsData]:
-    """Return the unwrapped positions and box length of a cubic cell.
+def box_lengths(box: float | FloatArray) -> FloatArray:
+    """Return the three edge lengths of a box given as one length or three.
+
+    Parameters
+    ----------
+    box : float or np.ndarray
+        One length (a cubic box) or the three lengths (L_x, L_y, L_z), sigma.
+
+    Returns
+    -------
+    np.ndarray
+        The lengths (L_x, L_y, L_z), shape (3,), sigma.
+
+    Raises
+    ------
+    ValidationError
+        If box is not one or three finite, positive lengths.
+
+    Examples
+    --------
+    >>> box_lengths(4.0).tolist()
+    [4.0, 4.0, 4.0]
+    >>> box_lengths(np.array([4.0, 4.0, 9.0])).tolist()
+    [4.0, 4.0, 9.0]
+    """
+    lengths = np.asarray(box, dtype=np.float64)
+    if lengths.shape not in ((), (3,)) or not np.all(
+        np.isfinite(lengths) & (lengths > 0.0)
+    ):
+        raise ValidationError(f"need one or three positive box lengths, got {box}")
+    return np.array(np.broadcast_to(lengths, (3,)))
+
+
+def read_cell(path: Path) -> tuple[FloatArray, FloatArray, LammpsData]:
+    """Return the unwrapped positions and box lengths of an orthorhombic cell.
 
     Parameters
     ----------
@@ -52,15 +86,17 @@ def read_cell(path: Path) -> tuple[FloatArray, float, LammpsData]:
     -------
     x : np.ndarray
         Unwrapped positions in atom-id order, shape (n_atoms, 3), sigma.
-    box : float
-        Box length, sigma.
+    box : np.ndarray
+        Box lengths (L_x, L_y, L_z), shape (3,), sigma.
     data : LammpsData
         The file as polyequil.io.lammps.read_data returns it (topology).
 
     Raises
     ------
     ValidationError
-        If the box is not cubic or does not start at the origin.
+        If the box does not start at the origin.
+    FormatError
+        If the box is tilted (triclinic); raised by read_data.
 
     Examples
     --------
@@ -70,28 +106,25 @@ def read_cell(path: Path) -> tuple[FloatArray, float, LammpsData]:
     >>> with tempfile.TemporaryDirectory() as tmp:
     ...     write_data(Path(tmp) / "initial.data", cell, 4.0)
     ...     x, box, data = read_cell(Path(tmp) / "initial.data")
-    >>> x[:, 0].tolist(), box, data.topology.angles.tolist()
-    ([0.5, 1.5, 4.5], 4.0, [[0, 1, 2]])
+    >>> x[:, 0].tolist(), box.tolist(), data.topology.angles.tolist()
+    ([0.5, 1.5, 4.5], [4.0, 4.0, 4.0], [[0, 1, 2]])
     """
     data = read_data(path)
-    lengths = data.box.lengths
-    if not (np.all(lengths == lengths[0]) and np.all(data.box.lo == 0.0)):
-        raise ValidationError(
-            f"{path}: need a cubic box from 0, got lo {data.box.lo}, lengths {lengths}"
-        )
-    box = float(lengths[0])
+    if not np.all(data.box.lo == 0.0):
+        raise ValidationError(f"{path}: need a box from 0, got lo {data.box.lo}")
+    box = box_lengths(data.box.lengths)
     return data.positions + data.images * box, box, data
 
 
-def wrap(x: FloatArray, box: float) -> tuple[FloatArray, IntArray]:
-    """Wrap positions into [0, box)^3 as they print with 10 decimals.
+def wrap(x: FloatArray, box: float | FloatArray) -> tuple[FloatArray, IntArray]:
+    """Wrap positions into the box from 0 as they print with 10 decimals.
 
     Parameters
     ----------
     x : np.ndarray
         Unwrapped positions, shape (n, 3), sigma.
-    box : float
-        Box length, sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
 
     Returns
     -------
@@ -103,7 +136,7 @@ def wrap(x: FloatArray, box: float) -> tuple[FloatArray, IntArray]:
     Raises
     ------
     ValidationError
-        If x does not have shape (n, 3) or box <= 0.
+        If x does not have shape (n, 3), or as box_lengths.
 
     Examples
     --------
@@ -111,10 +144,9 @@ def wrap(x: FloatArray, box: float) -> tuple[FloatArray, IntArray]:
     >>> wrapped.tolist(), images.tolist()
     ([[1.5, 3.5, 1.0]], [[1, -1, 0]])
     """
-    if x.ndim != 2 or x.shape[1] != 3 or not box > 0.0:
-        raise ValidationError(
-            f"need x of shape (n, 3) and box > 0, got {x.shape}, {box}"
-        )
+    box = box_lengths(box)
+    if x.ndim != 2 or x.shape[1] != 3:
+        raise ValidationError(f"need x of shape (n, 3), got {x.shape}")
     images = np.floor(x / box).astype(np.int64)
     wrapped = np.maximum(x - images * box, 0.0)
     # A coordinate that would print as the box length belongs to the next image.
@@ -124,15 +156,15 @@ def wrap(x: FloatArray, box: float) -> tuple[FloatArray, IntArray]:
     return wrapped, images
 
 
-def atom_lines(x: FloatArray, box: float, n_beads: int) -> list[str]:
+def atom_lines(x: FloatArray, box: float | FloatArray, n_beads: int) -> list[str]:
     """Return the Atoms lines (atom_style angle) of chains of n_beads beads.
 
     Parameters
     ----------
     x : np.ndarray
         Unwrapped positions, chain after chain, shape (n, 3), sigma.
-    box : float
-        Box length, sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
     n_beads : int
         Beads per chain; atom i (from 0) is in molecule i // n_beads + 1.
 

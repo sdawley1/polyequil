@@ -74,15 +74,72 @@ taking R_g^2 = R^2/6. That estimate is an upper bound for stiff chains (a rod
 has R_g^2 = R^2/12), so the rule errs on the large side. An explicit --n-chains
 that breaks the rule is allowed with a warning.
 
+Alignment (--alignment S, default 0): for the stiffness-ceiling pilot
+(docs/design.md, [PILOT]) and for testing the orientational index on an
+anisotropic artifact, the chains can start with their bonds aligned along z
+and relax from there. S is the target bond orientational order of the built
+cell,
+
+    S = <P2(cos theta_z)> over all bonds,    P2(c) = (3 c^2 - 1) / 2,
+
+with theta_z the angle between a bond and z. Aligned starts are deliberately
+non-equilibrium states. S = 0 is the ordinary isotropic melt, built exactly
+as without the option (same random numbers, same cubic box).
+- 0 < S < 1, biased growth: the first bond and every later bond are picked
+  among ALIGNMENT_CANDIDATES (8) candidates drawn from the active sampler
+  (the default walk, or --start-kuhn-length with its --angle-distribution),
+  with probability proportional to exp(eta P2(cos theta_z)) (choose_aligned).
+  P2 is even, so +z and -z count the same. The bias eta is not an input:
+  stiff chains respond much more to a given eta than flexible ones, so eta is
+  searched (find_eta) until the built cell's bond order is within
+  ALIGNMENT_TOLERANCE (0.01) of S. The bias also distorts the local
+  bond-angle distribution, which is acceptable for a deliberate artifact.
+- Not every S is in reach: each bond is at best the most aligned of 8
+  candidates. The default walks reach S = 0.70; --start-kuhn-length walks
+  reach less the narrower their angle distribution is (fixed: 0.40 at
+  kappa = 0, 0.60 at kappa = 2, because two successive bonds at a fixed
+  angle cannot both lie along z; boltzmann and cone reach further). A target
+  out of reach is refused with the largest bond order found.
+- S = 1: straight chains along +z or -z (a random sign per chain), with the
+  bond length of the active sampler.
+
+Box of aligned cells (S > 0; aligned_box): orthorhombic, L_x = L_y, with L_z
+along the alignment axis. The chains are grown in free space, then
+L_z = max(L_iso, E + 2^(1/6)), with E the largest z-extent of any chain and
+L_iso the cubic edge of the rule above, so no chain wraps onto itself along z
+or touches its own periodic image end to start. L_x = L_y keeps both rules
+above (>= 3 R_g, >= --min-beads beads), the chain count is rounded up, and
+L_x = L_y is reset so the density is exact. If that needs more chains than
+were grown, more are grown and the box is sized again. With --n-chains,
+L_x = L_y follows from the density (a warning if it is below 3 R_g). At
+N = 50, S = 1 needs L_z ~ 49 sigma and still 5e4 beads; at N = 200,
+L_z ~ 194 sigma and 0.9e5 (kappa = 0) to 1.4e5 (kappa = 1.5) beads.
+--max-beads (default 5e5) refuses larger cells. At S = 0 the box stays the
+cubic box above whatever E is (with few or long chains E can exceed it, as
+before). After placement, the pairs of beads of one chain more than 2 bonds
+apart and closer than 0.8 sigma under the minimum image are counted and
+reported (close_pairs), together with how many of them are close only
+through a periodic image; phantom walks cross themselves, so only the second
+number is expected to vanish.
+
 --dry-run prints the R_g estimate, chain count, box size and the rest of the
 system parameters without writing anything; OUTDIR and --root-seed are then
-optional.
+optional. With --alignment > 0 it needs --root-seed, because the box depends
+on the chains grown.
 
 seeds.json: --root-seed is split (numpy SeedSequence) into three seeds: one
 for the random walks here, plus velocity_seed and langevin_seed for LAMMPS.
 seeds.json records the two LAMMPS seeds, the root seed and the system
-parameters (n_chains, n_beads_per_chain, density, box_length, kappa,
-kuhn_length_estimate, rg_estimate, min_beads, min_chains_default) and the
+parameters (n_chains, n_beads_per_chain, density, box_lengths
+[L_x, L_y, L_z], plus box_length only when the box is cubic, for older
+readers, kappa, kuhn_length_estimate, rg_estimate, min_beads,
+min_chains_default), the alignment (alignment, the target S;
+alignment_achieved, the measured bond order about z; alignment_eta, null for
+S = 0 and S = 1; alignment_axis, "z"; max_chain_z_extent, E;
+bond_order_eigenvalues, the eigenvalues of Q = <(3 u u - I) / 2> over the
+unit bonds u, ascending: about (0, 0, 0) when isotropic, (-S/2, -S/2, S) when
+aligned; same_chain_close_pairs and same_chain_close_pairs_through_image) and
+the
 preparation ("fjc" for the default freely jointed walks; for
 --start-kuhn-length, "msid_matching_<distribution>" plus angle_distribution,
 mean_cos_theta, cone_cos_theta_max or phantom_kappa, and initial_step_length).
@@ -110,6 +167,8 @@ Usage:
         --start-kuhn-length --root-seed 20261202
     python -m polyequil.kg.build_melt OUTDIR --n-beads 50 --kappa 1.5 \
         --start-kuhn-length --angle-distribution cone --root-seed 20261202
+    python -m polyequil.kg.build_melt OUTDIR --n-beads 50 --kappa 1.5 \
+        --alignment 0.5 --root-seed 20261202
     python -m polyequil.kg.build_melt --n-beads 50 --kappa 1.5 --dry-run
 Writes OUTDIR/initial.data and OUTDIR/seeds.json (seeds, chain count, R_g
 estimate).
@@ -124,11 +183,13 @@ Andrea Aude
 
 # ----- standard library -----
 import argparse
+import functools
 import json
 import math
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 # ----- third party -----
 import numpy as np
@@ -136,7 +197,7 @@ from numpy.typing import NDArray
 
 # ----- local -----
 from polyequil.errors import ValidationError
-from polyequil.kg._data import atom_lines, write_json
+from polyequil.kg._data import atom_lines, box_lengths, write_json
 
 # ============================================================
 # CONSTANTS
@@ -151,6 +212,18 @@ BOX_PER_RG = 3.0  # box edge >= 3 R_g (docs/design.md, section 4)
 MIN_BEADS = 50_000
 # --angle-distribution choices (bond_cosine_sampler); the first is the default.
 ANGLE_DISTRIBUTIONS = ("fixed", "cone", "boltzmann")
+# --alignment: candidate bonds per growth step of the biased walks.
+ALIGNMENT_CANDIDATES = 8
+# --alignment: allowed |achieved - target| bond order of the built cell.
+ALIGNMENT_TOLERANCE = 0.01
+# --alignment: the largest bias eta tried is 2^ALIGNMENT_DOUBLINGS, where the
+# pick is the best of the candidates; then ALIGNMENT_BISECTIONS halvings.
+ALIGNMENT_DOUBLINGS = 12
+ALIGNMENT_BISECTIONS = 60
+WCA_CUTOFF = 2.0 ** (1.0 / 6.0)  # range of the bead repulsion, sigma
+MAX_BEADS = 500_000  # --max-beads default
+# Same-chain beads closer than this count as overlapping (close_pairs), sigma.
+CLOSE_PAIR_DISTANCE = 0.8
 
 # ============================================================
 # TYPES
@@ -458,7 +531,11 @@ def min_chains(
 
 
 def random_walks(
-    rng: np.random.Generator, n_chains: int, n_beads: int, box: float
+    rng: np.random.Generator,
+    n_chains: int,
+    n_beads: int,
+    box: float,
+    eta: float = 0.0,
 ) -> FloatArray:
     """Return unwrapped positions, shape (n_chains, n_beads, 3).
 
@@ -481,6 +558,11 @@ def random_walks(
 
     rng is seeded from --root-seed, so the same root seed gives the same chains.
 
+    With eta > 0 (--alignment) every bond is instead picked among
+    ALIGNMENT_CANDIDATES such directions with the bias of choose_aligned
+    towards the z axis. eta = 0 draws exactly the random numbers of the
+    unbiased walk, in the same order.
+
     Parameters
     ----------
     rng : np.random.Generator
@@ -491,6 +573,8 @@ def random_walks(
         Beads per chain.
     box : float
         Box length, sigma.
+    eta : float
+        Alignment bias (choose_aligned), at least 0; 0 is no bias.
 
     Returns
     -------
@@ -500,7 +584,7 @@ def random_walks(
     Raises
     ------
     ValidationError
-        If n_chains < 1, n_beads < 1 or box <= 0.
+        If n_chains < 1, n_beads < 1, box <= 0 or eta < 0.
 
     Examples
     --------
@@ -511,13 +595,9 @@ def random_walks(
     >>> bool(np.allclose(bonds, INITIAL_WALK_STEP_LENGTH))
     True
     """
-    if n_chains < 1 or n_beads < 1 or not box > 0.0:
-        raise ValidationError(
-            f"need n_chains >= 1, n_beads >= 1 and box > 0, got {n_chains}, "
-            f"{n_beads}, {box}"
-        )
+    _check_walk(n_chains, n_beads, box, eta)
     # One random 3D Gaussian vector per bond: shape (n_chains, n_beads - 1, 3).
-    steps = rng.normal(size=(n_chains, n_beads - 1, 3))
+    steps = _biased(rng, eta, lambda: rng.normal(size=(n_chains, n_beads - 1, 3)))
     # Rescale each to the step length. A 3D Gaussian vector points in a uniformly
     # random direction, so this gives fixed-length bonds in random directions.
     steps *= INITIAL_WALK_STEP_LENGTH / np.linalg.norm(steps, axis=-1, keepdims=True)
@@ -781,6 +861,7 @@ def kuhn_length_walks(
     n_beads: int,
     box: float,
     sample_cosines: CosineSampler,
+    eta: float = 0.0,
 ) -> FloatArray:
     """Return unwrapped positions of walks with correlated bonds.
 
@@ -830,6 +911,12 @@ def kuhn_length_walks(
     undo these statistics, locally and at large scales, before production
     starts.
 
+    With eta > 0 (--alignment) the first bond and every later bond are each
+    picked among ALIGNMENT_CANDIDATES bonds drawn as above, with the bias of
+    choose_aligned towards the z axis; the statistics above then no longer
+    hold. eta = 0 draws exactly the random numbers of the unbiased walk, in
+    the same order.
+
     Parameters
     ----------
     rng : np.random.Generator
@@ -843,6 +930,8 @@ def kuhn_length_walks(
     sample_cosines : CosineSampler
         sample_cosines(rng, n_chains) draws cos Theta for one bond of each
         chain (bond_cosine_sampler).
+    eta : float
+        Alignment bias (choose_aligned), at least 0; 0 is no bias.
 
     Returns
     -------
@@ -852,7 +941,7 @@ def kuhn_length_walks(
     Raises
     ------
     ValidationError
-        If n_chains < 1, n_beads < 1 or box <= 0.
+        If n_chains < 1, n_beads < 1, box <= 0 or eta < 0.
 
     Examples
     --------
@@ -867,24 +956,18 @@ def kuhn_length_walks(
     >>> bool(np.allclose(cosines, frc_cos_theta(0.0)))
     True
     """
-    if n_chains < 1 or n_beads < 1 or not box > 0.0:
-        raise ValidationError(
-            f"need n_chains >= 1, n_beads >= 1 and box > 0, got {n_chains}, "
-            f"{n_beads}, {box}"
-        )
+    _check_walk(n_chains, n_beads, box, eta)
     n_bonds = n_beads - 1
     bonds = np.empty((n_chains, n_bonds, 3))
     # First bond of each chain: uniform direction.
-    u = rng.normal(size=(n_chains, 3))
+    u = _biased(rng, eta, lambda: rng.normal(size=(n_chains, 3)))
     u /= np.linalg.norm(u, axis=-1, keepdims=True)
     if n_bonds > 0:
         bonds[:, 0] = u
     for i in range(1, n_bonds):
         # Tilt by Theta from the previous bond u, at a uniform azimuth phi
-        # around u (tilt_bonds). Cosines are drawn before the azimuths.
-        c = sample_cosines(rng, n_chains)[:, None]
-        phi = rng.uniform(0.0, 2.0 * np.pi, size=(n_chains, 1))
-        u = tilt_bonds(u, c, phi)
+        # around u (_tilted). Cosines are drawn before the azimuths.
+        u = _biased(rng, eta, functools.partial(_tilted, rng, u, sample_cosines))
         bonds[:, i] = u
     steps = MELT_MEAN_BOND_LENGTH * bonds
     # First bead of each chain, uniform in the box; then cumulative bonds.
@@ -892,11 +975,334 @@ def kuhn_length_walks(
     return np.concatenate([start, start + np.cumsum(steps, axis=1)], axis=1)
 
 
-def write_data(path: Path, x: FloatArray, box: float) -> None:
+def choose_aligned(
+    rng: np.random.Generator, candidates: FloatArray, eta: float
+) -> FloatArray:
+    """Pick one candidate bond per chain, biased towards the z axis.
+
+    Among the k candidates of a bond, candidate j is picked with probability
+    proportional to exp(eta P2(cos theta_z)), with P2(c) = (3 c^2 - 1) / 2 and
+    theta_z the angle between the candidate and z. P2 is even, so +z and -z
+    count the same: the bias aligns bonds with the axis, not with a direction.
+    eta = 0 picks uniformly; a large eta picks the candidate closest to the
+    axis. One uniform number is drawn per bond.
+
+    This is the biased growth of --alignment (random_walks and
+    kuhn_length_walks with eta > 0). The bias also distorts the local
+    bond-angle distribution of the sampler the candidates come from:
+    successive bonds that both lean towards z are straighter than the sampler
+    makes them. That is acceptable here, because an aligned start is a
+    deliberate non-equilibrium artifact.
+
+    Parameters
+    ----------
+    rng : np.random.Generator
+        Source of the uniform numbers.
+    candidates : np.ndarray
+        Candidate bonds, shape (k, ..., 3); they need not be unit vectors.
+    eta : float
+        Strength of the bias, at least 0.
+
+    Returns
+    -------
+    np.ndarray
+        The picked bonds, shape (..., 3).
+
+    Raises
+    ------
+    ValidationError
+        If candidates does not have shape (k, ..., 3) with k >= 1, or eta < 0.
+
+    Examples
+    --------
+    A strong bias picks the candidate along the axis, whatever its sign:
+
+    >>> candidates = np.array([[[1.0, 0.0, 0.0]], [[0.0, 0.0, -2.0]]])
+    >>> choose_aligned(np.random.default_rng(0), candidates, 1e3).tolist()
+    [[0.0, 0.0, -2.0]]
+    """
+    if candidates.ndim < 2 or candidates.shape[-1] != 3 or len(candidates) < 1:
+        raise ValidationError(
+            f"need candidates of shape (k, ..., 3), got {candidates.shape}"
+        )
+    if not eta >= 0.0:
+        raise ValidationError(f"eta must be at least 0, got {eta}")
+    p2 = 1.5 * candidates[..., 2] ** 2 / (candidates**2).sum(axis=-1) - 0.5
+    # Weights relative to the best candidate, so a large eta cannot overflow.
+    cumulative = np.cumsum(np.exp(eta * (p2 - p2.max(axis=0))), axis=0)
+    threshold = rng.random(p2.shape[1:]) * cumulative[-1]
+    pick = np.minimum((cumulative <= threshold).sum(axis=0), len(candidates) - 1)
+    picked: FloatArray = np.take_along_axis(candidates, pick[None, ..., None], axis=0)[
+        0
+    ]
+    return picked
+
+
+def bond_order_tensor(x: FloatArray) -> FloatArray:
+    """Return the bond order tensor Q = <(3 u u - I) / 2> of a cell.
+
+    The average runs over the unit vectors u of all bonds. Q is symmetric and
+    traceless; Q_zz = <P2(cos theta_z)> is the bond orientational order about
+    z that --alignment targets. Its eigenvalues are (0, 0, 0) for isotropic
+    bonds and (-1/2, -1/2, 1) for bonds all along one axis.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Unwrapped positions, shape (n_chains, n_beads, 3), n_beads >= 2.
+
+    Returns
+    -------
+    np.ndarray
+        Q, shape (3, 3), dimensionless.
+
+    Raises
+    ------
+    ValidationError
+        If x does not have shape (n_chains >= 1, n_beads >= 2, 3).
+
+    Examples
+    --------
+    >>> x = np.array([[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 3.0]]])
+    >>> np.diag(bond_order_tensor(x)).tolist()
+    [-0.5, -0.5, 1.0]
+    """
+    if x.ndim != 3 or x.shape[2] != 3 or x.shape[0] < 1 or x.shape[1] < 2:
+        raise ValidationError(
+            f"need x of shape (n_chains, n_beads >= 2, 3), got {x.shape}"
+        )
+    bonds = np.diff(x, axis=1).reshape(-1, 3)
+    u = bonds / np.linalg.norm(bonds, axis=1, keepdims=True)
+    q: FloatArray = 1.5 * (u.T @ u) / len(u) - 0.5 * np.eye(3)
+    return q
+
+
+def find_eta(order: Callable[[float], float], target: float) -> tuple[float, float]:
+    """Return the bias eta at which a cell has the bond order target.
+
+    order(eta) is the bond order <P2(cos theta_z)> of the cell grown with the
+    bias eta from fixed random numbers. It rises with eta apart from the noise
+    of a finite cell, so eta is doubled from 1 until order(eta) passes the
+    target (up to 2^ALIGNMENT_DOUBLINGS, where the pick is the best of the
+    candidates) and then found by bisection. The search stops at the first
+    eta within ALIGNMENT_TOLERANCE / 2 of the target, which leaves the other
+    half of the tolerance for chains grown later with the same eta.
+
+    The target, not eta, is the input of --alignment because stiff chains
+    respond much more strongly to a given eta than flexible ones.
+
+    Parameters
+    ----------
+    order : Callable[[float], float]
+        Bond order of the cell grown with bias eta.
+    target : float
+        Wanted bond order, in (0, 1).
+
+    Returns
+    -------
+    eta : float
+        The bias.
+    achieved : float
+        order(eta), within ALIGNMENT_TOLERANCE / 2 of target.
+
+    Raises
+    ------
+    ValidationError
+        If target is not in (0, 1); if the largest eta does not reach it (the
+        conformation sampler cannot align that far); or if the bisection ends
+        without meeting the tolerance (the cell is too small, so order(eta)
+        is too noisy).
+
+    Examples
+    --------
+    >>> eta, achieved = find_eta(lambda eta: eta / (1.0 + eta), 0.75)
+    >>> round(eta, 1), round(achieved, 2)
+    (3.0, 0.75)
+    """
+    if not 0.0 < target < 1.0:
+        raise ValidationError(f"the target bond order must be in (0, 1), got {target}")
+    tolerance = ALIGNMENT_TOLERANCE / 2
+    lo, hi, value = 0.0, 1.0, order(1.0)
+    for _ in range(ALIGNMENT_DOUBLINGS):
+        if value >= target - tolerance:
+            break
+        lo, hi = hi, 2.0 * hi
+        value = order(hi)
+    if value < target - tolerance:
+        raise ValidationError(
+            f"--alignment {target:g} is out of reach: the bond order is "
+            f"{value:.3f} at eta = {hi:g}, where each bond is the most aligned "
+            f"of {ALIGNMENT_CANDIDATES} candidates of this conformation sampler"
+        )
+    eta = hi
+    for _ in range(ALIGNMENT_BISECTIONS):
+        if abs(value - target) <= tolerance:
+            return eta, value
+        if value < target:
+            lo = eta
+        else:
+            hi = eta
+        eta = 0.5 * (lo + hi)
+        value = order(eta)
+    raise ValidationError(
+        f"--alignment {target:g}: no eta gives a bond order within {tolerance:g} "
+        f"(closest tried: {value:.4f} at eta = {eta:g}); the bond order of so "
+        "small a cell is too noisy, use more chains"
+    )
+
+
+def aligned_box(
+    extent: float,
+    n_beads: int,
+    kappa: float,
+    density: float,
+    min_beads: int = MIN_BEADS,
+    n_chains: int | None = None,
+) -> tuple[FloatArray, int]:
+    """Return the orthorhombic box (L_x = L_y, L_z) of an aligned cell.
+
+    Chains aligned along z are longer along z than the cubic box of
+    min_chains allows, so the box is stretched along z until no chain can
+    wrap onto itself or touch its own periodic image end to start:
+
+        L_z = max(L_iso, E + 2^(1/6))
+
+    with E the largest unwrapped z-extent of any chain (extent), 2^(1/6)
+    sigma the range of the bead repulsion and L_iso the edge of the cubic
+    box the same arguments give without alignment: (n N / rho)^(1/3) for
+    n = min_chains(...) chains, or for the explicit n_chains.
+
+    Without n_chains, the cross-section keeps both rules of min_chains:
+    L_x = L_y is the larger of 3 R_g and the side that gives min_beads beads
+    at the density, the chain count is rounded up to a whole number,
+    n = ceil(rho L_x L_y L_z / N), and L_x = L_y is then reset so that the
+    density is exactly rho. With n_chains, L_x = L_y follows from the density
+    alone (it may then be below 3 R_g; the caller warns). If the chains are
+    short enough along z (L_z = L_iso), the result is the cubic box.
+
+    Parameters
+    ----------
+    extent : float
+        Largest z-extent of any chain, E, sigma.
+    n_beads : int
+        Beads per chain, N.
+    kappa : float
+        Bending stiffness, k_B T (sets R_g).
+    density : float
+        Bead density rho, sigma^-3.
+    min_beads : int
+        Smallest allowed number of beads in the box.
+    n_chains : int or None
+        Explicit chain count; None applies the two rules.
+
+    Returns
+    -------
+    box : np.ndarray
+        (L_x, L_y, L_z), sigma, with L_x = L_y.
+    n_chains : int
+        Number of chains; n_chains N / (L_x L_y L_z) = rho.
+
+    Raises
+    ------
+    ValidationError
+        If extent < 0 or n_chains < 1, or as min_chains.
+
+    Examples
+    --------
+    Rods of 50 beads (E = 49 x 0.97 sigma) need a longer, narrower box than
+    the cubic cell of 1000 chains (38.89 sigma), with as many chains:
+
+    >>> box, n_chains = aligned_box(49 * 0.97, 50, 1.5, 0.85)
+    >>> box.round(2).tolist(), n_chains
+    ([34.77, 34.77, 48.65], 1000)
+    """
+    needed = min_chains(n_beads, kappa, density, min_beads)
+    if not extent >= 0.0 or (n_chains is not None and n_chains < 1):
+        raise ValidationError(
+            f"need extent >= 0 and n_chains >= 1, got {extent}, {n_chains}"
+        )
+    cubic_chains = needed if n_chains is None else n_chains
+    l_iso = (cubic_chains * n_beads / density) ** (1.0 / 3.0)
+    lz = max(l_iso, extent + WCA_CUTOFF)
+    if n_chains is None:
+        side = max(
+            BOX_PER_RG * rg_estimate(n_beads, kappa),
+            math.sqrt(min_beads / (density * lz)),
+        )
+        # Rounded first: a count that is whole up to rounding error stays whole.
+        n_chains = math.ceil(round(density * side * side * lz / n_beads, 9))
+    side = math.sqrt(n_chains * n_beads / (density * lz))
+    if lz == l_iso and n_chains == cubic_chains:
+        side = lz  # the cubic box, exactly
+    return np.array([side, side, lz]), n_chains
+
+
+def close_pairs(
+    x: FloatArray, box: float | FloatArray, distance: float = CLOSE_PAIR_DISTANCE
+) -> tuple[int, int]:
+    """Count the pairs of beads of one chain that overlap in the periodic box.
+
+    A pair counts if its beads are more than 2 bonds apart along the chain
+    and closer than distance under the minimum image. The second count is the
+    part that is close only through a periodic image (farther than distance
+    in unwrapped coordinates): a chain wrapped onto itself. Phantom walks
+    cross themselves, so the first count is large for them; the second is
+    what the box rule of aligned cells (aligned_box) keeps at zero along z.
+    A diagnostic: nothing is rejected.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Unwrapped positions, shape (n_chains, n_beads, 3), sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
+    distance : float
+        Pairs closer than this count, sigma.
+
+    Returns
+    -------
+    close : int
+        Pairs closer than distance under the minimum image.
+    through_image : int
+        Those of them farther apart than distance in unwrapped coordinates.
+
+    Raises
+    ------
+    ValidationError
+        If x does not have shape (n_chains, n_beads, 3), or as box_lengths.
+
+    Examples
+    --------
+    The ends of a straight chain of 6 beads, 5 sigma apart, coincide through
+    the periodic image in a box of 5 sigma along the chain, not in one of 9:
+
+    >>> x = np.zeros((1, 6, 3))
+    >>> x[0, :, 2] = np.arange(6)
+    >>> close_pairs(x, np.array([9.0, 9.0, 5.0]))
+    (1, 1)
+    >>> close_pairs(x, 9.0)
+    (0, 0)
+    """
+    lengths = box_lengths(box)
+    if x.ndim != 3 or x.shape[2] != 3:
+        raise ValidationError(f"need x of shape (n_chains, n_beads, 3), got {x.shape}")
+    i, j = np.triu_indices(x.shape[1], k=3)
+    close = through_image = 0
+    for chain in x:
+        free = chain[i] - chain[j]
+        image = free - lengths * np.round(free / lengths)
+        near = (image**2).sum(axis=1) < distance**2
+        close += int(near.sum())
+        through_image += int((near & ((free**2).sum(axis=1) >= distance**2)).sum())
+    return close, through_image
+
+
+def write_data(path: Path, x: FloatArray, box: float | FloatArray) -> None:
     """Write unwrapped positions x as a LAMMPS data file (atom_style angle).
 
-    Positions are wrapped into the box [0, box)^3 with integer image flags,
-    and every chain gets consecutive bonds and angles of type 1.
+    Positions are wrapped into the box, [0, L_x) x [0, L_y) x [0, L_z), with
+    integer image flags, and every chain gets consecutive bonds and angles of
+    type 1.
 
     Parameters
     ----------
@@ -904,13 +1310,13 @@ def write_data(path: Path, x: FloatArray, box: float) -> None:
         File to write.
     x : np.ndarray
         Unwrapped positions, shape (n_chains, n_beads, 3), sigma.
-    box : float
-        Box length, sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
 
     Raises
     ------
     ValidationError
-        If x does not have shape (n_chains, n_beads, 3) or box <= 0.
+        If x does not have shape (n_chains, n_beads, 3), or as box_lengths.
 
     Examples
     --------
@@ -926,10 +1332,9 @@ def write_data(path: Path, x: FloatArray, box: float) -> None:
     >>> lines[21]
     '3 1 1 0.5000000000 1.0000000000 1.0000000000 1 0 0'
     """
-    if x.ndim != 3 or x.shape[2] != 3 or not box > 0.0:
-        raise ValidationError(
-            f"need x of shape (n_chains, n_beads, 3) and box > 0, got {x.shape}, {box}"
-        )
+    lx, ly, lz = box_lengths(box).tolist()
+    if x.ndim != 3 or x.shape[2] != 3:
+        raise ValidationError(f"need x of shape (n_chains, n_beads, 3), got {x.shape}")
     n_chains, n_beads, _ = x.shape
     flat = x.reshape(-1, 3)
     n = len(flat)
@@ -953,9 +1358,9 @@ def write_data(path: Path, x: FloatArray, box: float) -> None:
         "1 bond types",
         "1 angle types",
         "",
-        f"0.0 {box!r} xlo xhi",
-        f"0.0 {box!r} ylo yhi",
-        f"0.0 {box!r} zlo zhi",
+        f"0.0 {lx!r} xlo xhi",
+        f"0.0 {ly!r} ylo yhi",
+        f"0.0 {lz!r} zlo zhi",
         "",
         "Masses",
         "",
@@ -977,6 +1382,267 @@ def write_data(path: Path, x: FloatArray, box: float) -> None:
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
+
+
+def _check_walk(n_chains: int, n_beads: int, box: float, eta: float) -> None:
+    """Raise ValidationError unless the arguments of a walk are valid."""
+    if n_chains < 1 or n_beads < 1 or not box > 0.0 or not eta >= 0.0:
+        raise ValidationError(
+            f"need n_chains >= 1, n_beads >= 1, box > 0 and eta >= 0, got "
+            f"{n_chains}, {n_beads}, {box}, {eta}"
+        )
+
+
+def _biased(
+    rng: np.random.Generator, eta: float, propose: Callable[[], FloatArray]
+) -> FloatArray:
+    """Return propose(), or for eta > 0 the biased pick among several proposals.
+
+    eta = 0 calls propose once and draws nothing else, so the unbiased walks
+    use exactly the random numbers they used before --alignment existed.
+    """
+    if eta == 0.0:
+        return propose()
+    candidates = np.stack([propose() for _ in range(ALIGNMENT_CANDIDATES)])
+    return choose_aligned(rng, candidates, eta)
+
+
+def _tilted(
+    rng: np.random.Generator, u: FloatArray, sample_cosines: CosineSampler
+) -> FloatArray:
+    """Return one next bond per chain after the unit bonds u (kuhn_length_walks)."""
+    c = sample_cosines(rng, len(u))[:, None]
+    phi = rng.uniform(0.0, 2.0 * np.pi, size=(len(u), 1))
+    return tilt_bonds(u, c, phi)
+
+
+def _seeds(root_seed: int) -> tuple[int, int, int]:
+    """Split the root seed into the walk seed and LAMMPS's two seeds."""
+    walk_state, vseed, lseed = np.random.SeedSequence(root_seed).generate_state(
+        3, dtype=np.uint32
+    )
+    # LAMMPS's Marsaglia RNG (fix langevin) accepts seeds 1..900000000.
+    return int(walk_state), int(vseed % 900_000_000) + 1, int(lseed % 900_000_000) + 1
+
+
+def _check_size(n_chains: int, n_beads: int, max_beads: int) -> None:
+    """Raise ValidationError if the cell has more than max_beads beads."""
+    if n_chains * n_beads > max_beads:
+        raise ValidationError(
+            f"the cell needs {n_chains * n_beads} beads ({n_chains} chains of "
+            f"{n_beads}), more than --max-beads {max_beads}; raise --max-beads "
+            "to build it"
+        )
+
+
+def _shapes(
+    a: argparse.Namespace,
+    walk_state: int,
+    sample_cosines: CosineSampler | None,
+    eta: float | None,
+    n_chains: int,
+    batch: int,
+) -> FloatArray:
+    """Grow one batch of aligned chains in free space, first beads at the origin.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        Parsed command line (alignment, n_beads).
+    walk_state : int
+        Walk seed (_seeds); each batch has its own random stream, so growing
+        more batches leaves the earlier ones as they are.
+    sample_cosines : CosineSampler or None
+        Bond cosine sampler of the --start-kuhn-length walks, or None.
+    eta : float or None
+        Bias of the walks; None builds straight chains (--alignment 1).
+    n_chains : int
+        Chains in the batch.
+    batch : int
+        Index of the batch, from 1 (0 is the stream of the start points).
+
+    Returns
+    -------
+    np.ndarray
+        Positions relative to each chain's first bead, shape
+        (n_chains, n_beads, 3), sigma.
+    """
+    rng = np.random.default_rng([walk_state, batch])
+    if eta is None:
+        # Straight chains along +z or -z, with the bond length of the walks.
+        step = (
+            INITIAL_WALK_STEP_LENGTH
+            if sample_cosines is None
+            else MELT_MEAN_BOND_LENGTH
+        )
+        x = np.zeros((n_chains, a.n_beads, 3))
+        x[:, :, 2] = rng.choice([-step, step], size=(n_chains, 1)) * np.arange(
+            a.n_beads
+        )
+        return x
+    if sample_cosines is None:
+        x = random_walks(rng, n_chains, a.n_beads, 1.0, eta)
+    else:
+        x = kuhn_length_walks(rng, n_chains, a.n_beads, 1.0, sample_cosines, eta)
+    return x - x[:, :1]
+
+
+def _aligned_cell(
+    a: argparse.Namespace, walk_state: int, sample_cosines: CosineSampler | None
+) -> tuple[FloatArray, FloatArray, float | None]:
+    """Grow and place the chains of an aligned cell (--alignment > 0).
+
+    The chains are grown in free space, the box is sized from their largest
+    z-extent (aligned_box), and, if the box needs more chains than were
+    grown, more are grown with the same bias and the box is sized again: the
+    extent can only grow, so this ends. Then the chains are placed at
+    uniformly random points of the box.
+
+    Returns
+    -------
+    x : np.ndarray
+        Unwrapped positions, shape (n_chains, n_beads, 3), sigma.
+    box : np.ndarray
+        Box lengths (L_x, L_y, L_z), sigma.
+    eta : float or None
+        Bias of the walks (find_eta); None for straight chains.
+
+    Raises
+    ------
+    ValidationError
+        As find_eta; if the cell exceeds --max-beads; or if the chains grown
+        after the search move the bond order out of ALIGNMENT_TOLERANCE.
+    """
+    shapes = functools.partial(_shapes, a, walk_state, sample_cosines)
+    n_chains = a.n_chains
+    if n_chains is None:
+        n_chains = min_chains(a.n_beads, a.kappa, a.density, a.min_beads)
+    _check_size(n_chains, a.n_beads, a.max_beads)
+    eta = None
+    if a.alignment < 1.0:
+        eta, _ = find_eta(
+            lambda eta: float(bond_order_tensor(shapes(eta, n_chains, 1))[2, 2]),
+            a.alignment,
+        )
+    x = shapes(eta, n_chains, 1)
+    batch = 1
+    while True:  # ends: the chain count only grows, up to --max-beads
+        extent = float(np.max(np.ptp(x[:, :, 2], axis=1)))
+        box, n_chains = aligned_box(
+            extent, a.n_beads, a.kappa, a.density, a.min_beads, a.n_chains
+        )
+        _check_size(n_chains, a.n_beads, a.max_beads)
+        if n_chains <= len(x):
+            break
+        batch += 1
+        x = np.concatenate([x, shapes(eta, n_chains - len(x), batch)])
+    achieved = float(bond_order_tensor(x)[2, 2])
+    if abs(achieved - a.alignment) > ALIGNMENT_TOLERANCE:
+        raise ValidationError(
+            f"--alignment {a.alignment:g}: the bond order is {achieved:.4f} after "
+            "growing the extra chains of the longer box; use more chains"
+        )
+    start = np.random.default_rng([walk_state, 0]).uniform(
+        0.0, box, size=(len(x), 1, 3)
+    )
+    return x + start, box, eta
+
+
+def _cubic_cell(a: argparse.Namespace, needed: int) -> tuple[int, float]:
+    """Return the chain count and edge of the cubic box (no alignment)."""
+    n_chains = needed if a.n_chains is None else a.n_chains
+    _check_size(n_chains, a.n_beads, a.max_beads)
+    return n_chains, (n_chains * a.n_beads / a.density) ** (1.0 / 3.0)
+
+
+def _cell(
+    a: argparse.Namespace,
+    needed: int,
+    walk_state: int,
+    sample_cosines: CosineSampler | None,
+) -> tuple[FloatArray, FloatArray, dict[str, Any]]:
+    """Grow and place the chains.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        Parsed command line.
+    needed : int
+        Default chain count of min_chains.
+    walk_state : int
+        Walk seed (_seeds).
+    sample_cosines : CosineSampler or None
+        Bond cosine sampler of the --start-kuhn-length walks; None for the
+        freely jointed walks.
+
+    Returns
+    -------
+    x : np.ndarray
+        Unwrapped positions, shape (n_chains, n_beads, 3), sigma.
+    box : np.ndarray
+        Box lengths (L_x, L_y, L_z), sigma.
+    record : dict[str, Any]
+        The alignment entries of seeds.json (module docstring).
+    """
+    eta = None
+    if a.alignment > 0.0:
+        x, box, eta = _aligned_cell(a, walk_state, sample_cosines)
+    else:
+        # Exactly the builder without --alignment: one stream, cubic box.
+        n_chains, edge = _cubic_cell(a, needed)
+        rng = np.random.default_rng(walk_state)
+        if sample_cosines is not None:
+            x = kuhn_length_walks(rng, n_chains, a.n_beads, edge, sample_cosines)
+        else:
+            x = random_walks(rng, n_chains, a.n_beads, edge)
+        box = box_lengths(edge)
+    q = bond_order_tensor(x)
+    close, through_image = close_pairs(x, box)
+    record = {
+        "alignment": a.alignment,
+        "alignment_achieved": float(q[2, 2]),
+        "alignment_eta": eta,
+        "alignment_axis": "z",
+        "max_chain_z_extent": float(np.max(np.ptp(x[:, :, 2], axis=1))),
+        "bond_order_eigenvalues": np.linalg.eigvalsh(q).tolist(),
+        "same_chain_close_pairs": close,
+        "same_chain_close_pairs_through_image": through_image,
+    }
+    return x, box, record
+
+
+def _parameters(
+    a: argparse.Namespace, n_chains: int, box: FloatArray, rg: float, needed: int
+) -> dict[str, Any]:
+    """Return the system parameters that seeds.json and --dry-run share.
+
+    "box_length" is kept only for a cubic box, for readers older than
+    "box_lengths".
+    """
+    lengths = box.tolist()
+    cubic = {"box_length": lengths[0]} if lengths[0] == lengths[1] == lengths[2] else {}
+    return {
+        "n_chains": n_chains,
+        "n_beads_per_chain": a.n_beads,
+        "density": a.density,
+        **cubic,
+        "box_lengths": lengths,
+        "kappa": a.kappa,
+        "kuhn_length_estimate": kuhn_length(a.kappa),
+        "rg_estimate": rg,
+        "min_beads": a.min_beads,
+        "min_chains_default": needed,
+    }
+
+
+def _dry_run(
+    a: argparse.Namespace, n_chains: int, box: FloatArray, rg: float, needed: int
+) -> dict[str, Any]:
+    """Return the parameters that --dry-run prints for a box."""
+    return _parameters(a, n_chains, box, rg, needed) | {
+        "box_side_length_divided_by_estimated_Rg": float(np.min(box)) / rg,
+        "total_beads": n_chains * a.n_beads,
+    }
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1034,80 +1700,25 @@ def _parser() -> argparse.ArgumentParser:
         "(phantom chains at kappa_tilde, Svaneborg and Everaers 2020, "
         "section 2.4)",
     )
+    ap.add_argument(
+        "--alignment",
+        type=float,
+        default=0.0,
+        help="target bond orientational order <P2(cos theta_z)> of the built "
+        "cell, in [0, 1]: 0 (default) is the ordinary isotropic melt, 1 is "
+        "straight chains along z; the box is then longer along z",
+    )
+    ap.add_argument(
+        "--max-beads",
+        type=int,
+        default=MAX_BEADS,
+        help="refuse to build a cell with more beads than this",
+    )
     return ap
 
 
-def _write_replica(
-    a: argparse.Namespace,
-    box: float,
-    rg: float,
-    needed: int,
-    sample_cosines: CosineSampler | None,
-    preparation: dict[str, str | float],
-) -> None:
-    """Grow the walks and write initial.data and seeds.json into a.outdir.
-
-    Parameters
-    ----------
-    a : argparse.Namespace
-        Parsed command line, with n_chains set.
-    box : float
-        Box length, sigma.
-    rg : float
-        Estimated radius of gyration, sigma (recorded).
-    needed : int
-        Default chain count of min_chains (recorded).
-    sample_cosines : CosineSampler or None
-        Bond cosine sampler of the --start-kuhn-length walks; None for the
-        freely jointed walks.
-    preparation : dict[str, str | float]
-        Preparation entries for seeds.json (bond_cosine_sampler).
-    """
-    walk_state, vseed, lseed = np.random.SeedSequence(a.root_seed).generate_state(
-        3, dtype=np.uint32
-    )
-    # LAMMPS's Marsaglia RNG (fix langevin) accepts seeds 1..900000000.
-    vseed, lseed = int(vseed % 900_000_000) + 1, int(lseed % 900_000_000) + 1
-    walk_rng = np.random.default_rng(walk_state)
-    if sample_cosines is not None:
-        x = kuhn_length_walks(walk_rng, a.n_chains, a.n_beads, box, sample_cosines)
-    else:
-        x = random_walks(walk_rng, a.n_chains, a.n_beads, box)
-
-    a.outdir.mkdir(parents=True, exist_ok=True)
-    write_data(a.outdir / "initial.data", x, box)
-    seeds = {
-        "root_seed": a.root_seed,
-        "velocity_seed": vseed,
-        "langevin_seed": lseed,
-        "n_chains": a.n_chains,
-        "n_beads_per_chain": a.n_beads,
-        "density": a.density,
-        "box_length": box,
-        "kappa": a.kappa,
-        "kuhn_length_estimate": kuhn_length(a.kappa),
-        "rg_estimate": rg,
-        "min_beads": a.min_beads,
-        "min_chains_default": needed,
-    }
-    seeds |= preparation
-    write_json(a.outdir / "seeds.json", seeds)
-    print(
-        f"{a.outdir}: {a.n_chains} chains, L = {box:.4f} ({box / rg:.2f} R_g), "
-        f"vseed = {vseed}, lseed = {lseed}",
-        flush=True,
-    )
-
-
-# ============================================================
-# __main__
-# ============================================================
-
-
-def main() -> None:
-    """Parse the command line, then build the melt or print a dry run."""
-    ap = _parser()
-    a = ap.parse_args()
+def _check(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    """Exit with a usage error unless the options are valid."""
     if not a.dry_run and (a.outdir is None or a.root_seed is None):
         ap.error("OUTDIR and --root-seed are required unless --dry-run")
     if a.angle_distribution is not None and not a.start_kuhn_length:
@@ -1120,12 +1731,68 @@ def main() -> None:
         )
     if a.min_beads < 1 or (a.n_chains is not None and a.n_chains < 1):
         ap.error("--min-beads and --n-chains must be at least 1")
+    if not 0.0 <= a.alignment <= 1.0 or a.max_beads < 1:
+        ap.error(
+            f"--alignment must be in [0, 1] and --max-beads at least 1, got "
+            f"{a.alignment}, {a.max_beads}"
+        )
+    if a.alignment > 0.0 and a.root_seed is None:
+        ap.error(
+            "--dry-run with --alignment grows the chains to size the box, so it "
+            "needs --root-seed"
+        )
 
-    rg = rg_estimate(a.n_beads, a.kappa)
-    needed = min_chains(a.n_beads, a.kappa, a.density, a.min_beads)
+
+def _write_replica(
+    a: argparse.Namespace,
+    x: FloatArray,
+    box: FloatArray,
+    seeds: dict[str, Any],
+) -> None:
+    """Write initial.data and seeds.json into a.outdir and report the cell.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        Parsed command line.
+    x : np.ndarray
+        Unwrapped positions, shape (n_chains, n_beads, 3), sigma.
+    box : np.ndarray
+        Box lengths (L_x, L_y, L_z), sigma.
+    seeds : dict[str, Any]
+        Content of seeds.json.
+    """
+    a.outdir.mkdir(parents=True, exist_ok=True)
+    write_data(a.outdir / "initial.data", x, box)
+    write_json(a.outdir / "seeds.json", seeds)
+    rg = seeds["rg_estimate"]
+    size = f"L = {box[0]:.4f} ({box[0] / rg:.2f} R_g)"
+    if "box_length" not in seeds:
+        size = (
+            f"L_x = L_y = {box[0]:.4f} ({box[0] / rg:.2f} R_g), L_z = {box[2]:.4f}, "
+            f"largest chain z-extent {seeds['max_chain_z_extent']:.4f}"
+        )
+    print(
+        f"{a.outdir}: {len(x)} chains, {size}, "
+        f"vseed = {seeds['velocity_seed']}, lseed = {seeds['langevin_seed']}",
+        flush=True,
+    )
+    if a.alignment > 0.0:
+        print(
+            f"{a.outdir}: alignment {seeds['alignment_achieved']:.4f} (target "
+            f"{a.alignment:g}, eta = {seeds['alignment_eta']}); same-chain pairs "
+            f"more than 2 bonds apart within {CLOSE_PAIR_DISTANCE:g} sigma: "
+            f"{seeds['same_chain_close_pairs']}, of which "
+            f"{seeds['same_chain_close_pairs_through_image']} through a periodic image",
+            flush=True,
+        )
+
+
+def _warn_small(a: argparse.Namespace, box: FloatArray, rg: float, needed: int) -> None:
+    """Warn if an explicit --n-chains breaks the box rules (it is allowed)."""
     if a.n_chains is None:
-        a.n_chains = needed
-    elif a.n_chains < needed:
+        return
+    if a.n_chains < needed:
         print(
             f"warning: {a.n_chains} chains are fewer than the {needed} needed for a "
             f"box >= {BOX_PER_RG:g} R_g (R_g ~ {rg:.2f} sigma) and >= "
@@ -1133,20 +1800,28 @@ def main() -> None:
             file=sys.stderr,
             flush=True,
         )
-    box = (a.n_chains * a.n_beads / a.density) ** (1.0 / 3.0)
-    params = {
-        "n_chains": a.n_chains,
-        "n_beads_per_chain": a.n_beads,
-        "density": a.density,
-        "box_length": box,
-        "kappa": a.kappa,
-        "kuhn_length_estimate": kuhn_length(a.kappa),
-        "rg_estimate": rg,
-        "box_side_length_divided_by_estimated_Rg": box / rg,
-        "total_beads": a.n_chains * a.n_beads,
-        "min_beads": a.min_beads,
-        "min_chains_default": needed,
-    }
+    if a.alignment > 0.0 and box[0] < BOX_PER_RG * rg:
+        print(
+            f"warning: with {a.n_chains} chains the aligned box is "
+            f"{box[0]:.2f} sigma across (L_x = L_y), less than {BOX_PER_RG:g} R_g "
+            f"(R_g ~ {rg:.2f} sigma)",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+# ============================================================
+# __main__
+# ============================================================
+
+
+def main() -> None:
+    """Parse the command line, then build the melt or print a dry run."""
+    ap = _parser()
+    a = ap.parse_args()
+    _check(ap, a)
+    rg = rg_estimate(a.n_beads, a.kappa)
+    needed = min_chains(a.n_beads, a.kappa, a.density, a.min_beads)
     # The preparation names the run set (polyequil-kg). polyequil-kg passes
     # initial_step_length, when recorded, as fast_pushoff.in's r0push.
     sample_cosines: CosineSampler | None = None
@@ -1155,12 +1830,25 @@ def main() -> None:
         sample_cosines, preparation = bond_cosine_sampler(
             a.angle_distribution or ANGLE_DISTRIBUTIONS[0], a.kappa
         )
-    params |= preparation
+    try:
+        if a.dry_run and a.alignment == 0.0:  # nothing is grown: no seed needed
+            n_chains, edge = _cubic_cell(a, needed)
+            _warn_small(a, box_lengths(edge), rg, needed)
+            params = _dry_run(a, n_chains, box_lengths(edge), rg, needed)
+            print(json.dumps(params | preparation, indent=2), flush=True)
+            return
+        walk_state, vseed, lseed = _seeds(a.root_seed)
+        x, box, record = _cell(a, needed, walk_state, sample_cosines)
+    except ValidationError as error:
+        ap.error(str(error))
+    _warn_small(a, box, rg, needed)
     if a.dry_run:
-        print(json.dumps(params, indent=2), flush=True)
+        params = _dry_run(a, len(x), box, rg, needed)
+        print(json.dumps(params | preparation | record, indent=2), flush=True)
         return
-
-    _write_replica(a, box, rg, needed, sample_cosines, preparation)
+    seeds = {"root_seed": a.root_seed, "velocity_seed": vseed, "langevin_seed": lseed}
+    seeds |= _parameters(a, len(x), box, rg, needed) | preparation | record
+    _write_replica(a, x, box, seeds)
 
 
 if __name__ == "__main__":

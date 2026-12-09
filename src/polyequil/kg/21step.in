@@ -88,7 +88,11 @@
 #   the full KG force field, exactly as in bruteforce.in.
 # - End: after step 21 (NPT at p0) the box is rescaled affinely to
 #   rho = 0.85, so production runs at the design's state point like every
-#   other protocol; t = 0 is the end of that rescaling.
+#   other protocol; t = 0 is the end of that rescaling. All three edges are
+#   scaled by one factor, s = (atoms / (0.85 vol))^(1/3), so a box that is not
+#   cubic (the aligned cells of build_melt --alignment) keeps its shape.
+# - Box shape: the NPT steps use iso, not aniso: iso scales the three edges
+#   together, so it also keeps the aspect ratio of a box that is not cubic.
 #
 # Required variables: vseed, lseed, nprod, kg (as in fast_pushoff.in).
 # Optional (defaults below): ktheta, tmax, cmax, p0 (negative = measure it),
@@ -206,8 +210,11 @@ jump        SELF cycle
 # ============================================================
 # STAGE 3: rescale to rho = 0.85, then production
 # ============================================================
-variable    ltarget equal (atoms/0.85)^(1.0/3.0)
-change_box  all x final 0.0 ${ltarget} y final 0.0 ${ltarget} z final 0.0 ${ltarget} remap units box
+variable    scale equal (atoms/(0.85*vol))^(1.0/3.0)
+variable    lxnew equal v_scale*lx
+variable    lynew equal v_scale*ly
+variable    lznew equal v_scale*lz
+change_box  all x final 0.0 ${lxnew} y final 0.0 ${lynew} z final 0.0 ${lznew} remap units box
 fix         integrate all nve
 fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
 include     "${kg}/production.in"

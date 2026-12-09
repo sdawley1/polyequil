@@ -60,6 +60,13 @@ version and date.
   one shared production stage
   with checkpoints, from which an interrupted run continues. NumPy, SciPy and
   Numba are now runtime dependencies (WP7).
+- `polyequil.kg.build_melt --alignment S`: cells whose bonds start aligned
+  along z with bond orientational order S (biased growth for 0 < S < 1,
+  straight chains for S = 1), in an orthorhombic box long enough along z that
+  no chain meets its own image, and `--max-beads`. Boxes are three lengths
+  throughout `polyequil.kg` (`seeds.json` gains `box_lengths`), and
+  `21step.in` rescales to the target density without changing the box shape
+  (WP7).
 
 ### Fixed
 

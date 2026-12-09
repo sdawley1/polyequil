@@ -70,7 +70,7 @@ options):
   type at random with the relative weights --move-weights (default equal, in
   the order translation rotation reflection inversion exchange). The partner
   of an exchange is uniform among the other chains.
-- Translation (--max-translation, default half the box length): direction
+- Translation (--max-translation, default half the shortest box edge): direction
   uniform on the sphere, length uniform in [0, max). Chains are phantom, so
   long steps cost nothing, and they are what removes the longest-wavelength
   fluctuations: in tests (N = 50, 5e4 beads, kappa = 0) steps of up to 4 sigma
@@ -78,6 +78,11 @@ options):
 - Rotation (--max-rotation, default 180 degrees): axis uniform on the sphere,
   angle uniform in [-max, max).
 - Reflection: plane normal uniform on the sphere.
+- Aligned cells (build_melt --alignment): rotations and reflections turn
+  chains away from the alignment axis, so a cell built with --alignment > 0 is
+  refused unless both have weight 0 (--move-weights 1 0 0 1 1); translation,
+  inversion and exchange keep every bond on its axis. (gamers_style only
+  translates chains.)
 - "Centre of mass" is the mean bead position (all masses are 1).
 
 E is updated incrementally. A move changes n_j only for beads j within d of
@@ -99,8 +104,9 @@ even (their variance drops). It is our own implementation of that idea and
 does not reproduce the GAMERS code or its results; every choice below is
 ours:
 
-- Probes are fixed: a cubic lattice of spheres at the middles of m^3 equal
-  cells of the box, m = ceil(L / R), so the spacing is at most the radius R
+- Probes are fixed: a lattice of spheres at the middles of m_x m_y m_z equal
+  cells of the box, m_a = ceil(L_a / R) along each edge L_a (the box may be
+  orthorhombic), so the spacing is at most the radius R along every axis
   and the spheres cover the whole box. The merit is the variance of the bead
   counts over these probes (minimum-image distances, a bead counts if its
   distance is below R). Because the probes never change, the merit is a
@@ -157,7 +163,7 @@ from numpy.typing import NDArray
 
 # ----- local -----
 from polyequil.errors import ValidationError
-from polyequil.kg._data import atom_lines, read_cell, write_json
+from polyequil.kg._data import atom_lines, box_lengths, read_cell, write_json
 
 # ============================================================
 # CONSTANTS
@@ -191,26 +197,32 @@ _Work = tuple[IntArray, BoolArray, BoolArray, IntArray, IntArray]
 # ============================================================
 
 
-def shell_structure_factor(x: FloatArray, box: float) -> list[dict[str, float]]:
+def shell_structure_factor(
+    x: FloatArray, box: float | FloatArray
+) -> list[dict[str, float]]:
     """Return S(q) averaged over each of the three lowest shells of q = 2 pi n / L.
+
+    q has the components 2 pi n_a / L_a, so in a box that is not cubic the
+    wavevectors of one shell (one |n|^2) differ in length; "q" is their mean.
 
     Parameters
     ----------
     x : np.ndarray
         Positions, shape (n_chains, n_beads, 3), sigma (wrapped or not).
-    box : float
-        Box length L, sigma.
+    box : float or np.ndarray
+        Box length L, or the three lengths (L_x, L_y, L_z), sigma.
 
     Returns
     -------
     list[dict[str, float]]
-        For |n|^2 = 1, 2, 3: "n_squared", "q" (sigma^-1) and "S", with
-        S(q) = |sum_j exp(i q.r_j)|^2 / n_beads averaged over the shell.
+        For |n|^2 = 1, 2, 3: "n_squared", "q" (mean |q| of the shell,
+        sigma^-1) and "S", with S(q) = |sum_j exp(i q.r_j)|^2 / n_beads
+        averaged over the shell.
 
     Raises
     ------
     ValidationError
-        If box <= 0.
+        As box_lengths.
 
     Examples
     --------
@@ -220,19 +232,18 @@ def shell_structure_factor(x: FloatArray, box: float) -> list[dict[str, float]]:
     >>> [round(shell["S"], 6) for shell in shell_structure_factor(x, 4.0)]
     [1.333333, 0.666667, 0.0]
     """
-    if not box > 0.0:
-        raise ValidationError(f"box must be positive, got {box}")
     flat = x.reshape(-1, 3)
     n = np.array(
         [(a, b, c) for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)]
     )
     n = n[n.any(axis=1)]
-    s = np.abs(np.exp(2j * np.pi / box * (flat @ n.T)).sum(axis=0)) ** 2 / len(flat)
+    q = 2 * np.pi * n / box_lengths(box)
+    s = np.abs(np.exp(1j * (flat @ q.T)).sum(axis=0)) ** 2 / len(flat)
     n2 = (n**2).sum(axis=1)
     return [
         {
             "n_squared": k,
-            "q": 2 * np.pi * np.sqrt(k) / box,
+            "q": float(np.linalg.norm(q[n2 == k], axis=1).mean()),
             "S": float(s[n2 == k].mean()),
         }
         for k in (1, 2, 3)
@@ -254,15 +265,15 @@ def merit(n: IntArray) -> float:
     return s2 / len(n) - (s1 / len(n)) ** 2
 
 
-def auhl_merit(x: FloatArray, box: float, d: float) -> float:
+def auhl_merit(x: FloatArray, box: float | FloatArray, d: float) -> float:
     """Return E of unwrapped positions x for neighbour distance d.
 
     Parameters
     ----------
     x : np.ndarray
         Unwrapped positions, shape (n_chains, n_beads, 3), sigma.
-    box : float
-        Box length, sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
     d : float
         Neighbour distance, sigma.
 
@@ -287,18 +298,20 @@ def auhl_merit(x: FloatArray, box: float, d: float) -> float:
     """
     if not d > 0.0:
         raise ValidationError(f"d must be positive, got {d}")
-    if box < 3 * d:  # fewer than 3 cells a side: _neighbours would revisit cells
+    box = box_lengths(box)
+    # Fewer than 3 cells along an edge: _neighbours would revisit cells.
+    if np.min(box) < 3 * d:
         raise ValidationError(
-            f"the linked cells need a box of at least 3 d = {3 * d:g}, got {box:g}"
+            f"the linked cells need a box of at least 3 d = {3 * d:g}, got {box}"
         )
     pos = x.reshape(-1, 3) % box
-    n_side = int(box / d)
+    n_side = (box / d).astype(np.int64)
     return merit(_count_all(pos, box, d, n_side, *_link_cells(pos, box, n_side)))
 
 
 def auhl_prepack(
     x: FloatArray,
-    box: float,
+    box: float | FloatArray,
     rng: np.random.Generator,
     d_values: list[float],
     sweeps_per_stage: int,
@@ -317,8 +330,8 @@ def auhl_prepack(
     x : np.ndarray
         Unwrapped positions, shape (n_chains, n_beads, 3), sigma; changed in
         place.
-    box : float
-        Box length, sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
     rng : np.random.Generator
         Source of the chains, move types and move parameters.
     d_values : list[float]
@@ -367,10 +380,11 @@ def auhl_prepack(
     """
     n_chains, n_beads, _ = x.shape
     m = n_chains * n_beads
-    if not d_values or min(d_values) <= 0.0 or box < 3 * max(d_values):
+    box = box_lengths(box)
+    if not d_values or min(d_values) <= 0.0 or np.min(box) < 3 * max(d_values):
         raise ValidationError(
             f"need positive d values and a box of at least 3 d, got d = {d_values}, "
-            f"box = {box:g}"
+            f"box = {box}"
         )
     if len(move_weights) != len(MOVES) or min(move_weights) < 0.0:
         raise ValidationError(f"need {len(MOVES)} weights >= 0, got {move_weights}")
@@ -413,44 +427,49 @@ def auhl_prepack(
 # ----- gamers_style -----
 
 
-def probe_centres(box: float, radius: float) -> FloatArray:
-    """Return the probe-sphere centres: a cubic lattice with spacing <= radius.
+def probe_centres(box: float | FloatArray, radius: float) -> FloatArray:
+    """Return the probe-sphere centres: a lattice with spacing <= radius.
 
     Parameters
     ----------
-    box : float
-        Box length, sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
     radius : float
-        Probe radius, sigma, in (0, box / 2].
+        Probe radius, sigma, in (0, shortest box edge / 2].
 
     Returns
     -------
     np.ndarray
-        Centres, shape (m^3, 3) with m = ceil(box / radius), at the middles of
-        the m^3 equal cells of the box; the spheres cover the whole box.
+        Centres, shape (m_x m_y m_z, 3) with m_a = ceil(L_a / radius) along
+        each edge, at the middles of the equal cells of the box; the spheres
+        cover the whole box.
 
     Raises
     ------
     ValidationError
-        If radius is not in (0, box / 2].
+        If radius is not in (0, shortest box edge / 2].
 
     Examples
     --------
     >>> probe_centres(4.0, 2.0).tolist()[:3]
     [[1.0, 1.0, 1.0], [1.0, 1.0, 3.0], [1.0, 3.0, 1.0]]
     """
-    if not 0.0 < radius <= box / 2:
+    box = box_lengths(box)
+    if not 0.0 < radius <= np.min(box) / 2:
         raise ValidationError(
-            f"the probe radius must be in (0, box / 2 = {box / 2:g}], got {radius}"
+            f"the probe radius must be in (0, box / 2 = {np.min(box) / 2:g}], "
+            f"got {radius}"
         )
-    m = math.ceil(box / radius)
-    line = (np.arange(m) + 0.5) * (box / m)
-    grid = np.meshgrid(line, line, line, indexing="ij")
+    lines = [
+        (np.arange(m) + 0.5) * (edge / m)
+        for edge, m in ((edge, math.ceil(edge / radius)) for edge in box.tolist())
+    ]
+    grid = np.meshgrid(*lines, indexing="ij")
     return np.stack(grid, axis=-1).reshape(-1, 3)
 
 
 def probe_counts(
-    beads: FloatArray, centres: FloatArray, radius: float, box: float
+    beads: FloatArray, centres: FloatArray, radius: float, box: float | FloatArray
 ) -> IntArray:
     """Count, for every probe sphere, the beads inside it (minimum image).
 
@@ -462,8 +481,8 @@ def probe_counts(
         Probe centres, shape (p, 3), sigma.
     radius : float
         Probe radius, sigma; a bead counts if its distance is below it.
-    box : float
-        Box length, sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
 
     Returns
     -------
@@ -486,7 +505,11 @@ def probe_counts(
 
 
 def gamers_style_prepack(
-    x: FloatArray, box: float, rng: np.random.Generator, n_attempts: int, radius: float
+    x: FloatArray,
+    box: float | FloatArray,
+    rng: np.random.Generator,
+    n_attempts: int,
+    radius: float,
 ) -> dict[str, Any]:
     """Move whole chains to random places, keeping the moves that even the density.
 
@@ -501,14 +524,14 @@ def gamers_style_prepack(
     x : np.ndarray
         Unwrapped positions, shape (n_chains, n_beads, 3), sigma; changed in
         place.
-    box : float
-        Box length, sigma.
+    box : float or np.ndarray
+        Box length, or the three lengths (L_x, L_y, L_z), sigma.
     rng : np.random.Generator
         Random stream.
     n_attempts : int
         Number of attempted moves, at least 0.
     radius : float
-        Probe radius, sigma, in (0, box / 2].
+        Probe radius, sigma, in (0, shortest box edge / 2].
 
     Returns
     -------
@@ -539,6 +562,7 @@ def gamers_style_prepack(
             f"need x of shape (n_chains, n_beads, 3) and n_attempts >= 0, got "
             f"{x.shape}, {n_attempts}"
         )
+    box = box_lengths(box)
     centres = probe_centres(box, radius)
     p = len(centres)
     counts = np.zeros(p, dtype=np.int64)
@@ -584,17 +608,17 @@ def _jit(function: _F) -> _F:
 
 
 @_jit
-def _cell_of(p: FloatArray, box: float, n_side: int) -> int:
+def _cell_of(p: FloatArray, box: FloatArray, n_side: IntArray) -> int:
     """Return the linked-cell index of wrapped position p.
 
     Parameters
     ----------
     p : np.ndarray
         Wrapped position, shape (3,), sigma.
-    box : float
-        Box length, sigma.
-    n_side : int
-        Linked cells per box edge.
+    box : np.ndarray
+        Box lengths, shape (3,), sigma.
+    n_side : np.ndarray
+        Linked cells along each box edge, shape (3,).
 
     Returns
     -------
@@ -603,22 +627,24 @@ def _cell_of(p: FloatArray, box: float, n_side: int) -> int:
     """
     c = 0
     for a in range(3):
-        c = c * n_side + min(int(p[a] / box * n_side), n_side - 1)
+        c = c * n_side[a] + min(int(p[a] / box[a] * n_side[a]), n_side[a] - 1)
     return c
 
 
 @_jit
-def _link_cells(pos: FloatArray, box: float, n_side: int) -> tuple[IntArray, IntArray]:
+def _link_cells(
+    pos: FloatArray, box: FloatArray, n_side: IntArray
+) -> tuple[IntArray, IntArray]:
     """Build the linked cells: head[cell] -> bead -> nxt[bead] -> ... -> -1.
 
     Parameters
     ----------
     pos : np.ndarray
         Wrapped positions, shape (m, 3), sigma.
-    box : float
-        Box length, sigma.
-    n_side : int
-        Linked cells per box edge.
+    box : np.ndarray
+        Box lengths, shape (3,), sigma.
+    n_side : np.ndarray
+        Linked cells along each box edge, shape (3,).
 
     Returns
     -------
@@ -627,7 +653,7 @@ def _link_cells(pos: FloatArray, box: float, n_side: int) -> tuple[IntArray, Int
     nxt : np.ndarray
         Next bead in the same cell (-1 at the end), shape (m,).
     """
-    head = np.full(n_side**3, -1, np.int64)
+    head = np.full(n_side[0] * n_side[1] * n_side[2], -1, np.int64)
     nxt = np.empty(len(pos), np.int64)
     for i in range(len(pos)):
         c = _cell_of(pos[i], box, n_side)
@@ -637,15 +663,15 @@ def _link_cells(pos: FloatArray, box: float, n_side: int) -> tuple[IntArray, Int
 
 
 @_jit
-def _close(p: FloatArray, q: FloatArray, box: float, d2: float) -> bool:
+def _close(p: FloatArray, q: FloatArray, box: FloatArray, d2: float) -> bool:
     """Return whether the minimum-image distance between p and q is below d.
 
     Parameters
     ----------
     p, q : np.ndarray
         Wrapped positions, shape (3,), sigma.
-    box : float
-        Box length, sigma.
+    box : np.ndarray
+        Box lengths, shape (3,), sigma.
     d2 : float
         Squared distance d^2, sigma^2.
 
@@ -657,8 +683,8 @@ def _close(p: FloatArray, q: FloatArray, box: float, d2: float) -> bool:
     r2 = 0.0
     for a in range(3):
         dx = abs(p[a] - q[a])
-        if dx > 0.5 * box:
-            dx = box - dx
+        if dx > 0.5 * box[a]:
+            dx = box[a] - dx
         r2 += dx * dx
     return r2 < d2
 
@@ -667,9 +693,9 @@ def _close(p: FloatArray, q: FloatArray, box: float, d2: float) -> bool:
 def _neighbours(
     p: FloatArray,
     pos: FloatArray,
-    box: float,
+    box: FloatArray,
     d2: float,
-    n_side: int,
+    n_side: IntArray,
     head: IntArray,
     nxt: IntArray,
     out: IntArray,
@@ -682,12 +708,12 @@ def _neighbours(
         Wrapped position, shape (3,), sigma.
     pos : np.ndarray
         Wrapped positions of all beads, shape (m, 3), sigma.
-    box : float
-        Box length, sigma; at least 3 cells a side.
+    box : float or np.ndarray
+        Box length, or the three lengths, sigma; at least 3 cells a side.
     d2 : float
         Squared distance d^2, sigma^2.
-    n_side : int
-        Linked cells per box edge.
+    n_side : np.ndarray
+        Linked cells along each box edge, shape (3,).
     head, nxt : np.ndarray
         The linked cells (_link_cells).
     out : np.ndarray
@@ -699,15 +725,15 @@ def _neighbours(
         Number of beads found (a bead at p itself included).
     """
     count = 0
-    cx = min(int(p[0] / box * n_side), n_side - 1)
-    cy = min(int(p[1] / box * n_side), n_side - 1)
-    cz = min(int(p[2] / box * n_side), n_side - 1)
+    cx = min(int(p[0] / box[0] * n_side[0]), n_side[0] - 1)
+    cy = min(int(p[1] / box[1] * n_side[1]), n_side[1] - 1)
+    cz = min(int(p[2] / box[2] * n_side[2]), n_side[2] - 1)
     for ox in range(-1, 2):
         for oy in range(-1, 2):
             for oz in range(-1, 2):
-                c = (cx + ox) % n_side
-                c = c * n_side + (cy + oy) % n_side
-                c = c * n_side + (cz + oz) % n_side
+                c = (cx + ox) % n_side[0]
+                c = c * n_side[1] + (cy + oy) % n_side[1]
+                c = c * n_side[2] + (cz + oz) % n_side[2]
                 j = head[c]
                 while j >= 0:  # ends: a cell's list holds each bead once
                     if _close(p, pos[j], box, d2):
@@ -720,9 +746,9 @@ def _neighbours(
 @_jit
 def _count_all(
     pos: FloatArray,
-    box: float,
+    box: FloatArray,
     d: float,
-    n_side: int,
+    n_side: IntArray,
     head: IntArray,
     nxt: IntArray,
 ) -> IntArray:
@@ -732,12 +758,12 @@ def _count_all(
     ----------
     pos : np.ndarray
         Wrapped positions, shape (m, 3), sigma.
-    box : float
-        Box length, sigma.
+    box : np.ndarray
+        Box lengths, shape (3,), sigma.
     d : float
         Neighbour distance, sigma.
-    n_side : int
-        Linked cells per box edge.
+    n_side : np.ndarray
+        Linked cells along each box edge, shape (3,).
     head, nxt : np.ndarray
         The linked cells (_link_cells).
 
@@ -758,9 +784,9 @@ def _move_changes(
     idx: IntArray,
     new: FloatArray,
     pos: FloatArray,
-    box: float,
+    box: FloatArray,
     d2: float,
-    n_side: int,
+    n_side: IntArray,
     head: IntArray,
     nxt: IntArray,
     n: IntArray,
@@ -779,12 +805,12 @@ def _move_changes(
         Their new wrapped positions, shape (len(idx), 3).
     pos : np.ndarray
         Wrapped positions of all beads, shape (m, 3).
-    box : float
-        Box length, sigma.
+    box : np.ndarray
+        Box lengths, shape (3,), sigma.
     d2 : float
         Squared neighbour distance, sigma^2.
-    n_side : int
-        Linked cells per box edge.
+    n_side : np.ndarray
+        Linked cells along each box edge, shape (3,).
     head, nxt : np.ndarray
         The linked cells (_link_cells).
     n : np.ndarray
@@ -845,8 +871,8 @@ def _relink(
     i: int,
     p: FloatArray,
     pos: FloatArray,
-    box: float,
-    n_side: int,
+    box: FloatArray,
+    n_side: IntArray,
     head: IntArray,
     nxt: IntArray,
 ) -> None:
@@ -860,10 +886,10 @@ def _relink(
         New wrapped position, shape (3,).
     pos : np.ndarray
         Wrapped positions of all beads, shape (m, 3); row i is overwritten.
-    box : float
-        Box length, sigma.
-    n_side : int
-        Linked cells per box edge.
+    box : np.ndarray
+        Box lengths, shape (3,), sigma.
+    n_side : np.ndarray
+        Linked cells along each box edge, shape (3,).
     head, nxt : np.ndarray
         The linked cells (_link_cells), updated in place.
     """
@@ -886,9 +912,9 @@ def _try_move(
     idx: IntArray,
     new: FloatArray,
     pos: FloatArray,
-    box: float,
+    box: FloatArray,
     d: float,
-    n_side: int,
+    n_side: IntArray,
     head: IntArray,
     nxt: IntArray,
     n: IntArray,
@@ -910,12 +936,12 @@ def _try_move(
         Their new wrapped positions, shape (len(idx), 3).
     pos : np.ndarray
         Wrapped positions of all beads, shape (m, 3).
-    box : float
-        Box length, sigma.
+    box : np.ndarray
+        Box lengths, shape (3,), sigma.
     d : float
         Neighbour distance, sigma.
-    n_side : int
-        Linked cells per box edge.
+    n_side : np.ndarray
+        Linked cells along each box edge, shape (3,).
     head, nxt : np.ndarray
         The linked cells (_link_cells).
     n : np.ndarray
@@ -1016,7 +1042,7 @@ def _propose(
 
 def _auhl_stage(
     x: FloatArray,
-    box: float,
+    box: FloatArray,
     rng: np.random.Generator,
     d: float,
     sweeps_per_stage: int,
@@ -1060,7 +1086,7 @@ def _auhl_stage(
     m = n_chains * n_beads
     beads = np.arange(m).reshape(n_chains, n_beads)
     pos = x.reshape(-1, 3) % box
-    n_side = int(box / d)
+    n_side = (box / d).astype(np.int64)
     head, nxt = _link_cells(pos, box, n_side)
     n = _count_all(pos, box, d, n_side, head, nxt)
     s1, s2 = int(n.sum()), int((n * n).sum())
@@ -1121,7 +1147,7 @@ def _add_auhl_arguments(ap: argparse.ArgumentParser) -> None:
         default=0.0,
         help="end a stage after a sweep that accepts less than this fraction",
     )
-    g.add_argument("--max-translation", type=float, help="sigma (default: L / 2)")
+    g.add_argument("--max-translation", type=float, help="sigma (default: L_min / 2)")
     g.add_argument("--max-rotation", type=float, default=180.0, help="degrees")
     g.add_argument(
         "--move-weights",
@@ -1150,7 +1176,7 @@ def _add_gamers_style_arguments(ap: argparse.ArgumentParser) -> None:
 
 
 def _run_gamers_style(
-    a: argparse.Namespace, x: FloatArray, box: float, rng: np.random.Generator
+    a: argparse.Namespace, x: FloatArray, box: FloatArray, rng: np.random.Generator
 ) -> dict[str, Any]:
     """Pre-pack x with method gamers_style and return its record.
 
@@ -1161,8 +1187,8 @@ def _run_gamers_style(
     x : np.ndarray
         Unwrapped positions, shape (n_chains, n_beads, 3), sigma; changed in
         place.
-    box : float
-        Box length, sigma.
+    box : np.ndarray
+        Box lengths, shape (3,), sigma.
     rng : np.random.Generator
         Random stream of the pre-packing.
 
@@ -1182,7 +1208,7 @@ def _run_gamers_style(
         "random place, keep the move if the variance of the bead counts in "
         "probe spheres drops; translations only",
         "our_choices": {
-            "probes": "fixed cubic lattice of spheres, spacing <= radius; the "
+            "probes": "fixed lattice of spheres, spacing <= radius; the "
             "variance is exact and compared between the same probes",
             "probe_radius": radius,
             "probe_radius_default": "radius of gyration of the chains",
@@ -1212,7 +1238,7 @@ def _check(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
 
 
 def _run_auhl(
-    a: argparse.Namespace, x: FloatArray, box: float, rng: np.random.Generator
+    a: argparse.Namespace, x: FloatArray, box: FloatArray, rng: np.random.Generator
 ) -> dict[str, Any]:
     """Pre-pack x with method auhl and return its record.
 
@@ -1223,8 +1249,8 @@ def _run_auhl(
     x : np.ndarray
         Unwrapped positions, shape (n_chains, n_beads, 3), sigma; changed in
         place.
-    box : float
-        Box length, sigma.
+    box : np.ndarray
+        Box lengths, shape (3,), sigma.
     rng : np.random.Generator
         Random stream of the pre-packing.
 
@@ -1235,7 +1261,7 @@ def _run_auhl(
     """
     record: dict[str, Any] = {}
     if a.max_translation is None:
-        a.max_translation = box / 2
+        a.max_translation = float(np.min(box)) / 2
     d_values = [float(d) for d in np.linspace(a.d_start, a.d_end, a.n_stages)]
     record |= {
         "citation": AUHL,
@@ -1296,6 +1322,13 @@ def main() -> None:
         ap.error(
             f"{a.replica}: make_protocol has already run; pre-pack before it, "
             "or its files would describe the unpacked cell"
+        )
+    turning = a.move_weights[1] + a.move_weights[2]  # rotation, reflection
+    if a.method == "auhl" and seeds.get("alignment", 0.0) > 0.0 and turning > 0.0:
+        ap.error(
+            f"{a.replica} is an aligned cell (alignment {seeds['alignment']:g}): "
+            "rotations and reflections would turn its chains away from the "
+            "axis. Use --move-weights 1 0 0 1 1 or --method gamers_style"
         )
     n_chains, n_beads = seeds["n_chains"], seeds["n_beads_per_chain"]
     flat, box, cell = read_cell(data)
