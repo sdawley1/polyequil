@@ -10,16 +10,11 @@ version and date.
 
 ### Added
 
-- `polyequil.kg.affine` (`python -m polyequil.kg.affine REPLICA --stretch
-  LAMBDA`): a volume-preserving uniaxial stretch of a built cell by a Hencky
-  strain, which orients whole chains as well as bonds; refuses a stretch that
-  would bring a bond to the FENE limit, and cells already deformed or built
-  with `--alignment`. `polyequil-kg --stretch LAMBDA [--stretch-frame
-  cell|chains]` runs it after any pre-packing and before the protocol, in
-  sets named `..._affine<LAMBDA>[_chains]...`; `prepack --method auhl` refuses
-  a stretched cell as it does an aligned one, and `--protocol auhl2003` then
-  defaults to `--dt 0.006`, since stretched FENE bonds break at 0.012 (D-013)
-  (WP7, #20).
+- `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
+  style sheet, a palette built only from the blue_orange gradient (a four-color
+  line cycle that stays distinguishable for colour-blind readers, one-hue blue
+  and orange ramps, a diverging map), and TeX Gyre Heros, a bundled free
+  Helvetica clone; matplotlib as the optional extra `polyequil[plot]` (WP13, #19).
 - `examples/check_equilibration.py`: loads the reference replicas, evaluates
   R_g^2 over time and <R^2(n)>/n over early, middle and late windows with
   error bars across replicas, and saves a figure; `examples/README.md`

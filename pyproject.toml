@@ -29,6 +29,8 @@ polyequil-kg = "polyequil.kg.driver:main"  # build and run Kremer-Grest melts
 [project.optional-dependencies]
 # polyequil.io.atomistic: map all-atom trajectories to monomer beads by SMILES
 atomistic = ["rdkit>=2024.3"]
+# polyequil.plotting: house figure style (palette, style sheet, bundled font)
+plot = ["matplotlib>=3.8"]
 
 [dependency-groups]
 dev = [

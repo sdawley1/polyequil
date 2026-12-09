@@ -1,0 +1,74 @@
+# polyequil.mplstyle
+# House style for polyequil figures, colored only from the blue_orange
+# gradient. Apply it with polyequil.plotting.use(), which also registers the
+# bundled font and the polyequil_* colormaps; plt.style.use() on this file alone
+# falls back to DejaVu Sans if TeX Gyre Heros is not registered.
+
+# ---- font: TeX Gyre Heros (bundled Helvetica clone). DejaVu Sans fills the ----
+# ---- glyphs it lacks (e.g. angle brackets); matplotlib falls back glyph by   ----
+# ---- glyph only between fonts listed in font.family itself.                 ----
+font.family:            TeX Gyre Heros, DejaVu Sans
+font.sans-serif:        TeX Gyre Heros, DejaVu Sans
+font.size:              11
+
+# ---- figure ----
+figure.dpi:             110
+figure.titlesize:       17
+figure.titleweight:     bold
+figure.facecolor:       white
+savefig.dpi:            160
+savefig.bbox:           standard
+savefig.facecolor:      white
+
+# ---- axes / panel border ----
+axes.linewidth:         1.8
+axes.titlesize:         13
+axes.titleweight:       bold
+axes.titlepad:          6.0
+axes.labelsize:         12
+axes.formatter.use_mathtext: True
+axes.axisbelow:         True
+
+# ---- grid ----
+axes.grid:              True
+grid.alpha:             0.3
+grid.linewidth:         0.6
+
+# ---- ticks: inside, on all four sides ----
+xtick.direction:        in
+ytick.direction:        in
+xtick.top:              True
+ytick.right:            True
+xtick.bottom:           True
+ytick.left:             True
+xtick.major.size:       6.0
+ytick.major.size:       6.0
+xtick.major.width:      1.2
+ytick.major.width:      1.2
+xtick.minor.size:       3.0
+ytick.minor.size:       3.0
+xtick.minor.width:      1.0
+ytick.minor.width:      1.0
+xtick.minor.visible:    True
+ytick.minor.visible:    True
+xtick.labelsize:        10
+ytick.labelsize:        10
+
+# ---- lines: hollow markers (white fill, edge in the line color) ----
+lines.linewidth:        1.3
+lines.markersize:       7.5
+lines.markerfacecolor:  white
+lines.markeredgewidth:  2.2
+
+# ---- legend ----
+legend.fontsize:        10
+legend.frameon:         True
+legend.framealpha:      0.9
+legend.edgecolor:       0.3
+
+# ---- line cycle: color + line style + marker (PALETTES["base"]) ----
+# Each line differs in color AND dash pattern / marker, so plots read in
+# grayscale and for color-blind readers. markevery 0.1 spaces markers ~10% of
+# the axes apart so dense traces don't turn into blobs.
+#   navy     orange   sky      rust
+axes.prop_cycle: cycler('color', ['273FBA', 'E96B2B', '687DE6', '924117']) + cycler('linestyle', ['-', '--', '-.', ':']) + cycler('marker', ['o', 's', '^', 'D']) + cycler('markevery', [0.1, 0.1, 0.1, 0.1])
