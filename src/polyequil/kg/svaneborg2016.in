@@ -1,0 +1,111 @@
+# Kremer-Grest melt preparation protocol "svaneborg2016": the off-lattice part
+# of Svaneborg, Karimi-Varzaneh, Hojdis, Fleck and Everaers, "Multiscale
+# approach to equilibrating model polymer melts", Phys. Rev. E 94, 032502
+# (2016), arXiv:1606.00609 (sections III.3 and III.7). Their lattice stage is
+# not used: the starting cell is build_melt's (optionally prepack's).
+#
+# Building block: force-capped WCA. Below a cap radius r_c the energy is the
+# tangent line, U(r) = U_WCA(r_c) + (r - r_c) U'_WCA(r_c), so the force is
+# constant; above r_c it is full WCA. The cap can be given by r_c or by
+# U0 = U(0), with r_c(U0) = 26^(1/6) / (7 + sqrt(36 + 13 U0))^(1/6) (Svaneborg
+# and Everaers, J. Chem. Phys. 158, 054903, 2023). make_protocol writes the
+# table (capped_wca_U0_5.table) into the replica directory.
+#
+# From the paper:
+# - force-capped KG model: capped WCA with U0 = 5 (r_c = 0.9558 x 2^(1/6)
+#   sigma) between non-bonded beads only; bonds are the quartic
+#   20.2026 + 490.628 (r - r0)^2 - 2256.76 (r - r0)^3 + 9685.31 (r - r0)^4 with
+#   r0 = 0.9609 (their eq. 8; LAMMPS class2 has no constant term, which changes
+#   no force); bending kappa_fc(kappa) = 0.298 + 0.722 kappa + 0.099 kappa^2
+#   - 0.012 kappa^3 (their eq. 10, valid for -1 <= kappa <= 2.5;
+#   make_protocol warns outside);
+# - Langevin dynamics with the GJF integrator, dt = 0.01, Gamma = 0.5 (damp 2):
+#   LAMMPS's fix gjf, which thermostats and integrates, with half-step
+#   velocities;
+# - the sequence: minimize with the capped force field; force-capped MD;
+#   minimize with full WCA keeping the quartic bond; switch the bond to
+#   FENE + WCA and minimize again; 5 x 10^4 MD steps of full KG.
+#
+# Ours:
+# - the force-capped MD runs for mainsteps (polyequil-kg --mainsteps, default 10^6
+#   steps = 10^4 tau). The paper runs it for 10 tau_e when kappa < 1.5, 20 at
+#   kappa = 1.5, 30 at 2.0 and 40 at 2.5 (its section IV), where tau_e is the
+#   entanglement time of the force-capped model, tau_e / tau = 935.5
+#   - 710.8 kappa_fc + 226.6 kappa_fc^2 - 26.61 kappa_fc^3 (its eq. 11): about
+#   740 tau at kappa = 0 and 280 tau at kappa = 1.5. That length does not
+#   depend on the chain length. The default covers it for kappa from 0 to 2.5
+#   (13 tau_e at kappa = 0, 36 at 1.5); at kappa = -1, 10 tau_e is about
+#   1.2 x 10^4 tau, so raise --mainsteps there. In about 10 tau_e the chains
+#   relax only up to a few entanglement lengths: in the paper the lattice
+#   stage has already set the larger scales, here the starting cell must
+#   (build_melt --start-kuhn-length, prepack);
+# - the minimizer and its settings, which the paper does not give: LAMMPS cg,
+#   etol 1e-6, ftol 1e-8, at most 10^4 iterations and 10^5 force evaluations;
+# - the bending constant goes from kappa_fc back to kappa when full WCA is
+#   restored (the paper says only that the last steps use "the full KG force
+#   field");
+# - pair_style table linear 1000 and the neighbour settings.
+#
+# Variables: vseed, lseed, ktheta, kg (this directory), plus production.in's.
+# protocol_vars.in, written into the replica directory by make_protocol
+# and recorded in seeds.json, sets kappa_fc and mainsteps, and the numbers
+# given above: dt = 0.01, damp = 2.0, warmupsteps = 50000 and the quartic
+# bond's l0 = 0.9609.
+#
+# LAMMPS: packages MOLECULE and CLASS2, and fix gjf (12 Jun 2025 or later);
+# tested with 22 Jul 2025.
+#
+# Run from inside the replica directory containing initial.data.
+
+include     protocol_vars.in
+
+units       lj
+atom_style  angle
+boundary    p p p
+read_data   initial.data
+log         log.pushoff.lammps
+
+# Force-capped KG model
+bond_style  class2
+bond_coeff  1 ${l0} 490.628 -2256.76 9685.31
+angle_style cosine
+angle_coeff 1 ${kappa_fc}
+special_bonds lj 0.0 1.0 1.0
+pair_style  table linear 1000
+pair_coeff  1 1 capped_wca_U0_5.table CAPPED_WCA
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+
+thermo_style custom step temp press pe ebond eangle
+thermo      1000
+min_style   cg
+
+# 1. minimize with the capped force field
+minimize    1.0e-6 1.0e-8 10000 100000
+
+# 2. force-capped MD
+velocity    all create 1.0 ${vseed} dist gaussian mom yes rot yes
+fix         integrate all gjf 1.0 1.0 ${damp} ${lseed} vel vhalf   # thermostat and integrator
+timestep    ${dt}
+run         ${mainsteps}
+
+# 3. full WCA, quartic bond kept: minimize
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+angle_coeff 1 ${ktheta}
+minimize    1.0e-6 1.0e-8 10000 100000
+
+# 4. FENE + WCA: minimize
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+special_bonds fene
+minimize    1.0e-6 1.0e-8 10000 100000
+
+# 5. full KG warm-up
+run         ${warmupsteps}
+
+include     "${kg}/handover.in"
+include     "${kg}/production.in"

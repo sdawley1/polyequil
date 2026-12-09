@@ -17,3 +17,6 @@ docs/_build/
 
 # Figures written by examples/
 equilibration.png
+
+# polyequil-kg output (its default --runs directory)
+kg_runs/

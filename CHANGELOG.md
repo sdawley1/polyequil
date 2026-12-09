@@ -48,6 +48,18 @@ version and date.
   `convert_lammps`, `MonomerMapping`, `Trajectory` and `Trajectory.window`; a
   test keeps every function the README and examples call fully documented
   (WP11).
+- `polyequil.kg` and the `polyequil-kg` command: build and run ensembles of
+  Kremer-Grest melts with LAMMPS. Starting cells are freely jointed or
+  Kuhn-length random walks (`build_melt`), optionally pre-packed by the method
+  of Auhl et al. 2003 or by our own take on the idea of the GAMERS code's
+  pre-packing (`prepack`); the preparation protocol is a fast push-off,
+  energy minimization alone, the 21-step compression scheme of Larsen et al.
+  2011 in Kremer-Grest units, the force-capped protocols of Svaneborg et al.
+  2016 and of GAMERS (Metcalfe, Szukalo and Webb 2026, implemented from the
+  paper's description), or the slow push-off of Auhl et al. 2003, followed by
+  one shared production stage
+  with checkpoints, from which an interrupted run continues. NumPy, SciPy and
+  Numba are now runtime dependencies (WP7).
 
 ### Fixed
 

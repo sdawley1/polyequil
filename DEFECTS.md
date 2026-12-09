@@ -101,3 +101,13 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** auxiliary data only; the averaged g(r) values are correct. A caller reading `pair_counts` from a window result gets one frame's counts, not the window's.
 - **Regression test:** none yet.
 - **Fix:** — (options: sum or drop auxiliary arrays that differ between frames; changes `window_mean`, so for the maintainer)
+
+## D-011 — pair_correlation invariance test assumes distances are bit-identical under an axis permutation
+- **Found:** 2026-12-08, while working on WP7 (`polyequil.kg`); unrelated to it
+- **Status:** open
+- **Where:** tests/test_pair.py (`test_invariant_under_axis_permutation_reversal_and_images`)
+- **Symptom:** the test requires equal `pair_counts` after permuting the box axes. Permuting the axes changes the order in which the squared components are summed, so a distance can differ in its last bit. The test frames have bonds of exactly 0.97 and the `binnings` strategy can draw `r_max = 0.97`, which puts every bonded pair on the last bin edge: one pair then falls inside for one axis order and outside for another.
+- **Repro:** Hypothesis found it in the default `dev` profile: 7 beads in chains of 2, 2 and 3, `binning=(0.97, 1)`, `axes=[0, 2, 1]`, `image_shift=0` gives `pair_counts` `[3]` against `[2]`. Once found, the example is replayed from the local `.hypothesis` database on every run.
+- **Impact:** a test that fails intermittently (and then persistently on that machine). `pair_correlation` itself counts each pair consistently within one call; only the cross-orientation comparison at a knife-edge distance is affected.
+- **Regression test:** none yet.
+- **Fix:** — (options: keep `r_max` and the bin edges off the bond length in the strategy, or compare counts only away from bin edges; changes a WP4 test, so not done here)

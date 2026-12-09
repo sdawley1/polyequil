@@ -1,0 +1,43 @@
+# Continue the production stage of a replica from a checkpoint.
+#
+# production.in writes checkpoint.<step>.restart files. This file reads one,
+# sets the standard Kremer-Grest model and the production fixes again (a
+# restart file keeps neither the fixes nor the neighbour settings), exactly as
+# handover.in sets them, and includes production.in with resume = 1, which
+# runs up to step nprod and appends to log.production.lammps and
+# traj.lammpstrj. The caller must first cut traj.lammpstrj back to the frames
+# up to the checkpoint's step (the driver, polyequil-kg, does), or the frames
+# written after the checkpoint appear twice.
+#
+# A restart file does not keep the state of the Langevin random numbers, so a
+# resumed run is not the step-for-step continuation of the interrupted one:
+# it is another, equally valid, realisation from the checkpoint on. lseed
+# must differ from the seed used before, or the random sequence of the first
+# segment is replayed.
+#
+# Variables: checkpoint (the restart file), lseed (a new Langevin seed),
+# ktheta, nprod, kg (this directory), plus production.in's optional ones.
+#
+# Run from inside the replica directory.
+
+variable    resume index 1
+
+read_restart ${checkpoint}
+
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+angle_style cosine
+angle_coeff 1 ${ktheta}
+special_bonds fene
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+
+fix         integrate all nve
+fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
+
+include     "${kg}/production.in"

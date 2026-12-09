@@ -1,0 +1,51 @@
+# Production stage shared by every preparation protocol in this directory:
+# standard Kremer-Grest NVT, with t = 0 at the end of the protocol's last
+# stage. It expects the state fast_pushoff.in leaves:
+# FENE + WCA, cosine bending, fix nve and fix langevin (Gamma = 0.5) defined;
+# the other protocols restore exactly that state with handover.in first, and
+# resume.in restores it from a checkpoint.
+#
+# Frames are dumped every dumpevery steps until step fastuntil, then every
+# slowevery steps. Every checkpointevery steps a restart file
+# checkpoint.<step>.restart is written; resume.in continues from one (the
+# driver, polyequil-kg, does that for an interrupted replica and deletes the
+# checkpoints of a finished one).
+#
+# Variables: nprod (production steps; required) and, with the defaults below,
+# thermoevery, dumpevery, fastuntil, slowevery, checkpointevery, and resume
+# (1 when included from resume.in: the step counter, the log and the
+# trajectory then continue instead of starting).
+
+variable    thermoevery     index 100
+variable    dumpevery       index 500
+variable    fastuntil       index 10000
+variable    slowevery       index 10000
+variable    checkpointevery index 200000
+variable    resume          index 0
+
+if "${resume} == 1" then &
+  "log log.production.lammps append" &
+else &
+  "log log.production.lammps" &
+  "reset_timestep 0"
+timestep    0.01
+
+thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond eangle density
+thermo_modify norm yes flush yes
+thermo      ${thermoevery}
+
+variable    dumpnext equal stride2(0,${nprod},${slowevery},0,${fastuntil},${dumpevery})
+dump        traj all custom 1 traj.lammpstrj id mol type x y z ix iy iz vx vy vz
+dump_modify traj sort id format float %.12g every v_dumpnext
+# A resumed run appends: the frame of its first step is already in the file.
+if "${resume} == 1" then &
+  "dump_modify traj append yes first no" &
+else &
+  "dump_modify traj first yes"
+
+restart     ${checkpointevery} checkpoint.*.restart
+run         ${nprod} upto
+restart     0
+
+write_data    final.data
+write_restart final.restart

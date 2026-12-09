@@ -1,0 +1,90 @@
+# Kremer-Grest melt preparation protocol: no push-off. Energy minimization with
+# the full KG force field, then brute-force relaxation in NVT production.
+#
+# The randomly placed, overlapping chains of build_melt (and prepack, if
+# used) go straight into the full Kremer-Grest potentials: FENE + WCA bonds,
+# WCA between all non-bonded pairs, cosine bending at ktheta. No soft or capped
+# potential is ever used. Overlapping beads start with enormous but finite WCA
+# energies (r down to ~0.02 sigma, U ~ 1e20 epsilon), so the overlaps are first
+# removed by energy minimization (conjugate gradient, each bead moving at most
+# dmax = 0.1 sigma per line-search step). Without it the first MD step would
+# blow up. Minimization is athermal and quasi-static, but it still pushes
+# overlapping beads apart locally, so it stretches chains at intermediate
+# scales much like a fast push-off does (in tests at N = 50, kappa = 0, freely
+# jointed walks, <R^2(n)>/n rose from 0.93 to about 1.5 sigma^2 at n = 5-10,
+# against about 1.2 at n = 49, measured after 20 tau of production).
+# Then production starts at once: velocities at T = 1, fix nve + Langevin
+# (Gamma = 0.5), dt = 0.01, t = 0 at the end of the minimization. Everything
+# else relaxes only through ordinary MD during production.
+#
+# This is our construction: the simplest preparation with no push-off stage,
+# a lower bound on preparation effort for comparison with fast_pushoff.in and
+# the published protocols (auhl2003.in, svaneborg2016.in, gamers.in). Minimizer
+# settings are our choices (variables below). Tested (LAMMPS 22 Jul 2025, 200
+# chains x 50 beads, freely jointed kappa = 0 and cone kappa = 1.5 walks): the
+# minimization took 1500-3000 steps and a few seconds, stopped on the energy
+# tolerance, and production ran at T = 1 with pressure ~4.7-4.9 and no FENE
+# bond warnings. The minimization itself prints many "FENE bond too long"
+# warnings while overlaps are pulled apart; they are expected.
+#
+# Required variables (pass with -var NAME VALUE):
+#   vseed   velocity seed           lseed   Langevin seed
+#   nprod   production steps
+#   kg      this directory (production.in is included from it)
+# Optional (defaults below): ktheta, thermoevery, dumpevery, fastuntil,
+#   slowevery (as in fast_pushoff.in); minstyle, dmax, etol, ftol, maxiter,
+#   maxeval (the LAMMPS min_style, min_modify dmax and minimize arguments).
+#
+# Run from inside the replica directory containing initial.data.
+
+variable    ktheta      index 0.0
+variable    thermoevery index 100
+variable    dumpevery   index 500
+variable    fastuntil   index 10000
+variable    slowevery   index 10000
+variable    minstyle    index cg
+variable    dmax        index 0.1
+variable    etol        index 1.0e-8
+variable    ftol        index 1.0e-3
+variable    maxiter     index 100000
+variable    maxeval     index 1000000
+
+units       lj
+atom_style  angle
+boundary    p p p
+read_data   initial.data
+
+# The full Kremer-Grest force field from the start (as in fast_pushoff.in's
+# STAGE 2 and production).
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+angle_style cosine
+angle_coeff 1 ${ktheta}
+special_bonds fene
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+
+# ============================================================
+# STAGE 1: energy minimization (removes the overlaps)
+# ============================================================
+log         log.minimize.lammps
+thermo_style custom step pe ebond eangle evdwl press fmax
+thermo      100
+min_style   ${minstyle}
+min_modify  dmax ${dmax}
+minimize    ${etol} ${ftol} ${maxiter} ${maxeval}
+
+# ============================================================
+# STAGE 2: production (t = 0 is the end of the minimization)
+# ============================================================
+# production.in expects fix nve and fix langevin (Gamma = 0.5) to be defined,
+# as fast_pushoff.in leaves them.
+velocity    all create 1.0 ${vseed} dist gaussian mom yes rot yes
+fix         integrate all nve
+fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
+include     "${kg}/production.in"

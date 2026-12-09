@@ -1,0 +1,162 @@
+# Kremer-Grest melt preparation protocol "gamers": the force-capped push-off
+# that GAMERS uses to initialise its Kremer-Grest melts, written from the
+# description in
+#
+#   J. K. Metcalfe, R. J. Szukalo and M. A. Webb, "General Equilibration of
+#   Macromolecular Systems by Kuhn-Scale Mapping and Dynamic Backmapping",
+#   J. Chem. Theory Comput. 22, 441-455 (2026), sections 3.2.1 and 3.2.2,
+#   eqs. 15-18, doi:10.1021/acs.jctc.5c01332.
+#
+# The method is theirs; it builds on Svaneborg and Everaers, J. Chem. Phys.
+# 158, 054903 (2023). This file and make_protocol are our implementation of
+# the published description. Settings the paper does not give are our own
+# choices and are listed below.
+#
+# Building block: force-capped WCA (eq. 15). Below a cap radius r_c the energy
+# is the tangent line, U(r) = U_WCA(r_c) + (r - r_c) U'_WCA(r_c), so the force
+# is constant; above r_c it is full WCA. The cap is given by U0 = U(0), with
+# r_c(U0) = 26^(1/6) / (7 + sqrt(36 + 13 U0))^(1/6). make_protocol writes one
+# table per U0 into the replica directory (capped_wca_U0_<U0>.table).
+#
+# From the paper:
+# - while the excluded volume is capped, bonds are the quartic of eq. 16,
+#   20.2026 + 490.628 (r - l0)^2 - 2256.76 (r - l0)^3 + 9685.31 (r - l0)^4 with
+#   l0 = 0.960897 (LAMMPS class2 has no constant term, which changes no
+#   force), and the bending constant is kappa_cap(kappa, U0), the root of
+#   eq. 18, which keeps the Kuhn length at the target melt's (make_protocol);
+# - timestep 0.01 tau and at most 0.05 sigma of displacement per step;
+# - the stages:
+#     U0 = 1, 2                   10^4 steps each, Gamma = 5 (damp 0.2)
+#     U0 = 5                      10^6 steps,      Gamma = 0.5 (damp 2.0)
+#     U0 = 10, 20, 50, 75, 100    10^4 steps each, Gamma = 5
+#     full WCA                    10^4 steps
+#     full WCA and FENE bonds     5 x 10^4 steps
+#   followed by 10^6 steps of the standard model at Gamma = 0.5. That last
+#   run is our production stage's job, so this file stops before it:
+#   handover.in restores the production settings and production.in takes over.
+#
+# Ours (the paper is silent, or LAMMPS leaves no other way):
+# - the integrator. The paper integrates Langevin dynamics with the
+#   Gronbech-Jensen/Farago (GJF) scheme and half-step velocities. LAMMPS's
+#   fix gjf integrates by itself and has no displacement limit, and the older
+#   "fix langevin ... gjf", which could be combined with fix nve/limit, is
+#   deprecated and announced for removal. This file therefore uses
+#   fix nve/limit 0.05 with the plain fix langevin (velocity Verlet). At
+#   dt = 0.01 the two schemes sample the same configurations to within the
+#   time-step error;
+# - the friction of the full-WCA and FENE stages: Gamma = 5, the value of the
+#   stage before them (the paper gives Gamma only up to U0 = 100);
+# - the bending constant of those two stages: kappa itself, which is what
+#   eq. 18 gives for full WCA;
+# - bonded pairs feel only the bond potential while the bond is the quartic
+#   (it is a fit to FENE plus WCA), special_bonds lj 0 1 1;
+# - the length of the U0 = 5 stage is a variable, mainsteps (polyequil-kg
+#   --mainsteps; default 10^6, the paper's). The length needed does not depend
+#   on the chain length: it is set by the entanglement time of the
+#   force-capped model, which Svaneborg et al. 2016 (eq. 11, the same U0 = 5
+#   cap) give as about 740 tau at kappa = 0 and 280 tau at kappa = 1.5, so
+#   10^4 tau is roughly 13 and 36 of them (see svaneborg2016.in). Scales
+#   beyond a few entanglement lengths do not relax in this stage: the starting
+#   cell must set them (build_melt --start-kuhn-length, prepack);
+# - the tables (10^4 points, pair_style table linear 1000), the neighbour and
+#   thermo settings, the velocity seeds (vseed for the initial velocities; the
+#   three thermostats use lseed, lseed + 1 and lseed + 2 so that no random
+#   sequence is replayed), zero total random force, and the extra log file;
+# - the starting cell. The paper places freely jointed chains at random; the
+#   cell here is whatever build_melt (and prepack) made.
+#
+# Variables: vseed, lseed, ktheta, kg (this directory), plus production.in's.
+# protocol_vars.in, written into the replica directory by make_protocol and
+# recorded in seeds.json, sets kcap_<U0> and mainsteps, and the numbers given
+# above: dt, shortsteps, shortdamp, maindamp, fenesteps and l0.
+#
+# LAMMPS: packages MOLECULE and CLASS2; tested with 22 Jul 2025.
+#
+# Run from inside the replica directory containing initial.data.
+
+include     protocol_vars.in
+log         log.pushoff.lammps
+
+units       lj
+atom_style  angle
+boundary    p p p
+read_data   initial.data
+
+bond_style  class2
+bond_coeff  1 ${l0} 490.628 -2256.76 9685.31
+angle_style cosine
+special_bonds lj 0.0 1.0 1.0
+pair_style  table linear 1000
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+
+thermo_style custom step temp press pe ebond eangle
+thermo      1000
+timestep    ${dt}
+
+variable    lseed_main equal ${lseed}+1
+variable    lseed_last equal ${lseed}+2
+
+velocity    all create 1.0 ${vseed} dist gaussian mom yes rot yes
+fix         integrate all nve/limit 0.05
+
+# ---------------- U0 = 1, 2: Gamma = 5 ----------------
+fix         thermostat all langevin 1.0 1.0 ${shortdamp} ${lseed} zero yes
+
+pair_coeff  1 1 capped_wca_U0_1.table CAPPED_WCA
+angle_coeff 1 ${kcap_1}
+run         ${shortsteps}
+
+pair_coeff  1 1 capped_wca_U0_2.table CAPPED_WCA
+angle_coeff 1 ${kcap_2}
+run         ${shortsteps}
+
+# ---------------- U0 = 5, the main stage: Gamma = 0.5 ----------------
+unfix       thermostat
+fix         thermostat all langevin 1.0 1.0 ${maindamp} ${lseed_main} zero yes
+
+pair_coeff  1 1 capped_wca_U0_5.table CAPPED_WCA
+angle_coeff 1 ${kcap_5}
+run         ${mainsteps}
+
+# ---------------- U0 = 10 to 100: Gamma = 5 ----------------
+unfix       thermostat
+fix         thermostat all langevin 1.0 1.0 ${shortdamp} ${lseed_last} zero yes
+
+pair_coeff  1 1 capped_wca_U0_10.table CAPPED_WCA
+angle_coeff 1 ${kcap_10}
+run         ${shortsteps}
+
+pair_coeff  1 1 capped_wca_U0_20.table CAPPED_WCA
+angle_coeff 1 ${kcap_20}
+run         ${shortsteps}
+
+pair_coeff  1 1 capped_wca_U0_50.table CAPPED_WCA
+angle_coeff 1 ${kcap_50}
+run         ${shortsteps}
+
+pair_coeff  1 1 capped_wca_U0_75.table CAPPED_WCA
+angle_coeff 1 ${kcap_75}
+run         ${shortsteps}
+
+pair_coeff  1 1 capped_wca_U0_100.table CAPPED_WCA
+angle_coeff 1 ${kcap_100}
+run         ${shortsteps}
+
+# ---------------- full WCA ----------------
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+angle_coeff 1 ${ktheta}
+run         ${shortsteps}
+
+# ---------------- full WCA and FENE bonds ----------------
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+special_bonds fene
+run         ${fenesteps}
+
+include     "${kg}/handover.in"
+include     "${kg}/production.in"
