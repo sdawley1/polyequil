@@ -136,9 +136,24 @@ initial and final configuration at every d of the schedule, for gamers_style
 the variance of the probe counts), for auhl "stages"
 (E at the start and end of each stage), and "structure_factor_before" /
 "structure_factor_after": the bead-density structure factor
-S(q) = |sum_j exp(i q.r_j)|^2 / n_beads averaged over each of the three lowest
-shells of q = 2 pi n / L (|n|^2 = 1, 2, 3; the first entry is the lowest
-shell).
+S(q) = |sum_j exp(-i q.r_j)|^2 / n_beads at the lowest wavevectors
+q = 2 pi (n_x / L_x, n_y / L_y, n_z / L_z), every n_a in {-1, 0, 1}, averaged
+over groups of wavevectors of equal |q| (shell_structure_factor). In a cubic
+box these are the three shells |n|^2 = 1, 2, 3, each with "n_squared", "q"
+and "S"; the first entry is the lowest shell. In any other box (build_melt
+--alignment) one |n|^2 holds wavevectors of different length, and S differs
+along z, the alignment axis, and across it, so the groups are also split by
+|n_z| and each entry adds "q_axial" (|q_z|), "q_transverse"
+(sqrt(q_x^2 + q_y^2)) and "n_modes" (the number of modes averaged, q and -q
+counted once). Entries with q_axial = 0 (across z) come first, then those
+with |n_z| = 1, each by increasing q; S along z is the entry with
+q_transverse = 0. The line printed at the end gives S of the first entry
+before and after: the lowest shell of a cubic box, otherwise the longest
+wavelength across z. The lowest wavevector along z is not the one printed
+because chains that span L_z, as straight aligned chains do, have almost no
+density wave along z wherever they are placed. (Before 12/2026 a box that is
+not cubic was also recorded by |n|^2, with "q" the mean |q| of wavevectors of
+different length; those entries have no "q_axial".)
 
 Andrea Aude
 12/2026
@@ -164,8 +179,10 @@ from numba import njit
 from numpy.typing import NDArray
 
 # ----- local -----
+from polyequil.box import Box
 from polyequil.errors import ValidationError
 from polyequil.kg._data import atom_lines, box_lengths, read_cell, write_json
+from polyequil.reciprocal import collective_amplitudes, reciprocal_shells
 
 # ============================================================
 # CONSTANTS
@@ -202,10 +219,15 @@ _Work = tuple[IntArray, BoolArray, BoolArray, IntArray, IntArray]
 def shell_structure_factor(
     x: FloatArray, box: float | FloatArray
 ) -> list[dict[str, float]]:
-    """Return S(q) averaged over each of the three lowest shells of q = 2 pi n / L.
+    """Return the bead structure factor S(q) of the lowest wavevectors, by group.
 
-    q has the components 2 pi n_a / L_a, so in a box that is not cubic the
-    wavevectors of one shell (one |n|^2) differ in length; "q" is their mean.
+    The wavevectors are q = 2 pi (n_x / L_x, n_y / L_y, n_z / L_z) with every
+    n_a in {-1, 0, 1} (not all 0), and S(q) = |sum_j exp(-i q.r_j)|^2 / n_beads
+    (polyequil.conventions.S_K_NORMALIZATION). S is averaged over groups of
+    wavevectors of equal |q|, the shells of polyequil.reciprocal (SHELLS). In
+    a box that is not cubic a shell is split further by |n_z|, so that a
+    group never mixes wavevectors along z, the axis of build_melt
+    --alignment, with wavevectors across it, even where their lengths agree.
 
     Parameters
     ----------
@@ -217,14 +239,24 @@ def shell_structure_factor(
     Returns
     -------
     list[dict[str, float]]
-        For |n|^2 = 1, 2, 3: "n_squared", "q" (mean |q| of the shell,
-        sigma^-1) and "S", with S(q) = |sum_j exp(i q.r_j)|^2 / n_beads
-        averaged over the shell.
+        One entry per group. Cubic box: the three shells |n|^2 = 1, 2, 3 in
+        this order, each with "n_squared", "q" (the common |q|, sigma^-1) and
+        "S" (the mean over the group); they hold 3, 6 and 4 modes. Any other
+        box: the same keys and "q_axial" (|q_z|), "q_transverse"
+        (sqrt(q_x^2 + q_y^2)), both sigma^-1, and "n_modes", the number of
+        modes averaged (q and -q are one mode; the S of a single mode
+        scatters by about its own size). The groups with q_axial = 0 come
+        first, then those with |n_z| = 1, each block by increasing q: five
+        groups if L_x = L_y, seven otherwise. S along z is the entry with
+        q_transverse = 0. In every box the first entry is the one
+        prepack prints: the lowest shell of a cubic box, otherwise the
+        longest wavelength across z.
 
     Raises
     ------
     ValidationError
-        As box_lengths.
+        As box_lengths; if x does not hold at least one bead, shape (..., 3);
+        if a position is not finite.
 
     Examples
     --------
@@ -233,23 +265,61 @@ def shell_structure_factor(
     >>> x = np.array([[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]]])
     >>> [round(shell["S"], 6) for shell in shell_structure_factor(x, 4.0)]
     [1.333333, 0.666667, 0.0]
+
+    In a box twice as long along z, two beads half a box apart along z cancel
+    in every group with n_z = +-1 and add up across z, which the |n|^2 = 1
+    shell of a cubic box would average into one number:
+
+    >>> x = np.array([[[0.0, 0.0, 0.0], [0.0, 0.0, 4.0]]])
+    >>> for group in shell_structure_factor(x, np.array([4.0, 4.0, 8.0])):
+    ...     axial, transverse = group["q_axial"], group["q_transverse"]
+    ...     print(f"{axial:.3f} {transverse:.3f} {group['n_modes']} {group['S']:.3f}")
+    0.000 1.571 2 2.000
+    0.000 2.221 2 2.000
+    0.785 0.000 1 0.000
+    0.785 1.571 4 0.000
+    0.785 2.221 4 0.000
     """
-    flat = x.reshape(-1, 3)
-    n = np.array(
-        [(a, b, c) for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)]
-    )
-    n = n[n.any(axis=1)]
-    q = 2 * np.pi * n / box_lengths(box)
-    s = np.abs(np.exp(1j * (flat @ q.T)).sum(axis=0)) ** 2 / len(flat)
-    n2 = (n**2).sum(axis=1)
-    return [
-        {
-            "n_squared": k,
-            "q": float(np.linalg.norm(q[n2 == k], axis=1).mean()),
-            "S": float(s[n2 == k].mean()),
-        }
-        for k in (1, 2, 3)
-    ]
+    beads = np.asarray(x, dtype=np.float64)
+    if beads.ndim < 1 or beads.shape[-1] != 3 or beads.size == 0:
+        raise ValidationError(
+            f"x must hold at least one bead, shape (..., 3); got shape {beads.shape}"
+        )
+    flat = beads.reshape(-1, 3)
+    cell = Box(lo=np.zeros(3), lengths=box_lengths(box))
+    unit = 2.0 * np.pi / cell.lengths
+    # every mode up to n = (1, 1, 1) in length, then those with all |n_a| <= 1
+    shells = reciprocal_shells(cell, float(np.linalg.norm(unit)), include_zero=False)
+    low = np.abs(shells.modes).max(axis=1) == 1
+    modes, shell = shells.modes[low], shells.shell_index[low]
+    s = np.abs(collective_amplitudes(flat, None, cell, modes)[:, 0]) ** 2 / len(flat)
+    # cubic: the modes along the three axes share one shell
+    cubic = np.unique(shell[np.abs(modes).sum(axis=1) == 1]).size == 1
+    n_z = np.zeros_like(shell) if cubic else np.abs(modes[:, 2])
+    key = n_z * (int(shell.max()) + 1) + shell
+    groups: list[dict[str, float]] = []
+    for k in np.unique(key):
+        n, n2 = modes[key == k][0], (modes[key == k] ** 2).sum(axis=1)
+        assert np.all(n2 == n2[0]), "a group holds one |n|^2"
+        q = float(shells.shell_k[shell[key == k][0]])
+        group = {"n_squared": int(n2[0]), "q": q, "S": float(s[key == k].mean())}
+        if not cubic:
+            group["q_axial"] = float(unit[2] * abs(n[2]))
+            group["q_transverse"] = float(np.hypot(*(unit[:2] * n[:2])))
+            group["n_modes"] = len(n2)
+        groups.append(group)
+    assert groups[0]["n_squared"] == 1, "the first group is the lowest shell"
+    return groups
+
+
+def _lowest_q_line(
+    before: list[dict[str, float]], after: list[dict[str, float]]
+) -> str:
+    """Return the first group of shell_structure_factor before and after, as text."""
+    name = "lowest-shell S(q)"
+    if "q_axial" in before[0]:
+        name = f"S(q) at the lowest q perpendicular to z (q = {before[0]['q']:.3f})"
+    return f"{name} {before[0]['S']:.3f} -> {after[0]['S']:.3f}"
 
 
 # ----- auhl -----
@@ -1370,8 +1440,8 @@ def main() -> None:
     seeds["prepack"] = record
     write_json(seeds_path, seeds)
     print(
-        f"{a.replica}: prepack {a.method}, {elapsed:.1f} s, lowest-shell S(q) "
-        f"{sq_before[0]['S']:.3f} -> {record['structure_factor_after'][0]['S']:.3f}",
+        f"{a.replica}: prepack {a.method}, {elapsed:.1f} s, "
+        + _lowest_q_line(sq_before, record["structure_factor_after"]),
         flush=True,
     )
 

@@ -10,6 +10,11 @@ version and date.
 
 ### Added
 
+- `polyequil.kg.affine` (`python -m polyequil.kg.affine REPLICA --stretch
+  LAMBDA`): a volume-preserving uniaxial stretch of a built cell by a Hencky
+  strain, which orients whole chains as well as bonds; refuses a stretch that
+  would bring a bond to the FENE limit, and cells already deformed or built
+  with `--alignment` (WP7).
 - `examples/check_equilibration.py`: loads the reference replicas, evaluates
   R_g^2 over time and <R^2(n)>/n over early, middle and late windows with
   error bars across replicas, and saves a figure; `examples/README.md`
@@ -65,7 +70,8 @@ version and date.
   straight chains for S = 1), in an orthorhombic box long enough along z that
   no chain meets its own image, and `--max-beads`. Boxes are three lengths
   throughout `polyequil.kg` (`seeds.json` gains `box_lengths`), and
-  `21step.in` rescales to the target density without changing the box shape.
+  `21step.in` returns to the density of the cell it is given without
+  changing the box shape.
   `polyequil-kg --alignment S` builds such sets, named `..._align<S>...`
   (WP7).
 
@@ -76,6 +82,10 @@ version and date.
   temperature that is not a real number (WP4, #13).
 - D-009: `msid` labels its values in the frame's units (`angstrom^2` for `real`
   frames), not always `sigma^2` (WP4, #16).
+- D-012: `polyequil.kg.prepack` records the structure factor of a cell that
+  is not cubic in groups of one |q|, split into wavevectors along and across
+  z (`q_axial`, `q_transverse`, `n_modes`), and prints the longest wavelength
+  across z; the record of a cubic cell is unchanged (WP7).
 
 ## [0.1.0] - 2026-11-25
 

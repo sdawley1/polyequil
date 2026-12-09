@@ -874,17 +874,29 @@ def test_shell_structure_factor_in_an_orthorhombic_box():
     # A lattice with 4 sites along each edge has no density mode below 4.
     box = np.array([8.0, 10.0, 20.0])
     grid = np.array(list(np.ndindex(4, 4, 4))) * (box / 4)
-    shells = prepack.shell_structure_factor(grid[None], box)
-    assert [s["S"] for s in shells] == pytest.approx([0.0, 0.0, 0.0], abs=1e-9)
-    # "q" is the mean |q| of the shell: 2 pi / L_a along the three axes
-    assert shells[0]["q"] == pytest.approx(2 * np.pi * (1 / 8 + 1 / 10 + 1 / 20) / 3)
+    groups = prepack.shell_structure_factor(grid[None], box)
+    # three different edges: 7 groups, each of wavevectors of one length
+    assert [g["S"] for g in groups] == pytest.approx([0.0] * 7, abs=1e-9)
+    # across z first (n = y, x, xy), then n_z = +-1 (z, yz, xz, xyz); "q" is
+    # the one |q| of the group, no longer a mean over different lengths
+    qx, qy, qz = 2 * np.pi / box
+    transverse = [qy, qx, math.hypot(qx, qy)]
+    assert [g["q_transverse"] for g in groups] == pytest.approx(
+        [*transverse, 0.0, *transverse]
+    )
+    assert [g["q_axial"] for g in groups] == pytest.approx([0.0] * 3 + [qz] * 4)
+    assert [g["q"] for g in groups] == pytest.approx(
+        [math.hypot(g["q_transverse"], g["q_axial"]) for g in groups]
+    )
+    assert [g["n_modes"] for g in groups] == [1, 1, 2, 1, 2, 2, 4]
     cubic = prepack.shell_structure_factor(grid[None], 8.0)
+    assert [list(s) for s in cubic] == [["n_squared", "q", "S"]] * 3
     assert [s["q"] for s in cubic] == pytest.approx(
         [2 * np.pi * math.sqrt(k) / 8.0 for k in (1, 2, 3)]
     )
-    # one bead: S = 1 on every shell, in any box
+    # one bead: S = 1 in every group, in any box
     one = prepack.shell_structure_factor(np.ones((1, 1, 3)), box)
-    assert [s["S"] for s in one] == pytest.approx([1.0, 1.0, 1.0])
+    assert [s["S"] for s in one] == pytest.approx([1.0] * 7)
 
 
 @pytest.mark.parametrize(
