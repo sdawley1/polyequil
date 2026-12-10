@@ -102,6 +102,17 @@ INDEX_ERROR_PROPAGATION: str = (
     "first order, independent errors in numerator and response"
 )
 
+# ----- isothermal compressibility as a response (k_B = 1, LJ units) -----
+KAPPA_T_RESPONSE: str = (
+    "kappa_T = 1 / K, K = dP/dln(rho) at rho0: slope at 0 of a quadratic fitted, "
+    "with equal weights, to the mean NVT pressures against ln(rho / rho0), at "
+    "densities reached by an affine rescaling of one configuration"
+)
+KAPPA_T_POOLING: str = (
+    "mean and standard error across independent parents; a parent's values at "
+    "several ages are averaged before pooling"
+)
+
 # ----- orientational susceptibility as a response (k_B = 1, LJ units) -----
 ALIGNING_FIELD: str = (
     "U = -h sum_s P2(u_s.n) over the segments of SEGMENT_DEFINITION, of n_s bonds "

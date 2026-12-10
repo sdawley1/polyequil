@@ -21,6 +21,15 @@ version and date.
   fix's `nseg`) applies the field to segments of N bonds, for comparison with
   `S_Q(0)` at the same segment length; both implementations then refuse
   chains whose atom IDs are not consecutive (WP7, #23).
+- `polyequil.isothermal_compressibility` and the `polyequil-kappa-t` command:
+  kappa_T of finished Kremer-Grest run sets, measured as a response. Short NVT
+  runs at rho0 (1 + eps), eps = 0, ±1 % and ±2 %, branch off each replica's
+  frames at three ages by default (first, logarithmic middle, last; `--ages`
+  takes any times); kappa_T = 1 / K from a quadratic fit of P against
+  ln(rho / rho0), with the error bar from the spread across replicas, reported
+  per age and pooled over the ages together with a paired t test of whether
+  the ages agree. The pooled `Estimate` is the `kappa_t` input of
+  `density_index` (WP7, #22).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
@@ -97,6 +106,10 @@ version and date.
   is not cubic in groups of one |q|, split into wavevectors along and across
   z (`q_axial`, `q_transverse`, `n_modes`), and prints the longest wavelength
   across z; the record of a cubic cell is unchanged (WP7, #20).
+- D-014: `prepack --method gamers_style` uses probes a sixth of the shortest
+  box edge wide, not half of it, for chains longer than the box is wide
+  (`build_melt --alignment`); probes of half the width left the density
+  fluctuations across the box in place (WP7, #21).
 
 ## [0.1.0] - 2026-11-25
 
