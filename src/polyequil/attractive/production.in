@@ -45,7 +45,10 @@
 #   defaulted: press (0.0), dtnpt (0.005), switchpdamp (10.0: barostat
 #             damping time, tau), switchtdamp (2.0: thermostat damping time,
 #             tau), switchthermo (100: steps between thermo lines),
-#             switchseed (lseed: the Langevin seed of the switch-on)
+#             switchseed (lseed: the Langevin seed of the switch-on), rhomin
+#             (0.3: the density floor of stage.in; below it the switch-on
+#             stops with an ERROR of fix densityfloor, because the model has
+#             no liquid at T = 1 and this pressure; 0 never stops)
 
 variable    press        index 0.0
 variable    dtnpt        index 0.005
@@ -53,6 +56,7 @@ variable    switchpdamp  index 10.0
 variable    switchtdamp  index 2.0
 variable    switchthermo index 100
 variable    switchseed   index ${lseed}
+variable    rhomin       index 0.3
 
 log         log.switchon.lammps
 reset_timestep 0
@@ -64,6 +68,8 @@ unfix       thermostat
 fix         thermostat all langevin 1.0 1.0 ${switchtdamp} ${switchseed} zero yes
 fix         barostat all nph iso ${press} ${press} ${switchpdamp} ptemp 1.0
 timestep    ${dtnpt}
+variable    switchrho equal atoms/vol
+fix         densityfloor all halt ${switchthermo} v_switchrho < ${rhomin} error hard
 
 thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond eangle density vol
 thermo_modify norm yes flush yes

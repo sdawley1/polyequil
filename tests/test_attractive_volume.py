@@ -9,9 +9,12 @@ from hypothesis import strategies as st
 
 from polyequil.attractive.volume import (
     box_edges,
+    half_mean_drift,
     linear_strain,
     mean_volume,
     read_volume,
+    read_volume_halves,
+    replica_spread,
 )
 from polyequil.errors import FormatError, ValidationError
 
@@ -112,3 +115,88 @@ def test_box_edges_reference_and_validation():
     ]:  # fmt: skip
         with pytest.raises(ValidationError):
             box_edges(volume, shape)
+
+
+def test_box_edges_refuse_a_shape_that_overflows():
+    """The product of three huge edges is inf: no silent box of zeros."""
+    with pytest.raises(ValidationError, match="finite"):
+        box_edges(1000.0, (1e150, 1e150, 1e150))
+    with pytest.raises(ValidationError, match="finite"):
+        box_edges(1e300, (1e-110, 1e-110, 1e-110))
+    assert box_edges(1000.0, (1e100, 1e100, 1e100)) == pytest.approx((10.0,) * 3)
+
+
+# ----- stationarity of the averaged volume -----
+
+
+@given(volumes, st.floats(0.01, 2.0), st.integers(1, 10**7), volumes, volumes,
+       st.floats(0.0, 1e6))  # fmt: skip
+def test_the_volume_file_round_trips_its_six_numbers(
+    tmp_path_factory, volume, density, n, first, second, variance
+):
+    path = tmp_path_factory.mktemp("volume") / "volume.txt"
+    line = f"{volume:.17g} {density:.17g} {n} {first:.17g} {second:.17g}"
+    path.write_text(f"{line} {variance:.17g}\n")  # as stage.in prints
+    assert read_volume(path) == (volume, density, n)  # the first three, as before
+    assert read_volume_halves(path) == (first, second, variance)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["1000.0 0.85 10", "1000.0 0.85 10 999.0 1001.0", "1000.0 0.85 10 0.0 1001.0 2.0",
+     "1000.0 0.85 10 999.0 nan 2.0", "1000.0 0.85 10 999.0 1001.0 -2.0",
+     "1000.0 0.85 10 999.0 1001.0 inf", "1000.0 0.85 10 999.0 1001.0 x"],
+)  # fmt: skip
+def test_read_volume_halves_rejects_a_file_without_them(tmp_path, text):
+    path = tmp_path / "volume.txt"
+    path.write_text(text + "\n")
+    with pytest.raises(FormatError, match=r"volume\.txt"):
+        read_volume_halves(path)
+    with pytest.raises(FormatError, match=r"volume\.txt"):
+        read_volume_halves(tmp_path / "missing" / "volume.txt")
+
+
+replica_halves = st.lists(st.tuples(volumes, volumes), min_size=1, max_size=12)
+
+
+@given(replica_halves, st.floats(-1e3, 1e3))
+def test_half_mean_drift_is_the_mean_difference_of_the_halves(halves, shift):
+    first = [a for a, _ in halves]
+    second = [b for _, b in halves]
+    drift = half_mean_drift(first, second)
+    reference = math.fsum(b - a for a, b in halves) / len(halves)
+    scale = max(max(first), max(second))
+    assert drift == pytest.approx(reference, rel=1e-9, abs=1e-9 * scale)
+    # antisymmetric, and blind to a volume common to both halves
+    assert half_mean_drift(second, first) == pytest.approx(-drift, abs=1e-9 * scale)
+    moved = half_mean_drift([a + 2e3 + shift for a in first],
+                            [b + 2e3 + shift for b in second])  # fmt: skip
+    assert moved == pytest.approx(drift, abs=1e-8 * scale)
+    assert half_mean_drift(first, first) == 0.0
+
+
+@given(st.lists(volumes, min_size=2, max_size=12))
+def test_replica_spread_is_the_sample_standard_deviation(values):
+    spread = replica_spread(values)
+    assert spread == pytest.approx(float(np.std(np.array(values), ddof=1)), rel=1e-12)
+    # against the definition, written out
+    mean = math.fsum(values) / len(values)
+    direct = (math.fsum((v - mean) ** 2 for v in values) / (len(values) - 1)) ** 0.5
+    assert spread == pytest.approx(direct, rel=1e-9, abs=1e-9 * max(values))
+    assert spread >= 0.0
+    tripled = replica_spread([3.0 * v for v in values])
+    assert tripled == pytest.approx(3.0 * spread, rel=1e-9, abs=1e-9 * max(values))
+
+
+def test_drift_and_spread_references_and_validation():
+    assert half_mean_drift([1000.0, 1010.0], [1004.0, 1012.0]) == 3.0
+    assert replica_spread([1000.0, 1002.0]) == pytest.approx(2.0**0.5)
+    assert replica_spread([1000.0, 1000.0, 1000.0]) == 0.0
+    assert replica_spread([1000.0]) is None  # one replica has no spread
+    for first, second in [([], []), ([1.0], [1.0, 2.0]), ([math.nan], [1.0]),
+                          ([1.0], [-1.0])]:  # fmt: skip
+        with pytest.raises(ValidationError):
+            half_mean_drift(first, second)
+    for bad in ([], [1.0, math.inf], [0.0, 1.0]):
+        with pytest.raises(ValidationError):
+            replica_spread(bad)

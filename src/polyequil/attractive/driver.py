@@ -1,36 +1,57 @@
 """
 Build an ensemble of melts of an attractive bead-spring model and run it.
 
-The driver of every attractive model (polyequil-grest, polyequil-hsu-kremer):
-each model's command calls main() with its Model (polyequil.attractive.model).
 A melt is prepared exactly as polyequil-kg prepares it (the same options, the
 same cell, the same preparation protocol: WCA, T = 1, rho = 0.85; see
-polyequil-kg --help and polyequil.kg.driver). Then, instead of kg's
-production:
+polyequil-kg --help). Then, instead of polyequil-kg's production:
 
 1. switch-on: the model's interactions replace WCA and the melt relaxes at
-   constant pressure --pressure and T = 1 for --switch-time (production.in of
-   this directory, reached from the unchanged kg protocol file because its
-   variable `kg` points here);
+   constant pressure --pressure and T = 1 for --switch-time;
 2. the thermal history --history takes it to --temperature in one or more
-   constant-pressure stages (stage.in; polyequil.attractive.history);
-3. NVT production of --production-steps steps (nvt.in) after each stage, in
-   the box all replicas of the set share.
+   constant-pressure stages;
+3. NVT production of --production-steps steps after each stage, in the box
+   all replicas of the set share.
+
+One timestep, --timestep (default 0.005 tau), is used for the switch-on, the
+stages and the productions: the pressure of a Langevin melt depends on the
+timestep, so a production at another timestep than the stage that fixed its
+volume would not be at --pressure. Times (--switch-time, --hold-time,
+--step-time) are in tau and become steps of --timestep; --production-steps
+and --checkpoint-steps are in steps. A production writes frames every 500
+steps for its first 10000 steps and every 10000 steps afterwards (every 2.5
+tau for 50 tau, then every 50 tau, at the default timestep).
 
 The histories and the options each needs (--temperature and --switch-time
 always; a time has no default, and an option of another history is refused):
 
-- isothermal (--hold-time): the thermostat jumps from 1 to --temperature and
-  the melt is held there for --hold-time; then production. Any T > 0.
-- quench (--hold-time): the same stage, for T < 1, with frames on the dense
-  grid for the first 100 tau after the jump: the stage's trajectory is the
-  record of the quench (below).
-- cooling (--cooling-rate, --hold-time): the thermostat goes down linearly in
-  time at --cooling-rate, (1 - T) / rate in all, then the hold and
-  production.
+- isothermal (--hold-time): the same run as quench, except for the frames it
+  writes: the thermostat's target jumps from 1 to --temperature and the melt
+  is held there for --hold-time; then production. Any T > 0. It is "isothermal"
+  only after the jump has decayed; a melt that was never away from
+  --temperature is not made by this command.
+- quench (--hold-time): that stage, for T < 1, with frames on the dense grid
+  for the first 100 tau after the jump: the stage's trajectory is the record
+  of the quench (below).
+- cooling (--cooling-rate, --hold-time): the thermostat's target goes down
+  linearly in time at --cooling-rate, (1 - T) / rate in all, then the hold
+  and production.
 - stepwise (--temperature-step, --step-time): down by --temperature-step at a
   time, --step-time at each temperature and a production at each (a last
   shorter step if the step does not divide 1 - T; none at T = 1).
+
+A jump of the thermostat is not a jump of the temperature. What changes at
+t = 0 is the thermostat's target; the kinetic temperature follows over a few
+damping times (2 tau): after a jump from 1 to 0.5 it is about 0.8 at 1 tau,
+0.7 at 2 tau and 0.6 at 5 tau.
+The same holds, by a smaller amount, for a ramp and for every step of
+stepwise cooling. Times are counted from the jump of the target.
+
+Not every state point has a liquid. At --pressure 0 and a high enough
+temperature an attractive model has no liquid at all, and the box of a
+constant-pressure run grows without bound. The switch-on and every stage
+stop with an ERROR in their log when the density falls below a floor
+(LAMMPS variable rhomin, 0.3 by default; a model may pass another value):
+choose another --temperature or --pressure.
 
 The shared box, in two passes. Production is at constant volume, and every
 replica of a set gets the same volume, so that all have the same box and the
@@ -48,80 +69,89 @@ density, the linear strain (V_mean / V)^(1/3) - 1 the replica is given, and
 the production box ("box_lengths"): the mean volume in the shape of the cell
 the set's replicas were built with (box_lengths in their seeds.json, which
 must agree; constant pressure is isotropic and keeps the shape). Pass B:
-every replica runs nvt.in in that box. The three edges are computed once
-per set and passed to every replica as the same text, so the replicas'
-boxes are equal bit for bit, as averaging over replicas requires (scaled
-inside LAMMPS from each replica's own volume they agreed to 1e-14 only;
-DEFECTS.md D-017. A set whose volumes.json was written before that has no
-box_lengths and keeps the old scaling, with a warning). Stepwise cooling
-repeats the two passes at every temperature; a replica's next stage continues
-from the end of its constant-pressure hold, not from its production.
+every replica runs its production in that box. The three edges are computed
+once per set and passed to every replica as the same text, so the replicas'
+boxes are equal bit for bit, as averaging over replicas requires. Stepwise
+cooling repeats the two passes at every temperature; a replica's next stage
+continues from the end of its constant-pressure hold, not from its
+production.
+
+Is the averaged volume stationary? volume.txt also holds the means of the
+first and of the second half of the averaging window and the variance of
+the volume in it; volumes.json and seeds.json record them per replica
+("volume_first_half", "volume_second_half", "volume_variance"). Per stage,
+volumes.json records "half_mean_drift", the mean over the replicas of
+(second-half mean - first-half mean), and "replica_spread", the sample
+standard deviation (n - 1) of the replicas' mean volumes. The driver prints
+a warning naming the set and the stage when abs(half_mean_drift) >
+replica_spread: the volume was then still moving, during the window, by
+more than the replicas differ from each other, and the hold was too short.
+The productions are run all the same; judge them with that in mind, or make
+another set with a longer --hold-time or --step-time. With one replica
+there is no spread (null) and no warning.
 
 A quench is recorded at constant pressure: its record is the stage's
-trajectory, T<temperature>/traj.stage.lammpstrj, with t = 0 at the jump, not
-the production's traj.lammpstrj. In that file (as in every stage's) the box
-changes from frame to frame and does not start at the origin: fix nph scales
-it about its centre, so its lower corner moves. Read the box of every frame,
-never that of the first one for all. nvt.in puts the production's box back
-at 0 <= x < L, where it stays.
+trajectory, T<temperature>/traj.stage.lammpstrj, with t = 0 at the jump of
+the thermostat's target, not the production's traj.lammpstrj. In that file
+(as in every stage's) the box changes from frame to frame and differs from
+replica to replica: each replica has its own volume at every instant, so
+its wavevectors are its own, and S(k) of a stage cannot be averaged over
+replicas mode by mode (average it in bins of the wavenumber, or use
+real-space quantities). Only the productions share a box. The stage's box also does
+not start at the origin (the barostat scales it about its centre, so its
+lower corner moves): read the box of every frame, never that of the first
+one for all. A production's box is put back at 0 <= x < L, where it stays.
 
 When a replica fails. If a replica has not finished a stage (it failed, was
 interrupted, or another invocation holds it), no average is taken over the
-others and the set stops there, with the reason on stderr (FAILED: its
-directory; NO MEAN VOLUME: the set) and exit status 1; other sets go on.
-Look at the replica's log*.lammps files (in rep<NNN>/ for the preparation
-and the switch-on, in rep<NNN>/T<temperature>/ for a stage or production; a
-line starting with ERROR), fix the cause (a .lock left by a crash is deleted
-by hand) and run the same command again: finished replicas are skipped and
-the missing one continues from its last checkpoint. If the driver says that
-no checkpoint of a stage could be continued, delete that stage's
-stage.checkpoint.*.restart files to have the stage start again. The seeds of
-a first attempt are fixed, so a replica that fails for a reason of its own
-before its first checkpoint fails again; the set then cannot be completed
-and another one is made (another --root-seed or --runs). A replica is never
-dropped from a set: the mean volume is over all of them.
+others and the set stops there, with the reason on stderr (FAILED: what
+failed and where; NO MEAN VOLUME: the set) and exit status 1; other sets go
+on. Look at the replica's log*.lammps files (in rep<NNN>/ for the
+preparation and the switch-on, in rep<NNN>/T<temperature>/ for a stage or
+production; a line starting with ERROR), fix the cause (a .lock left by a
+crash is deleted by hand) and run the same command again: finished replicas
+are skipped and the missing one continues from its last checkpoint. If the
+driver says that no checkpoint of a stage could be continued, delete that
+stage's stage.checkpoint.*.restart files to have the stage start again. The
+seeds of a first attempt are fixed, so a replica that fails for a reason of
+its own before its first checkpoint fails again; the set then cannot be
+completed and another one is made (another --root-seed or --runs).
 
-A set's replicas are fixed once its first volume is: asking for more or
-fewer --replicas afterwards is refused, because the mean volume, and with it
-the box of the productions already run, would change. For more statistics
+A replica is never dropped from a set, and a set has one box. The mean
+volume is over all the replicas: once it is fixed, asking for more or fewer
+--replicas is refused, because the mean, and with it the box of the
+productions already run, would change; and before it is fixed, a set that
+has replica directories beyond --replicas is refused too (a replica that
+failed is not left out by asking for fewer). A volumes.json that cannot be
+read is an error, and one that is missing is written again only if it comes
+out as the box the productions already run were given. For more statistics
 make another set with all the replicas wanted (another --runs directory, or
 another --root-seed there); its box is its own.
 
-Runs go to RUNS/<model>_N<n-beads>_k<kappa><kg's preparation suffix>
-_<history>_T<temperature>_P<pressure>/rep<NNN>/ (--runs; numbers in %g
-format). A replica directory holds the cell and the protocol's files as in
-polyequil-kg, tables/ (the model's tabulated potentials), switchon.restart
-and one directory T<temperature>/ per stage with log.stage.lammps,
-traj.stage.lammpstrj, stage.restart, volume.txt (and log.stage_resume.lammps
-if the stage was continued) and then
+Runs go to RUNS/<model>_N<n-beads>_k<kappa><polyequil-kg's preparation
+suffix>_<history>_T<temperature>_P<pressure>/rep<NNN>/ (--runs; numbers in
+%g format). A replica directory holds the cell and the protocol's files as
+in polyequil-kg, tables/ (the model's tabulated potentials),
+switchon.restart and one directory T<temperature>/ per stage with
+log.stage.lammps, traj.stage.lammpstrj, stage.restart, volume.txt (and
+log.stage_resume.lammps if the stage was continued) and then
 log.production.lammps, traj.lammpstrj, final.data, final.restart. set.json
-records the options that change results (kg's and the history's, the model,
-the timestep of the constant-pressure stages and the fraction of the hold
-that is averaged); a later invocation with other options is refused.
+records the options that change results (polyequil-kg's and the history's,
+the model, the timestep and the fraction of the hold that is averaged); a
+later invocation with other options is refused.
 
 Seeds: a replica's root seed is polyequil-kg's (the same replica starts from
-the same cell for every model and history). Each stage and each production
-takes its own Langevin seed from SeedSequence(root seed,
-spawn_key=(STAGE_SPAWN_KEY, stage, 0 or 1)) (stage_seeds), and the switch-on
-its own from spawn_key=(STAGE_SPAWN_KEY, 0, 2) (switch_on_seed;
-"switch_on_langevin_seed" in seeds.json, passed to production.in as
-switchseed; a replica prepared before this seed existed has no such entry
-and its switch-on takes the protocol's Langevin seed again). A continuation
-from a checkpoint takes a new seed, as in polyequil-kg: "stage_resumes" (a
-stage) and "resumes" (a production) list them with the step continued from.
-seeds.json records the seeds under "stages", with each stage's schedule,
-volumes and strain, the model's own record under "model", and under
-"provenance" the command line,
-the versions and the SHA-256 of the files used: kg's by name, this
-directory's as attractive/<file>, the model's as <model>/<file>; and under
-"damping_times" the damping times of the thermostat (2 tau: switch-on,
-stages, production) and of the barostat (10 tau: switch-on, stages), which
-the driver passes to every run (the switch-on's as switchtdamp and
-switchpdamp, names no Kremer-Grest file defines: after --protocol 21step
-the protocol's own tdamp = 1 used to replace the default; DEFECTS.md D-016.
-A replica switched on before that fix has no "damping_times"). If a later
-invocation continues the replica with other files or versions, that
-provenance is appended to "later_provenance" with what it was first used for.
+the same cell for every model and history). Each stage, each production and
+the switch-on take a Langevin seed of their own, derived from the root
+seed. A continuation from a checkpoint takes a new seed: "stage_resumes" (a
+stage) and "resumes" (a production) in seeds.json list them with the step
+continued from. seeds.json records the seeds under "stages", with each
+stage's schedule, volumes and strain; the timestep; the model's own record
+under "model"; the damping times of the thermostat (2 tau) and of the
+barostat (10 tau) under "damping_times"; and under "provenance" the command
+line, the versions and the SHA-256 of the files used. If a later invocation
+continues the replica with other files or versions, that provenance is
+appended to "later_provenance" with what it was first used for.
 
 Interrupting and re-running: as polyequil-kg. Ctrl-C or SIGTERM stops the
 child processes; a replica being worked on holds a .lock file; re-running the
@@ -129,50 +159,76 @@ same command continues. A finished stage or production is skipped. Stages
 and productions write a checkpoint every --checkpoint-steps steps
 (stage.checkpoint.<step>.restart and checkpoint.<step>.restart; deleted when
 the stage or production is finished) and an interrupted one continues from
-its newest (stage_resume.in, resume.in), with a new Langevin seed and its
-trajectory cut back to the checkpoint, so every frame is there once; it is
-another realisation from the checkpoint on, not the step-for-step
-continuation. A stage keeps its step counter, so a cooling ramp goes on from
-the temperature it had reached. An interrupted stage without a checkpoint
-starts again from the restart file it began with, with the same seed (it
-replaces the attempt).
+its newest, with a new Langevin seed and its trajectory cut back to the
+checkpoint, so every frame is there once; it is another realisation from
+the checkpoint on, not the step-for-step continuation. A stage keeps its
+step counter, so a cooling ramp goes on from the temperature it had reached.
+An interrupted stage without a checkpoint starts again from the restart
+file it began with, with the same seed (it replaces the attempt). A
+production whose checkpoints all fail to continue starts again by itself; a
+stage does not (it may be a long cooling run): its checkpoints are kept and
+deleted by the user only.
 
 The volume of an interrupted stage. volume.txt is always the mean over the
-whole averaging window (the last average_steps steps of the hold), sampled
-in one run: its third number, the sample count, is average_steps whether or
-not the stage was interrupted. A stage writes no checkpoint inside the
-window, the driver ignores one found there (saying so), and stage.in refuses
-it: a stage interrupted inside the window continues from the last checkpoint
-before it and runs the whole window again: at most the window (half the
-hold) and --checkpoint-steps more are repeated. A stage with fewer than
---checkpoint-steps steps before its window has no checkpoint and is repeated
-whole.
-log.stage.lammps of a resumed stage has one thermo block per run; the last
-(polyequil.io.lammps.read_log's default) runs from the last checkpoint to
-the end and holds the whole window. For the whole stage, take the blocks in
-order and drop from each the rows after the first step of the next.
+whole averaging window (the last half of the hold), sampled in one run: its
+third number, the sample count, is the same whether or not the stage was
+interrupted. A stage writes no checkpoint inside the window and the driver
+ignores one found there (saying so): a stage interrupted inside the window
+continues from the last checkpoint before it and runs the whole window
+again: at most the window and --checkpoint-steps more are repeated. A stage
+with fewer than --checkpoint-steps steps before its window has no checkpoint
+and is repeated whole. log.stage.lammps of a resumed stage has one thermo
+block per run; the last (polyequil.io.lammps.read_log's default) runs from
+the last checkpoint to the end and holds the whole window. For the whole
+stage, take the blocks in order and drop from each the rows after the first
+step of the next.
 
 Choices that are ours: every time is required, none has a default
 (--switch-time, --hold-time, --step-time, --cooling-rate: the models differ);
 stepwise cooling has no production at T = 1; a quench must go to T < 1
-(isothermal accepts any T > 0); the default --runs is kg's (kg_runs: the set
-names start with the model, so they do not collide); the constant-pressure
-timestep is passed to LAMMPS from here (DT_NPT), so times and steps agree.
+(isothermal accepts any T > 0); the default --runs is polyequil-kg's
+(kg_runs: the set names start with the model, so they do not collide).
+
+Usage (one line each):
+    polyequil-<model> --history isothermal --temperature 0.5 --switch-time 500
+        --hold-time 5000
+    polyequil-<model> --history cooling --temperature 0.3 --cooling-rate 1e-5
+        --switch-time 500 --hold-time 5000 --replicas 8
+    polyequil-<model> --history stepwise --temperature 0.4 --temperature-step 0.1
+        --step-time 2000 --switch-time 500 --production-steps 500000
+
+For developers. Everything above is the user's guide: a model's --help shows
+it with polyequil-<model> replaced by the command's name (polyequil-grest,
+polyequil-hsu-kremer). This module is the script of a command: each model's
+command calls main() with its Model (polyequil.attractive.model), and main()
+and its helpers report progress with print (flush=True), as a script does;
+the other modules of this directory are library code and print nothing.
+
+The LAMMPS files, all in this directory: the switch-on is production.in,
+reached from the unchanged kg protocol file because its variable `kg` points
+here; a stage is stage.in (continued by stage_resume.in), a production
+nvt.in (continued by resume.in). The driver passes them --timestep (as dtnpt
+and dt), the damping times (TDAMP, PDAMP; the switch-on's as switchtdamp and
+switchpdamp, names no kg file defines, so no protocol's own value replaces
+them) and the box edges (boxx, boxy, boxz), so no file's default decides
+what seeds.json records. A stage starts its barostat anew (stage.in), so
+that its thermostat and barostat have the stage's temperature.
+
+Seeds: stage_seeds takes them from SeedSequence(root seed,
+spawn_key=(STAGE_SPAWN_KEY, stage, 0 or 1)) and switch_on_seed from
+spawn_key=(STAGE_SPAWN_KEY, 0, 2) ("switch_on_langevin_seed" in seeds.json,
+passed to production.in as switchseed). The provenance lists kg's files by
+name (without kg's production.in and resume.in, which these models never
+run), this directory's as attractive/<file> and the model's as
+<model>/<file>.
 
 From polyequil.kg.driver, which is not modified, this module imports the
 public truncate_dump, the constants KG, FAST_UNTIL, MAX_SEED, SET_DEFAULTS and
 SET_OPTIONS, and the private _Session, _build, _check_tools, _check_values,
 _checkpoints, _default_jobs, _lammps, _parser, _provenance, _read_json and
-_set_suffix. Its _check_set, _prepare, _resume and _simulate are written again
-here, because they are tied to kg's option list, files and directory.
-
-Usage (the model's command; polyequil-grest as the example, one line each):
-    polyequil-grest --history isothermal --temperature 0.5 --switch-time 500
-        --hold-time 5000
-    polyequil-grest --history cooling --temperature 0.3 --cooling-rate 1e-5
-        --switch-time 500 --hold-time 5000 --replicas 8
-    polyequil-grest --history stepwise --temperature 0.4 --temperature-step 0.1
-        --step-time 2000 --switch-time 500 --production-steps 500000
+_set_suffix (tests/test_attractive_driver.py pins them). Its _check_set,
+_prepare, _resume and _simulate are written again here, because they are
+tied to kg's option list, files and directory.
 
 Andrea Aude
 12/2026
@@ -187,9 +243,10 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import signal
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -202,6 +259,7 @@ import numpy as np
 from polyequil.attractive.history import (
     AVERAGE_FRACTION,
     HISTORIES,
+    MAX_RUN_STEPS,
     Stage,
     schedule,
     temperature_label,
@@ -210,9 +268,12 @@ from polyequil.attractive.history import (
 from polyequil.attractive.model import Model
 from polyequil.attractive.volume import (
     box_edges,
+    half_mean_drift,
     linear_strain,
     mean_volume,
     read_volume,
+    read_volume_halves,
+    replica_spread,
 )
 from polyequil.errors import FormatError, ValidationError
 from polyequil.kg._data import write_json
@@ -244,7 +305,9 @@ ATTRACTIVE = Path(__file__).resolve().parent  # this directory
 LAMMPS_FILES: tuple[str, ...] = ("handover.in", "production.in", "stage.in")
 LAMMPS_FILES += ("nvt.in", "resume.in", "stage_resume.in")
 MODULES = ("driver.py", "history.py", "model.py", "volume.py")
-DT_NPT = 0.005  # timestep of the constant-pressure stages, tau (LAMMPS dtnpt)
+DT_NPT = 0.005  # default --timestep, tau: switch-on, stages and productions
+DEVELOPERS = "For developers."  # the module docstring before it is the guide
+COMMAND = "polyequil-<model>"  # stands for the command's name in the guide
 # Damping times, tau: passed to every run, so that what seeds.json records
 # ("damping_times") is what was used and no file's default decides (D-016).
 TDAMP = 2.0  # Langevin thermostat: switch-on, stages and production
@@ -260,13 +323,30 @@ SWITCH_ON_KIND = 2  # third entry of the switch-on's spawn key (stage 0)
 # Options of the history: recorded in set.json after kg's and compared.
 HISTORY_OPTIONS: tuple[str, ...] = ("history", "temperature", "pressure")
 HISTORY_OPTIONS += ("switch_time", "hold_time", "cooling_rate", "temperature_step")
-HISTORY_OPTIONS += ("step_time",)
+HISTORY_OPTIONS += ("step_time", "timestep")
+# Named in the messages of polyequil.attractive.history by parameter: a
+# usage error names the flag that was typed as well.
+HISTORY_FLAGS = ("temperature", *HISTORY_OPTIONS[3:8])
+# Help of the options inherited from polyequil-kg, where it says something
+# that is not true here (by the parser's dest).
+OPTION_HELP = {
+    "runs": "directory for the run sets (default: kg_runs in the current "
+    "directory, the default of polyequil-kg; the names of the sets start with "
+    "the model)",
+    "kappa": "bending stiffnesses k_theta, epsilon (default: 0.0 1.5)",
+    "replicas": "replicas per kappa (default: 4)",
+    "production_steps": "NVT production steps of --timestep after each stage "
+    "(default: 2000000 = 10000 tau at the default timestep)",
+    "checkpoint_steps": "steps between checkpoints of a stage and of a "
+    "production (default: 200000 = 1000 tau at the default timestep)",
+}
 TABLES = "tables"  # in a replica: the model's tabulated potentials
 SWITCHED = ".switched"  # in a replica: the protocol and the switch-on are done
 STAGE_DONE = ".stage_done"  # in a stage directory: the stage is done
 STAGE_FILES = ("stage.restart", "volume.txt")  # what a stage leaves
 STAGE_DUMP = "traj.stage.lammpstrj"  # the stage's trajectory (stage.in)
 STAGE_CHECKPOINT = "stage.checkpoint.*.restart"  # stage.in's checkpoints
+HALVES = ("volume_first_half", "volume_second_half", "volume_variance")
 
 # ============================================================
 # TYPES
@@ -282,6 +362,19 @@ class _Run:
     stages: list[Stage]
     switch_steps: int
     command_line: list[str]
+
+
+@dataclass(frozen=True)
+class _Part:
+    """What differs between continuing a stage and continuing a production."""
+
+    label: str  # after "resuming " in the progress line
+    script: str  # the LAMMPS file that continues it
+    dump: str  # its trajectory, cut back to the checkpoint
+    seed: str  # in the stage's seeds.json record: the seed it started with
+    resumes: str  # there: the list of its continuations
+    checkpoints: Callable[[Path], list[tuple[int, Path]]]  # newest first
+    starts_again: bool  # by itself, when no checkpoint can be continued
 
 
 @dataclass
@@ -343,12 +436,8 @@ def stage_seeds(
     for index in range(n_stages):
         pair = []
         for kind in (0, 1):
-            key = (STAGE_SPAWN_KEY, index, kind)
-            words = np.random.SeedSequence(root_seed, spawn_key=key).generate_state(8)
-            free = [s for s in (int(w) % MAX_SEED + 1 for w in words) if s not in used]
-            assert free, "eight 32-bit words all collide with used seeds"
-            used.add(free[0])
-            pair.append(free[0])
+            pair.append(_free_seed(root_seed, index, kind, used))
+            used.add(pair[-1])
         seeds.append((pair[0], pair[1]))
     return seeds
 
@@ -386,12 +475,7 @@ def switch_on_seed(root_seed: int, taken: Iterable[int] = ()) -> int:
     """
     if root_seed < 0:
         raise ValidationError(f"need root_seed >= 0, got {root_seed}")
-    used = set(taken)
-    key = (STAGE_SPAWN_KEY, 0, SWITCH_ON_KIND)
-    words = np.random.SeedSequence(root_seed, spawn_key=key).generate_state(8)
-    free = [s for s in (int(w) % MAX_SEED + 1 for w in words) if s not in used]
-    assert free, "eight 32-bit words all collide with used seeds"
-    return free[0]
+    return _free_seed(root_seed, 0, SWITCH_ON_KIND, set(taken))
 
 
 def main(model: Model, argv: Sequence[str] | None = None) -> None:
@@ -455,6 +539,32 @@ def main(model: Model, argv: Sequence[str] | None = None) -> None:
 # PRIVATE HELPERS
 # ============================================================
 
+# ----- seeds -----
+
+
+def _free_seed(root_seed: int, stage: int, kind: int, used: set[int]) -> int:
+    """Return the first seed of the stream (stage, kind) that is not in used.
+
+    STAGE_SEED_SCHEME: the first of 8 words of SeedSequence(root_seed,
+    spawn_key=(STAGE_SPAWN_KEY, stage, kind)), as a LAMMPS seed.
+    """
+    key = (STAGE_SPAWN_KEY, stage, kind)
+    words = np.random.SeedSequence(root_seed, spawn_key=key).generate_state(8)
+    free = [s for s in (int(w) % MAX_SEED + 1 for w in words) if s not in used]
+    assert free, "eight 32-bit words all collide with used seeds"
+    return free[0]
+
+
+def _continuation_seed(first: int, step: int, n_before: int) -> int:
+    """Return the Langevin seed of a continuation from a checkpoint.
+
+    As polyequil-kg's: from the seed the run started with, the step continued
+    from and the number of continuations before this one.
+    """
+    words = np.random.SeedSequence([first, step, n_before]).generate_state(1)
+    return int(words[0]) % MAX_SEED + 1
+
+
 # ----- options -----
 
 
@@ -462,9 +572,9 @@ def _attractive_parser(model: Model) -> argparse.ArgumentParser:
     """Return kg's command-line parser with the options of the history added."""
     ap = _parser()
     ap.prog = "polyequil-" + model.name.replace("_", "-")
-    ap.description = f"Model: {model.name} ({model.citation}).\n{__doc__}"
-    if model.notes:
-        ap.description += f"\n{model.notes}\n"
+    ap.description = _description(model, ap.prog)
+    for action in ap._actions:  # kg's parser is not modified: its help is, here
+        action.help = OPTION_HELP.get(action.dest, action.help)
     g = ap.add_argument_group("thermal history")
     g.add_argument(
         "--history", choices=HISTORIES, required=True,
@@ -498,7 +608,35 @@ def _attractive_parser(model: Model) -> argparse.ArgumentParser:
         "--step-time", type=float,
         help="stepwise: time at each temperature before its production, tau",
     )  # fmt: skip
+    g.add_argument(
+        "--timestep", type=float, default=DT_NPT,
+        help="timestep of the switch-on, the stages and the productions, tau "
+        f"(default: {DT_NPT})",
+    )  # fmt: skip
     return ap
+
+
+def _description(model: Model, program: str) -> str:
+    """Return the description --help shows: the user's guide and the notes.
+
+    The guide is the module docstring before its part for developers, with
+    the command's name in the examples.
+    """
+    guide = (__doc__ or "").split(DEVELOPERS)[0].replace(COMMAND, program)
+    description = f"Model: {model.name} ({model.citation}).\n{guide.rstrip()}\n"
+    if model.notes:
+        description += f"\n{model.notes}\n"
+    return description
+
+
+def _flagged(message: str) -> str:
+    """Return a message of polyequil.attractive.history led by the flags it means."""
+    flags = [
+        "--" + name.replace("_", "-")
+        for name in HISTORY_FLAGS
+        if re.search(rf"\b{name}\b", message)
+    ]
+    return f"{', '.join(flags)}: {message}" if flags else message
 
 
 def _check_history(
@@ -507,19 +645,26 @@ def _check_history(
     """Return the stages and the switch-on steps, or exit with a usage error."""
     if not math.isfinite(a.pressure):
         ap.error(f"--pressure must be a finite number, got {a.pressure}")
+    if not (math.isfinite(a.timestep) and a.timestep > 0.0):
+        ap.error(f"--timestep must be positive and finite, got {a.timestep}")
+    if a.production_steps > MAX_RUN_STEPS:
+        ap.error(
+            f"--production-steps must be at most {MAX_RUN_STEPS}, the most one "
+            f"LAMMPS run takes, got {a.production_steps}"
+        )
     try:
-        switch_steps = time_steps(a.switch_time, DT_NPT, "switch_time")
+        switch_steps = time_steps(a.switch_time, a.timestep, "switch_time")
         stages = schedule(
             a.history,
             temperature=a.temperature,
-            timestep=DT_NPT,
+            timestep=a.timestep,
             hold_time=a.hold_time,
             cooling_rate=a.cooling_rate,
             temperature_step=a.temperature_step,
             step_time=a.step_time,
         )
     except ValidationError as error:
-        ap.error(str(error))
+        ap.error(_flagged(str(error)))
     return stages, switch_steps
 
 
@@ -578,19 +723,41 @@ def _check_set(now: dict[str, Any], set_dir: Path) -> None:
 
 
 def _check_replicas(set_dir: Path, names: list[str]) -> None:
-    """Stop if the set's volume was fixed for other replicas than these."""
-    record = _read_json(set_dir / "volumes.json")
-    if record is None or record.get("replicas") == names:
-        return
-    raise SystemExit(
-        f"{set_dir} has its volume fixed as the mean over "
-        f"{len(record.get('replicas', []))} replicas "
-        f"({', '.join(record.get('replicas', []))}); {len(names)} are asked for now. "
-        "Another number of replicas would change the mean volume, and with it the "
-        "box of the productions already run, so the set keeps its replicas. Use "
-        "the same --replicas, or make another set with all the replicas wanted "
-        "(another --runs directory, or another --root-seed there)."
-    )
+    """Stop if the set has, or had its volume fixed for, other replicas.
+
+    A set keeps its replicas: the mean volume is over all of them. Stops too
+    if volumes.json is there and cannot be read (D-021), and if the set has
+    replica directories beyond the ones asked for (D-022).
+    """
+    path = set_dir / "volumes.json"
+    record = _read_json(path)
+    if record is None and path.exists():
+        raise SystemExit(
+            f"{path} cannot be read. It holds the volume and the box the "
+            "productions of this set were run in; restore it, or delete it to "
+            "have it written again from the replicas' volume.txt files (it is "
+            "written only if it comes out as the box they were given)."
+        )
+    fixed = [] if record is None else list(record.get("replicas", []))
+    if record is not None and fixed != names:
+        raise SystemExit(
+            f"{set_dir} has its volume fixed as the mean over {len(fixed)} replicas "
+            f"({', '.join(fixed)}); {len(names)} are asked for now. "
+            "Another number of replicas would change the mean volume, and with it the "
+            "box of the productions already run, so the set keeps its replicas. Use "
+            "the same --replicas, or make another set with all the replicas wanted "
+            "(another --runs directory, or another --root-seed there)."
+        )
+    made = sorted(p.name for p in set_dir.glob("rep*") if p.is_dir())
+    extra = [name for name in made if name not in names]
+    if extra:
+        raise SystemExit(
+            f"{set_dir} has the replica(s) {', '.join(extra)}, beyond --replicas "
+            f"{len(names)}. A replica is never dropped from a set: the mean volume "
+            "is over all of them, also one that failed. Use --replicas "
+            f"{len(made)} or more, or make another set (another --runs directory, "
+            "or another --root-seed there)."
+        )
 
 
 def _sets(run: _Run) -> list[_Set]:
@@ -598,7 +765,8 @@ def _sets(run: _Run) -> list[_Set]:
     a = run.session.a
     runs = a.runs.resolve()  # absolute: LAMMPS runs in the replica directories
     options = {name: getattr(a, name) for name in (*SET_OPTIONS, *HISTORY_OPTIONS)}
-    options |= {"model": run.model.name, "timestep_npt": DT_NPT}
+    # "timestep_npt": the name the stages' timestep was first recorded under.
+    options |= {"model": run.model.name, "timestep_npt": a.timestep}
     options |= {"average_fraction": AVERAGE_FRACTION}
     sets = []
     for kappa in dict.fromkeys(a.kappa):
@@ -636,7 +804,7 @@ def _run_sets(run: _Run, sets: list[_Set], jobs: int) -> None:
                 s.open = entry is not None
                 if entry is not None:
                     volumes[s.directory] = entry
-            tasks = _open_tasks(sets) if stage.production else []
+            tasks = _open_tasks(sets)
             for task, finished in zip(tasks, pool.map(produce, tasks), strict=True):
                 task[0].open = task[0].open and finished
         if run.session.stop.is_set():
@@ -675,64 +843,147 @@ def _set_shape(s: _Set) -> list[float]:
     return first
 
 
+def _own_volumes(s: _Set, name: str) -> dict[str, dict[str, Any]]:
+    """Return what each replica's volume.txt of the stage `name` says.
+
+    Raises FormatError if a file cannot be read or has no half means.
+    """
+    own = {}
+    for replica, _ in s.replicas:
+        path = replica / name / "volume.txt"
+        volume, density, n_samples = read_volume(path)
+        mine = {"volume": volume, "density": density, "n_samples": n_samples}
+        own[replica.name] = mine | dict(
+            zip(HALVES, read_volume_halves(path), strict=True)
+        )
+    return own
+
+
+def _volume_entry(s: _Set, stage: Stage) -> dict[str, Any]:
+    """Return the set's volume, box and stationarity figures after a stage.
+
+    Raises FormatError as _own_volumes and _set_shape do.
+    """
+    own = _own_volumes(s, stage.directory)
+    mean = mean_volume([mine["volume"] for mine in own.values()])
+    entry: dict[str, Any] = {"temperature": stage.t_stop, "mean_volume": mean}
+    entry |= {"box_lengths": list(box_edges(mean, _set_shape(s)))}
+    entry |= {"n_replicas": len(own)}
+    entry["half_mean_drift"] = half_mean_drift(
+        [mine[HALVES[0]] for mine in own.values()],
+        [mine[HALVES[1]] for mine in own.values()],
+    )
+    entry["replica_spread"] = replica_spread([m["volume"] for m in own.values()])
+    entry["replicas"] = {
+        replica: mine | {"linear_strain": linear_strain(mine["volume"], mean)}
+        for replica, mine in own.items()
+    }
+    return entry
+
+
+def _other_box(s: _Set, name: str, entry: dict[str, Any]) -> str | None:
+    """Return why `entry` is not the box of the set's productions, or None.
+
+    A replica whose seeds.json has "set_volume" at the stage was given that
+    box for its production (_produce records it before LAMMPS starts): the
+    set has one box, so an entry with another is refused, whatever
+    volumes.json says or does not say (D-021).
+    """
+    for replica, _ in s.replicas:
+        seeds = _read_json(replica / "seeds.json") or {}
+        record = seeds.get("stages", {}).get(name, {})
+        if "set_volume" not in record:
+            continue
+        given = (record["set_volume"], record.get("set_box_lengths"))
+        if given != (entry["mean_volume"], entry["box_lengths"]):
+            return (
+                f"{replica.name} already has a production in the box "
+                f"{given[1]} (volume {given[0]!r}; its seeds.json), and the "
+                f"replicas' volume.txt files now give {entry['box_lengths']} "
+                f"(mean volume {entry['mean_volume']!r} over "
+                f"{entry['n_replicas']} replicas)"
+            )
+    return None
+
+
+def _warn_if_drifting(s: _Set, name: str, entry: dict[str, Any]) -> None:
+    """Warn if the averaged volume of a stage was still moving.
+
+    The criterion of the module docstring: abs(half_mean_drift) > replica_spread;
+    nothing is said for one replica, which has no spread.
+    """
+    drift, spread = entry["half_mean_drift"], entry["replica_spread"]
+    if spread is None or not abs(drift) > spread:
+        return
+    print(
+        f"warning: {s.directory} at {name}: the averaged volume is not "
+        f"stationary. Over the averaging window it changed by {drift:g} (the "
+        "mean over the replicas of second-half mean - first-half mean), more "
+        f"than the replicas' mean volumes differ ({spread:g}, their sample "
+        "standard deviation): the hold was too short for this volume. The "
+        "productions run all the same; for an equilibrium volume make another "
+        "set with a longer --hold-time or --step-time.",
+        file=sys.stderr, flush=True,
+    )  # fmt: skip
+
+
+def _unfinished(s: _Set, name: str) -> str | None:
+    """Return why no average can be taken at the stage `name` yet, or None."""
+    missing = [r.name for r, _ in s.replicas if not (r / name / STAGE_DONE).exists()]
+    if not missing:
+        return None
+    return (
+        f"{s.directory} at {name}: {', '.join(missing)} did "
+        "not finish the stage (failed, interrupted or held by another run; "
+        "see above). No average is taken over the other replicas and the "
+        "set stops here. Fix the cause and run the same command again."
+    )
+
+
 def _fix_volume(s: _Set, stage: Stage) -> dict[str, Any] | None:
     """Record and return the set's volume and box after a stage, or None.
 
     None, with the reason on stderr, if a replica has not finished the stage
     (no average over the others), a volume file or a replica's cell cannot
-    be read, the replicas were built with different cells, or the volumes
-    differ from the ones the set's volume was fixed with. The box
+    be read, the replicas were built with different cells, the volumes
+    differ from the ones the set's volume was fixed with, or a replica was
+    given another box for a production already (_other_box). The box
     ("box_lengths") is the mean volume in the shape of the set's cell,
-    computed here once so that every replica is given the same edges
-    (D-017).
+    computed here once so that every replica is given the same edges.
     """
     name = stage.directory
-    missing = [r.name for r, _ in s.replicas if not (r / name / STAGE_DONE).exists()]
-    if missing:
-        print(
-            f"NO MEAN VOLUME: {s.directory} at {name}: {', '.join(missing)} did "
-            "not finish the stage (failed, interrupted or held by another run; "
-            "see above). No average is taken over the other replicas and the "
-            "set stops here. Fix the cause and run the same command again.",
-            file=sys.stderr, flush=True,
-        )  # fmt: skip
-        return None
-    try:
-        own = {r.name: read_volume(r / name / "volume.txt") for r, _ in s.replicas}
-        shape = _set_shape(s)
-    except FormatError as error:
-        print(f"NO MEAN VOLUME: {error}", file=sys.stderr, flush=True)
-        return None
-    mean = mean_volume([volume for volume, _, _ in own.values()])
-    entry: dict[str, Any] = {"temperature": stage.t_stop, "mean_volume": mean}
-    entry |= {"box_lengths": list(box_edges(mean, shape)), "n_replicas": len(own)}
-    entry["replicas"] = {
-        replica: {"volume": volume, "density": density, "n_samples": n_samples,
-                  "linear_strain": linear_strain(volume, mean)}
-        for replica, (volume, density, n_samples) in own.items()
-    }  # fmt: skip
     path = s.directory / "volumes.json"
-    record = _read_json(path) or {"replicas": list(own), "stages": {}}
-    recorded = record["stages"].get(name, entry)
-    if "box_lengths" not in recorded:  # fixed before D-017: stay as its productions
-        del entry["box_lengths"]
-        print(f"warning: {path} has no box_lengths at {name} (it was written "
-              "before DEFECTS.md D-017 was fixed): the productions of this set "
-              "are scaled to the mean volume by nvt.in, as those already run, and "
-              "their boxes agree to rounding only. Make another set for boxes "
-              "that are equal bit for bit.", file=sys.stderr, flush=True)  # fmt: skip
-    if recorded != entry:
-        print(
-            f"NO MEAN VOLUME: {path} has other volumes at {name} than the "
+    reason = _unfinished(s, name)
+    if reason is None:
+        try:
+            entry = _volume_entry(s, stage)
+        except FormatError as error:
+            reason = str(error)
+    if reason is not None:
+        print(f"NO MEAN VOLUME: {reason}", file=sys.stderr, flush=True)
+        return None
+    record = _read_json(path) or {"replicas": [r.name for r, _ in s.replicas]}
+    if record.setdefault("stages", {}).get(name, entry) != entry:
+        reason = (
+            f"{path} has other volumes at {name} than the "
             "replicas' volume.txt files: a stage was run again after the set's "
             "volume was fixed. Productions at the recorded volume would not "
-            "match; restore the files or make another set.",
-            file=sys.stderr, flush=True,
-        )  # fmt: skip
+            "match; restore the files or make another set."
+        )
+    elif (other := _other_box(s, name, entry)) is not None:
+        reason = (
+            f"{s.directory} at {name}: {other}. A set has one box; nothing is "
+            "recorded. Run the set with the replicas it was made with (and "
+            "their volume.txt files), or make another set."
+        )
+    if reason is not None:
+        print(f"NO MEAN VOLUME: {reason}", file=sys.stderr, flush=True)
         return None
     record["stages"][name] = entry
     write_json(path, record)
-    print(f"mean volume of {s.directory} at {name}: {mean!r}", flush=True)
+    print(f"mean volume of {s.directory} at {name}: {entry['mean_volume']!r}",
+          flush=True)  # fmt: skip
+    _warn_if_drifting(s, name, entry)
     return entry
 
 
@@ -743,6 +994,8 @@ def _attractive_provenance(run: _Run) -> dict[str, Any]:
     """Return kg's provenance with this directory's and the model's files."""
     model = run.model
     provenance = _provenance(run.session.a) | {"command_line": run.command_line}
+    for name in ("production.in", "resume.in"):  # kg's: never run for a model
+        provenance["sha256"].pop(name, None)
     provenance |= {"model": model.name, "citation": model.citation}
     files = {f"attractive/{name}": ATTRACTIVE / name for name in LAMMPS_FILES + MODULES}
     files |= {f"{model.name}/{n}": model.directory / n for n in model.hashed_files()}
@@ -779,7 +1032,7 @@ def _model_record(run: _Run, kappa: float, replica: Path) -> dict[str, Any]:
          "rampsteps", "holdsteps", "avgsteps", "lseed", "vseed", "volume", "temp",
          "nprod", "checkpointevery", "fastuntil", "checkpoint", "resume",
          "switchseed", "targetevery", "boxx", "boxy", "boxz", "tdamp", "pdamp",
-         "switchtdamp", "switchpdamp", "switchthermo")
+         "switchtdamp", "switchpdamp", "switchthermo", "dt")
     )  # fmt: skip
     for name, value in variables.items():
         if name in reserved or not isinstance(value, str | int | float):
@@ -812,11 +1065,12 @@ def _prepare(run: _Run, kappa: float, replica: Path, r: int) -> bool:
     seeds["switch_on_langevin_seed"] = switch_on_seed(seeds["root_seed"], assigned)
     seeds["model"] = _model_record(run, kappa, replica)
     seeds["stage_seed_scheme"] = STAGE_SEED_SCHEME
+    seeds["timestep"] = timestep = run.session.a.timestep
     seeds["stages"] = {
         stage.directory: {
             "index": index, "t_start": stage.t_start, "t_stop": stage.t_stop,
             "ramp_steps": stage.ramp_steps, "hold_steps": stage.hold_steps,
-            "average_steps": stage.average_steps, "timestep": DT_NPT,
+            "average_steps": stage.average_steps, "timestep": timestep,
             "stage_langevin_seed": pair[0], "production_langevin_seed": pair[1],
         }
         for index, (stage, pair) in enumerate(zip(run.stages, pairs, strict=True))
@@ -837,7 +1091,7 @@ def _variables(
         "tables": up + TABLES,  # relative: a path with a space stays one word
         "ktheta": kappa,
         "press": run.session.a.pressure,
-        "dtnpt": DT_NPT,
+        "dtnpt": run.session.a.timestep,
     }
     model_variables: dict[str, object] = seeds.get("model", {}).get("variables", {})
     return variables | model_variables
@@ -862,19 +1116,15 @@ def _switch_on(run: _Run, kappa: float, replica: Path) -> bool:
     if marker.exists():
         return True
     seeds = json.loads((replica / "seeds.json").read_text())
-    # Recorded when the switch-on is run with them: a replica switched on
-    # before D-016 was fixed (after 21step with tdamp = 1) has no such entry.
     seeds["damping_times"] = {"thermostat": TDAMP, "barostat": PDAMP}
     write_json(replica / "seeds.json", seeds)
     _record_provenance(run, replica, "switch-on")
     variables = _variables(run, kappa, seeds, "") | {"switchsteps": run.switch_steps}
-    # Names of the switch-on's own: no Kremer-Grest file defines them (D-016).
+    # Names of the switch-on's own: no Kremer-Grest file defines them, so no
+    # protocol's tdamp or pdamp replaces these.
     variables |= {"switchtdamp": TDAMP, "switchpdamp": PDAMP}
     variables |= {"vseed": seeds["velocity_seed"], "lseed": seeds["langevin_seed"]}
-    # Absent in a replica prepared before the seed existed: production.in then
-    # takes lseed again, as that replica's record says it did.
-    if "switch_on_langevin_seed" in seeds:
-        variables["switchseed"] = seeds["switch_on_langevin_seed"]
+    variables["switchseed"] = seeds["switch_on_langevin_seed"]
     # As kg's _simulate: absent for freely jointed walks, the file's default.
     if "initial_step_length" in seeds:
         variables["r0push"] = seeds["initial_step_length"]
@@ -890,7 +1140,9 @@ def _switch_on(run: _Run, kappa: float, replica: Path) -> bool:
 def _stage(run: _Run, kappa: float, replica: Path, r: int, index: int) -> bool:
     """Pass A for one replica: run a stage; return whether it is finished.
 
-    The first stage is preceded by the preparation and the switch-on.
+    The first stage is preceded by the preparation and the switch-on. A
+    failure names what failed: the stage's directory exists only once the
+    stage itself is reached.
     """
     session, stage = run.session, run.stages[index]
     directory = replica / stage.directory
@@ -900,18 +1152,20 @@ def _stage(run: _Run, kappa: float, replica: Path, r: int, index: int) -> bool:
         print(f"skip (locked by another run): {replica}", flush=True)
         return False
     try:
-        ready = index > 0 or (
-            _prepare(run, kappa, replica, r) and _switch_on(run, kappa, replica)
-        )
-        if ready:
-            ready = _run_stage(run, kappa, replica, index)
-        if ready:
+        failed = None
+        if index == 0 and not _prepare(run, kappa, replica, r):
+            failed = f"FAILED to prepare: {replica}"
+        elif index == 0 and not _switch_on(run, kappa, replica):
+            failed = (f"FAILED: the preparation protocol or the switch-on of "
+                      f"{replica} (see log*.lammps there)")  # fmt: skip
+        elif not _run_stage(run, kappa, replica, index):
+            failed = f"FAILED: {directory} (see log*.lammps there)"
+        if failed is None:
             (directory / STAGE_DONE).touch()
             print(f"stage done: {directory}", flush=True)
         elif not session.stop.is_set():
-            print(f"FAILED: {directory} (see log*.lammps there and in {replica})",
-                  file=sys.stderr, flush=True)  # fmt: skip
-        return ready
+            print(failed, file=sys.stderr, flush=True)
+        return failed is None
     finally:
         session.unlock(replica)
 
@@ -926,51 +1180,69 @@ def _stage_checkpoints(directory: Path) -> list[tuple[int, Path]]:
     return sorted(found, reverse=True)
 
 
-def _resume_stage(
-    run: _Run, replica: Path, stage: Stage, variables: dict[str, object]
-) -> bool | None:
-    """Continue a stage from its newest checkpoint before the averaging window.
+STAGE_PART = _Part("stage ", "stage_resume.in", STAGE_DUMP, "stage_langevin_seed",
+                   "stage_resumes", _stage_checkpoints, starts_again=False)  # fmt: skip
+PRODUCTION_PART = _Part("", "resume.in", "traj.lammpstrj", "production_langevin_seed",
+                        "resumes", _checkpoints, starts_again=True)  # fmt: skip
 
-    True or False if LAMMPS ran, None if there is no checkpoint to continue
-    from, so the stage must start again. The volume of a stage is the mean
-    over all of its last average_steps steps, so a checkpoint after step
-    ramp_steps + hold_steps - average_steps is never used (stage.in writes
-    none there, and refuses one itself): a resumed stage runs the whole
-    window again. Unlike a production, a stage whose checkpoints all fail is
-    not started again by itself (False): a cooling stage is long, and its
-    checkpoints are deleted by the user only.
+
+def _newest(part: _Part, directory: Path, last: int | None) -> int:
+    """Return the step of the newest checkpoint that may be used, or -1."""
+    steps = [step for step, _ in part.checkpoints(directory)]
+    return max((s for s in steps if last is None or s <= last), default=-1)
+
+
+def _continue(
+    run: _Run,
+    directory: Path,
+    part: _Part,
+    variables: dict[str, object],
+    last: int | None = None,
+) -> bool | None:
+    """Continue a stage or a production from its newest usable checkpoint.
+
+    True or False if a continuation was started or the invocation is
+    stopping, None if there is no checkpoint to continue from (or, for a
+    production, none could be continued), so the run must start again.
+    Nothing is recorded, cut or announced unless LAMMPS is about to be
+    started (D-023). A checkpoint after step `last` is never used: the
+    volume of a stage is the mean over all of its averaging window, so a
+    resumed stage runs the whole window again (stage.in writes no checkpoint
+    there, and refuses one itself). After a failed continuation an earlier
+    checkpoint is tried only if the failed one left no newer usable
+    checkpoint: if it did, it ran, and the next invocation continues from
+    there. A stage whose checkpoints all fail is not started again by
+    itself (False; see the module docstring).
     """
-    directory, seeds_path = replica / stage.directory, replica / "seeds.json"
-    last = stage.ramp_steps + stage.hold_steps - stage.average_steps
+    seeds_path = directory.parent / "seeds.json"
     tried = False
-    found = _stage_checkpoints(directory)
-    for step, path in found:
-        if step > last:
+    for step, path in part.checkpoints(directory):
+        if last is not None and step > last:
             print(f"{path} is inside the averaging window (after step {last}) and "
                   "is not used: the volume would be averaged over part of it",
                   file=sys.stderr, flush=True)  # fmt: skip
             continue
+        if run.session.stop.is_set():
+            return False
         seeds = json.loads(seeds_path.read_text())
-        record = seeds["stages"][stage.directory]
-        resumes = record.setdefault("stage_resumes", [])
+        record = seeds["stages"][directory.name]
+        resumes = record.setdefault(part.resumes, [])
         # A new seed: the restart file does not keep the random-number state.
-        entropy = [record["stage_langevin_seed"], step, len(resumes)]
-        lseed = int(np.random.SeedSequence(entropy).generate_state(1)[0]) % MAX_SEED + 1
+        lseed = _continuation_seed(record[part.seed], step, len(resumes))
         resumes.append({"from_step": step, "langevin_seed": lseed})
         write_json(seeds_path, seeds)
-        truncate_dump(directory / STAGE_DUMP, step)
+        truncate_dump(directory / part.dump, step)
         tried = True
-        print(f"resuming stage {directory} from step {step}", flush=True)
+        print(f"resuming {part.label}{directory} from step {step}", flush=True)
+        before = _newest(part, directory, last)
         extra = {"checkpoint": path.name, "lseed": lseed}
-        if _attractive_lammps(run.session, directory, "stage_resume.in",
-                              variables | extra):  # fmt: skip
+        if _attractive_lammps(run.session, directory, part.script, variables | extra):
             return True
-        newest = _stage_checkpoints(directory)[0][0]
-        if run.session.stop.is_set() or newest > found[0][0]:
+        if run.session.stop.is_set() or _newest(part, directory, last) > before:
             return False  # interrupted, or it failed after a new checkpoint
         print(f"{path} could not be continued; trying an earlier one",
               file=sys.stderr, flush=True)  # fmt: skip
-    if tried:
+    if tried and not part.starts_again:
         print(f"no checkpoint of {directory} could be continued. To start the "
               f"stage again, delete its {STAGE_CHECKPOINT} files.",
               file=sys.stderr, flush=True)  # fmt: skip
@@ -981,10 +1253,10 @@ def _resume_stage(
 def _run_stage(run: _Run, kappa: float, replica: Path, index: int) -> bool:
     """Run or continue one stage of a replica; return whether it left its files.
 
-    An interrupted stage continues from a checkpoint (_resume_stage); if it
-    has none before its averaging window it starts again from the restart
-    file it began with, with its first seed. The checkpoints of a finished
-    stage are deleted.
+    An interrupted stage continues from a checkpoint (_continue); if it has
+    none before its averaging window it starts again from the restart file
+    it began with, with its first seed. The checkpoints of a finished stage
+    are deleted.
     """
     stage = run.stages[index]
     directory = replica / stage.directory
@@ -1010,7 +1282,8 @@ def _run_stage(run: _Run, kappa: float, replica: Path, index: int) -> bool:
         "tdamp": TDAMP,
         "pdamp": PDAMP,
     }
-    ok = _resume_stage(run, replica, stage, variables)
+    last = stage.ramp_steps + stage.hold_steps - stage.average_steps
+    ok = _continue(run, directory, STAGE_PART, variables, last)
     if ok is None:
         for _, path in _stage_checkpoints(directory):  # none usable: start again
             path.unlink()
@@ -1021,36 +1294,6 @@ def _run_stage(run: _Run, kappa: float, replica: Path, index: int) -> bool:
         for _, path in _stage_checkpoints(directory):
             path.unlink()
     return ok
-
-
-def _resume(
-    run: _Run, replica: Path, stage: Stage, variables: dict[str, object]
-) -> bool | None:
-    """Continue a production from its newest readable checkpoint.
-
-    As kg's _resume, in the stage's directory: True or False if LAMMPS ran,
-    None if no checkpoint could be read, so the production must start again.
-    """
-    directory, seeds_path = replica / stage.directory, replica / "seeds.json"
-    for step, path in _checkpoints(directory):
-        seeds = json.loads(seeds_path.read_text())
-        record = seeds["stages"][stage.directory]
-        resumes = record.setdefault("resumes", [])
-        # A new seed: the restart file does not keep the random-number state.
-        entropy = [record["production_langevin_seed"], step, len(resumes)]
-        lseed = int(np.random.SeedSequence(entropy).generate_state(1)[0]) % MAX_SEED + 1
-        resumes.append({"from_step": step, "langevin_seed": lseed})
-        write_json(seeds_path, seeds)
-        truncate_dump(directory / "traj.lammpstrj", step)
-        print(f"resuming {directory} from step {step}", flush=True)
-        extra = {"checkpoint": path.name, "lseed": lseed}
-        if _attractive_lammps(run.session, directory, "resume.in", variables | extra):
-            return True
-        if run.session.stop.is_set() or _checkpoints(directory)[0][0] > step:
-            return False  # interrupted, or it failed after reading the checkpoint
-        print(f"{path} could not be continued; trying an earlier one",
-              file=sys.stderr, flush=True)  # fmt: skip
-    return None
 
 
 def _produce(
@@ -1069,9 +1312,7 @@ def _produce(
         seeds = json.loads((replica / "seeds.json").read_text())
         record = seeds["stages"][stage.directory]
         record |= entry["replicas"][replica.name] | {"set_volume": entry["mean_volume"]}
-        box = entry.get("box_lengths")  # absent in a set fixed before D-017
-        if box is not None:
-            record["set_box_lengths"] = box
+        box = record["set_box_lengths"] = entry["box_lengths"]
         write_json(replica / "seeds.json", seeds)
         _record_provenance(run, replica, f"{stage.directory} production")
         steps = session.a.production_steps
@@ -1084,12 +1325,11 @@ def _produce(
             "checkpointevery": session.a.checkpoint_steps,
             "lseed": record["production_langevin_seed"],
             "tdamp": TDAMP,
+            "dt": session.a.timestep,
         }
-        if box is not None:  # the same text for every replica: the same box
-            variables |= dict(
-                zip(("boxx", "boxy", "boxz"), map(repr, box), strict=True)
-            )
-        ok = _resume(run, replica, stage, variables)
+        # The same text for every replica: the same box, bit for bit.
+        variables |= dict(zip(("boxx", "boxy", "boxz"), map(repr, box), strict=True))
+        ok = _continue(run, directory, PRODUCTION_PART, variables)
         if ok is None:
             for _, path in _checkpoints(directory):  # none usable: start again
                 path.unlink()

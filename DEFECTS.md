@@ -142,15 +142,6 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** aligned cells pre-packed with the default radius keep most of their long-wavelength density fluctuations across z; nothing is wrong in the positions, and `--probe-radius` avoids it. Cubic cells are affected only if the box is narrower than about 3 R_g, which `build_melt` warns about. The earlier single observation (107.2 -> 95.2) was one cell and two modes, where S of each mode scatters by its own size.
 - **Regression test:** `test_regression_D014_default_probes_even_the_density_across_long_rods` and, generalizing the choice of radius with the repro pinned, `test_default_probe_radius_is_rg_or_a_sixth_of_the_shortest_edge` (tests/test_kg.py).
 - **Fix:** `default_probe_radius`: when the chains' radius of gyration exceeds half the shortest edge, the default radius is a sixth of that edge (`PROBE_EDGE_FRACTION`), which gives six probes across the box. Otherwise it is the radius of gyration as before, so cells whose chains fit half the box are pre-packed exactly as they were. The default therefore jumps from just under half the edge to a sixth of it where the radius of gyration passes half the edge. Aligned cells pre-packed before the fix used half the edge (recorded as `probe_radius` in seeds.json).
-## D-020 — (withdrawn, not a defect) the time column of a thermo log after a resume from a checkpoint
-- **Found:** 2026-12-09, while adding checkpoints to the constant-pressure stages of polyequil.attractive (WP7)
-- **Status:** wontfix: not a defect. Logged from a prototype input before checking the package's files; the check showed they are right. The ID stays used.
-- **Where:** suspected in src/polyequil/attractive/nvt.in with `resume = 1` and src/polyequil/kg/resume.in + production.in; neither is affected
-- **Symptom:** none in the package. In LAMMPS (22 Jul 2025) the thermo keyword `time` counts from 0 at the checkpoint's step after a bare `read_restart`; a `timestep` command issued after it makes `time` step * dt again. nvt.in, stage.in and kg's production.in all issue `timestep` after reading the checkpoint, so their resumed logs have the right time.
-- **Repro:** an input with `read_restart` of a checkpoint at step 400 and no `timestep` command prints `400 0`; with `timestep 0.005` after it, `400 2`. nvt.in resumed from checkpoint.500.restart prints `500 5` (dt = 0.01), as it should.
-- **Impact:** none. A stage or production file that stopped issuing `timestep` after `read_restart` would shift the time column of resumed runs.
-- **Regression test:** none needed; `test_the_time_column_continues_after_a_resume` (tests/test_attractive_stages.py, needs LAMMPS) holds the right behaviour of nvt.in, and `test_a_ramp_interrupted_in_the_middle_continues_on_schedule` that of stage.in.
-- **Fix:** none.
 
 ## D-016 — after --protocol 21step the switch-on thermostat has damping time 1, not 2
 - **Found:** 2026-12-10, by the Grest branch (WP7), which logged it under this ID; the defect is in the shared layer and is fixed here
@@ -168,6 +159,86 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Where:** src/polyequil/attractive/nvt.in (`variable scale equal (${volume}/vol)^(1.0/3.0)`, then `change_box ... final 0.0 ${lxnew} ...`), as driven by `_produce` in src/polyequil/attractive/driver.py
 - **Symptom:** every replica is given the set's mean volume, but the new box edge was computed inside LAMMPS as (mean volume / the replica's own volume)^(1/3) times the replica's own edge. The replicas' own volumes differ, so the rounding does, and the production boxes agreed only to about 1e-14 relative, not bit for bit. `TrajectoryEnsemble.evaluate(structure_factor, ...)` over the converted replicas of one set raised `EnsembleError: ... coordinate axis 'k' values differ from the reference`: averaging S(k) mode by mode across the replicas is the stated reason for the shared box.
 - **Repro:** four replicas of one isothermal set (40 chains of 20 beads): the `ITEM: BOX BOUNDS` of the four `T0.8/traj.lammpstrj` had xhi = 9.8860217942788609, ...8502, ...9106, ...8307 (mean volume 966.1947885305983). With two replicas the boxes sometimes come out equal by chance.
-- **Impact:** every set made by the attractive driver before the fix (any model): quantities that need equal wavevectors cannot be evaluated across its replicas. No number is wrong; the box volume equals the recorded mean to 1e-13 relative. Such a set (volumes.json without `box_lengths`) keeps the old scaling for its remaining productions, with a warning, so that its replicas stay as alike as they were.
+- **Impact:** every set made by the attractive driver before the fix (any model): quantities that need equal wavevectors cannot be evaluated across its replicas. No number is wrong; the box volume equals the recorded mean to 1e-13 relative. Such a set (volumes.json without `box_lengths`) is not continued: the driver refuses it as recorded with other volumes, and another set is made.
 - **Regression test:** `test_regression_D017_every_replica_is_given_the_same_box`, `test_regression_D017_each_temperature_and_an_elongated_cell` and, in LAMMPS with four replicas, two temperatures, `convert_lammps` and `TrajectoryEnsemble(...).evaluate(structure_factor, k_max=3.0)`, `test_regression_D017_the_replicas_of_a_set_have_one_box_in_lammps` (tests/test_attractive_driver.py; seen failing with the old scaling); `test_regression_D017_nvt_gives_two_states_the_same_box_bit_for_bit` (tests/test_attractive_stages.py, also after a resume); property test `test_box_edges_have_the_volume_and_the_shape` with the repro's volume pinned (tests/test_attractive_volume.py).
 - **Fix:** the driver computes the production box once per set (`polyequil.attractive.volume.box_edges`: the mean volume in the shape of the cell the replicas were built with, `box_lengths` of seeds.json, which must be the same in every replica or no volume is fixed), records it in volumes.json (`box_lengths` per stage) and in each replica's seeds.json (`set_box_lengths`), and passes the three edges to nvt.in as `boxx`, `boxy`, `boxz` in repr form, the same text for every replica. nvt.in gives the box those edges when all three are passed and scales to `volume` otherwise (hand use, unchanged).
+
+## D-019 — stage.in's `ptemp ${tstop}` is ignored: every stage keeps the barostat reference temperature of the switch-on
+- **Found:** 2026-12-10, by the physics review of the shared attractive layer (WP7); confirmed here
+- **Status:** fixed
+- **Where:** src/polyequil/attractive/stage.in (`fix barostat all nph ... ptemp ${tstop}` after `read_restart`)
+- **Symptom:** fix nph stores its reference temperature t0 in the restart file, and LAMMPS gives the stored state back to a fix of the same ID and style; ptemp is applied only when t0 is still 0. production.in and every stage use the ID `barostat`, so every stage ran with t0 = 1 from the switch-on, whatever tstop. The header's statement that ptemp = tstop holds during the hold was false.
+- **Repro:** stage.in from switchon.restart with tstop = 0.5: kT of the barostat's chain, f_barostat[12]/f_barostat[4], is 1 exactly; expected 0.5.
+- **Impact:** t0 sets the barostat's mass and the kT of its chain thermostat. Measured by the reviewer: the mean volume is not biased, the volume fluctuations are inflated when t0 > T (variance 684 against 379 for t0 = 4 against 1 at T = 1). Every constant-pressure stage below T = 1 run before the fix.
+- **Regression test:** `test_regression_D019_ptemp_is_the_stage_s_own_temperature` (tests/test_attractive_stages.py, in LAMMPS: kT of the barostat's chain equals tstop in a first stage, in a stage that follows a stage, at the end of a ramp, and after a resume of the same stage from a checkpoint; seen failing with kT = 1); `test_a_stage_continues_from_a_stage` now asserts that the second stage's log has no "fix info was re-assigned" line. Example tests only: the rule has no numerical parameter to draw.
+- **Fix:** a stage that starts (resume = 0) writes the state it read to stage.scrub.restart before any fix is defined, clears, reads that file and deletes it: a restart file written without fixes carries no fix state, so `fix barostat ... ptemp ${tstop}` is a new barostat with t0 = tstop. A resume of the same stage (stage_resume.in) reads the checkpoint directly and keeps its barostat, t0 included. The header of stage.in says so. The barostat's own velocity is not carried from one stage to the next any more (the box and the beads' velocities are).
+
+## D-020 — (withdrawn, not a defect) the time column of a thermo log after a resume from a checkpoint
+- **Found:** 2026-12-09, while adding checkpoints to the constant-pressure stages of polyequil.attractive (WP7)
+- **Status:** wontfix: not a defect. Logged from a prototype input before checking the package's files; the check showed they are right. The ID stays used.
+- **Where:** suspected in src/polyequil/attractive/nvt.in with `resume = 1` and src/polyequil/kg/resume.in + production.in; neither is affected
+- **Symptom:** none in the package. In LAMMPS (22 Jul 2025) the thermo keyword `time` counts from 0 at the checkpoint's step after a bare `read_restart`; a `timestep` command issued after it makes `time` step * dt again. nvt.in, stage.in and kg's production.in all issue `timestep` after reading the checkpoint, so their resumed logs have the right time.
+- **Repro:** an input with `read_restart` of a checkpoint at step 400 and no `timestep` command prints `400 0`; with `timestep 0.005` after it, `400 2`. nvt.in resumed from checkpoint.500.restart prints `500 5` (dt = 0.01), as it should.
+- **Impact:** none. A stage or production file that stopped issuing `timestep` after `read_restart` would shift the time column of resumed runs.
+- **Regression test:** none needed; `test_the_time_column_continues_after_a_resume` (tests/test_attractive_stages.py, needs LAMMPS) holds the right behaviour of nvt.in, and `test_a_ramp_interrupted_in_the_middle_continues_on_schedule` that of stage.in.
+- **Fix:** none.
+
+## D-021 — with volumes.json missing or unreadable, an attractive set takes a second mean volume and ends with productions in two boxes
+- **Found:** 2026-12-10, by the code review of the shared attractive layer (WP7); reproduced here
+- **Status:** fixed
+- **Where:** src/polyequil/attractive/driver.py: `_check_replicas` and `_fix_volume` (kg's `_read_json` returns None for a missing and for an unreadable file alike)
+- **Symptom:** the only record that a set's volume was fixed is volumes.json. Without it (deleted, or truncated by a crash) `_check_replicas` accepted any --replicas, `_fix_volume` averaged the volumes of the replicas now asked for and wrote a new volumes.json, and the replicas not yet produced ran in that box while the finished ones kept theirs. The set completed with exit status 0.
+- **Repro:** `--replicas 2` to completion; delete `<set>/volumes.json`; the same command with `--replicas 3`: rep002 gets a production in the box of the mean over three, rep000 and rep001 keep the box of the mean over two, "set complete". The same with `'{"repl'` written into volumes.json.
+- **Impact:** a set whose replicas do not share a box, without any message: S(k) and the fluctuations cannot be averaged over its replicas, and V is not one number. Only after volumes.json was lost or damaged.
+- **Regression test:** `test_regression_D021_a_missing_volumes_json_does_not_give_a_second_box` and `test_regression_D021_an_unreadable_volumes_json_is_an_error` (tests/test_attractive_driver.py; seen failing). Example tests only.
+- **Fix:** a volumes.json that exists and cannot be read stops the invocation before anything runs (the message names the file). `_fix_volume` compares the entry it is about to record with the box every replica was already given for a production (`set_volume` and `set_box_lengths` in the stage's record of its seeds.json, written by `_produce` before LAMMPS starts) and refuses with NO MEAN VOLUME, writing nothing, if a replica has another one. A missing volumes.json is therefore written again only as it was.
+
+## D-022 — a replica that failed can be dropped from an attractive set by lowering --replicas
+- **Found:** 2026-12-10, by the code review of the shared attractive layer (WP7); reproduced here
+- **Status:** fixed
+- **Where:** src/polyequil/attractive/driver.py: `_check_replicas`
+- **Symptom:** before the first volume of a set is fixed nothing recorded its replicas, so after a replica failed its stage, the same command with a smaller --replicas averaged the others and completed the set. The documentation says a replica is never dropped.
+- **Repro:** `--replicas 3` with rep002 failing its stage (exit 1, NO MEAN VOLUME); then `--replicas 2`: "set complete".
+- **Impact:** the set's mean volume and ensemble exclude a replica chosen by its failure (a selection that can bias both). No message.
+- **Regression test:** `test_regression_D022_a_failed_replica_cannot_be_dropped`; property test `test_replica_directories_beyond_the_count_are_refused` with the repro (3 made, 2 asked) pinned (tests/test_attractive_driver.py; seen failing).
+- **Fix:** `_check_replicas` refuses a set that has rep* directories beyond the ones --replicas asks for, naming them. Asking for more replicas before the volume is fixed is still accepted.
+
+## D-023 — on a signal, attractive replicas still queued get a resume record, a cut trajectory and a "resuming" line although LAMMPS never starts
+- **Found:** 2026-12-10, by the code review of the shared attractive layer (WP7); reproduced here
+- **Status:** fixed
+- **Where:** src/polyequil/attractive/driver.py: `_resume` and `_resume_stage` (now `_continue`), `_run_stage`, `_produce`
+- **Symptom:** after Ctrl-C or SIGTERM the thread pool still calls the queued replicas' tasks. `_Session.call` starts nothing once the stop flag is set, but the resume helpers had by then appended to "resumes" / "stage_resumes" in seeds.json, cut the trajectory back to the checkpoint and printed "resuming ... from step N".
+- **Repro:** three replicas interrupted in a stage (or production) with checkpoints; run again and signal during the first continuation: rep001 and rep002 each gain a resume entry with a seed that was never used, and frames after the checkpoint are deleted from their trajectories.
+- **Impact:** seeds.json lists continuations that did not happen (the next real one takes yet another seed: nothing is reused, the record is wrong), and frames of the interrupted attempt are lost earlier than needed. No result is changed.
+- **Regression test:** `test_regression_D023_a_signal_leaves_no_record_of_continuations_not_started` (a stage and a production; tests/test_attractive_driver.py; seen failing). Example tests only.
+- **Fix:** `_continue` checks the stop flag before every continuation and returns before recording, cutting or printing anything once it is set. What remains is the instant between that check and `_Session.call` taking its lock: a signal arriving exactly there leaves one record of a continuation that was not started.
+
+## D-024 — polyequil-kg records and announces a resume that never starts when it is stopping on a signal
+- **Found:** 2026-12-10, while fixing D-023 (the attractive driver's helper was written after this one)
+- **Status:** open
+- **Where:** src/polyequil/kg/driver.py: `_resume` (called from `_simulate`, from `_replica`)
+- **Symptom:** as D-023: `_resume` appends to "resumes" in seeds.json, calls `truncate_dump` and prints "resuming <replica> from step N" before `_lammps`, which starts nothing when the session is stopping; the queued replicas of an interrupted invocation go through it.
+- **Repro:** by reading the code (not run here): several replicas with production checkpoints, `--jobs 1`, signal during the first continuation.
+- **Impact:** as D-023: a wrong record and frames cut early, no changed result.
+- **Regression test:** —
+- **Fix:** — (src/polyequil/kg/ is outside this work package; check `session.stop` at the top of the loop in `_resume`, as `polyequil.attractive.driver._continue` does)
+
+## D-025 — attractive productions ran at dt = 0.01 in a box fixed at dt = 0.005
+- **Found:** 2026-12-10, by the physics review of the shared attractive layer (WP7); confirmed here
+- **Status:** fixed
+- **Where:** src/polyequil/attractive/driver.py: `_produce` did not pass `dt` to nvt.in, whose default is kg's 0.01; the stages and the switch-on were passed `dtnpt = DT_NPT = 0.005`
+- **Symptom:** the volume of a set is fixed by constant-pressure stages at timestep 0.005, and the NVT production in that box ran at 0.01. The pressure of a Langevin melt depends on the timestep (discretisation error of the integrator), so the production was not at --pressure. --production-steps was documented in kg's terms (dt = 0.01).
+- **Repro:** any model command: `-var dt` is absent from the nvt.in command line, and log.production.lammps has `timestep 0.01` while log.stage.lammps has `timestep 0.005`.
+- **Impact:** every production of the attractive driver before the fix: a pressure offset between the stage and its production, of the size of the timestep dependence of the virial pressure (not measured here), and with it a small inconsistency in the density-index comparison, which assumes the production samples the state point the volume was fixed at.
+- **Regression test:** `test_regression_D025_one_timestep_for_stages_switch_on_and_production`; `test_bad_times_and_steps_name_the_flag` for the option's validation (tests/test_attractive_driver.py; seen failing). Example tests only.
+- **Fix:** one option, `--timestep` (default 0.005 tau), is passed to the switch-on and the stages as `dtnpt` and to the production as `dt`; times become steps of it. It is recorded in set.json (`timestep`, and `timestep_npt` as before) and seeds.json (`timestep`), and a set made with another one is refused. The LAMMPS files keep their variables and defaults; nvt.in's header says to pass `dt` by hand.
+
+## D-026 — a failed stage continuation that had written a new checkpoint is followed by one from an older checkpoint when a checkpoint inside the averaging window exists
+- **Found:** 2026-12-10, by the code review of the shared attractive layer (WP7); reproduced here
+- **Status:** fixed
+- **Where:** src/polyequil/attractive/driver.py: `_resume_stage` (now `_continue`): `newest > found[0][0]`
+- **Symptom:** whether a failed continuation had made progress was decided by comparing the newest checkpoint after it with the newest file found before, including checkpoints inside the averaging window, which are never used. With such a file present the comparison was always false: the driver said the checkpoint "could not be continued", went back to an older one and ran the same steps again, recording a resume for each.
+- **Repro:** checkpoints at 200, 400 and 1500 with the window starting after step 1000; the continuation from 400 writes 800 and fails: a second continuation from 200 follows in the same invocation.
+- **Impact:** wasted run time and misleading messages and resume records; the trajectory was cut back further than needed. Needs a checkpoint inside the window, which stage.in does not write (a file left by hand or by an older version).
+- **Regression test:** `test_regression_D026_a_failed_resume_after_a_new_checkpoint_does_not_go_back`; property test `test_the_newest_usable_checkpoint_ignores_the_window` with the repro pinned (tests/test_attractive_driver.py; seen failing).
+- **Fix:** progress is "the newest usable checkpoint (not after the last step before the window) is newer after the attempt than before it" (`_newest`), for stages and productions alike.

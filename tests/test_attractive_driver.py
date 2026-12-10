@@ -5,19 +5,21 @@ files the real stages would, so the driver is tested without LAMMPS; the model
 is a stand-in defined here.
 """
 
+import dataclasses
 import json
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil.attractive import driver
@@ -64,11 +66,18 @@ if script.name == "stage.in" and interrupt:  # checkpoints at these steps, then 
     for step in steps:
         Path(f"stage.checkpoint.{{step}}.restart").write_text("")
     sys.exit(1)
+again = os.environ.get("FAKE_LMP_INTERRUPT_RESUME")
+if script.name == "stage_resume.in" and again:  # a continuation killed in turn
+    for step in again.split(","):
+        Path(f"stage.checkpoint.{{step}}.restart").write_text("")
+    sys.exit(1)
 if script.name in ("stage.in", "stage_resume.in"):
     volume = 23000.0 + int(var["lseed"]) % 997 + 0.125
+    drift = float(os.environ.get("FAKE_LMP_DRIFT", "0"))
     Path(var["restartout"]).write_text("restart")
     Path(var["volfile"]).write_text(
-        f"{{volume:.17g}} {{800 / volume:.17g}} {{var['avgsteps']}}\\n")
+        f"{{volume:.17g}} {{800 / volume:.17g}} {{var['avgsteps']}} "
+        f"{{volume - drift:.17g}} {{volume + drift:.17g}} 6.25\\n")
 elif script.name == "nvt.in" and os.environ.get("FAKE_LMP_INTERRUPT"):
     frame = "ITEM: TIMESTEP\\n{{}}\\nITEM: ATOMS id x\\n1 0.5\\n"
     Path("traj.lammpstrj").write_text(
@@ -93,6 +102,12 @@ def lmp(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_LMP_CALLS", str(tmp_path / "calls"))
     monkeypatch.delenv("FAKE_LMP_FAIL", raising=False)
     monkeypatch.delenv("FAKE_LMP_INTERRUPT", raising=False)
+    for name in (
+        "FAKE_LMP_INTERRUPT_STAGE",
+        "FAKE_LMP_INTERRUPT_RESUME",
+        "FAKE_LMP_DRIFT",
+    ):
+        monkeypatch.delenv(name, raising=False)
     return fake
 
 
@@ -311,6 +326,7 @@ def test_isothermal_runs_the_two_passes(tmp_path, toy, lmp, capsys):
         "volume": repr(volumes["stages"]["T0.5"]["mean_volume"]), "temp": "0.5",
         "nprod": "1000", "fastuntil": "1000", "checkpointevery": "200000",
         "lseed": str(record["production_langevin_seed"]), "tdamp": "2.0",
+        "dt": "0.005",
         **dict(zip(("boxx", "boxy", "boxz"),
                    map(repr, volumes["stages"]["T0.5"]["box_lengths"]), strict=True)),
     }  # fmt: skip
@@ -611,7 +627,7 @@ def test_a_stage_run_again_after_the_average_is_refused(tmp_path, toy, lmp, caps
     runs = tmp_path / "runs"
     assert run(toy[0], runs, lmp, *ISOTHERMAL) == 0
     stage = runs / SET / "rep001/T0.5"
-    (stage / "volume.txt").write_text("23999.5 0.03 1000\n")
+    (stage / "volume.txt").write_text("23999.5 0.03 1000 23999.5 23999.5 6.25\n")
     (stage / "final.data").unlink()
     recorded = (runs / SET / "volumes.json").read_bytes()
     calls(tmp_path, clear=True)
@@ -815,26 +831,6 @@ def test_the_switch_on_has_its_own_recorded_seed(tmp_path, toy, lmp):
                if c["script"] != "fast_pushoff.in")  # fmt: skip
 
 
-def test_a_replica_prepared_without_a_switch_on_seed_keeps_the_old_one(
-    tmp_path, toy, lmp, monkeypatch
-):
-    """seeds.json written before the seed existed: the switch-on is as it was."""
-    runs = tmp_path / "runs"
-    monkeypatch.setenv("FAKE_LMP_FAIL", "rep000:fast_pushoff.in")
-    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
-    path = runs / SET / "rep000/seeds.json"
-    seeds = read(path)
-    del seeds["switch_on_langevin_seed"]
-    path.write_text(json.dumps(seeds))
-    monkeypatch.delenv("FAKE_LMP_FAIL")
-    calls(tmp_path, clear=True)
-    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
-    protocol = calls(tmp_path)[0]
-    assert protocol["script"] == "fast_pushoff.in"
-    assert "switchseed" not in protocol["var"]
-    assert "switch_on_langevin_seed" not in read(path)
-
-
 def test_a_model_variable_may_not_shadow_the_switch_on_seed(tmp_path, toy, lmp):
     shadow = Model("toy", toy[0].directory, (), "none", lambda kappa: None,
                    lambda tables, kappa: ({"switchseed": 5}, {}))  # fmt: skip
@@ -1027,7 +1023,7 @@ def test_a_model_s_notes_are_in_the_help(toy, capsys):
     assert stop.value.code == 0
     # after the driver's own description, as written, before the options
     assert "Toy chains need --kappa 1.5.\n  It is a toy." in shown
-    assert shown.index("Andrea Aude") < shown.index("Toy chains need")
+    assert shown.index("Usage (one line each):") < shown.index("Toy chains need")
     assert shown.index("Toy chains need") < shown.index("\nthermal history:")
     with pytest.raises(SystemExit):
         driver.main(model, ["--help"])
@@ -1108,30 +1104,6 @@ def test_replicas_built_with_different_cells_get_no_box(tmp_path, toy, lmp, caps
     assert "NO MEAN VOLUME" in err and "box_lengths" in err and "rep001" in err
     assert "nvt.in" not in [c["script"] for c in calls(tmp_path)]
     assert not (runs / SET / "volumes.json").exists()
-
-
-def test_a_set_whose_volume_was_fixed_without_a_box_keeps_its_productions(
-    tmp_path, toy, lmp, capsys, monkeypatch
-):
-    """volumes.json written before D-017 was fixed: productions already run
-    were scaled by nvt.in from the volume; the rest are run the same way."""
-    runs = tmp_path / "runs"
-    monkeypatch.setenv("FAKE_LMP_FAIL", "rep001:nvt.in")
-    assert run(toy[0], runs, lmp, *ISOTHERMAL) == 1
-    monkeypatch.delenv("FAKE_LMP_FAIL")
-    path = runs / SET / "volumes.json"
-    volumes = read(path)
-    del volumes["stages"]["T0.5"]["box_lengths"]
-    path.write_text(json.dumps(volumes))
-    calls(tmp_path, clear=True)
-    capsys.readouterr()
-    assert run(toy[0], runs, lmp, *ISOTHERMAL) == 0
-    (production,) = calls(tmp_path)
-    assert production["script"] == "nvt.in"
-    assert not {"boxx", "boxy", "boxz"} & set(production["var"])
-    assert production["var"]["volume"] == repr(volumes["stages"]["T0.5"]["mean_volume"])
-    assert "D-017" in capsys.readouterr().err
-    assert "box_lengths" not in read(path)["stages"]["T0.5"]
 
 
 @pytest.mark.lammps
@@ -1216,3 +1188,494 @@ def test_regression_D016_damping_times_are_passed_and_recorded(tmp_path, toy, lm
                        lambda tables, kappa, name=name: ({name: 1.0}, {}))  # fmt: skip
         with pytest.raises(ValidationError, match=f"'{name}'"):
             run(shadow, tmp_path / name, lmp, *ISOTHERMAL, replicas=1)
+
+
+# ----- one timestep for the stages, the switch-on and the production -----
+
+
+def test_regression_D025_one_timestep_for_stages_switch_on_and_production(
+    tmp_path, toy, lmp
+):
+    """D-025: the production ran at dt = 0.01 in a box fixed at 0.005, so at
+    another pressure: --timestep is used for all three runs and recorded."""
+    runs = tmp_path / "runs"
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, "--timestep", "0.0025", replicas=1) == 0
+    protocol, stage, production = calls(tmp_path, clear=True)
+    assert protocol["var"]["dtnpt"] == stage["var"]["dtnpt"] == "0.0025"
+    assert production["var"]["dt"] == "0.0025"
+    # times become steps of that timestep: 5 tau and 10 tau
+    assert protocol["var"]["switchsteps"] == "2000"
+    assert (stage["var"]["holdsteps"], stage["var"]["avgsteps"]) == ("4000", "2000")
+    recorded = read(runs / SET / "set.json")
+    assert recorded["timestep"] == recorded["timestep_npt"] == 0.0025
+    seeds = read(runs / SET / "rep000/seeds.json")
+    assert seeds["timestep"] == seeds["stages"]["T0.5"]["timestep"] == 0.0025
+    status = run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1)  # the default, 0.005
+    assert "timestep: set has 0.0025, now 0.005" in status
+    assert not calls(tmp_path)
+    # the default
+    assert run(toy[0], tmp_path / "b", lmp, *ISOTHERMAL, replicas=1) == 0
+    protocol, stage, production = calls(tmp_path)
+    assert protocol["var"]["dtnpt"] == stage["var"]["dtnpt"] == "0.005"
+    assert production["var"]["dt"] == "0.005"
+    assert read(tmp_path / "b" / SET / "set.json")["timestep"] == driver.DT_NPT == 0.005
+
+
+@pytest.mark.parametrize(
+    ("arguments", "named"),
+    [
+        ([*ISOTHERMAL, "--timestep", "0"], "--timestep"),
+        ([*ISOTHERMAL, "--timestep", "nan"], "--timestep"),
+        ([*ISOTHERMAL, "--timestep", "-0.005"], "--timestep"),
+        # more steps than one LAMMPS run takes (2^31 - 1)
+        ([*ISOTHERMAL, "--production-steps", "2147483648"], "--production-steps"),
+        (["--history", "isothermal", "--temperature", "0.5", "--hold-time", "2e7"],
+         "--hold-time"),
+        ([*ISOTHERMAL, "--switch-time", "2e7"], "--switch-time"),
+        # the messages name the flag typed, not only the Python parameter
+        ([*ISOTHERMAL, "--cooling-rate", "1e-3"], "--cooling-rate"),
+        (["--history", "cooling", "--temperature", "0.5", "--hold-time", "10"],
+         "--cooling-rate"),
+        (["--history", "stepwise", "--temperature", "0.5", "--step-time", "10"],
+         "--temperature-step"),
+        (["--history", "stepwise", "--temperature", "0.5", "--temperature-step", "0.1"],
+         "--step-time"),
+        (["--history", "isothermal", "--temperature", "0.5"], "--hold-time"),
+        ([*ISOTHERMAL, "--temperature", "-0.5"], "--temperature"),
+    ],
+)  # fmt: skip
+def test_bad_times_and_steps_name_the_flag(
+    tmp_path, toy, lmp, capsys, arguments, named
+):
+    assert run(toy[0], tmp_path / "runs", lmp, *arguments) == 2
+    assert named in capsys.readouterr().err.splitlines()[-1]
+    assert not (tmp_path / "runs").exists() and not calls(tmp_path)
+
+
+# ----- stationarity of the averaged volume -----
+
+
+def test_half_means_and_variance_are_recorded(tmp_path, toy, lmp, capsys, monkeypatch):
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_LMP_DRIFT", "0.5")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=3) == 0
+    entry = read(runs / SET / "volumes.json")["stages"]["T0.5"]
+    volumes = []
+    for name, mine in entry["replicas"].items():
+        volume = mine["volume"]
+        assert mine["volume_first_half"] == volume - 0.5
+        assert mine["volume_second_half"] == volume + 0.5
+        assert mine["volume_variance"] == 6.25
+        record = read(runs / SET / name / "seeds.json")["stages"]["T0.5"]
+        for key in ("volume_first_half", "volume_second_half", "volume_variance"):
+            assert record[key] == mine[key]
+        volumes.append(volume)
+    assert entry["half_mean_drift"] == 1.0
+    assert entry["replica_spread"] == float(np.std(np.array(volumes), ddof=1))
+    assert entry["replica_spread"] > 1.0  # the stand-in's volumes differ by more
+    assert "stationary" not in capsys.readouterr().err
+
+
+def test_a_drifting_volume_is_warned_about(tmp_path, toy, lmp, capsys, monkeypatch):
+    """Warned when |mean over replicas of (second half - first half)| is more
+    than the sample standard deviation of the replicas' mean volumes."""
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_LMP_DRIFT", "5000")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=3) == 0
+    entry = read(runs / SET / "volumes.json")["stages"]["T0.5"]
+    assert entry["half_mean_drift"] == 10000.0 > entry["replica_spread"]
+    err = capsys.readouterr().err
+    (line,) = [line for line in err.splitlines() if "stationary" in line]
+    assert line.startswith("warning:") and str(runs / SET) in line and "T0.5" in line
+    assert "10000" in line and "longer" in line
+    # shrinking is drifting too
+    monkeypatch.setenv("FAKE_LMP_DRIFT", "-5000")
+    assert run(toy[0], tmp_path / "b", lmp, *ISOTHERMAL, replicas=3) == 0
+    assert "stationary" in capsys.readouterr().err
+
+
+def test_one_replica_has_no_spread_and_no_warning(tmp_path, toy, lmp, capsys,
+                                                  monkeypatch):  # fmt: skip
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_LMP_DRIFT", "5000")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    entry = read(runs / SET / "volumes.json")["stages"]["T0.5"]
+    assert entry["half_mean_drift"] == 10000.0 and entry["replica_spread"] is None
+    assert "stationary" not in capsys.readouterr().err
+
+
+def test_a_volume_file_without_half_means_fixes_no_volume(tmp_path, toy, lmp, capsys):
+    old = tmp_path / "old_lmp"  # writes the three numbers only
+    halves = 'f"{volume - drift:.17g} {volume + drift:.17g} 6.25'
+    assert halves in lmp.read_text()
+    old.write_text(lmp.read_text().replace(halves, 'f"'))
+    old.chmod(0o755)
+    assert run(toy[0], tmp_path / "runs", old, *ISOTHERMAL, replicas=1) == 1
+    err = capsys.readouterr().err
+    assert "NO MEAN VOLUME" in err and "half means" in err
+    assert not (tmp_path / "runs" / SET / "volumes.json").exists()
+
+
+# ----- a set keeps its replicas and its box -----
+
+
+def test_regression_D021_a_missing_volumes_json_does_not_give_a_second_box(
+    tmp_path, toy, lmp, capsys
+):
+    """D-021: with volumes.json gone, a set accepted another replica, took a
+    new mean and completed with productions in two different boxes."""
+    runs = tmp_path / "runs"
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=2) == 0
+    path = runs / SET / "volumes.json"
+    before = read(path)["stages"]["T0.5"]
+    seeds = {r: (runs / SET / f"rep00{r}/seeds.json").read_bytes() for r in (0, 1)}
+    path.unlink()
+    calls(tmp_path, clear=True)
+    capsys.readouterr()
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=3) == 1
+    captured = capsys.readouterr()
+    assert "NO MEAN VOLUME" in captured.err and "rep000" in captured.err
+    assert "already has a production in the box" in captured.err
+    assert "set complete" not in captured.out
+    assert "nvt.in" not in [c["script"] for c in calls(tmp_path, clear=True)]
+    assert not path.exists()  # no second mean is written
+    for r in (0, 1):
+        assert (runs / SET / f"rep00{r}/seeds.json").read_bytes() == seeds[r]
+    # with the replicas it was made with, the same box comes out again
+    (runs / SET / "rep002/T0.5/final.data").write_text("not a production of this set")
+    assert "rep002" in run(toy[0], runs, lmp, *ISOTHERMAL, replicas=2)  # it is there
+    for part in (runs / SET).glob("rep002"):
+        shutil.rmtree(part)
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=2) == 0
+    assert read(path)["stages"]["T0.5"] == before
+    assert not calls(tmp_path)
+
+
+def test_regression_D021_an_unreadable_volumes_json_is_an_error(tmp_path, toy, lmp):
+    runs = tmp_path / "runs"
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=2) == 0
+    path = runs / SET / "volumes.json"
+    path.write_text('{"repl')
+    calls(tmp_path, clear=True)
+    for replicas in (2, 3):
+        status = run(toy[0], runs, lmp, *ISOTHERMAL, replicas=replicas)
+        assert str(path) in status and "cannot be read" in status
+    assert not calls(tmp_path) and path.read_text() == '{"repl'
+    assert not (runs / SET / "rep002").exists()
+
+
+def test_regression_D022_a_failed_replica_cannot_be_dropped(tmp_path, toy, lmp,
+                                                            monkeypatch):  # fmt: skip
+    """D-022: before the volume was fixed, lowering --replicas completed the
+    set without the replica that had failed."""
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_LMP_FAIL", "rep002:stage.in")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=3) == 1
+    calls(tmp_path, clear=True)
+    for replicas in (2, 1):
+        status = run(toy[0], runs, lmp, *ISOTHERMAL, replicas=replicas)
+        assert "rep002" in status and f"--replicas {replicas}" in status
+        assert "never dropped" in status
+    assert not calls(tmp_path)
+    assert not (runs / SET / "volumes.json").exists()
+    # with all of them, and the cause gone, the set completes
+    monkeypatch.delenv("FAKE_LMP_FAIL")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=3) == 0
+    assert read(runs / SET / "volumes.json")["replicas"] == ["rep000", "rep001",
+                                                             "rep002"]  # fmt: skip
+
+
+@given(st.integers(1, 6), st.integers(1, 6))
+@example(3, 2)  # the repro of D-022
+def test_replica_directories_beyond_the_count_are_refused(made, asked):
+    """Generalizes D-022: a set with directories rep000 .. rep<made - 1> runs
+    with --replicas asked only if asked >= made."""
+    with tempfile.TemporaryDirectory() as tmp:
+        set_dir = Path(tmp)
+        for r in range(made):
+            (set_dir / f"rep{r:03d}").mkdir()
+        (set_dir / "report.txt").write_text("not a replica")
+        names = [f"rep{r:03d}" for r in range(asked)]
+        if asked >= made:
+            driver._check_replicas(set_dir, names)
+        else:
+            with pytest.raises(SystemExit, match=f"rep{made - 1:03d}"):
+                driver._check_replicas(set_dir, names)
+
+
+# ----- continuations that never start leave no trace -----
+
+
+def stop_at_first_lammps(monkeypatch):
+    """Make the first LAMMPS call of the driver receive SIGTERM instead."""
+    real, state = driver._attractive_lammps, {"n": 0}
+
+    def first_call_gets_sigterm(session, directory, script, variables):
+        state["n"] += 1
+        if state["n"] == 1:
+            session.on_signal(signal.SIGTERM, None)
+            return False
+        return real(session, directory, script, variables)
+
+    monkeypatch.setattr(driver, "_attractive_lammps", first_call_gets_sigterm)
+
+
+@pytest.mark.parametrize(
+    ("interrupt", "key", "dump", "marker"),
+    [
+        ("FAKE_LMP_INTERRUPT", "resumes", "traj.lammpstrj", "\n300\n"),
+        (
+            "FAKE_LMP_INTERRUPT_STAGE",
+            "stage_resumes",
+            "traj.stage.lammpstrj",
+            "\n300\n",
+        ),
+    ],
+)
+def test_regression_D023_a_signal_leaves_no_record_of_continuations_not_started(
+    tmp_path, toy, lmp, capsys, monkeypatch, interrupt, key, dump, marker
+):
+    """D-023: on a signal, the replicas still queued were given a resume
+    record, a cut trajectory and a 'resuming' line without LAMMPS starting."""
+    runs = tmp_path / "runs"
+    monkeypatch.setenv(interrupt, "100,200" if "STAGE" in interrupt else "1")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=3) == 1
+    monkeypatch.delenv(interrupt)
+    calls(tmp_path, clear=True)
+    capsys.readouterr()
+    stop_at_first_lammps(monkeypatch)
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=3) == 128 + signal.SIGTERM
+    assert not calls(tmp_path)  # LAMMPS was never started
+    out = capsys.readouterr().out
+    assert out.count("resuming") == 1 and "rep000" in out.split("resuming")[1]
+    for r in (1, 2):
+        record = read(runs / SET / f"rep00{r}/seeds.json")["stages"]["T0.5"]
+        assert key not in record
+        assert marker in (runs / SET / f"rep00{r}/T0.5" / dump).read_text()
+    # the first one's continuation was being started when the signal came
+    first = read(runs / SET / "rep000/seeds.json")["stages"]["T0.5"]
+    assert len(first[key]) == 1
+
+
+def test_regression_D026_a_failed_resume_after_a_new_checkpoint_does_not_go_back(
+    tmp_path, toy, lmp, capsys, monkeypatch
+):
+    """D-026: a continuation that wrote a newer checkpoint and then failed is
+    not followed by one from an older checkpoint, also when a checkpoint
+    inside the averaging window (never used) is the newest file there."""
+    runs = tmp_path / "runs"
+    stage = runs / SET / "rep000/T0.5"
+    monkeypatch.setenv("FAKE_LMP_INTERRUPT_STAGE", "200,400,1500")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    monkeypatch.delenv("FAKE_LMP_INTERRUPT_STAGE")
+    monkeypatch.setenv("FAKE_LMP_INTERRUPT_RESUME", "800")
+    calls(tmp_path, clear=True)
+    capsys.readouterr()
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    assert [c["var"].get("checkpoint") for c in calls(tmp_path, clear=True)] == [
+        "stage.checkpoint.400.restart"
+    ]
+    err = capsys.readouterr().err
+    assert "trying an earlier one" not in err and "could be continued" not in err
+    assert f"FAILED: {stage}" in err
+    assert (stage / "stage.checkpoint.800.restart").exists()
+
+
+@given(st.sets(st.integers(0, 5000), max_size=6), st.integers(0, 5000))
+@example({200, 400, 800, 1500}, 1000)  # the repro of D-026, after the attempt
+def test_the_newest_usable_checkpoint_ignores_the_window(steps, last):
+    """Generalizes D-026: progress is measured on the checkpoints that may be
+    used, so one inside the averaging window never counts."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for step in steps:
+            (Path(tmp) / f"stage.checkpoint.{step}.restart").write_text("")
+            (Path(tmp) / f"checkpoint.{step}.restart").write_text("")
+        usable = [step for step in steps if step <= last]
+        newest = driver._newest(driver.STAGE_PART, Path(tmp), last)
+        assert newest == max(usable, default=-1)
+        # a production has no window: every checkpoint may be used
+        whole = driver._newest(driver.PRODUCTION_PART, Path(tmp), None)
+        assert whole == max(steps, default=-1)
+
+
+def test_a_second_resume_takes_another_seed(tmp_path, toy, lmp, monkeypatch):
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_LMP_INTERRUPT_STAGE", "200")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    monkeypatch.delenv("FAKE_LMP_INTERRUPT_STAGE")
+    monkeypatch.setenv("FAKE_LMP_INTERRUPT_RESUME", "400")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    monkeypatch.setenv("FAKE_LMP_INTERRUPT_RESUME", "400")  # no progress this time
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    monkeypatch.delenv("FAKE_LMP_INTERRUPT_RESUME")
+    calls(tmp_path, clear=True)
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    record = read(runs / SET / "rep000/seeds.json")["stages"]["T0.5"]
+    resumes = record["stage_resumes"]
+    assert [r["from_step"] for r in resumes] == [200, 400, 200, 400]
+    seeds = [r["langevin_seed"] for r in resumes]
+    # the same checkpoint continued twice: two seeds, neither the stage's first
+    assert len({*seeds, record["stage_langevin_seed"]}) == 5
+    assert calls(tmp_path)[0]["var"]["lseed"] == str(seeds[-1])
+
+
+# ----- what a failure names, stale files, provenance, rebuilding -----
+
+
+def test_a_failed_preparation_or_switch_on_is_named_as_such(tmp_path, toy, lmp, capsys,
+                                                            monkeypatch):  # fmt: skip
+    runs = tmp_path / "runs"
+    replica = runs / SET / "rep000"
+    monkeypatch.setenv("FAKE_LMP_FAIL", "rep000:fast_pushoff.in")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    err = capsys.readouterr().err
+    assert f"FAILED: the preparation protocol or the switch-on of {replica} " in err
+    assert f"FAILED: {replica}/T0.5" not in err  # a directory that does not exist
+    assert not (replica / "T0.5").exists()
+    # a cell that cannot be built is named too
+    monkeypatch.delenv("FAKE_LMP_FAIL")
+    monkeypatch.setattr(driver, "_build", lambda *arguments: False)
+    assert run(toy[0], tmp_path / "b", lmp, *ISOTHERMAL, replicas=1) == 1
+    assert "FAILED to prepare: " in capsys.readouterr().err
+
+
+def test_stale_stage_files_are_removed_before_a_stage_runs(tmp_path, toy, lmp,
+                                                           monkeypatch):  # fmt: skip
+    """A stage that fails must not be finished by the files of an older attempt."""
+    runs = tmp_path / "runs"
+    stage = runs / SET / "rep000/T0.5"
+    monkeypatch.setenv("FAKE_LMP_FAIL", "rep000:stage.in")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    (stage / "stage.restart").write_text("stale")
+    (stage / "volume.txt").write_text("23999.5 0.03 1000 23999.5 23999.5 6.25\n")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    assert not (stage / "stage.restart").exists()
+    assert not (stage / "volume.txt").exists()
+    assert not (stage / driver.STAGE_DONE).exists()
+
+
+def test_new_files_are_recorded_for_a_stage(tmp_path, toy, lmp, monkeypatch):
+    model, _ = toy
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_LMP_FAIL", "rep000:stage.in")
+    assert run(model, runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    assert read(runs / SET / "rep000/seeds.json").get("later_provenance", []) == []
+    monkeypatch.delenv("FAKE_LMP_FAIL")
+    (model.directory / "forcefield.in").write_text("pair_style lj/cut 3.0\n")
+    assert run(model, runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    (later,) = read(runs / SET / "rep000/seeds.json")["later_provenance"]
+    assert later["first_used_for"] == "T0.5 stage"
+
+
+def test_a_rebuilt_replica_is_switched_on_again(tmp_path, toy, lmp):
+    """Without .prepared the cell is built again; the old switch-on is not its."""
+    runs = tmp_path / "runs"
+    replica = runs / SET / "rep000"
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    for path in (replica / ".prepared", replica / "T0.5" / driver.STAGE_DONE):
+        path.unlink()
+    assert (replica / driver.SWITCHED).exists()
+    calls(tmp_path, clear=True)
+    run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1)
+    assert [c["script"] for c in calls(tmp_path)][:2] == ["fast_pushoff.in", "stage.in"]
+
+
+def test_the_switch_on_seed_avoids_the_stages_seeds(tmp_path, toy, lmp, monkeypatch):
+    """The seed is taken after the stages' and productions', never one of them."""
+    words = np.random.SeedSequence(7, spawn_key=(20261209, 0, 2)).generate_state(8)
+    first, second = (int(w) % 900_000_000 + 1 for w in words[:2])
+    assert driver.switch_on_seed(7) == first
+    assert driver.switch_on_seed(7, taken=[5, first]) == second
+    # in a replica: whatever the stages were given is not given again
+    real = driver.stage_seeds
+    given_seeds = {}
+
+    def colliding(root_seed, n_stages, taken=()):
+        pairs = real(root_seed, n_stages, taken)
+        clash = driver.switch_on_seed(root_seed, taken)
+        given_seeds[root_seed] = clash
+        return [(pairs[0][0], clash), *pairs[1:]]
+
+    monkeypatch.setattr(driver, "stage_seeds", colliding)
+    assert run(toy[0], tmp_path / "runs", lmp, *ISOTHERMAL, replicas=1) == 0
+    seeds = read(tmp_path / "runs" / SET / "rep000/seeds.json")
+    clash = given_seeds[seeds["root_seed"]]
+    assert seeds["stages"]["T0.5"]["production_langevin_seed"] == clash
+    assert seeds["switch_on_langevin_seed"] != clash
+
+
+# ----- the help of a model's command -----
+
+
+def test_the_help_is_the_command_s_own(toy, capsys):
+    model, _ = toy
+    with pytest.raises(SystemExit):
+        driver.main(model, ["--help"])
+    shown = capsys.readouterr().out
+    # the user's guide, with this command in the examples
+    assert "Usage (one line each):" in shown
+    assert "polyequil-toy --history isothermal --temperature 0.5" in shown
+    assert "polyequil-grest" not in shown and "polyequil-hsu-kremer" not in shown
+    # not the notes for developers, nor the module's signature
+    for private in ("_Session", "_parser", "Andrea Aude", "12/2026", "main()"):
+        assert private not in shown, private
+    # the inherited options say what they do here
+    flat = " ".join(shown.split())
+    assert "the default of polyequil-kg" in flat and "kg_runs" in flat
+    assert "bending stiffnesses k_theta, epsilon (default: 0.0 1.5)" in flat
+    assert "k_B T (default: 0.0 1.5)" not in flat
+    assert "replicas per kappa (default: 4)" in flat
+    assert "steps between checkpoints of a stage and of a production" in flat
+    assert "production steps between checkpoints" not in flat
+    assert "dt = 0.01 tau" not in flat
+    assert "NVT production steps of --timestep after each stage" in flat
+    assert "10000 tau at the default timestep" in flat
+    assert "--timestep TIMESTEP" in flat
+    # what the reviewers asked the guide to say
+    for said in (
+        "the same run as quench",
+        "differs from replica to replica",
+        "thermostat's target",
+        "no liquid",
+    ):
+        assert said in flat, said
+
+
+def test_the_module_says_it_is_a_command_s_script():
+    text = " ".join(driver.__doc__.split())
+    assert "the script of a command" in text and "prints" in text
+
+
+# ----- provenance and what is taken from kg -----
+
+
+def test_the_provenance_hashes_only_files_that_are_run(tmp_path, toy, lmp):
+    """kg's production.in and resume.in are never executed for these models."""
+    runs = tmp_path / "runs"
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    hashed = read(runs / SET / "rep000/seeds.json")["provenance"]["sha256"]
+    assert "production.in" not in hashed and "resume.in" not in hashed
+    assert {"attractive/production.in", "attractive/resume.in", "fast_pushoff.in",
+            "build_melt.py", "driver.py", "_data.py"} <= set(hashed)  # fmt: skip
+
+
+def test_the_names_taken_from_kg_s_driver_exist():
+    """One place that fails if polyequil.kg.driver is refactored: the private
+    names the attractive driver imports, and what it relies on in them."""
+    private = ("_Session", "_build", "_check_tools", "_check_values", "_checkpoints",
+               "_default_jobs", "_lammps", "_parser", "_provenance", "_read_json",
+               "_set_suffix")  # fmt: skip
+    public = ("FAST_UNTIL", "KG", "MAX_SEED", "SET_DEFAULTS", "SET_OPTIONS",
+              "truncate_dump")  # fmt: skip
+    for name in (*private, *public):
+        assert getattr(driver, name) is getattr(kg_driver, name), name
+    for method in ("lock", "unlock", "call", "on_signal"):
+        assert callable(getattr(kg_driver._Session, method))
+    fields = {field.name for field in dataclasses.fields(kg_driver._Session)}
+    assert {"a", "stop", "signals"} <= fields
+    ap = kg_driver._parser()
+    dests = {action.dest for action in ap._actions}
+    used = {"runs", "kappa", "replicas", "production_steps", "checkpoint_steps",
+            "lammps", "jobs", "n_beads", "protocol", "steps_per_ps"}  # fmt: skip
+    assert used <= dests
+    assert set(driver.OPTION_HELP) <= dests

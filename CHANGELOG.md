@@ -83,37 +83,47 @@ version and date.
   changing the box shape.
   `polyequil-kg --alignment S` builds such sets, named `..._align<S>...`
   (WP7, #20).
-- `polyequil.attractive`: the layer shared by attractive bead-spring models.
-  Its driver prepares an ensemble with the unchanged Kremer-Grest pipeline,
-  switches the model's interactions on at constant pressure, takes every
-  replica through a thermal history (isothermal, quench, continuous cooling
-  or stepwise cooling) and runs NVT production at the mean volume of the set,
-  so its replicas share one box; stages are resumable and seeds, volumes and
-  provenance are recorded. LAMMPS stages: `production.in` (switch-on after any
-  Kremer-Grest protocol), `stage.in` (`fix nph` with a Langevin temperature
-  ramp and hold, mean volume over the end of the hold), `nvt.in` and
-  `resume.in` (production with checkpoints) (WP7). Constant-pressure stages
-  are resumable too: `stage.in` writes `stage.checkpoint.<step>.restart`
-  every `--checkpoint-steps` steps (new variables `checkpointevery`,
-  `resume`, `targetevery`) and the new `stage_resume.in` continues from one
-  with the step counter kept, so a cooling ramp goes on at the temperature it
-  had reached, with a new Langevin seed recorded under `stage_resumes` in
-  seeds.json. No checkpoint is written or accepted inside the averaging
-  window, so `volume.txt` is always the mean over all its steps. The
-  switch-on has a Langevin seed of its own (`switchseed` in `production.in`,
-  `switch_on_langevin_seed` in seeds.json, `switch_on_seed`) instead of the
-  preparation protocol's. The module is in the API reference, and the
-  commands' `--help` explains the two passes, the histories, failures and the
-  constant-pressure trajectory of a quench.
-  The production box is computed once per set (`box_edges`, `box_lengths` in
-  volumes.json) and passed to `nvt.in` as `boxx`, `boxy`, `boxz`, so the
-  replicas' boxes are equal bit for bit and S(k) averages across them
-  (D-017). The switch-on reads its damping times as `switchtdamp` and
-  `switchpdamp` (and `switchthermo`), which no Kremer-Grest protocol can
-  shadow: after `--protocol 21step` its thermostat had damping time 1 (D-016);
-  the driver passes and records the damping times (`damping_times` in
-  seeds.json). `Model` takes optional `notes`, shown in the command's
-  `--help`.
+- `polyequil.attractive`: the layer shared by attractive bead-spring models
+  (WP7). A model's command (`polyequil.attractive.driver.main` with the
+  model's `Model`, which carries its folder, citation, hooks and optional
+  `notes` for `--help`) prepares an ensemble with the unchanged Kremer-Grest
+  pipeline and then:
+  - switches the model's interactions on at constant pressure and T = 1
+    (`production.in`, reached at the end of any Kremer-Grest protocol), with a
+    Langevin seed of its own (`switchseed`) and damping times under names no
+    protocol defines (`switchtdamp`, `switchpdamp`, `switchthermo`);
+  - takes every replica through a thermal history: isothermal, quench,
+    continuous cooling or stepwise cooling, each a sequence of
+    constant-pressure stages (`stage.in`: `fix nph` with a Langevin
+    thermostat whose target ramps and holds; the barostat starts each stage
+    at the stage's temperature);
+  - runs NVT production after each stage (`nvt.in`) in one box per set: the
+    mean of the replicas' time-averaged volumes in the shape of the set's
+    cell (`box_edges`), computed once and passed as `boxx`, `boxy`, `boxz`,
+    so the replicas' boxes are equal bit for bit and S(k) averages across
+    them mode by mode.
+  One `--timestep` (default 0.005 tau) serves the switch-on, the stages and
+  the productions. Each stage writes its mean volume over the second half of
+  its hold with the means of the two halves of that window and the variance
+  (`volume.txt`, `read_volume`, `read_volume_halves`); volumes.json records
+  them with `half_mean_drift` and `replica_spread`, and the driver warns when
+  the volume was still drifting by more than the replicas differ. Stages and
+  productions checkpoint every `--checkpoint-steps` steps and continue after
+  an interruption (`stage_resume.in`, `resume.in`) with a new recorded seed;
+  no checkpoint is written or accepted inside the averaging window, so the
+  volume is always the mean over all of it. The switch-on and the stages
+  stop when the density falls below a floor (`rhomin`): a state point
+  without a liquid. A set keeps its replicas and its box: other options,
+  other replicas, replica directories beyond `--replicas`, and an unreadable
+  or inconsistent volumes.json are refused. set.json, volumes.json and each
+  replica's seeds.json record the options, timestep, seeds, damping times,
+  volumes, box and provenance. The commands' `--help` is a user's guide: the
+  two passes, the histories (a jump is a jump of the thermostat's target),
+  the constant-pressure trajectory of a quench and its per-replica box,
+  failures and re-running. `polyequil.attractive.history` (`schedule`,
+  `Stage`, `time_steps`, `step_temperatures`) and
+  `polyequil.attractive.volume` (`mean_volume`, `linear_strain`,
+  `half_mean_drift`, `replica_spread`) are in the API reference.
 
 ### Fixed
 

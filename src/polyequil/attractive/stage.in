@@ -13,6 +13,20 @@
 # fastuntil = 0 leaves the slowevery grid only, and a fastuntil beyond the end
 # of the stage is cut back to it, which LAMMPS would otherwise refuse).
 #
+# A jump of the thermostat is not a jump of the temperature: what changes at
+# step 0 is the thermostat's target, and the kinetic temperature follows over
+# a few tdamp. After a jump from 1 to 0.5 with tdamp = 2 we measured (4000
+# beads, Lennard-Jones cutoff 2.5, three seeds) 0.87 at 0.5 tau, 0.79 at
+# 1 tau, 0.70 at 2 tau, 0.59 at 5 tau and 0.51 at 10 tau. t = 0 is the jump of
+# the target. "Isothermal" and "quench" are the same run, a jump from T = 1
+# and a hold; they differ in fastuntil only.
+#
+# The box in traj.stage.lammpstrj changes from frame to frame and is this
+# replica's own: at constant pressure every replica has its own volume at
+# every instant, hence its own wavevectors, and S(k) of a stage cannot be
+# averaged over replicas mode by mode. Only the productions (nvt.in) share a
+# box.
+#
 # Expects restartin: a restart file written by production.in of this directory
 # (switchon.restart) or by an earlier stage (its restartout). The model's
 # forcefield.in is included again after reading it, always: a restart file
@@ -22,10 +36,19 @@
 # volfile, log.stage.lammps, traj.stage.lammpstrj and, while it runs,
 # stage.checkpoint.<step>.restart files (below).
 #
-# volfile is one line, `<mean volume> <mean density> <n samples>`: the time
+# volfile is one line of six numbers,
+# `<mean volume> <mean density> <n samples> <mean volume, first half>
+# <mean volume, second half> <variance of the volume>`: the time
 # averages of the volume and of the number density atoms/volume (the mean of
 # the density, not atoms over the mean volume) over the last avgsteps steps of
-# the hold, sampled every step, so n samples = avgsteps. avgsteps = 0 asks for
+# the hold, sampled every step, so n samples = avgsteps. The last three say
+# whether the volume was stationary in that window: the means of the volume
+# over its first floor(avgsteps / 2) steps and over the rest of it, and the
+# variance of the volume over all of it (the mean squared deviation from the
+# mean, divided by n samples; successive steps are correlated, so it is the
+# size of the fluctuations, not an error bar). A volume still relaxing after
+# a jump shows as two half means that differ. With avgsteps = 1 both half
+# means are the one sample and the variance is 0. avgsteps = 0 asks for
 # no average and no volfile is written (our choice: a file holding a number
 # that is not an average would be read as one). avgsteps > holdsteps stops
 # LAMMPS with an error message and exit code 1 before anything is run, as does
@@ -58,6 +81,13 @@
 # interrupted run went on past its last checkpoint). The time column is
 # step * dtnpt in every block.
 #
+# The density floor. At zero pressure and a temperature with no liquid the
+# box expands without bound and the run never ends. Every thermoevery steps
+# the number density is compared with rhomin (default 0.3: our choice, far
+# below any melt of these models, above a gas), and below it LAMMPS stops
+# with `ERROR: Fix halt condition for fix-id densityfloor met` and exit code
+# 1: the state point has no liquid at this pressure. rhomin = 0 never stops.
+#
 # With targetevery > 0 the thermostat's target temperature is written every
 # targetevery steps to target.stage.txt as `<step> <target>` (a check of the
 # schedule; appended to, after a comment line, by a resumed stage).
@@ -77,17 +107,24 @@
 #   temperature that sets the barostat's mass and its chain thermostat from the
 #   instantaneous temperature at the first step. Giving tstop makes that
 #   independent of the starting state, and right for the hold, where the
-#   volume is averaged.
-# - pdamp = 10 tau (2000 steps at dtnpt = 0.005), the value of kg's 21step.in.
-#   Hsu and Kremer (J. Chem. Phys. 150, 091101, 2019) do not state theirs;
-#   Frey et al. (2015) used Pdamp = 75 with Nose-Hoover in LAMMPS at
-#   dt = 0.005. A shorter time lets the box follow a temperature ramp and makes
-#   more volume oscillations fit in the averaging window; 10 tau is still
-#   2000 steps, far above the few hundred below which the barostat is unstable,
-#   and the Langevin friction (tdamp = 2 tau) damps the oscillations.
-# - The barostat's state is kept from one stage to the next: LAMMPS stores it
-#   in the restart file and gives it back to the fix of the same ID
-#   (`barostat`).
+#   volume is averaged (it holds because the barostat starts anew, below).
+# - pdamp = 10 tau (2000 steps at dtnpt = 0.005), the value of kg's 21step.in:
+#   our choice, not taken from a paper on these models (we have not checked
+#   what the published simulations used). A short time lets the box follow a
+#   temperature ramp and makes more volume oscillations fit in the averaging
+#   window; 10 tau is still 2000 steps, far above the few hundred below which
+#   the barostat is unstable, and the Langevin friction (tdamp = 2 tau) damps
+#   the oscillations.
+# - The barostat starts every stage anew (at rest, with ptemp = tstop), and
+#   keeps its state through a resume of the same stage. LAMMPS stores a
+#   fix's state in the restart file and gives it back to a fix of the same ID
+#   and style, and fix nph's state includes the temperature ptemp sets, which
+#   is then not applied: a stage that kept the barostat of restartin would
+#   run with the reference temperature of the switch-on, T = 1, whatever
+#   tstop. So a new stage first writes the state it read
+#   to stage.scrub.restart with no fix defined, which leaves the fixes'
+#   states out, reads that file instead and deletes it. The box and the
+#   beads' velocities continue; only the barostat's own velocity is lost.
 # - Checkpoints have their own name, not nvt.in's checkpoint.<step>.restart:
 #   the production runs in the same directory.
 # - A continuation is another realisation from the checkpoint on (a restart
@@ -105,7 +142,7 @@
 #   defaulted: press (0.0), pdamp (10.0), tdamp (2.0), dtnpt (0.005),
 #             thermoevery (100), dumpevery (500), fastuntil (10000),
 #             slowevery (10000), checkpointevery (200000), resume (0),
-#             targetevery (0)
+#             targetevery (0), rhomin (0.3)
 #   with resume = 1: restartin is the checkpoint, lseed a seed not used by
 #             the interrupted run, and every other variable has the value it
 #             had there
@@ -121,6 +158,7 @@ variable    slowevery   index 10000
 variable    checkpointevery index 200000
 variable    resume      index 0
 variable    targetevery index 0
+variable    rhomin      index 0.3
 
 variable    nstage equal ${rampsteps}+${holdsteps}
 variable    cklast equal ${nstage}-${avgsteps}
@@ -139,6 +177,14 @@ if "(${resume} == 1) && ($(step) > ${cklast})" then &
   "quit 1"
 if "${resume} == 1" then "log log.stage.lammps append"
 include     "${model}/forcefield.in"
+# A new stage drops the fix states of restartin (the barostat's reference
+# temperature among them); writing a restart file needs the interactions set.
+if "${resume} != 1" then &
+  "write_restart stage.scrub.restart" &
+  "clear" &
+  "read_restart stage.scrub.restart" &
+  "shell rm stage.scrub.restart" &
+  'include "${model}/forcefield.in"'
 
 if "${resume} != 1" then "reset_timestep 0"
 # After a restart file this also makes the thermo time step * dtnpt again.
@@ -170,11 +216,21 @@ if "${resume} == 1" then &
 else &
   "dump_modify traj first yes"
 
-# One average, over steps nstage - avgsteps + 1 to nstage.
+# One average, over steps nstage - avgsteps + 1 to nstage. The deviations are
+# from the volume now (a constant), so that their squares keep their digits;
+# the first half's mean comes from the same average, with the other steps 0.
 variable    volnow equal vol
 variable    rhonow equal atoms/vol
+variable    vref equal $(vol:%.17g)
+variable    nwindow equal ${avgsteps}
+variable    nhalf equal floor(${avgsteps}/2)
+variable    devnow equal vol-v_vref
+variable    dev2now equal (vol-v_vref)^2
+variable    devfirst equal (vol-v_vref)*(step<=v_cklast+v_nhalf)
 if "${avgsteps} > 0" then &
-  "fix volavg all ave/time 1 ${avgsteps} ${nstage} v_volnow v_rhonow"
+  "fix volavg all ave/time 1 ${avgsteps} ${nstage} v_volnow v_rhonow v_devnow v_dev2now v_devfirst"
+
+fix         densityfloor all halt ${thermoevery} v_rhonow < ${rhomin} error hard
 
 if "(${targetevery} > 0) && (${resume} == 1)" then &
   'fix target all print ${targetevery} "$(step) ${tnow}" append target.stage.txt screen no' &
@@ -189,7 +245,11 @@ if "(${checkpointevery} > 0) && (${checkpointevery} <= ${cklast})" then &
 run         ${nstage} upto
 restart     0
 
-if "${avgsteps} > 0" then &
-  "print '$(f_volavg[1]:%.17g) $(f_volavg[2]:%.17g) ${avgsteps}' file ${volfile} screen no"
+# The formulas are written out in the print: a variable referred to by name
+# there would come back rounded to 15 digits.
+if "${avgsteps} > 1" then &
+  "print '$(f_volavg[1]:%.17g) $(f_volavg[2]:%.17g) ${avgsteps} $(v_vref+f_volavg[5]*v_nwindow/v_nhalf:%.17g) $(v_vref+(f_volavg[3]-f_volavg[5])*v_nwindow/(v_nwindow-v_nhalf):%.17g) $((f_volavg[4]-f_volavg[3]^2)*(f_volavg[4]>f_volavg[3]^2):%.17g)' file ${volfile} screen no" &
+elif "${avgsteps} == 1" &
+  "print '$(f_volavg[1]:%.17g) $(f_volavg[2]:%.17g) 1 $(f_volavg[1]:%.17g) $(f_volavg[1]:%.17g) 0' file ${volfile} screen no"
 
 write_restart ${restartout}

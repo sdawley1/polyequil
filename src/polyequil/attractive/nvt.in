@@ -9,7 +9,7 @@
 # passes the same text to every replica, so the replicas' boxes are equal bit
 # for bit. Scaled from the volume here, they agree to rounding only (1e-14),
 # because each replica starts from a volume of its own; that is not enough to
-# average S(k) over replicas mode by mode (DEFECTS.md D-017). Then the
+# average S(k) over replicas mode by mode. Then the
 # step counter is set to 0 and nprod steps run at temperature temp with fix nve
 # and the Langevin thermostat of kg's production (Gamma = 1/tdamp = 0.5,
 # zero yes), dumping and checkpointing exactly as kg's production.in does:
@@ -26,6 +26,11 @@
 # again after reading it, always. Leaves log.production.lammps,
 # traj.lammpstrj, checkpoint.<step>.restart, final.data and final.restart in
 # the working directory.
+#
+# The timestep. The pressure of a Langevin melt depends on the timestep, so a
+# production in the box a stage fixed must use the stage's timestep (stage.in's
+# dtnpt): the driver passes dt = dtnpt = its --timestep. The default here is
+# kg's 0.01, not stage.in's 0.005: by hand, pass dt.
 #
 # Choices that are ours: the rescaling is instantaneous (velocities are kept,
 # positions scaled by (volume/V)^(1/3), a fraction of a percent when volume is

@@ -272,7 +272,7 @@ def test_a_ramp_ends_at_the_target_temperature_and_averages_the_volume(switched)
     half = np.abs(thermo["step"] - 4000) <= 200
     assert thermo["temp"][half].mean() == pytest.approx(0.8, abs=0.06)
     assert thermo["temp"][:3].mean() == pytest.approx(1.0, abs=3 * noise / 0.6)
-    volume, density, n = (where / "volume.txt").read_text().split()
+    volume, density, n = (where / "volume.txt").read_text().split()[:3]
     assert int(n) == steps["avgsteps"]
     assert (where / "volume.txt").read_text().count("\n") == 1
     seen = thermo["volume"][window]
@@ -293,7 +293,7 @@ def test_the_volume_is_the_mean_over_exactly_the_last_steps(switched):
     where = stage(replica, common, "window", tstop=0.8, dumpevery=100, **steps)
     thermo = read_log(where / "log.stage.lammps")
     assert thermo["step"].tolist() == list(range(301))
-    volume, density, n = (where / "volume.txt").read_text().split()
+    volume, density, n = (where / "volume.txt").read_text().split()[:3]
     last = thermo["volume"][-120:]
     assert int(n) == 120
     # thermo prints 8 significant digits
@@ -334,8 +334,9 @@ def test_stage_edge_cases(switched):
 
 @pytest.mark.lammps
 def test_a_stage_continues_from_a_stage(switched):
-    """restartout of one stage is restartin of the next; the barostat's state
-    comes with it."""
+    """restartout of one stage is restartin of the next: the box continues, the
+    barostat's stored state does not (D-019: with it came the reference
+    temperature of the stage before, and ptemp was ignored)."""
     replica, common = switched
     steps = {"rampsteps": 0, "holdsteps": 200, "avgsteps": 100}
     first = stage(replica, common, "step1", tstop=0.9, **steps)
@@ -345,9 +346,7 @@ def test_a_stage_continues_from_a_stage(switched):
     thermo = read_log(second / "log.stage.lammps")
     assert thermo["step"][0] == 0
     assert thermo["volume"][0] == pytest.approx(end, rel=1e-7)
-    assert (
-        "global fix info was re-assigned" in (second / "log.stage.lammps").read_text()
-    )
+    assert "fix info was re-assigned" not in (second / "log.stage.lammps").read_text()
 
 
 @pytest.mark.lammps
@@ -359,7 +358,7 @@ def test_density_at_zero_pressure_is_above_the_kg_density(switched):
     grid = {"fastuntil": 0, "slowevery": 2000}  # no dense part
     where = stage(replica, common, "T1", tstop=1.0, **steps, **grid)
     assert dump_steps(where / "traj.stage.lammpstrj") == [0, 2000, 4000, 6000]
-    volume, density, _ = map(float, (where / "volume.txt").read_text().split())
+    volume, density, _ = map(float, (where / "volume.txt").read_text().split()[:3])
     assert 0.85 < density < 0.95
     assert N_CHAINS * N_BEADS / volume == pytest.approx(density, rel=1e-3)
     thermo = read_log(where / "log.stage.lammps")
@@ -418,15 +417,17 @@ def test_an_interrupted_production_continues(switched):
     for name, value in first.items():
         command += ["-var", name, str(value)]
     process = subprocess.Popen(command, cwd=where)
+    # Killed once a later checkpoint is there: the one continued from (2000)
+    # is then complete, whatever the kill does to the file being written.
     for _ in range(1200):
-        if (where / "checkpoint.2000.restart").exists():
+        if (where / "checkpoint.3000.restart").exists():
             break
         time.sleep(0.05)
     process.kill()
     process.wait(timeout=60)
     assert not (where / "final.data").exists()
-    step = max(int(p.name.split(".")[1]) for p in where.glob("checkpoint.*.restart"))
-    assert step >= 2000
+    step = 2000
+    assert (where / "checkpoint.2000.restart").exists()
     before = (where / "log.production.lammps").read_text()
     driver.truncate_dump(where / "traj.lammpstrj", step)
     # the resumed run needs neither restartin nor volume, and ends 500 steps on
@@ -518,6 +519,7 @@ def target_rows(where):
 
 
 @pytest.mark.lammps
+@pytest.mark.slow
 def test_a_ramp_interrupted_in_the_middle_continues_on_schedule(switched):
     """Resumed from a checkpoint inside the ramp, the thermostat is where the
     linear schedule has it at that step, not back at tstart."""
@@ -564,7 +566,7 @@ def test_a_ramp_interrupted_in_the_middle_continues_on_schedule(switched):
     # every frame once, and a volume over the whole window
     grid = [*range(0, 10000, 500), 10000]
     assert dump_steps(where / "traj.stage.lammpstrj") == grid
-    volume, _, n = (where / "volume.txt").read_text().split()
+    volume, _, n = (where / "volume.txt").read_text().split()[:3]
     assert int(n) == 2000
     assert float(volume) == pytest.approx(thermo["volume"][window].mean(), rel=5e-3)
     assert (where / "stage.restart").exists()
@@ -597,7 +599,7 @@ def test_a_resumed_stage_averages_exactly_the_whole_window(switched):
     resume_stage(where, common, 1800, lseed=4714, **steps)
     thermo = read_log(where / "log.stage.lammps")
     assert thermo["step"].tolist() == list(range(1800, 3001))
-    volume, density, n = (where / "volume.txt").read_text().split()
+    volume, density, n = (where / "volume.txt").read_text().split()[:3]
     last = thermo["volume"][-1200:]
     assert int(n) == 1200
     assert float(volume) == pytest.approx(last.mean(), rel=2e-8)
@@ -610,6 +612,7 @@ def test_a_resumed_stage_averages_exactly_the_whole_window(switched):
 
 
 @pytest.mark.lammps
+@pytest.mark.slow
 def test_a_killed_stage_resumes_to_the_target_with_every_frame_once(switched):
     """Killed after a checkpoint, a cooling stage is continued to its end."""
     replica, common = switched
@@ -623,16 +626,18 @@ def test_a_killed_stage_resumes_to_the_target_with_every_frame_once(switched):
     for name, value in first.items():
         command += ["-var", name, str(value)]
     process = subprocess.Popen(command, cwd=where)
+    # Killed once a later checkpoint is there: the one continued from (4000)
+    # is then complete, whatever the kill does to the file being written.
     for _ in range(2400):
-        if (where / "stage.checkpoint.4000.restart").exists():
+        if (where / "stage.checkpoint.6000.restart").exists():
             break
         time.sleep(0.05)
     process.kill()
     process.wait(timeout=60)
     assert not (where / "volume.txt").exists()
     assert not (where / "stage.restart").exists()
-    step = checkpoint_steps(where)[-1]
-    assert 4000 <= step <= 28000
+    step = 4000
+    assert step in checkpoint_steps(where)
     resume_stage(where, common, step, lseed=4716, **steps)
     thermo = read_log(where / "log.stage.lammps")
     assert thermo["step"][0] == step and thermo["step"][-1] == 36000
@@ -642,7 +647,7 @@ def test_a_killed_stage_resumes_to_the_target_with_every_frame_once(switched):
     assert thermo["temp"][window].mean() == pytest.approx(0.6, abs=3 * noise)
     grid = [*range(0, 10000, 500), 10000, 20000, 30000]
     assert dump_steps(where / "traj.stage.lammpstrj") == grid
-    volume, _, n = (where / "volume.txt").read_text().split()
+    volume, _, n = (where / "volume.txt").read_text().split()[:3]
     assert int(n) == 8000
     assert float(volume) == pytest.approx(thermo["volume"][window].mean(), rel=5e-3)
     assert checkpoint_steps(where)[-1] == 28000  # none inside the window
@@ -859,3 +864,137 @@ def test_regression_D016_the_switch_on_after_21step_has_its_own_damping(tmp_path
         assert re.search(rf"nph iso 0\.0 0\.0 {barostat} ptemp 1\.0", log)
         assert "langevin 1.0 1.0 1 " not in log
         assert read_log(replica / "log.switchon.lammps")["step"][-1] == 200
+
+
+# ----- the barostat's reference temperature (D-019) -----
+
+
+def barostat_kt(where, common, script, **variables):
+    """Run a stage file through a wrapper that prints kT of fix nph at the end.
+
+    fix nph has no thermostat of its own here; kT of its chain is the
+    reference temperature t0 that ptemp sets: PE_etap[2] / etap[2] of the
+    fix's vector (entries 12 and 4 for an isotropic barostat with a chain of
+    three).
+    """
+    wrapper = where / "kt_wrapper.in"
+    wrapper.write_text(
+        f'include "{ATTRACTIVE / script}"\n'
+        'print "BAROSTAT_KT $(f_barostat[12]/f_barostat[4]:%.12g)"\n'
+    )
+    lammps(wrapper, where, **common, **variables)
+    log = (where / "log.stage.lammps").read_text()
+    return float(re.findall(r"^BAROSTAT_KT (\S+)$", log, re.M)[-1])
+
+
+@pytest.mark.lammps
+def test_regression_D019_ptemp_is_the_stage_s_own_temperature(switched):
+    """D-019: fix nph keeps its reference temperature in the restart file and
+    ignores ptemp when it finds one. A stage must not inherit it from the
+    switch-on (T = 1) or from the stage before, but a resumed stage must keep
+    its own barostat."""
+    replica, common = switched
+    settings = {"restartin": "../switchon.restart", "restartout": "stage.restart"}
+    settings |= {"volfile": "volume.txt", "tstart": 1.0, "rampsteps": 0}
+    settings |= {"holdsteps": 600, "avgsteps": 200, "checkpointevery": 200}
+    first = replica / "kt1"
+    first.mkdir()
+    assert barostat_kt(first, common, "stage.in", tstop=0.5, lseed=41,
+                       **settings) == pytest.approx(0.5, rel=1e-9)  # fmt: skip
+    # the next stage, from the first one's end: its own temperature again
+    second = replica / "kt2"
+    second.mkdir()
+    start = settings | {"restartin": "../kt1/stage.restart", "tstart": 0.5}
+    assert barostat_kt(second, common, "stage.in", tstop=0.3, lseed=42,
+                       **start) == pytest.approx(0.3, rel=1e-9)  # fmt: skip
+    # a ramp: the temperature of the hold, where the volume is averaged
+    ramp = replica / "kt3"
+    ramp.mkdir()
+    cooled = settings | {"rampsteps": 400, "holdsteps": 400}
+    assert barostat_kt(ramp, common, "stage.in", tstop=0.7, lseed=43,
+                       **cooled) == pytest.approx(0.7, rel=1e-9)  # fmt: skip
+    # resumed: the stage's own barostat state comes back, t0 with it
+    for name in ("stage.restart", "volume.txt"):
+        (second / name).unlink()
+    driver.truncate_dump(second / "traj.stage.lammpstrj", 200)
+    resume = {k: v for k, v in start.items() if k != "restartin"}
+    resume |= {"checkpoint": "stage.checkpoint.200.restart", "kg": ATTRACTIVE}
+    before = (second / "log.stage.lammps").read_text()
+    assert barostat_kt(second, common, "stage_resume.in", tstop=0.3, lseed=44,
+                       **resume) == pytest.approx(0.3, rel=1e-9)  # fmt: skip
+    log = (second / "log.stage.lammps").read_text()
+    assert "global fix info was re-assigned" in log[len(before) :]
+    assert "global fix info was re-assigned" not in before
+    # nothing of the scrubbing is left behind
+    assert not list(second.glob("*.scrub*"))
+
+
+# ----- stationarity of the averaged volume, and the density floor -----
+
+
+def test_stage_names_the_volfile_fields_and_the_density_floor():
+    text = (ATTRACTIVE / "stage.in").read_text()
+    header = text[: text.index("\n\n")]
+    fields = "<mean volume> <mean density> <n samples> <mean volume, first half> "
+    fields += "<mean volume, second half> <variance of the volume>"
+    assert fields in " ".join(line.lstrip("# ") for line in header.split("\n"))
+    found = dict(
+        re.findall(r"^variable\s+(\w+)\s+index\s+(\S+)", code("stage.in"), re.M)
+    )
+    assert found["rhomin"] == "0.3"
+    switch_on = dict(
+        re.findall(r"^variable\s+(\w+)\s+index\s+(\S+)", code("production.in"), re.M)
+    )
+    assert switch_on["rhomin"] == "0.3"
+    for name in ("stage.in", "production.in"):
+        assert re.search(r"^fix +densityfloor all halt ", code(name), re.M)
+
+
+@pytest.mark.lammps
+@pytest.mark.parametrize(("hold", "average"), [(300, 120), (300, 121), (40, 1)])
+def test_the_volfile_has_the_half_means_and_the_variance(switched, hold, average):
+    """Fields 4 to 6 against the thermo output of every step: the means over
+    the first floor(n / 2) and the last n - floor(n / 2) steps of the window
+    and the variance (the mean squared deviation) over all n."""
+    replica, common = switched
+    steps = {"rampsteps": 0, "holdsteps": hold, "avgsteps": average, "thermoevery": 1}
+    where = stage(replica, common, f"halves{average}", tstop=0.8, dumpevery=100,
+                  **steps)  # fmt: skip
+    text = (where / "volume.txt").read_text()
+    assert text.count("\n") == 1 and len(text.split()) == 6
+    volume, _, n, first, second, variance = text.split()
+    window = read_log(where / "log.stage.lammps")["volume"][-average:]
+    half = average // 2
+    assert int(n) == average
+    assert float(volume) == pytest.approx(window.mean(), rel=2e-8)
+    if average == 1:  # one sample: no halves, no spread
+        assert (first, second, float(variance)) == (volume, volume, 0.0)
+        return
+    assert float(first) == pytest.approx(window[:half].mean(), rel=2e-8)
+    assert float(second) == pytest.approx(window[half:].mean(), rel=2e-8)
+    # thermo prints 8 digits of a volume near 900: 1e-5, against a spread of 1
+    assert float(variance) == pytest.approx(window.var(), rel=1e-3, abs=1e-4)
+    weighted = (half * float(first) + (average - half) * float(second)) / average
+    assert weighted == pytest.approx(float(volume), rel=1e-12)
+
+
+@pytest.mark.lammps
+def test_a_stage_stops_when_the_density_falls_below_the_floor(switched):
+    """No liquid at this state point: the box would expand without bound. The
+    floor (rhomin) stops the stage with an ERROR; here it is set above the
+    melt's density, 0.9, to see it act."""
+    replica, common = switched
+    where = replica / "floor"
+    where.mkdir()
+    settings = {"restartin": "../switchon.restart", "restartout": "stage.restart"}
+    settings |= {"volfile": "volume.txt", "tstart": 1.0, "tstop": 1.0, "lseed": 51}
+    settings |= {"rampsteps": 0, "holdsteps": 1000, "avgsteps": 500, "rhomin": 2.0}
+    done = lammps(ATTRACTIVE / "stage.in", where, check=False, **common, **settings)
+    assert done.returncode == 1
+    log = (where / "log.stage.lammps").read_text()
+    assert re.search(
+        r"^ERROR: Fix halt condition for fix-id densityfloor met", log, re.M
+    )
+    assert not (where / "stage.restart").exists()
+    assert not (where / "volume.txt").exists()
+    assert read_log(where / "log.stage.lammps")["step"][-1] < 1000

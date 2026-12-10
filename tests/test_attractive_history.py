@@ -28,7 +28,7 @@ def check_counts(stages):
         assert type(stage.dense_steps) is int
         assert 0 <= stage.dense_steps <= stage.ramp_steps + stage.hold_steps
         assert 1 <= stage.average_steps <= stage.hold_steps
-        assert stage.directory == f"T{stage.t_stop:g}" and stage.production
+        assert stage.directory == f"T{stage.t_stop:g}"
     assert stages[0].t_start == history.T_PREPARED
     for before, after in itertools.pairwise(stages):
         assert after.t_start == before.t_stop
@@ -155,7 +155,7 @@ def test_stepwise_goes_down_step_by_step(target, step, timestep, step_time):
 def test_schedules_worked_by_hand():
     # hold 100 tau at dt = 0.005: 20000 steps, the volume averaged over 10000
     assert schedule("isothermal", temperature=0.5, timestep=0.005, hold_time=100.0) == [
-        Stage("T0.5", 1.0, 0.5, 0, 20_000, 10_000, 0, True)
+        Stage("T0.5", 1.0, 0.5, 0, 20_000, 10_000, 0)
     ]
     # isothermal may stay at, or go above, the preparation temperature
     (stage,) = schedule("isothermal", temperature=1.0, timestep=0.005, hold_time=1.0)
@@ -163,23 +163,23 @@ def test_schedules_worked_by_hand():
     schedule("isothermal", temperature=1.5, timestep=0.005, hold_time=1.0)
     # quench: dense frames for 100 tau = 20000 steps, or the whole of a shorter hold
     assert schedule("quench", temperature=0.3, timestep=0.005, hold_time=500.0) == [
-        Stage("T0.3", 1.0, 0.3, 0, 100_000, 50_000, 20_000, True)
+        Stage("T0.3", 1.0, 0.3, 0, 100_000, 50_000, 20_000)
     ]
     assert schedule("quench", temperature=0.3, timestep=0.005, hold_time=50.0) == [
-        Stage("T0.3", 1.0, 0.3, 0, 10_000, 5_000, 10_000, True)
+        Stage("T0.3", 1.0, 0.3, 0, 10_000, 5_000, 10_000)
     ]
     # cooling: (1 - 0.4) / 2e-4 = 3000 tau = 600000 steps of 0.005
     assert schedule(
         "cooling", temperature=0.4, timestep=0.005, hold_time=100.0, cooling_rate=2e-4
-    ) == [Stage("T0.4", 1.0, 0.4, 600_000, 20_000, 10_000, 0, True)]
+    ) == [Stage("T0.4", 1.0, 0.4, 600_000, 20_000, 10_000, 0)]
     # stepwise: 25 tau = 5000 steps at each of 0.8, 0.6 and the remainder step 0.5
     assert schedule(
         "stepwise", temperature=0.5, timestep=0.005, temperature_step=0.2,
         step_time=25.0,
     ) == [
-        Stage("T0.8", 1.0, 0.8, 0, 5_000, 2_500, 0, True),
-        Stage("T0.6", 0.8, 0.6, 0, 5_000, 2_500, 0, True),
-        Stage("T0.5", 0.6, 0.5, 0, 5_000, 2_500, 0, True),
+        Stage("T0.8", 1.0, 0.8, 0, 5_000, 2_500, 0),
+        Stage("T0.6", 0.8, 0.6, 0, 5_000, 2_500, 0),
+        Stage("T0.5", 0.6, 0.5, 0, 5_000, 2_500, 0),
     ]  # fmt: skip
     # a hold of an odd number of steps: the smaller half is averaged
     (stage,) = schedule("isothermal", temperature=0.5, timestep=0.005, hold_time=0.015)
@@ -228,3 +228,56 @@ def test_schedules_worked_by_hand():
 def test_schedule_validates(name, options, named):
     with pytest.raises(ValidationError, match=named):
         schedule(name, timestep=0.005, **options)
+
+
+# ----- review follow-up: tiny steps, long runs, no dead field -----
+
+
+@pytest.mark.parametrize(
+    ("target", "step"),
+    [(1.0 - 5e-13, 1e-13), (1.0 - 3e-13, 1e-13), (1.0 - 1e-12, 4e-13)],
+)
+def test_step_temperatures_refuse_steps_that_rounding_would_merge(target, step):
+    """Steps below the 12 decimals the temperatures are rounded to gave equal
+    temperatures; the result must go down strictly or be refused."""
+    with pytest.raises(ValidationError, match="temperature_step"):
+        step_temperatures(1.0, target, step)
+
+
+@given(st.floats(1e-9, 1.0 - 1e-9), st.floats(1e-13, 1.0))
+@example(1.0 - 5e-13, 1e-13)
+def test_step_temperatures_go_down_strictly_or_are_refused(target, step):
+    try:
+        temperatures = step_temperatures(1.0, target, step)
+    except ValidationError:
+        return
+    assert temperatures[-1] == target and temperatures[0] < 1.0
+    assert all(a > b for a, b in itertools.pairwise(temperatures))
+
+
+def test_a_stage_longer_than_one_lammps_run_is_refused():
+    """`run` takes at most 2^31 - 1 steps in a standard LAMMPS build."""
+    assert history.MAX_RUN_STEPS == 2**31 - 1
+    limit = history.MAX_RUN_STEPS * 0.005
+    for options, named in [
+        ({"hold_time": 1.1 * limit}, "hold_time"),
+        ({"hold_time": 10.0, "cooling_rate": 0.5 / (1.1 * limit)}, "cooling_rate"),
+        ({"hold_time": 0.6 * limit, "cooling_rate": 0.5 / (0.6 * limit)}, "2147483647"),
+    ]:
+        name = "cooling" if "cooling_rate" in options else "isothermal"
+        with pytest.raises(ValidationError, match=named):
+            schedule(name, temperature=0.5, timestep=0.005, **options)
+    with pytest.raises(ValidationError, match="step_time"):
+        schedule("stepwise", temperature=0.5, timestep=0.005, temperature_step=0.1,
+                 step_time=1.1 * limit)  # fmt: skip
+    with pytest.raises(ValidationError, match="switch_time"):
+        time_steps(1.1 * limit, 0.005, "switch_time")
+    (stage,) = schedule("isothermal", temperature=0.5, timestep=0.005,
+                        hold_time=0.9 * limit)  # fmt: skip
+    assert stage.hold_steps < history.MAX_RUN_STEPS
+
+
+def test_a_stage_has_no_production_switch():
+    """Every stage is followed by production: the field that said so is gone."""
+    (stage,) = schedule("isothermal", temperature=0.5, timestep=0.005, hold_time=10)
+    assert not hasattr(stage, "production")
