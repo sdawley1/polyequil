@@ -59,4 +59,8 @@ package are documented in the module that defines them.
 .. automodule:: polyequil.attractive.volume
 
 .. automodule:: polyequil.attractive.model
+
+.. automodule:: polyequil.hsu_kremer
+
+.. automodule:: polyequil.hsu_kremer.potentials
 ```

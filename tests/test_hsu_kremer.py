@@ -538,12 +538,12 @@ def test_lammps_angle_energies_and_torques_equal_the_functions(tmp_path, kappa):
         assert abs(across - (-slope / bond + pair)) <= tolerance, angle
 
 
-def prepared_melt(directory):
-    """A small Kremer-Grest melt (kappa = 1.5, rho = 0.85, T = 1) from polyequil-kg."""
+def prepared_melt(directory, kappa=1.5):
+    """A small Kremer-Grest melt (rho = 0.85, T = 1) from polyequil-kg."""
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
     command = [sys.executable, "-m", "polyequil.kg.driver", "--runs", str(directory)]
-    command += ["--kappa", "1.5", "--replicas", "1", "--n-chains", "60"]
+    command += ["--kappa", str(kappa), "--replicas", "1", "--n-chains", "60"]
     command += ["--n-beads", "20", "--production-steps", "3000", "--start-kuhn-length"]
     subprocess.run(command, check=True, capture_output=True)
     (replica,) = directory.glob("*/rep000")
@@ -617,3 +617,95 @@ def test_the_attraction_brings_the_pressure_near_zero_and_nve_conserves_energy(
     assert abs(attractive) < 1.0 and attractive < wca - 3.5
     start, end = (float(x) for x in re.findall(r"^ENERGY (\S+)$", log, re.MULTILINE))
     assert abs(end - start) < 5e-4
+
+
+# The Kremer-Grest melt of final.data, at its stiffness ktheta; with usehk = 1
+# switched to this model. 20 tau with the thermostat, then NVE: 30 tau at
+# dt = 0.005 and 30 tau at dt = 0.01, the total energy per bead every tau.
+NVE = """
+units       lj
+atom_style  angle
+boundary    p p p
+bond_style  fene
+angle_style cosine
+pair_style  lj/cut 1.122462048309373
+read_data   final.data
+bond_coeff  1 30.0 1.5 1.0 1.0
+angle_coeff 1 ${ktheta}
+special_bonds fene
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+if "${usehk} == 1" then "include ${model}/forcefield.in"
+fix         integrate all nve
+fix         thermostat all langevin 1.0 1.0 2.0 4321 zero yes
+timestep    0.005
+thermo_style custom step temp press pe etotal
+thermo_modify norm yes
+thermo      1000
+run         4000
+unfix       thermostat
+variable    e equal etotal
+
+reset_timestep 0
+fix         rows all print 200 "$(step) $(v_e:%.12g)" file energy_0.005.txt screen no
+run         6000
+unfix       rows
+
+reset_timestep 0
+timestep    0.01
+fix         rows all print 100 "$(step) $(v_e:%.12g)" file energy_0.01.txt screen no
+run         3000
+"""
+NVE_TIMESTEPS = (0.005, 0.01)  # constant-pressure stages, NVT production
+
+
+def energy_drift(directory, timestep):
+    """Slope (epsilon per bead per tau) and scatter about it of an NVE energy."""
+    step, energy = np.loadtxt(directory / f"energy_{timestep}.txt", comments="#").T
+    time = step * timestep
+    slope, start = np.polyfit(time, energy, 1)
+    return slope, float(np.std(energy - (start + slope * time)))
+
+
+@pytest.mark.lammps
+@pytest.mark.parametrize("kappa", [0.0, 1.5])
+def test_nve_conserves_energy_at_both_timesteps_as_well_as_kremer_grest(
+    tmp_path, kappa
+):
+    """30 tau of NVE at dt = 0.005 and at 0.01, this model against WCA.
+
+    The shared driver integrates the constant-pressure stages with 0.005 and
+    NVT production with 0.01; the papers state no timestep for this model.
+    The reference is the Kremer-Grest melt the model starts from (FENE, WCA,
+    cosine bending) in the same test, for which 0.01 is the standard value.
+    1200 beads, energy per bead every tau, a straight line fitted.
+
+    Measured when this was written, on 2000 beads over 100 tau, drift in
+    epsilon per bead per tau (scatter about the line in brackets):
+    k_theta = 0:   0.005: +3.3e-6 (1.5e-4), WCA +3.3e-6 (2.0e-4);
+                   0.01:  -1.9e-6 (7.7e-4), WCA -3.3e-6 (8.0e-4).
+    k_theta = 1.5: 0.005: -1.2e-6 (1.9e-4), WCA +2.3e-6 (1.9e-4);
+                   0.01:  +1.8e-5 (6.8e-4), WCA +3.2e-5 (8.7e-4).
+    The tabulated force field is no worse than WCA at either timestep. The
+    bounds: a drift below 2e-4 (ten times the largest measured; over the
+    thermostat's damping time 2 tau that is 4e-4 epsilon per bead), and a
+    scatter at most twice that of WCA at the same timestep.
+    """
+    replica = prepared_melt(tmp_path, kappa)
+    measured = {}
+    for use_hk in (0, 1):
+        run_lammps(replica, NVE, kappa, ktheta=kappa, usehk=use_hk)
+        measured[use_hk] = {dt: energy_drift(replica, dt) for dt in NVE_TIMESTEPS}
+    for timestep in NVE_TIMESTEPS:
+        (wca_drift, wca_scatter), (drift, scatter) = (
+            measured[use_hk][timestep] for use_hk in (0, 1)
+        )
+        print(
+            f"NVE k_theta = {kappa}, dt = {timestep}: drift {drift:+.2e} per bead "
+            f"per tau (scatter {scatter:.1e}); WCA {wca_drift:+.2e} ({wca_scatter:.1e})"
+        )
+        assert abs(drift) < 2e-4, (kappa, timestep, drift)
+        assert 0.0 < scatter < 2.0 * wca_scatter, (kappa, timestep, scatter)

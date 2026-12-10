@@ -434,7 +434,7 @@ def pair_table() -> str:
     same number of points: LAMMPS then uses the file's values as its
     interpolation table, with no spline fit in between. Linear interpolation
     in r^2 reproduces the functions for r >= 0.8 to `PAIR_ENERGY_ACCURACY`
-    (1e-5 epsilon) and to `PAIR_FORCE_ACCURACY` (1e-6) times max(1, |F|);
+    (1e-5 epsilon) and to `PAIR_FORCE_ACCURACY` (1e-6) times max(1, abs(F));
     in the well both errors are below 1e-7. Below r_cut / 2 = 0.561, where
     the energy is 3968 epsilon, LAMMPS stops with an error.
 

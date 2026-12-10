@@ -25,6 +25,18 @@ version and date.
   `forcefield.in`, and the hooks (`check_kappa`, `write_files`) for the shared
   driver of attractive models; k_theta = 0 and the published 0.5, 1.0, 1.5,
   2.0 only (WP7).
+- `polyequil.hsu_kremer` and the `polyequil-hsu-kremer` command: the
+  attractive bead-spring model of Hsu and Kremer (J. Chem. Phys. 150, 091101,
+  2019), written from the papers: pair and bending potentials as functions,
+  their LAMMPS tables with a stated accuracy, and `forcefield.in`. The command
+  is the shared driver of attractive models run with this model: melts are
+  prepared with any of the six Kremer-Grest protocols (ordinary cosine bending
+  at k_theta), the model is switched on at constant pressure and T = 1, and a
+  thermal history (`--history isothermal`, `quench`, `cooling` or `stepwise`)
+  takes every replica to NVT production in the set's mean volume. k_theta = 0
+  (no bending potential, our choice) and the published 0.5, 1.0, 1.5, 2.0
+  only; `--help` and the package docstring say which settings are the papers'
+  and which are ours, with one example command per history (WP7).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
