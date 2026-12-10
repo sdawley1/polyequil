@@ -101,3 +101,14 @@ ORIENTATIONAL_INDEX: str = "X_Q = S_Q(0) / (T chi) - 1"
 INDEX_ERROR_PROPAGATION: str = (
     "first order, independent errors in numerator and response"
 )
+
+# ----- isothermal compressibility as a response (k_B = 1, LJ units) -----
+KAPPA_T_RESPONSE: str = (
+    "kappa_T = 1 / K, K = dP/dln(rho) at rho0: slope at 0 of a quadratic fitted, "
+    "with equal weights, to the mean NVT pressures against ln(rho / rho0), at "
+    "densities reached by an affine rescaling of one configuration"
+)
+KAPPA_T_POOLING: str = (
+    "mean and standard error across independent parents; a parent's values at "
+    "several ages are averaged before pooling"
+)

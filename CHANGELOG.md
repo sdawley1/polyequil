@@ -10,6 +10,15 @@ version and date.
 
 ### Added
 
+- `polyequil.isothermal_compressibility` and the `polyequil-kappa-t` command:
+  kappa_T of finished Kremer-Grest run sets, measured as a response. Short NVT
+  runs at rho0 (1 + eps), eps = 0, ±1 % and ±2 %, branch off each replica's
+  frames at three ages by default (first, logarithmic middle, last; `--ages`
+  takes any times); kappa_T = 1 / K from a quadratic fit of P against
+  ln(rho / rho0), with the error bar from the spread across replicas, reported
+  per age and pooled over the ages together with a paired t test of whether
+  the ages agree. The pooled `Estimate` is the `kappa_t` input of
+  `density_index` (WP7, #22).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue

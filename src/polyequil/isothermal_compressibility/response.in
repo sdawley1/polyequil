@@ -1,0 +1,63 @@
+# Response run for the isothermal compressibility: one density, one parent.
+#
+# Reads a frame of a finished Kremer-Grest replica (the parent), rescales the
+# box and every bead position by the same factor so that the density becomes
+# rho0 (1 + eps), and runs NVT at T = 1 while logging the pressure.
+# polyequil-kappa-t (driver.py in this directory) runs this file once per
+# parent, age and strain and fits kappa_T to the pressures.
+#
+# The frame is restored as handover.in of polyequil.kg restores one:
+# initial.data gives the topology, read_dump the positions, image flags and
+# velocities (and here the box too). The force field, the neighbour settings,
+# the integrator and the thermostat are those of handover.in and
+# production.in (FENE + WCA, cosine bending, fix nve + fix langevin with
+# Gamma = 0.5), and dt must be production's: the response has to be measured
+# in the ensemble the structure factor was sampled from. A test compares
+# these lines with handover.in.
+#
+# The rescaling is affine (change_box ... remap), so bonds change length by
+# eps / 3 and the pressure overshoots for a few tau before it settles; the
+# driver discards the start of the log. Nothing is dumped.
+#
+# Required variables (pass with -var NAME VALUE):
+#   parent   replica directory holding initial.data and traj.lammpstrj
+#   step     timestep of the frame to start from (it must be in the dump)
+#   eps      density strain: the run is at rho0 (1 + eps); 0 for the reference
+#   ktheta   bending stiffness      lseed   Langevin seed
+#   nsteps   steps to run           dt      timestep, tau
+#   thermoevery   steps between thermo lines
+#
+# Run from inside the directory that is to hold log.lammps.
+
+units       lj
+atom_style  angle
+boundary    p p p
+read_data   ${parent}/initial.data
+read_dump   ${parent}/traj.lammpstrj ${step} x y z ix iy iz vx vy vz box yes replace yes
+
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+angle_style cosine
+angle_coeff 1 ${ktheta}
+special_bonds fene
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+
+# rho -> rho (1 + eps): every box edge and coordinate times (1 + eps)^(-1/3)
+variable    scale equal (1.0+${eps})^(-1.0/3.0)
+change_box  all x scale ${scale} y scale ${scale} z scale ${scale} remap
+
+fix         integrate all nve
+fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
+
+reset_timestep 0
+timestep    ${dt}
+thermo_style custom step time temp press pe ebond eangle density vol
+thermo_modify norm yes flush yes
+thermo      ${thermoevery}
+run         ${nsteps}
