@@ -3,12 +3,13 @@ Potentials of the Hsu-Kremer model, their LAMMPS tables, and the driver hooks.
 
 The model is that of H.-P. Hsu and K. Kremer, "A coarse-grained polymer model
 for studying the glass transition", J. Chem. Phys. 150, 091101 (2019),
-arXiv:1812.09769 (erratum: J. Chem. Phys. 150, 159902, 2019, which corrects a
-figure and labels, no parameter). It was written from the text and equations
-of that paper and of two restatements by the same authors, J. Chem. Phys.
-153, 144902 (2020), arXiv:2009.08999 (section II.A), and J. Chem. Phys. 159,
-071104 (2023), arXiv:2306.01560 (supplement, "Simulation models"). No
-simulation code was consulted.
+arXiv:1812.09769. It was written from the text and equations of that paper
+and of two restatements by the same authors, J. Chem. Phys. 153, 144902
+(2020), arXiv:2009.08999 (section II.A), and J. Chem. Phys. 159, 071104
+(2023), arXiv:2306.01560 (supplement, "Simulation models"). No simulation
+code was consulted. The 2019 paper has an erratum, J. Chem. Phys. 150, 159902
+(2019), which we have not read: it is reported to correct a figure and
+labels, and it is cited so that a reader can check.
 
 What the papers print (LJ units; theta is the angle between successive bond
 vectors, 0 for a straight chain):
@@ -22,10 +23,16 @@ vectors, 0 for a straight chain):
   zero at both ends and the pressure is 0 at rho = 0.85, T = 1.
 - Bending (2019, eq. 2): U_BEND(theta) = -a_theta sin^2(b_theta theta) for
   0 < theta < theta_c = pi / b_theta, where the force vanishes, replacing
-  k_theta (1 - cos theta). a_theta = 4.5 and b_theta = 1.5 match the chains
-  of k_theta = 1.5; the summary gives, "keeping alpha = 0.5145", a_theta = 4.5
-  for 0 <= k_theta <= 2 and b_theta = 1.32, 1.40, 1.50, 1.70 for
-  k_theta = 0.5, 1.0, 1.5, 2.0.
+  k_theta (1 - cos theta). That is the bending energy of polyequil.kg and of
+  LAMMPS's `angle_style cosine`, which write it k_theta (1 + cos theta) with
+  the angle at the middle bead (180 degrees for a straight chain) in place of
+  the angle between successive bonds: one potential, two angle conventions.
+  The paper reports that a_theta = 4.5 and b_theta = 1.5 match the chain
+  conformations of k_theta = 1.5 at T = 1 and nearly keep them on cooling;
+  its summary gives, "keeping alpha = 0.5145", a_theta = 4.5 for
+  0 <= k_theta <= 2 and b_theta = 1.32, 1.40, 1.50, 1.70 for
+  k_theta = 0.5, 1.0, 1.5, 2.0. That match is the papers' statement, not a
+  result of this package: see the notes of polyequil.hsu_kremer.
 
 Where the papers are silent or disagree, and what this module does (the list
 `OUR_CHOICES` goes into every run's record):

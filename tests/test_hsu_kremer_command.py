@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 from importlib.metadata import entry_points
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -97,8 +98,14 @@ def test_help_says_what_a_user_must_know(capsys, flag):
     assert "0 is our choice, not a published one" in notes
     assert "no bending" in notes and "--kappa 0.0 1.5" in notes
     assert "refused before anything is built" in notes
-    assert "k_theta (1 - cos theta)" in notes and "At the switch-on" in notes
+    assert "k_theta (1 - cos theta)" in notes and "the switch-on" in notes
+    assert "k_theta (1 + cos theta)" in notes and "the same potential" in notes
     assert "The papers':" in notes and "Ours" in notes
+    # the switch-on transient and the conformations: what we saw, as ours
+    assert "strong transient" in notes and "Our observation" in notes
+    assert "--switch-time at least 50 tau" in notes
+    assert "The papers report" in notes and "not yet ours" in notes
+    assert "Validate\n  the conformations at pilot scale" in notes
     assert "pair_style table and angle_style table" in notes
     for option in ("--history", "--temperature", "--switch-time", "--kappa"):
         assert option in usage
@@ -137,11 +144,49 @@ def test_an_unsupported_stiffness_is_refused_before_anything_is_built(
     assert not (tmp_path / "runs").exists()
 
 
+def test_the_schedules_are_attributed_to_the_papers_that_print_them():
+    """0.025 every 30000 tau is Singh et al. (2020) and the 2023 paper's.
+
+    The 2020 paper in J. Chem. Phys. (153, 144902) has no cooling schedule.
+    """
+    for text in (command.NOTES, command.__doc__):
+        flat = " ".join(text.split())
+        assert "Macromolecules 53, 7312" in flat and "0.025 every 30000 tau" in flat
+        assert "in 2020 and 2023" not in flat and "2020 and 2023 papers" not in flat
+    assert "has no cooling schedule" in " ".join(command.__doc__.split())
+
+
+def test_no_docstring_states_what_the_erratum_says_as_fact():
+    for path in sorted(potentials.DIRECTORY.glob("*.py")):
+        flat = " ".join(path.read_text().split())
+        assert "which corrects" not in flat
+    assert "which we have not read" in " ".join(potentials.__doc__.split())
+
+
+def test_the_package_runs_as_a_module():
+    words = [sys.executable, "-m", "polyequil.hsu_kremer", "--help"]
+    done = subprocess.run(words, capture_output=True, text=True)
+    assert done.returncode == 0 and command.NOTES in done.stdout
+    assert done.stdout.startswith("usage: polyequil-hsu-kremer")
+
+
 def documented_commands():
     """The example command lines of the package docstring, as argument lists."""
     text = command.__doc__.split("::", 1)[1].split("(each command", 1)[0]
     lines = " ".join(text.split()).split("polyequil-hsu-kremer ")[1:]
     return [line.split() for line in lines]
+
+
+def test_the_user_guide_has_the_docstrings_commands():
+    """docs/api.md shows the same four command lines, one per history."""
+    guide = (Path(__file__).resolve().parents[1] / "docs/api.md").read_text()
+    section = guide.split("## Attractive melts: `polyequil.hsu_kremer`", 1)[1]
+    block = section.split("```bash\n", 1)[1].split("```", 1)[0]
+    lines = [ln for ln in block.splitlines() if not ln.startswith("#")]
+    shown = " ".join(" ".join(lines).replace("\\", " ").split())
+    commands = [w.split() for w in shown.split("polyequil-hsu-kremer ")[1:]]
+    assert commands == documented_commands()
+    assert "at least 50 tau" in section and "pilot scale" in section
 
 
 def test_the_documented_examples_are_valid_command_lines(tmp_path, capsys):
@@ -190,13 +235,20 @@ def read(path):
 
 
 def interrupt(runs, arguments, checkpoint):
-    """Start the command and stop it with SIGINT once `checkpoint` exists."""
+    """Start the command and stop it with SIGINT once `checkpoint` exists.
+
+    The caller names a checkpoint later than the one it requires the resumed
+    run to start from at the earliest: LAMMPS may be stopped while it writes
+    the newest one, and the driver then falls back to the one before.
+    """
     words = words_of(runs, *arguments)
     process = subprocess.Popen(words, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     for _ in range(12000):
         if checkpoint.exists() or process.poll() is not None:
             break
         time.sleep(0.02)
+    assert process.poll() is None, "the run ended before it could be interrupted"
+    assert checkpoint.exists(), f"{checkpoint} was not written in 240 s"
     process.send_signal(signal.SIGINT)
     process.communicate(timeout=120)
     assert process.returncode == 128 + signal.SIGINT
@@ -365,7 +417,16 @@ def test_the_replicas_of_a_set_have_one_box_and_their_structure_factor_averages(
 
 
 @pytest.mark.lammps
-@pytest.mark.parametrize("protocol", sorted(PROTOCOL_OPTIONS))
+@pytest.mark.parametrize(
+    "protocol",
+    [
+        # the two with a long force-capped stage take 10 to 20 s
+        pytest.param(name, marks=pytest.mark.slow)
+        if name in ("gamers", "svaneborg2016")
+        else name
+        for name in sorted(PROTOCOL_OPTIONS)
+    ],
+)
 def test_each_other_protocol_reaches_production(tmp_path, protocol):
     """fast_pushoff is the default of the test above; here are the other five."""
     assert {*PROTOCOL_OPTIONS, "fast_pushoff"} == set(kg_driver.PROTOCOLS)
@@ -401,13 +462,14 @@ def test_a_runs_directory_with_a_space(tmp_path):
 
 
 @pytest.mark.lammps
+@pytest.mark.slow
 def test_an_interrupted_production_is_completed_by_the_same_command(tmp_path):
     """Stopped after a checkpoint; the resumed run reads the tables again."""
     runs = tmp_path / "runs"
     arguments = (*ISOTHERMAL, "--production-steps", "40000")
     arguments += ("--checkpoint-steps", "2000")
     set_dir = runs / "hsu_kremer_N20_k1.5_msid_matching_fixed_isothermal_T0.8_P0"
-    interrupt(runs, arguments, set_dir / "rep000/T0.8/checkpoint.4000.restart")
+    interrupt(runs, arguments, set_dir / "rep000/T0.8/checkpoint.6000.restart")
     assert not (set_dir / "rep000/T0.8/final.data").exists()
     done = run(runs, *arguments)
     assert f"resuming {set_dir}/rep000/T0.8 from step" in done.stdout
@@ -469,7 +531,7 @@ def test_an_interrupted_stage_is_completed_by_the_same_command(tmp_path):
     n_stage = 20000
     set_dir = runs / "hsu_kremer_N20_k1.5_msid_matching_fixed_isothermal_T0.8_P0"
     where = set_dir / "rep000/T0.8"
-    interrupt(runs, arguments, where / "stage.checkpoint.2000.restart")
+    interrupt(runs, arguments, where / "stage.checkpoint.3000.restart")
     assert not (where / "volume.txt").exists() and not (where / ".stage_done").exists()
     done = run(runs, *arguments)
     assert f"resuming stage {where} from step" in done.stdout

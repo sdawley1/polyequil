@@ -27,6 +27,14 @@
 # LAMMPS substitutes no variable inside quotes and splits an unquoted path at
 # spaces (it then stops with "cannot open pair table potential file"). Pass it
 # relative to the run directory when the absolute path has one.
+#
+# LAMMPS prints, every time this file is included, "WARNING: 1 of 28001 force
+# values in table HSU_KREMER_PAIR are inconsistent with -dE/dr". It is
+# expected and harmless: the one value is the node at r_cut = 2^(1/6), where
+# the force is zero and its slope has a kink (WCA ends, the well begins), so
+# the energy difference across the two neighbouring nodes, which LAMMPS
+# compares with, is not zero there (3.6e-4 against 0). Every other node agrees
+# to better than 1e-3 of the force (tests/test_hsu_kremer.py).
 
 bond_style  fene
 bond_coeff  * 30.0 1.5 1.0 1.0

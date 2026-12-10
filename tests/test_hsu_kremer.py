@@ -298,6 +298,24 @@ def test_pair_table_has_the_lammps_layout():
     assert np.abs(r - R_CUT).min() < 1e-14
 
 
+def test_the_one_force_value_lammps_calls_inconsistent_is_the_node_at_r_cut():
+    """LAMMPS warns: "1 of 28001 force values ... inconsistent with -dE/dr".
+
+    forcefield.in's header explains it. The comparison made here is the
+    tabulated force against the energy difference across the two neighbouring
+    nodes: they disagree at the node of r_cut only, where the force is zero
+    and its slope has a kink, and agree to 1e-3 of the force everywhere else.
+    """
+    r, energy, force = PAIR_ROWS[:, 1], PAIR_ROWS[:, 2], PAIR_ROWS[:, 3]
+    slope = -(energy[2:] - energy[:-2]) / (r[2:] - r[:-2])
+    off = np.abs(force[1:-1] - slope) > 1e-3 * np.abs(slope)
+    (node,) = np.flatnonzero(off) + 1
+    assert r[node] == pytest.approx(R_CUT, rel=1e-15)
+    assert abs(force[node]) < 1e-14 and slope[node - 1] == pytest.approx(3.6e-4, 0.01)
+    header = (hk.DIRECTORY / "forcefield.in").read_text()
+    assert f"1 of {hk.PAIR_TABLE_POINTS} force" in header
+
+
 @given(st.floats(hk.PAIR_ACCURACY_R_MIN, R_ATT))
 def test_pair_table_reproduces_the_functions_between_nodes(r):
     """Linear in r^2 between nodes, as pair_style table linear does."""
@@ -671,6 +689,7 @@ def energy_drift(directory, timestep):
 
 
 @pytest.mark.lammps
+@pytest.mark.slow
 @pytest.mark.parametrize("kappa", [0.0, 1.5])
 def test_nve_conserves_energy_at_both_timesteps_as_well_as_kremer_grest(
     tmp_path, kappa
