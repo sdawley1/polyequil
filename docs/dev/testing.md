@@ -44,7 +44,7 @@ Prefer these over "looks right". Shared builders for each live in
 | T5 | Independent isotropic unit vectors | $\langle\mathsf Q{:}\mathsf Q\rangle/N_b = 2/3$; $\langle P_2^2\rangle = 1/5$; $\langle\mathsf Q\rangle = 0$ |
 | T6 | Synthetic $S(q)=S_0+aq^2$ with exponential noise | Extrapolation recovers $S_0$ within its reported interval at nominal coverage |
 | T7 | AR(1) time series | Block averaging recovers the known standard error |
-| T8 | Non-interacting rods in the aligning field | $\langle P_2\rangle = \beta h/5 + O(h^2)$, so the orientational index is 0 |
+| T8 | Non-interacting rods in the aligning field | $\langle P_2\rangle = a/5 + a^2/35 - a^3/175 + O(a^4)$, $a=\beta h$, so the orientational index is 0 |
 
 Other independent references: a brute-force double loop for anything
 vectorized, heteromorph's routines for $S(q)$ and $g(r)$ (run as an

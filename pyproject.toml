@@ -25,6 +25,8 @@ dependencies = [
 
 [project.scripts]
 polyequil-kg = "polyequil.kg.driver:main"  # build and run Kremer-Grest melts
+# chi of finished run sets, as the response to an aligning field
+polyequil-chi = "polyequil.orientational_susceptibility.driver:main"
 # kappa_T of finished run sets, as a response
 polyequil-kappa-t = "polyequil.isothermal_compressibility.driver:main"
 polyequil-grest = "polyequil.grest:main"  # Grest's attractive melts

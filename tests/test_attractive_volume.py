@@ -84,13 +84,13 @@ def test_read_volume_rejects_what_is_not_a_volume_file(tmp_path, text):
         read_volume(path)
 
 
-# ----- the one box of a set (D-017) -----
+# ----- the one box of a set (D-023) -----
 
 edges = st.floats(1.0, 1e3)
 
 
 @given(volumes, st.tuples(edges, edges, edges))
-@example(966.1947885305983, (9.799, 9.799, 9.799))  # the set of D-017
+@example(966.1947885305983, (9.799, 9.799, 9.799))  # the set of D-023
 def test_box_edges_have_the_volume_and_the_shape(volume, shape):
     box = box_edges(volume, shape)
     assert len(box) == 3 and all(type(edge) is float for edge in box)

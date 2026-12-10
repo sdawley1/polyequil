@@ -1,0 +1,61 @@
+# The aligning field U = -h sum_s P2(u_s . n) over every segment of nseg
+# bonds (from bead i to bead i + nseg of a chain, every i; the bonds when
+# nseg = 1), and its measurements as thermo variables. Included by
+# response.in (and by tests).
+#
+# Two implementations of the same field (polyequil conventions.ALIGNING_FIELD):
+#   fieldfix = python (default): field.py of this directory, run by the Python
+#       interpreter embedded in LAMMPS (PYTHON package, with NumPy and the
+#       lammps module importable there). One MPI process only. The field
+#       energy and virial are not part of LAMMPS's pe and pressure; the
+#       scalar pressure is still right, because the field's virial is
+#       traceless.
+#   fieldfix = plugin: fix orient/field, in C++ (fix_orient_field/), loaded
+#       from the file named by the variable plugin (orient_field_plugin.so;
+#       PLUGIN package). Any number of processes;
+#       its energy and virial are added to pe and to the pressure tensor.
+#
+# Defines, for thermo output:
+#   v_efield   field energy U, epsilon (extensive)
+#   v_qxx v_qyy v_qzz v_qxy v_qxz v_qyz   mean order tensor
+#              sum_s (u_s u_s - I/3) / N_s; <P2> along n is (3/2) n.q.n
+#
+# Variables: h (field strength, epsilon), nx ny nz (direction; normalized by
+# the field), here (this directory), fieldfix and plugin (see above), and
+# nseg (bonds per segment; default 1). With nseg > 1 the atom IDs of every
+# chain must be consecutive (both implementations check), and on several
+# processes the ghost cutoff must exceed the longest segment.
+
+variable    fieldfix index python
+variable    nseg index 1
+
+if "${fieldfix} == python" then &
+  "python      source ${here}/field.py" &
+  "python      lammps_setup input 5 ${h} ${nx} ${ny} ${nz} ${nseg} format ffffi exists" &
+  "python      lammps_setup invoke" &
+  "python      lammps_energy return v_efield format f exists" &
+  "python      lammps_qxx return v_qxx format f exists" &
+  "python      lammps_qyy return v_qyy format f exists" &
+  "python      lammps_qzz return v_qzz format f exists" &
+  "python      lammps_qxy return v_qxy format f exists" &
+  "python      lammps_qxz return v_qxz format f exists" &
+  "python      lammps_qyz return v_qyz format f exists" &
+  "variable    efield python lammps_energy" &
+  "variable    qxx python lammps_qxx" &
+  "variable    qyy python lammps_qyy" &
+  "variable    qzz python lammps_qzz" &
+  "variable    qxy python lammps_qxy" &
+  "variable    qxz python lammps_qxz" &
+  "variable    qyz python lammps_qyz" &
+  "fix         field all python/invoke 1 post_force lammps_post_force" &
+else &
+  "plugin      load ${plugin}" &
+  "fix         field all orient/field ${h} ${nx} ${ny} ${nz} nseg ${nseg}" &
+  "fix_modify  field energy yes virial yes" &
+  "variable    efield equal f_field" &
+  "variable    qxx equal f_field[1]" &
+  "variable    qyy equal f_field[2]" &
+  "variable    qzz equal f_field[3]" &
+  "variable    qxy equal f_field[4]" &
+  "variable    qxz equal f_field[5]" &
+  "variable    qyz equal f_field[6]"

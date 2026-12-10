@@ -584,7 +584,7 @@ def melt(tmp_path_factory):
     command = ["lmp", "-in", str(KG / "fast_pushoff.in"), "-log", "none"]
     command += ["-var", "kg", str(KG), "-var", "vseed", "11", "-var", "lseed", "12"]
     command += ["-var", "nprod", "5000", "-var", "ktheta", "0.0"]
-    # production.in needs fastuntil <= nprod (D-015); kg's driver passes it too
+    # production.in needs fastuntil <= nprod (D-021); kg's driver passes it too
     command += ["-var", "fastuntil", "5000"]
     done = subprocess.run(command, cwd=replica, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout[-2000:]

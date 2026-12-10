@@ -55,7 +55,7 @@ PASSED = {
 INCLUDES = {"resume.in": ("nvt.in",)}
 # Defaults the contract fixes; the driver may pass any of them.
 DEFAULTS = {
-    # D-016: the switch-on's damping times have names no KG file defines
+    # D-022: the switch-on's damping times have names no KG file defines
     "production.in": {"press": "0.0", "switchtdamp": "2.0", "dtnpt": "0.005"}
     | {"switchpdamp": "10.0"},
     "stage.in": {"press": "0.0", "tdamp": "2.0", "dtnpt": "0.005"},
@@ -335,7 +335,7 @@ def test_stage_edge_cases(switched):
 @pytest.mark.lammps
 def test_a_stage_continues_from_a_stage(switched):
     """restartout of one stage is restartin of the next: the box continues, the
-    barostat's stored state does not (D-019: with it came the reference
+    barostat's stored state does not (D-025: with it came the reference
     temperature of the stage before, and ptemp was ignored)."""
     replica, common = switched
     steps = {"rampsteps": 0, "holdsteps": 200, "avgsteps": 100}
@@ -658,7 +658,7 @@ def test_a_killed_stage_resumes_to_the_target_with_every_frame_once(switched):
 @pytest.mark.parametrize("step", [250, 500, 750])
 def test_the_time_column_continues_after_a_resume(switched, step):
     """The time column of a resumed production is step * dt, not the time since
-    the checkpoint (LAMMPS restores it at the timestep command; see D-020)."""
+    the checkpoint (LAMMPS restores it at the timestep command; see D-026)."""
     replica, common = switched
     where = stage(replica, common, f"time{step}", tstop=0.9, rampsteps=0,
                   holdsteps=200, avgsteps=100)  # fmt: skip
@@ -706,7 +706,7 @@ def test_the_switch_on_uses_switchseed_and_by_default_the_protocol_s_seed(switch
     assert ends["default"] != ends["other"]
 
 
-# ----- one production box for a set (D-017) -----
+# ----- one production box for a set (D-023) -----
 
 
 def box_bounds(path):
@@ -726,8 +726,8 @@ def test_nvt_takes_the_box_edges_when_given():
 
 
 @pytest.mark.lammps
-def test_regression_D017_nvt_gives_two_states_the_same_box_bit_for_bit(switched):
-    """D-017: two end states with volumes of their own, the same edges passed
+def test_regression_D023_nvt_gives_two_states_the_same_box_bit_for_bit(switched):
+    """D-023: two end states with volumes of their own, the same edges passed
     as text: the production boxes are equal as printed, before and after a
     resume. Scaled from the volume inside LAMMPS they need not be."""
     replica, common = switched
@@ -759,7 +759,7 @@ def test_regression_D017_nvt_gives_two_states_the_same_box_bit_for_bit(switched)
     assert volumes[0] != volumes[1]
 
 
-# ----- the switch-on inside a Kremer-Grest session (D-016) -----
+# ----- the switch-on inside a Kremer-Grest session (D-022) -----
 
 TABLE_PROTOCOLS = ("gamers.in", "svaneborg2016.in", "auhl2003.in")
 KG_FILES = ("fast_pushoff.in", "bruteforce.in", "21step.in", "handover.in",
@@ -797,8 +797,8 @@ def kg_definitions(tmp_path_factory):
     return found
 
 
-def test_regression_D016_no_kg_file_defines_a_default_of_the_switch_on(kg_definitions):
-    """D-016: production.in runs at the end of a KG protocol's LAMMPS session,
+def test_regression_D022_no_kg_file_defines_a_default_of_the_switch_on(kg_definitions):
+    """D-022: production.in runs at the end of a KG protocol's LAMMPS session,
     where `variable x index <default>` is ignored if x exists. None of the
     names it reads with a default may be defined by a KG file, by kg's
     handover.in or by make_protocol's protocol_vars.in."""
@@ -826,7 +826,7 @@ def test_regression_D016_no_kg_file_defines_a_default_of_the_switch_on(kg_defini
 @example("dt")
 @example("damp")
 def test_a_default_is_shadowed_exactly_by_a_kg_definition(kg_definitions, name):
-    """Generalizes D-016: a name production.in would default is at risk if and
+    """Generalizes D-022: a name production.in would default is at risk if and
     only if a KG file defines it; production.in's own are not among them."""
     everything = set().union(*kg_definitions.values())
     at_risk = bool(defaulted(f"variable    {name} index 1.0\n") & everything)
@@ -836,8 +836,8 @@ def test_a_default_is_shadowed_exactly_by_a_kg_definition(kg_definitions, name):
 
 
 @pytest.mark.lammps
-def test_regression_D016_the_switch_on_after_21step_has_its_own_damping(tmp_path):
-    """D-016: after 21step.in, which leaves tdamp = 1 defined, the switch-on's
+def test_regression_D022_the_switch_on_after_21step_has_its_own_damping(tmp_path):
+    """D-022: after 21step.in, which leaves tdamp = 1 defined, the switch-on's
     thermostat has damping time 2.0 and the barostat 10.0 by default, and
     the values passed as switchtdamp and switchpdamp otherwise."""
     if shutil.which("lmp") is None:
@@ -866,7 +866,7 @@ def test_regression_D016_the_switch_on_after_21step_has_its_own_damping(tmp_path
         assert read_log(replica / "log.switchon.lammps")["step"][-1] == 200
 
 
-# ----- the barostat's reference temperature (D-019) -----
+# ----- the barostat's reference temperature (D-025) -----
 
 
 def barostat_kt(where, common, script, **variables):
@@ -888,8 +888,8 @@ def barostat_kt(where, common, script, **variables):
 
 
 @pytest.mark.lammps
-def test_regression_D019_ptemp_is_the_stage_s_own_temperature(switched):
-    """D-019: fix nph keeps its reference temperature in the restart file and
+def test_regression_D025_ptemp_is_the_stage_s_own_temperature(switched):
+    """D-025: fix nph keeps its reference temperature in the restart file and
     ignores ptemp when it finds one. A stage must not inherit it from the
     switch-on (T = 1) or from the stage before, but a resumed stage must keep
     its own barostat."""
