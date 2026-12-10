@@ -70,7 +70,7 @@ prepared as a standard Kremer-Grest melt (WCA, $T = 1$, $\rho = 0.85$) by one
 of the preparation protocols; then the attraction is switched on at constant
 pressure and $T = 1$, the melt is taken to the target temperature by a thermal
 history, and NVT production runs in the box all replicas of a set share.
-`polyequil-grest --help` lists every option and describes the run sets and
+`polyequil-grest --help` (or `python -m polyequil.grest --help`) lists every option and describes the run sets and
 their files.
 
 What to know before running it:
@@ -86,9 +86,16 @@ What to know before running it:
   equilibrium at another temperature until its chains have relaxed. The command
   prints a warning.
 - **Glass transition.** $T_g \approx 0.43$ for $k_\theta = 0$ and 0.48 for
-  $k_\theta = 1.5$. Below it the result depends on the history.
+  $k_\theta = 1.5$. Below it expect the result to depend on the history (our remark, not the
+  paper's).
 - **Box.** Every edge must stay above 5.8 sigma (twice the cutoff plus the
   neighbour skin).
+- **Ours, not the paper's.** The Langevin friction (the shared driver's,
+  $\Gamma = 0.5/\tau$ for every system; Grest used $0.01/\tau$ for $N = 200$
+  and $0.5/\tau$ for $N = 500$), the barostat (the paper names none) and the
+  timestep at constant pressure (Grest used $0.01\,\tau$ throughout); bonded
+  neighbours keep FENE's own WCA. Each replica's `seeds.json` lists the
+  model's choices under `"model"`.
 - **Times.** `--switch-time`, `--hold-time`, `--cooling-rate`,
   `--temperature-step` and `--step-time` have no defaults.
 

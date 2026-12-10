@@ -42,7 +42,8 @@ Published values kept here, with what the paper says about them:
 - T_g, from the break in the slope of rho(T) on cooling: about 0.43 for
   k_theta = 0 and about 0.48 for k_theta = 1.5, the same at cooling rates
   1e-6 and 1e-7 eps/(k_B tau).
-- The paper's runs: time step 0.01 tau, Langevin thermostat with damping
+- The paper's runs: time step 0.01 tau (0.012 for N = 500 with
+  r_c = 2^(1/6) sigma), Langevin thermostat with damping
   constant Gamma = 0.01 / tau (N = 200) and 0.5 / tau (N = 500); melts built
   following Auhl et al. 2003 and equilibrated for 1e4 tau at T = 1 with
   r_c = 2.5 sigma; cooled from T = 1 to 0.2 at 1e-7 eps/(k_B tau) (Figure 2
@@ -90,8 +91,21 @@ CITATION = (
 
 # ----- the model -----
 CUTOFF = 2.5  # r_c, sigma; forcefield.in repeats it (tests compare the two)
-WCA_CUTOFF = 2 ** (1 / 6)  # the potential's minimum, and kg's cutoff, sigma
 SKIN = 0.4  # neighbour-list skin of forcefield.in, sigma (tests compare the two)
+
+# ----- how the melts are run: ours, where the paper differs or is silent -----
+# In the help of the command and in every replica's seeds.json. The values
+# themselves are the shared driver's (polyequil.attractive), which records
+# them; only what Grest used is stated here.
+RUN_CHOICES = (
+    "Langevin friction: the shared driver's, the same for every system (Gamma "
+    "= 0.5 / tau, damping time 2 tau); Grest used Gamma = 0.01 / tau for N = "
+    "200 and 0.5 / tau for N = 500",
+    "barostat: the shared driver's (fix nph, isotropic, with the Langevin "
+    "thermostat); the paper names none",
+    "timestep at constant pressure: the shared driver's, recorded with the set; "
+    "Grest used 0.01 tau throughout",
+)
 
 # ----- Grest 2016, Table I: N = 200, k_theta = 1.5 -----
 TABLE_I_N_BEADS, TABLE_I_K_THETA = 200, 1.5
@@ -379,6 +393,7 @@ def write_files(tables_dir: Path, kappa: float) -> ModelFiles:
             "no tail correction: the model is the truncated potential",
             "neighbor skin 0.4 sigma, rebuild check every step; communication "
             "cutoff left at LAMMPS's default (2.9 sigma)",
+            *RUN_CHOICES,
         ],
     }
     return {}, record
@@ -413,11 +428,11 @@ def _help_notes() -> str:
         "densities": f"at T = 1 and P = {p:g}: {DENSITY_T1_N500_FLEXIBLE:g} "
         f"(N = 500, k_theta = 0) and {DENSITY_T1_N200_K_THETA_1P5:g} (N = {n}, "
         f"k_theta = {k:g}). Table I (N = {n}, k_theta = {k:g}), T: rho = {table}. "
-        "Shorter chains are less dense (chain ends).",
+        "No other chain length or stiffness is published.",
         "T_g": f"about {T_GLASS_FLEXIBLE:g} for k_theta = 0 and "
         f"{T_GLASS_K_THETA_1P5:g} for k_theta = {k:g}, from the break in the slope "
-        "of rho(T) on cooling at 1e-6 and 1e-7 eps/(k_B tau). Below it the melt "
-        "does not equilibrate: the result depends on the history.",
+        "of rho(T) on cooling at 1e-6 and 1e-7 eps/(k_B tau). Our remark, not "
+        "the paper's: below T_g expect the result to depend on the history.",
         "--kappa": "is k_theta in eps; any finite value is accepted, and the "
         "default is two sets, 0.0 and 1.5. With k_theta > 0 the chain dimensions "
         f"drift on cooling (<R^2> = {r2_t1:g} at T = 1 and {r2_cold:g} at T = "
@@ -428,6 +443,9 @@ def _help_notes() -> str:
         "with the attraction on and cooled at 1e-7 (and 1e-6) eps/(k_B tau).",
         "box": f"every edge must stay above {2 * (CUTOFF + SKIN):g} sigma (twice "
         "the cutoff plus the neighbour skin): about 210 beads at rho = 1.05.",
+        "ours": "not the paper's: " + "; ".join(RUN_CHOICES) + ". Also ours: "
+        "bonded neighbours keep FENE's own WCA, and the neighbour settings "
+        '(forcefield.in). Each replica\'s seeds.json lists them under "model".',
     }
     lines = ["notes for Grest's model (polyequil.grest.model):"]
     for name, text in notes.items():
@@ -484,7 +502,3 @@ def main(argv: Sequence[str] | None = None) -> None:
     ('grest', ('forcefield.in', 'model.py'))
     """
     driver.main(MODEL, argv)
-
-
-if __name__ == "__main__":
-    main()

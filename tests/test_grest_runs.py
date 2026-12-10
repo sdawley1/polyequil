@@ -64,7 +64,7 @@ PROTOCOLS = {
 
 def grest(runs, *arguments, check=True, env=None):
     """Run polyequil-grest; return the finished process."""
-    command = [sys.executable, "-m", "polyequil.grest.model", "--runs", str(runs)]
+    command = [sys.executable, "-m", "polyequil.grest", "--runs", str(runs)]
     command += [str(argument) for argument in arguments]
     done = subprocess.run(command, capture_output=True, text=True, env=env)
     if check:
@@ -112,6 +112,22 @@ def check_shared_box(set_dir, stage):
         assert record["set_box_lengths"] == edges
     assert len(texts) == 1  # the replicas' boxes are the same text: bit for bit
     return entry
+
+
+def interrupt_after(process, path):
+    """Send SIGINT once the file exists; return the stopped driver's output."""
+    for _ in range(2400):
+        if path.exists() or process.poll() is not None:
+            break
+        time.sleep(0.025)
+    exists, running = path.exists(), process.poll() is None
+    process.send_signal(signal.SIGINT)
+    out, err = process.communicate(timeout=60)
+    assert exists and running, (
+        f"{path.name} never appeared:\n{out[-2000:]}{err[-2000:]}"
+    )
+    assert process.returncode == 128 + signal.SIGINT
+    return out
 
 
 # ----- (a) the four histories, (f) their trajectories -----
@@ -396,21 +412,16 @@ def test_an_interrupted_production_is_completed_by_the_same_command(tmp_path):
         pytest.skip("no lmp on PATH")
     arguments = [
         "--runs", str(tmp_path), "--kappa", "0", *SYSTEM, "--production-steps",
-        "30000", "--checkpoint-steps", "2000", "--history", "isothermal",
+        "20000", "--checkpoint-steps", "2000", "--history", "isothermal",
         "--temperature", "0.7", "--switch-time", "5", "--hold-time", "10",
     ]  # fmt: skip
-    command = [sys.executable, "-m", "polyequil.grest.model", *arguments]
+    command = [sys.executable, "-m", "polyequil.grest", *arguments]
     stage = tmp_path / f"grest_N{N_BEADS}_k0.0_fjc_isothermal_T0.7_P0/rep000/T0.7"
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )
-    for _ in range(2400):
-        if (stage / "checkpoint.4000.restart").exists():
-            break
-        time.sleep(0.025)
-    process.send_signal(signal.SIGINT)
-    out, _ = process.communicate(timeout=60)
-    assert process.returncode == 128 + signal.SIGINT
+    out = interrupt_after(process, stage / "checkpoint.4000.restart")
+    # rep000 was in its production; the other replica may be anywhere
     assert "set complete" not in out and not (stage / "final.data").exists()
     set_dir = stage.parent.parent
     fixed = read(set_dir / "volumes.json")
@@ -421,10 +432,10 @@ def test_an_interrupted_production_is_completed_by_the_same_command(tmp_path):
     check_shared_box(set_dir, "T0.7")
     for replica in set_dir.glob("rep*"):
         steps, _ = dump_frames(replica / "T0.7" / "traj.lammpstrj")
-        assert steps == [*range(0, 10000, 500), 10000, 20000, 30000]
+        assert steps == [*range(0, 10000, 500), 10000, 20000]
         assert not list((replica / "T0.7").glob("checkpoint.*"))
         thermo = read_log(replica / "T0.7" / "log.production.lammps")
-        assert thermo["step"][-1] == 30000
+        assert thermo["step"][-1] == 20000
     record = read(stage.parent / "seeds.json")["stages"]["T0.7"]
     (resume,) = record["resumes"]
     assert resume["from_step"] >= 4000 and resume["from_step"] % 2000 == 0
@@ -446,20 +457,16 @@ def test_an_interrupted_stage_is_completed_by_the_same_command(tmp_path):
         "--temperature", "0.7", "--cooling-rate", "0.03", "--switch-time", "5",
         "--hold-time", "50",
     ]  # fmt: skip
-    command = [sys.executable, "-m", "polyequil.grest.model", *arguments]
+    command = [sys.executable, "-m", "polyequil.grest", *arguments]
     set_dir = tmp_path / f"grest_N{N_BEADS}_k0.0_fjc_cooling_T0.7_P0"
     stage = set_dir / "rep000/T0.7"
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )
-    for _ in range(2400):
-        if (stage / "stage.checkpoint.2000.restart").exists():
-            break
-        time.sleep(0.025)
-    process.send_signal(signal.SIGINT)
-    out, _ = process.communicate(timeout=60)
-    assert process.returncode == 128 + signal.SIGINT
-    assert "stage done" not in out and not (set_dir / "volumes.json").exists()
+    out = interrupt_after(process, stage / "stage.checkpoint.2000.restart")
+    # rep000 was in its stage; the other replica may be anywhere
+    assert f"stage done: {stage}" not in out
+    assert not (set_dir / "volumes.json").exists()
     assert not (stage / "volume.txt").exists()
     done = subprocess.run(command, check=True, capture_output=True, text=True)
     assert f"resuming stage {stage} from step" in done.stdout

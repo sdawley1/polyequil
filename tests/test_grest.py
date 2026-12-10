@@ -19,6 +19,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from polyequil import grest
 from polyequil.attractive.model import Model
 from polyequil.errors import ValidationError
 from polyequil.grest import model
@@ -264,7 +265,8 @@ def test_write_files_writes_nothing_and_records_the_model(kappa):
     assert record["k_theta"] == kappa
     assert record["citation"] == model.CITATION
     assert record["published_pressure"] == model.PUBLISHED_PRESSURE == 0.02
-    assert record["choices"]
+    assert record["choices"][-3:] == list(model.RUN_CHOICES)
+    assert len(record["choices"]) == 6
     assert json.loads(json.dumps(record)) == record
 
 
@@ -297,12 +299,14 @@ def test_the_command_is_registered_and_resolves():
     (entry,) = importlib.metadata.entry_points(
         group="console_scripts", name="polyequil-grest"
     )
-    assert entry.value == "polyequil.grest.model:main"
-    assert entry.load() is model.main
+    assert entry.value == "polyequil.grest:main"
+    assert entry.load() is grest.main is model.main
+    assert grest.MODEL is model.MODEL and grest.HELP_NOTES is model.HELP_NOTES
+    assert grest.__all__ == ["HELP_NOTES", "MODEL", "main"]
 
 
 def grest_command(*arguments):
-    command = [sys.executable, "-m", "polyequil.grest.model", *arguments]
+    command = [sys.executable, "-m", "polyequil.grest", *arguments]
     return subprocess.run(command, capture_output=True, text=True)
 
 
@@ -329,6 +333,13 @@ def test_help_says_what_a_user_of_the_model_must_know():
     assert "With k_theta > 0 the chain dimensions drift on cooling" in notes
     assert "<R^2> = 532 at T = 1 and 734 at T = 0.6" in notes
     assert "above 5.8 sigma" in notes
+    # what is ours where the paper differs or is silent
+    assert (
+        "Grest used Gamma = 0.01 / tau for N = 200 and 0.5 / tau for N = 500" in notes
+    )
+    assert "barostat: the shared driver's" in notes and "names none" in notes
+    assert "timestep at constant pressure: the shared driver's" in notes
+    assert "Grest used 0.01 tau" in notes
     assert max(map(len, model.HELP_NOTES.split("\n"))) <= 79
 
 
@@ -612,6 +623,7 @@ print       "RESULT $(f_mean[1]:%.10g) $(f_mean[2]:%.10g)"
 
 
 @pytest.mark.lammps
+@pytest.mark.slow
 def test_lammps_attraction_lowers_the_melt_pressure(tmp_path, melt):
     """At rho = 0.85 and T = 1 the WCA melt has P near 5; with the attraction
     the pressure is far lower (direction and rough size only)."""
