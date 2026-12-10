@@ -30,7 +30,7 @@ version and date.
   densities and T_g, and the model's hooks for the shared driver; `--help`
   says what is particular to the model (the published densities are at
   P = 0.02 while the default pressure is 0; k_theta > 0 drifts on cooling)
-  (WP7).
+  (WP7, #25).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
