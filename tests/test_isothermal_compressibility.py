@@ -279,7 +279,7 @@ def test_every_lammps_variable_is_passed_by_the_driver():
 
 def test_the_force_field_is_the_one_of_production():
     """response.in must sample the ensemble the S(k) frames were drawn from."""
-    kg = HERE.parent / "kg" / "handover.in"
+    kg = HERE.parent / "melts" / "protocols" / "handover.in"
     keep = ("bond_", "angle_", "special_", "pair_", "neighbor", "neigh_", "comm_")
     keep += ("fix ",)
 
@@ -361,7 +361,13 @@ def test_protocol_runs_end_to_end_on_a_small_melt(tmp_path):
     """Two ages of two small flexible melts; kappa_T near the N = 50 pilot's 0.045."""
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
-    command = [sys.executable, "-m", "polyequil.kg.driver", "--runs", str(tmp_path)]
+    command = [
+        sys.executable,
+        "-m",
+        "polyequil.melts._kg_driver",
+        "--runs",
+        str(tmp_path),
+    ]
     command += ["--kappa", "0.0", "--replicas", "2", "--n-chains", "40"]
     command += ["--n-beads", "20", "--production-steps", "20000"]
     subprocess.run(command, check=True, capture_output=True)

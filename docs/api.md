@@ -49,19 +49,19 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.plotting
 
-.. automodule:: polyequil.attractive
+.. automodule:: polyequil.melts
    :no-members:
 
-.. automodule:: polyequil.attractive.driver
+.. automodule:: polyequil.melts.driver
 
-.. automodule:: polyequil.attractive.history
+.. automodule:: polyequil.melts.history
 
-.. automodule:: polyequil.attractive.volume
+.. automodule:: polyequil.melts.volume
 
-.. automodule:: polyequil.attractive.model
+.. automodule:: polyequil.melts.model
 ```
 
-## Attractive melts: `polyequil.grest`
+## Attractive melts: `polyequil.melts.models.grest`
 
 The command `polyequil-grest` builds and runs ensembles of melts of Grest's
 attractive Kremer-Grest model (G. S. Grest, J. Chem. Phys. 145, 141101, 2016:
@@ -70,7 +70,7 @@ prepared as a standard Kremer-Grest melt (WCA, $T = 1$, $\rho = 0.85$) by one
 of the preparation protocols; then the attraction is switched on at constant
 pressure and $T = 1$, the melt is taken to the target temperature by a thermal
 history, and NVT production runs in the box all replicas of a set share.
-`polyequil-grest --help` (or `python -m polyequil.grest --help`) lists every option and describes the run sets and
+`polyequil-grest --help` (or `python -m polyequil.melts.models.grest --help`) lists every option and describes the run sets and
 their files.
 
 What to know before running it:
@@ -78,7 +78,7 @@ What to know before running it:
 - **Pressure.** Grest's published densities are at $P = 0.02$; the default
   `--pressure` is 0. Pass `--pressure 0.02` to compare with them: 0.889 at
   $T = 1$ ($N = 500$, $k_\theta = 0$), 0.885 ($N = 200$, $k_\theta = 1.5$), and
-  Table I, which `polyequil.grest.model.published_density` interpolates.
+  Table I, which `polyequil.melts.models.grest.model.published_density` interpolates.
 - **Stiffness.** `--kappa` is $k_\theta$ in $\epsilon$; any finite value is
   accepted, and the default is two sets, 0.0 and 1.5. With $k_\theta > 0$ the
   chain dimensions drift on cooling ($\langle R^2\rangle = 532$ at $T = 1$ and
@@ -147,14 +147,14 @@ The paper built its melts following Auhl et al. (2003); add
 `T<temperature>/final.data`, `traj.lammpstrj` and `log.production.lammps`.
 
 ```{eval-rst}
-.. automodule:: polyequil.grest
+.. automodule:: polyequil.melts.models.grest
 
-.. automodule:: polyequil.grest.model
+.. automodule:: polyequil.melts.models.grest.model
 ```
 
-## Attractive melts: `polyequil.hsu_kremer`
+## Attractive melts: `polyequil.melts.models.hsu_kremer`
 
-The command `polyequil-hsu-kremer` (or `python -m polyequil.hsu_kremer`)
+The command `polyequil-hsu-kremer` (or `python -m polyequil.melts.models.hsu_kremer`)
 builds and runs ensembles of melts of the attractive bead-spring model of Hsu
 and Kremer (H.-P. Hsu and K. Kremer, J. Chem. Phys. 150, 091101, 2019: a short
 cosine well added to WCA between non-bonded beads, and a bending potential
@@ -229,7 +229,7 @@ polyequil-hsu-kremer --kappa 1.5 --history stepwise --temperature 0.5 \
 ```
 
 ```{eval-rst}
-.. automodule:: polyequil.hsu_kremer
+.. automodule:: polyequil.melts.models.hsu_kremer
 
-.. automodule:: polyequil.hsu_kremer.potentials
+.. automodule:: polyequil.melts.models.hsu_kremer.potentials
 ```

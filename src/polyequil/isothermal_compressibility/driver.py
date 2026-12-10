@@ -80,6 +80,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from polyequil._run import MAX_SEED, default_jobs, write_json
+
 # ----- local -----
 from polyequil.conventions import KAPPA_T_POOLING, KAPPA_T_RESPONSE
 from polyequil.errors import FormatError, ValidationError
@@ -90,8 +92,6 @@ from polyequil.isothermal_compressibility.estimate import (
     pool_ages,
     run_average,
 )
-from polyequil.kg._data import write_json
-from polyequil.kg.driver import MAX_SEED, _default_jobs
 
 # ============================================================
 # CONSTANTS
@@ -103,7 +103,7 @@ DEFAULT_STRAINS: tuple[float, ...] = (0.01, 0.02)
 DISCARD: float = 50.0  # tau dropped after the density step
 BEAD_TIME: float = 1.0e7  # bead tau per run after the discard
 MIN_RUN_TIME: float = 200.0  # tau
-PRODUCTION_DT: float = 0.01  # the timestep of polyequil.kg's production.in
+PRODUCTION_DT: float = 0.01  # the timestep of melts/protocols/production.in
 THERMO_EVERY: int = 10  # steps between logged pressures
 MAX_STRAIN: float = 0.1
 # The -var names the driver passes to response.in.
@@ -648,7 +648,7 @@ def main() -> None:
     ap = _parser()
     a = ap.parse_args()
     _check_values(ap, a)
-    jobs = a.jobs or _default_jobs()
+    jobs = a.jobs or default_jobs()
     failed = False
     for set_dir in a.sets:
         try:

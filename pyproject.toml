@@ -17,20 +17,20 @@ authors = [
 ]
 dependencies = [
   "h5py>=3.10",
-  "numba>=0.60",  # polyequil.kg.prepack (first release that supports numpy 2)
+  "numba>=0.60",  # polyequil.melts.cell.prepack (first release that supports numpy 2)
   "numpy>=2.0",
-  "scipy>=1.13",  # polyequil.kg.make_protocol (first release that supports numpy 2)
+  "scipy>=1.13",  # polyequil.melts.cell.make_protocol (first release that supports numpy 2)
   "threadpoolctl>=3.0",
 ]
 
 [project.scripts]
-polyequil-kg = "polyequil.kg.driver:main"  # build and run Kremer-Grest melts
+polyequil-kg = "polyequil.melts._kg_driver:main"  # build and run Kremer-Grest melts
 # chi of finished run sets, as the response to an aligning field
 polyequil-chi = "polyequil.orientational_susceptibility.driver:main"
 # kappa_T of finished run sets, as a response
 polyequil-kappa-t = "polyequil.isothermal_compressibility.driver:main"
-polyequil-grest = "polyequil.grest:main"  # Grest's attractive melts
-polyequil-hsu-kremer = "polyequil.hsu_kremer:main"  # the Hsu-Kremer model
+polyequil-grest = "polyequil.melts.models.grest:main"  # Grest's attractive melts
+polyequil-hsu-kremer = "polyequil.melts.models.hsu_kremer:main"  # the Hsu-Kremer model
 
 [project.optional-dependencies]
 # polyequil.io.atomistic: map all-atom trajectories to monomer beads by SMILES
@@ -137,7 +137,7 @@ markers = [
 [tool.coverage.run]
 source = ["polyequil"]
 branch = true
-patch = ["subprocess"]  # polyequil.kg runs its steps as child processes
+patch = ["subprocess"]  # the melt drivers run their steps as child processes
 parallel = true
 sigterm = true  # the polyequil-kg signal tests end a measured process
 
