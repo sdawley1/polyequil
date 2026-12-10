@@ -112,8 +112,9 @@ def test_pair_functions_take_arrays_and_refuse_bad_distances():
     r = np.array([0.9, 1.0, R_CUT, 1.3, R_ATT, 2.0])
     energies, forces = hk.pair_energy(r), hk.pair_force(r)
     assert isinstance(energies, np.ndarray) and energies.shape == r.shape
-    assert energies.tolist() == [hk.pair_energy(float(x)) for x in r]
-    assert forces.tolist() == [hk.pair_force(float(x)) for x in r]
+    # NumPy's array and scalar powers may differ in the last bits (D-033)
+    assert energies == pytest.approx([hk.pair_energy(float(x)) for x in r], rel=1e-12)
+    assert forces == pytest.approx([hk.pair_force(float(x)) for x in r], rel=1e-12)
     assert isinstance(hk.pair_energy(1.0), float)
     for bad in (0.0, -1.0, math.nan, math.inf):
         with pytest.raises(ValidationError, match="distance"):
