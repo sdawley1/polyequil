@@ -84,7 +84,7 @@ version and date.
   `polyequil-kg --alignment S` builds such sets, named `..._align<S>...`
   (WP7, #20).
 - `polyequil.attractive`: the layer shared by attractive bead-spring models
-  (WP7). A model's command (`polyequil.attractive.driver.main` with the
+  (WP7, #24). A model's command (`polyequil.attractive.driver.main` with the
   model's `Model`, which carries its folder, citation, hooks and optional
   `notes` for `--help`) prepares an ensemble with the unchanged Kremer-Grest
   pipeline and then:
