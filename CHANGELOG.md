@@ -19,12 +19,6 @@ version and date.
   per age and pooled over the ages together with a paired t test of whether
   the ages agree. The pooled `Estimate` is the `kappa_t` input of
   `density_index` (WP7, #22).
-- `polyequil.hsu_kremer`: the attractive bead-spring model of Hsu and Kremer
-  (J. Chem. Phys. 150, 091101, 2019), written from the papers: pair and
-  bending potentials as functions, their LAMMPS tables with a stated accuracy,
-  `forcefield.in`, and the hooks (`check_kappa`, `write_files`) for the shared
-  driver of attractive models; k_theta = 0 and the published 0.5, 1.0, 1.5,
-  2.0 only (WP7).
 - `polyequil.hsu_kremer` and the `polyequil-hsu-kremer` command: the
   attractive bead-spring model of Hsu and Kremer (J. Chem. Phys. 150, 091101,
   2019), written from the papers: pair and bending potentials as functions,

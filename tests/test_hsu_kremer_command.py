@@ -22,6 +22,7 @@ import pytest
 
 import polyequil.hsu_kremer as command
 from polyequil import TrajectoryEnsemble
+from polyequil.attractive import driver as attractive_driver
 from polyequil.attractive.history import HISTORIES
 from polyequil.attractive.model import Model
 from polyequil.hsu_kremer import potentials
@@ -31,7 +32,8 @@ from polyequil.observables.structure import structure_factor
 from polyequil.trajectory import Trajectory
 
 N_CHAINS, N_BEADS = 40, 20
-SWITCH_STEPS = 400  # --switch-time 2 at dt = 0.005
+TIMESTEP = 0.005  # the default --timestep: switch-on, stages and productions
+SWITCH_STEPS = 400  # --switch-time 2
 HOLD_STEPS = PRODUCTION_STEPS = 1000  # --hold-time 5; two strides of the dumps
 FRAMES = [0, 500, 1000]  # the dense grid of kg's production: every 500 steps
 ISOTHERMAL = ("--history", "isothermal", "--temperature", "0.8", "--hold-time", "5")
@@ -56,6 +58,11 @@ PROTOCOL_OPTIONS = {
     "svaneborg2016": ("--mainsteps", "500"),
     "auhl2003": ("--pushoff-time", "12", "--n-stages", "4"),
 }
+
+
+def command_default(option):
+    """The default of an option of the command, from its own parser."""
+    return attractive_driver._attractive_parser(command.MODEL).get_default(option)
 
 
 def call(*arguments):
@@ -117,9 +124,10 @@ def test_the_notes_name_the_published_parameters_and_the_drivers_choices():
         assert str(kappa) in command.NOTES and f"{b_theta:.2f}" in command.NOTES
     assert f"alpha = {potentials.ALPHA}" in command.NOTES
     assert f"a_theta =\n  {potentials.A_THETA}" in command.NOTES
-    assert "0.005 at\n  constant pressure, 0.01 in NVT production" in command.NOTES
+    assert "the timestep (0.005,\n  --timestep, for the switch-on" in command.NOTES
+    assert command_default("timestep") == 0.005
     # the default the notes describe is the parser's
-    assert kg_driver._parser().get_default("kappa") == [0.0, 1.5]
+    assert command_default("kappa") == [0.0, 1.5]
 
 
 def test_the_default_stiffnesses_are_accepted_with_the_note_for_zero(tmp_path, capsys):
@@ -278,7 +286,13 @@ def check_stage(set_dir, name, average_steps=HOLD_STEPS // 2):
     own = []
     for replica in replicas:
         where = replica / name
-        volume, density, n_samples = (where / "volume.txt").read_text().split()
+        # volume, density, samples; then the two half means and the variance
+        numbers = (where / "volume.txt").read_text().split()
+        assert len(numbers) == 6
+        volume, density, n_samples = numbers[:3]
+        halves = [float(number) for number in numbers[3:5]]
+        assert float(volume) == pytest.approx(np.mean(halves), rel=1e-12)
+        assert float(numbers[5]) > 0.0
         record = read(replica / "seeds.json")["stages"][name]
         listed = entry["replicas"][replica.name]
         assert record["volume"] == listed["volume"] == float(volume)
@@ -333,7 +347,7 @@ def check_conversion(replica, name, out):
     trajectory = Trajectory(path)
     assert len(trajectory) == len(FRAMES)
     assert trajectory.steps.tolist() == FRAMES
-    assert trajectory.times.tolist() == pytest.approx([0.01 * s for s in FRAMES])
+    assert trajectory.times.tolist() == pytest.approx([TIMESTEP * s for s in FRAMES])
     frame = trajectory.frame(len(FRAMES) - 1)
     assert frame.positions.shape == (N_CHAINS * N_BEADS, 3)
     assert trajectory.topology.n_chains == N_CHAINS
@@ -373,6 +387,12 @@ def test_each_history_runs_to_a_complete_set_in_one_box(tmp_path, history):
         }  # fmt: skip
         switch_on = read_log(replica / "log.switchon.lammps")
         assert switch_on["step"][-1] == SWITCH_STEPS
+        # The bending potential changes at the switch-on and the density dips
+        # (to 0.81 at 4 tau on 5000 beads), far above the shared layer's
+        # floor (rhomin = 0.3), which must not stop this short switch-on.
+        assert switch_on["density"].min() > 0.75
+        text = (replica / "log.switchon.lammps").read_text()
+        assert "densityfloor" in text and not re.search(r"^ERROR", text, re.M)
         ramp = seeds["stages"][stages[0]]["ramp_steps"]
         assert ramp == (400 if history == "cooling" else 0)
         steps, _ = dump_boxes(replica / stages[0] / "traj.stage.lammpstrj")
@@ -541,8 +561,10 @@ def test_an_interrupted_stage_is_completed_by_the_same_command(tmp_path):
     (resume,) = record["stage_resumes"]
     assert 2000 <= resume["from_step"] <= n_stage // 2
     text = (where / "log.stage.lammps").read_text()
-    assert text.count("pair_coeff  * * ../tables/hsu_kremer_pair.table") == 2
-    assert text.count("angle_coeff * ../tables/hsu_kremer_angle.table") == 2
+    # read twice when the stage starts (stage.in reads its restart file, then
+    # a copy scrubbed of the old barostat) and once more by the continuation
+    assert text.count("pair_coeff  * * ../tables/hsu_kremer_pair.table") == 3
+    assert text.count("angle_coeff * ../tables/hsu_kremer_angle.table") == 3
     assert f" {resume['langevin_seed']} zero yes" in text
     # stage.in's own refusals are echoed in its `if` lines: match a printed one
     assert not re.search(r"^ERROR", text, re.MULTILINE)

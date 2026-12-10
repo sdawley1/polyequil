@@ -677,7 +677,7 @@ timestep    0.01
 fix         rows all print 100 "$(step) $(v_e:%.12g)" file energy_0.01.txt screen no
 run         3000
 """
-NVE_TIMESTEPS = (0.005, 0.01)  # constant-pressure stages, NVT production
+NVE_TIMESTEPS = (0.005, 0.01)  # the driver's default, the Kremer-Grest standard
 
 
 def energy_drift(directory, timestep):
@@ -696,8 +696,9 @@ def test_nve_conserves_energy_at_both_timesteps_as_well_as_kremer_grest(
 ):
     """30 tau of NVE at dt = 0.005 and at 0.01, this model against WCA.
 
-    The shared driver integrates the constant-pressure stages with 0.005 and
-    NVT production with 0.01; the papers state no timestep for this model.
+    The shared driver integrates everything with --timestep, 0.005 by
+    default; 0.01 is what a user would try next, and the papers state no
+    timestep for this model.
     The reference is the Kremer-Grest melt the model starts from (FENE, WCA,
     cosine bending) in the same test, for which 0.01 is the standard value.
     1200 beads, energy per bead every tau, a straight line fitted.

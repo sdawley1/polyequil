@@ -107,8 +107,10 @@ The papers': the potentials and their parameters (alpha = 0.5145, a_theta =
   chosen so that P = 0 at rho = 0.85 and T = 1; cooling in steps from T = 1
   (0.05 every 60000 tau in the 2019 paper; 0.025 every 30000 tau in Singh,
   Hsu and Kremer, Macromolecules 53, 7312, 2020, and in the 2023 paper).
-Ours (the papers state none of them for this model): the timesteps (0.005 at
-  constant pressure, 0.01 in NVT production), the Langevin damping time 2.0
+Ours (the papers state none of them for this model): the timestep (0.005,
+  --timestep, for the switch-on, the stages and the productions; our NVE
+  check of the tables found 0.01 no worse than for Kremer-Grest, where it is
+  the standard value), the Langevin damping time 2.0
   (friction 0.5), the barostat and its damping time, every duration
   (--switch-time, --hold-time, --step-time, --cooling-rate have no default),
   NVT production in the set's mean volume, the tabulation of the potentials
