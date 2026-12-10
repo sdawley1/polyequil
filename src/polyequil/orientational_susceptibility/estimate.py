@@ -120,8 +120,8 @@ class Susceptibility:
     >>> index = orientational_index(
     ...     Estimate(0.2, 0.004), temperature=1.0, chi=result.chi
     ... )
-    >>> print(f"{float(index.value):.3f} +/- {float(index.error):.3f}")
-    0.000 +/- 0.041
+    >>> abs(float(index.value)) < 1e-12, round(float(index.error), 3)
+    (True, 0.041)
     """
 
     chi: Estimate

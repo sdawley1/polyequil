@@ -182,3 +182,13 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** tests only; a wrong dependence on bond length in either implementation would not have been caught.
 - **Regression test:** the two tests named above now use bonds of length 0.6 to 1.4.
 - **Fix:** `write_rods(..., lengths=(0.6, 1.4))` in the force comparisons.
+
+## D-020 — a doctest of `Susceptibility` prints an index of zero with the sign of its round-off
+- **Found:** 2026-12-10, CI of PR #23 (job ubuntu-latest, py3.11; the py3.12 and py3.13 jobs passed)
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/estimate.py (docstring of `Susceptibility`)
+- **Symptom:** the example has `S_Q(0) = T chi` exactly, so `X_Q` is zero up to round-off, and it was printed with `:.3f`. Where the round-off is negative the output is `-0.000 +/- 0.041`, not the expected `0.000 +/- 0.041`.
+- **Repro:** `uv run pytest --hypothesis-profile=ci` on Python 3.11 on Linux (CI run 48592695573): 1 failed, 882 passed.
+- **Impact:** tests only; CI fails on one Python version for a value that is correct.
+- **Regression test:** the doctest itself, which now checks `abs(X_Q) < 1e-12` and rounds the error.
+- **Fix:** compare the magnitude of the index with a tolerance instead of printing a formatted zero.
