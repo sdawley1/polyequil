@@ -87,4 +87,6 @@ minimize    ${etol} ${ftol} ${maxiter} ${maxeval}
 velocity    all create 1.0 ${vseed} dist gaussian mom yes rot yes
 fix         integrate all nve
 fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
-include     "${kg}/production.in"
+# nextfile: the file that follows, with its path (production.in of this
+# directory, or the switch-on of an attractive model); the driver names it.
+include     "${nextfile}"

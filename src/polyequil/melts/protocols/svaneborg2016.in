@@ -108,4 +108,6 @@ minimize    1.0e-6 1.0e-8 10000 100000
 run         ${warmupsteps}
 
 include     "${kg}/handover.in"
-include     "${kg}/production.in"
+# nextfile: the file that follows, with its path (production.in of this
+# directory, or the switch-on of an attractive model); the driver names it.
+include     "${nextfile}"

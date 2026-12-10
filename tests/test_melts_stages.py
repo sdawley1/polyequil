@@ -1,6 +1,6 @@
 """Tests of the LAMMPS stages shared by the attractive models.
 
-The files of src/polyequil/melts/stages (handover.in, production.in, stage.in,
+The files of src/polyequil/melts/stages (handover.in, switch_on.in, stage.in,
 nvt.in, resume.in) are run directly with ``lmp``, on a tiny melt and with a
 stand-in forcefield.in written here (Kremer-Grest with the Lennard-Jones
 cutoff at 2.5 sigma), so they do not depend on a model's folder or on the
@@ -46,7 +46,7 @@ comm_modify cutoff 2.9
 # another one of this directory is checked together with it.
 PASSED = {
     "handover.in": {"kgsrc"},
-    "production.in": {"model", "lseed", "switchsteps"},
+    "switch_on.in": {"model", "lseed", "switchsteps"},
     "stage.in": {"model", "restartin", "restartout", "volfile", "tstart", "tstop"}
     | {"rampsteps", "holdsteps", "avgsteps", "lseed"},
     "nvt.in": {"model", "restartin", "checkpoint", "volume", "temp", "nprod", "lseed"},
@@ -57,7 +57,7 @@ INCLUDES = {"resume.in": ("nvt.in",)}
 # Defaults the contract fixes; the driver may pass any of them.
 DEFAULTS = {
     # D-022: the switch-on's damping times have names no KG file defines
-    "production.in": {"press": "0.0", "switchtdamp": "2.0", "dtnpt": "0.005"}
+    "switch_on.in": {"press": "0.0", "switchtdamp": "2.0", "dtnpt": "0.005"}
     | {"switchpdamp": "10.0"},
     "stage.in": {"press": "0.0", "tdamp": "2.0", "dtnpt": "0.005"},
     "nvt.in": {"tdamp": "2.0", "dt": "0.01", "checkpointevery": "200000"},
@@ -103,6 +103,7 @@ def prepared(root, *extra, kappa=0.0):
         replica,
         kg=ATTRACTIVE,
         kgsrc=KG,
+        nextfile=ATTRACTIVE / "switch_on.in",
         vseed=seeds["velocity_seed"],
         lseed=seeds["langevin_seed"],
         switchsteps=SWITCH_STEPS,
@@ -175,7 +176,7 @@ def test_output_formats_are_kg_s_with_the_volume_added():
     (thermo,) = re.findall(r"^thermo_style .*$", kg, re.MULTILINE)
     (columns,) = re.findall(r"^dump +traj all custom 1 \S+ (.*)$", kg, re.MULTILINE)
     (modify,) = re.findall(r"^dump_modify traj (sort .*) every", kg, re.MULTILINE)
-    for name in ("production.in", "stage.in", "nvt.in"):
+    for name in ("switch_on.in", "stage.in", "nvt.in"):
         assert f"{thermo} vol\n" in code(name)
     for name in ("stage.in", "nvt.in"):
         (dump,) = re.findall(r"^dump +traj all custom 1 \S+ (.*)$", code(name), re.M)
@@ -193,12 +194,12 @@ def test_output_formats_are_kg_s_with_the_volume_added():
 
 def test_constant_pressure_has_one_integrator_and_no_berendsen():
     """fix nph integrates alone, with a Langevin thermostat that sums to zero."""
-    for name in ("production.in", "stage.in"):
+    for name in ("switch_on.in", "stage.in"):
         text = code(name)
         assert len(re.findall(r"^fix +barostat all nph iso", text, re.M)) == 1
         assert not re.search(r"^fix .* (nve|nvt|npt|press/berendsen)\b", text, re.M)
         assert re.search(r"^fix +thermostat all langevin .* zero yes$", text, re.M)
-    assert "unfix       integrate" in code("production.in")
+    assert "unfix       integrate" in code("switch_on.in")
     assert re.search(r"^fix +integrate all nve$", code("nvt.in"), re.M)
     assert "nph" not in code("nvt.in")
 
@@ -208,7 +209,7 @@ def test_constant_pressure_has_one_integrator_and_no_berendsen():
 
 @pytest.mark.lammps
 def test_switch_on_ends_the_protocol_with_a_restart_file(switched):
-    """production.in replaces kg's production: constant pressure, no NVT run."""
+    """switch_on.in replaces kg's production: constant pressure, no NVT run."""
     replica, _ = switched
     assert (replica / "switchon.restart").exists()
     assert not (replica / "final.data").exists()
@@ -249,6 +250,7 @@ def test_a_table_protocol_reaches_the_switch_on_through_handover(tmp_path):
         replica,
         kg=ATTRACTIVE,
         kgsrc=KG,
+        nextfile=ATTRACTIVE / "switch_on.in",
         model=model,
         ktheta=1.5,
         vseed=seeds["velocity_seed"],
@@ -489,11 +491,11 @@ def test_stage_checkpoint_defaults_and_names():
 
 
 def test_the_switch_on_seed_defaults_to_the_protocol_s():
-    text = code("production.in")
+    text = code("switch_on.in")
     assert re.search(r"^variable +switchseed +index \$\{lseed\}$", text, re.M)
     assert re.search(r"^fix +thermostat all langevin .* \$\{switchseed\} zero yes$",
                      text, re.M)  # fmt: skip
-    whole = (ATTRACTIVE / "production.in").read_text()
+    whole = (ATTRACTIVE / "switch_on.in").read_text()
     assert re.search(r"\bswitchseed\b", whole[: whole.index("\n\n")])
 
 
@@ -685,7 +687,7 @@ def test_the_time_column_continues_after_a_resume(switched, step):
 
 @pytest.mark.lammps
 def test_the_switch_on_uses_switchseed_and_by_default_the_protocol_s_seed(switched):
-    """production.in by hand: without switchseed the thermostat takes lseed, as
+    """switch_on.in by hand: without switchseed the thermostat takes lseed, as
     it always did; with it, another random stream."""
     replica, common = switched
     wrapper = replica / "switch_on_again.in"
@@ -694,7 +696,7 @@ def test_the_switch_on_uses_switchseed_and_by_default_the_protocol_s_seed(switch
         'include "${model}/forcefield.in"\n'
         "fix integrate all nve\n"
         "fix thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes\n"
-        'include "${kg}/production.in"\n'
+        'include "${kg}/switch_on.in"\n'
     )
     ends = {}
     for name, seeds in (("default", {}), ("same", {"switchseed": 11}),
@@ -785,7 +787,7 @@ def defaulted(text):
 
 @pytest.fixture(scope="module")
 def kg_definitions(tmp_path_factory):
-    """Per KG file, every variable defined in the session before production.in
+    """Per KG file, every variable defined in the session before switch_on.in
     is included: the file's own and make_protocol's protocol_vars.in."""
     root = tmp_path_factory.mktemp("kg_definitions")
     command = [
@@ -809,11 +811,11 @@ def kg_definitions(tmp_path_factory):
 
 
 def test_regression_D022_no_kg_file_defines_a_default_of_the_switch_on(kg_definitions):
-    """D-022: production.in runs at the end of a KG protocol's LAMMPS session,
+    """D-022: switch_on.in runs at the end of a KG protocol's LAMMPS session,
     where `variable x index <default>` is ignored if x exists. None of the
     names it reads with a default may be defined by a KG file, by kg's
     handover.in or by make_protocol's protocol_vars.in."""
-    names = defaulted(code("production.in"))
+    names = defaulted(code("switch_on.in"))
     assert {"switchtdamp", "switchpdamp", "switchthermo", "switchseed"} <= names
     for name, defined in kg_definitions.items():
         assert not names & defined, (name, names & defined)
@@ -822,7 +824,7 @@ def test_regression_D022_no_kg_file_defines_a_default_of_the_switch_on(kg_defini
     old = "variable tdamp index 2.0\nvariable pdamp index 10.0\n"
     assert defaulted(old) & kg_definitions["21step.in"] == {"tdamp", "pdamp"}
     assert "thermoevery" in kg_definitions["fast_pushoff.in"]
-    text = code("production.in")
+    text = code("switch_on.in")
     assert "${switchtdamp} ${switchseed} zero yes" in text
     assert "iso ${press} ${press} ${switchpdamp} ptemp 1.0" in text
     assert "thermo      ${switchthermo}" in text
@@ -837,13 +839,13 @@ def test_regression_D022_no_kg_file_defines_a_default_of_the_switch_on(kg_defini
 @example("dt")
 @example("damp")
 def test_a_default_is_shadowed_exactly_by_a_kg_definition(kg_definitions, name):
-    """Generalizes D-022: a name production.in would default is at risk if and
-    only if a KG file defines it; production.in's own are not among them."""
+    """Generalizes D-022: a name switch_on.in would default is at risk if and
+    only if a KG file defines it; switch_on.in's own are not among them."""
     everything = set().union(*kg_definitions.values())
     at_risk = bool(defaulted(f"variable    {name} index 1.0\n") & everything)
     assert at_risk == (name in everything)
     if at_risk:
-        assert name not in defaulted(code("production.in"))
+        assert name not in defaulted(code("switch_on.in"))
 
 
 @pytest.mark.lammps
@@ -872,6 +874,7 @@ def test_regression_D022_the_switch_on_after_21step_has_its_own_damping(tmp_path
         subprocess.run(command, check=True, capture_output=True)
         seeds = json.loads((replica / "seeds.json").read_text())
         lammps(KG / "21step.in", replica, kg=ATTRACTIVE, kgsrc=KG, model=model,
+               nextfile=ATTRACTIVE / "switch_on.in",
                ktheta=1.5, vseed=seeds["velocity_seed"], lseed=seeds["langevin_seed"],
                stepsperps=1, ncal=200, switchsteps=200, switchseed=977,
                **extra)  # fmt: skip
@@ -959,10 +962,10 @@ def test_stage_names_the_volfile_fields_and_the_density_floor():
     )
     assert found["rhomin"] == "0.3"
     switch_on = dict(
-        re.findall(r"^variable\s+(\w+)\s+index\s+(\S+)", code("production.in"), re.M)
+        re.findall(r"^variable\s+(\w+)\s+index\s+(\S+)", code("switch_on.in"), re.M)
     )
     assert switch_on["rhomin"] == "0.3"
-    for name in ("stage.in", "production.in"):
+    for name in ("stage.in", "switch_on.in"):
         assert re.search(r"^fix +densityfloor all halt ", code(name), re.M)
 
 

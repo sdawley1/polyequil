@@ -1,8 +1,8 @@
 # Switch-on stage of an attractive bead-spring model: the end of every
-# Kremer-Grest preparation protocol when `kg` points at this directory.
+# Kremer-Grest preparation protocol when `nextfile` names this file.
 #
-# The protocols of polyequil.melts end with `include "${kg}/production.in"`. For
-# an attractive model that include reaches this file instead of kg's NVT
+# The protocols of polyequil.melts end with `include "${nextfile}"`. For an
+# attractive model that include reaches this file instead of kg's NVT
 # production: the model's interactions replace FENE + WCA, and the melt, which
 # was prepared at rho = 0.85, relaxes at constant pressure and T = 1 for
 # switchsteps steps. No production is run here: the stages that follow

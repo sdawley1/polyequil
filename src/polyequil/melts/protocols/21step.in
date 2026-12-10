@@ -228,4 +228,6 @@ variable    lznew equal v_scale*lz
 change_box  all x final 0.0 ${lxnew} y final 0.0 ${lynew} z final 0.0 ${lznew} remap units box
 fix         integrate all nve
 fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
-include     "${kg}/production.in"
+# nextfile: the file that follows, with its path (production.in of this
+# directory, or the switch-on of an attractive model); the driver names it.
+include     "${nextfile}"

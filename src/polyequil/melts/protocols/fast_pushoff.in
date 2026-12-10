@@ -97,4 +97,6 @@ fix         integrate all nve
 # ============================================================
 # STAGE 3: production (t = 0 is the end of the push-off)
 # ============================================================
-include     "${kg}/production.in"
+# nextfile: the file that follows, with its path (production.in of this
+# directory, or the switch-on of an attractive model); the driver names it.
+include     "${nextfile}"

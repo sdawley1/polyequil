@@ -355,7 +355,7 @@ def test_every_kg_protocol_hands_over_to_the_switch_on(tmp_path, protocol):
         assert seeds["provenance"]["sha256"][source.name] == digest
         logs = "".join(p.read_text() for p in sorted(replica.glob("log*.lammps")))
         assert not re.search(r"^ERROR", logs, re.MULTILINE)
-        assert 'include     "${kg}/production.in"' in logs
+        assert 'include     "${nextfile}"' in logs
         table_protocol = protocol in ("gamers", "svaneborg2016", "auhl2003")
         assert ('include     "${kgsrc}/handover.in"' in logs) == table_protocol
         # the switch-on took the place of kg's production

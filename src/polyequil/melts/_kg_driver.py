@@ -660,6 +660,7 @@ def _simulate(session: _Session, kappa: float, replica: Path) -> bool:
     seeds = json.loads((replica / "seeds.json").read_text())
     variables: dict[str, object] = {
         "kg": KG,
+        "nextfile": KG / "production.in",
         "ktheta": kappa,
         "nprod": a.production_steps,
         "fastuntil": min(FAST_UNTIL, a.production_steps),

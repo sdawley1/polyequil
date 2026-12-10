@@ -27,7 +27,7 @@
 # averaged over replicas mode by mode. Only the productions (nvt.in) share a
 # box.
 #
-# Expects restartin: a restart file written by production.in of this directory
+# Expects restartin: a restart file written by switch_on.in of this directory
 # (switchon.restart) or by an earlier stage (its restartout). The model's
 # forcefield.in is included again after reading it, always: a restart file
 # keeps neither tabulated potentials nor neighbour settings nor fixes.

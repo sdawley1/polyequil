@@ -306,6 +306,7 @@ def test_isothermal_runs_the_two_passes(tmp_path, toy, lmp, capsys):
     seeds = read(set_dir / "rep000/seeds.json")
     record = seeds["stages"]["T0.5"]
     shared = {"kg": str(driver.ATTRACTIVE), "kgsrc": str(kg_driver.KG)}
+    shared |= {"nextfile": str(driver.ATTRACTIVE / "switch_on.in")}
     shared |= {"model": str(model.directory), "ktheta": "0.0", "press": "0.0"}
     shared |= {"dtnpt": "0.005", "rcut": "2.5", "tablefile": "toy.table"}
     assert made[0]["var"] == shared | {
@@ -409,7 +410,7 @@ def test_records_of_a_set_and_its_replicas(tmp_path, toy, lmp):
     assert set(provenance["sha256"]) >= {
         "fast_pushoff.in", "build_melt.py", "attractive/driver.py",
         "attractive/history.py", "attractive/volume.py", "attractive/model.py",
-        "attractive/production.in", "attractive/stage.in", "attractive/nvt.in",
+        "attractive/switch_on.in", "attractive/stage.in", "attractive/nvt.in",
         "attractive/resume.in", "attractive/handover.in", "toy/forcefield.in",
         "toy/toy.py",
     }  # fmt: skip
@@ -1656,7 +1657,7 @@ def test_the_provenance_hashes_only_files_that_are_run(tmp_path, toy, lmp):
     assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
     hashed = read(runs / SET / "rep000/seeds.json")["provenance"]["sha256"]
     assert "production.in" not in hashed and "resume.in" not in hashed
-    assert {"attractive/production.in", "attractive/resume.in", "fast_pushoff.in",
+    assert {"attractive/switch_on.in", "attractive/resume.in", "fast_pushoff.in",
             "build_melt.py", "driver.py", "_data.py"} <= set(hashed)  # fmt: skip
 
 

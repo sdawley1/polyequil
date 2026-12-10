@@ -1134,6 +1134,7 @@ def test_every_lammps_variable_is_defined(tmp_path, protocol):
     protocol_vars.in."""
     replica = cell(tmp_path)
     defined = {"kg", "vseed", "lseed", "ktheta", "nprod", "r0push", "checkpoint"}
+    defined.add("nextfile")
     texts = [(KG / protocol).read_text(), (KG / "production.in").read_text()]
     texts += [(KG / "resume.in").read_text()]
     if protocol in TABLE_FILES:
@@ -1619,6 +1620,7 @@ def test_21step_returns_to_the_density_and_shape_of_its_cell(tmp_path, density):
     assert box[2] > 1.5 * box[0]
     command = ["lmp", "-in", str(KG / "21step.in"), "-nocite", "-screen", "none"]
     variables = {"kg": KG, "ktheta": 1.5, "nprod": 100, "stepsperps": 1}
+    variables |= {"nextfile": KG / "production.in"}
     variables |= {"fastuntil": 100, "checkpointevery": 100}
     variables |= {"vseed": seeds["velocity_seed"], "lseed": seeds["langevin_seed"]}
     for name, value in variables.items():

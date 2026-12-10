@@ -204,10 +204,11 @@ command calls main() with its Model (polyequil.melts.model), and main()
 and its helpers report progress with print (flush=True), as a script does;
 history, model and volume are library code and print nothing.
 
-The LAMMPS files, all in stages/: the switch-on is production.in, reached
-from the unchanged kg protocol file because its variable `kg` points
-there; a stage is stage.in (continued by stage_resume.in), a production
-nvt.in (continued by resume.in). The driver passes them --timestep (as dtnpt
+The LAMMPS files, all in stages/: the switch-on is switch_on.in, which a kg
+protocol file includes last because the driver names it (variable nextfile;
+the protocol's variable `kg` points at stages/ for handover.in); a stage is
+stage.in (continued by stage_resume.in), a production nvt.in (continued by
+resume.in). The driver passes them --timestep (as dtnpt
 and dt), the damping times (TDAMP, PDAMP; the switch-on's as switchtdamp and
 switchpdamp, names no kg file defines, so no protocol's own value replaces
 them) and the box edges (boxx, boxy, boxz), so no file's default decides
@@ -217,7 +218,7 @@ that its thermostat and barostat have the stage's temperature.
 Seeds: stage_seeds takes them from SeedSequence(root seed,
 spawn_key=(STAGE_SPAWN_KEY, stage, 0 or 1)) and switch_on_seed from
 spawn_key=(STAGE_SPAWN_KEY, 0, 2) ("switch_on_langevin_seed" in seeds.json,
-passed to production.in as switchseed). The provenance lists kg's files by
+passed to switch_on.in as switchseed). The provenance lists kg's files by
 name (without kg's production.in and resume.in, which these models never
 run), this module, history, model, volume and the files of stages/ as
 attractive/<file> (the name they had before the files moved), and the
@@ -301,7 +302,7 @@ from polyequil.melts.volume import (
 
 HERE = Path(__file__).resolve().parent
 ATTRACTIVE = HERE / "stages"  # the LAMMPS files of the switch-on and the stages
-LAMMPS_FILES: tuple[str, ...] = ("handover.in", "production.in", "stage.in")
+LAMMPS_FILES: tuple[str, ...] = ("handover.in", "switch_on.in", "stage.in")
 LAMMPS_FILES += ("nvt.in", "resume.in", "stage_resume.in")
 MODULES = ("driver.py", "history.py", "model.py", "volume.py")
 DT_NPT = 0.005  # default --timestep, tau: switch-on, stages and productions
@@ -1087,6 +1088,7 @@ def _variables(
     variables: dict[str, object] = {
         "kg": ATTRACTIVE,
         "kgsrc": KG,
+        "nextfile": ATTRACTIVE / "switch_on.in",
         "model": run.model.directory,
         "tables": up + TABLES,  # relative: a path with a space stays one word
         "ktheta": kappa,
