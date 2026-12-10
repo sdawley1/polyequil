@@ -62,7 +62,7 @@ These are the points the draft left undefined; each is a place an implementation
 
 | Model | Change from Kremer–Grest | Reported $T_g$ | Use |
 |---|---|---|---|
-| Grest (2016) | LJ cutoff $2.5\,\sigma$ instead of $2^{1/6}\sigma$, truncated and shifted | $\approx0.43$ ($k_\theta=0$), $\approx0.48$ ($k_\theta=1.5$) | Minimal change; flexible chains. With $k_\theta>0$ the chains stretch on cooling ($\langle R^2\rangle$ grows by 73% from $T=1$ to $0.5$ at $k_\theta=1.5$) |
+| Grest (2016) | LJ cutoff $2.5\,\sigma$ instead of $2^{1/6}\sigma$, truncated and shifted | $\approx0.43$ ($k_\theta=0$), $\approx0.48$ ($k_\theta=1.5$) | Minimal change; flexible chains. With $k_\theta>0$ the chains stretch on cooling ($\langle R^2\rangle$ grows by 38% from $T=1$ to $0.6$ at $k_\theta=1.5$; Grest 2016, Table I) |
 | Hsu and Kremer (2019) | Short cosine well added to WCA between non-bonded beads; bending potential replaced by one that keeps conformations temperature-independent | $\approx0.64$ ($N=50$), $\approx0.67$ (long chains) | Stiff chains; $P=0$ at $\rho=0.85$, $T=1$ with the Kremer–Grest conformations |
 
 - *Constant pressure, not constant density.* With attraction, $\rho=0.85$ at $T=1$ lies in the two-phase region (Grest 2016) and cavitates on cooling (Bennemann et al. 1998), which would corrupt $S(q\to0)$. Every attractive state point is reached at constant pressure ($P=0$ by default; Grest used $P=0.02$) and then run in NVT at the mean volume of its set of replicas, so the replicas share one box and one set of wavevectors.
@@ -268,7 +268,7 @@ Added for the attractive models and the near-$T_g$ tests:
 - H.-P. Hsu and K. Kremer, J. Chem. Phys. **150**, 091101 (2019) — bead–spring model for the glass transition.
 - C. Bennemann, W. Paul, K. Binder, and B. Dünweg, Phys. Rev. E **57**, 843 (1998) — attractive bead–spring glass former; cavitation at fixed density.
 - É. Marcotte, F. H. Stillinger, and S. Torquato, J. Chem. Phys. **138**, 12A508 (2013) — $X$ on cooling through the glass transition.
-- A. Ikeda and L. Berthier, Phys. Rev. E **92**, 012309 (2015) — frozen and thermal parts of $S(k)$ in a solid (journal reference from memory — **verify**).
+- A. Ikeda and L. Berthier, Phys. Rev. E **92**, 012309 (2015) — frozen and thermal parts of $S(k)$ in a solid.
 
 Added here from memory — **verify each before submission**:
 
