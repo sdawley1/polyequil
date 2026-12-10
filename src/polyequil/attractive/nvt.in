@@ -3,7 +3,13 @@
 # The box of restartin (the end of a constant-pressure stage) is rescaled to
 # the volume `volume`: the three edges by one factor, the beads moved affinely
 # with it, the box put at 0 <= x < L as kg's cells are. Every replica of a set
-# is given the same volume (the set's mean), so all share one box. Then the
+# is given the same volume (the set's mean), so all share one box. With boxx,
+# boxy and boxz given (all three, positive) the box is given those edges
+# instead and volume is not used: the driver computes them once per set and
+# passes the same text to every replica, so the replicas' boxes are equal bit
+# for bit. Scaled from the volume here, they agree to rounding only (1e-14),
+# because each replica starts from a volume of its own; that is not enough to
+# average S(k) over replicas mode by mode (DEFECTS.md D-017). Then the
 # step counter is set to 0 and nprod steps run at temperature temp with fix nve
 # and the Langevin thermostat of kg's production (Gamma = 1/tdamp = 0.5,
 # zero yes), dumping and checkpointing exactly as kg's production.in does:
@@ -35,7 +41,7 @@
 #   required instead of restartin and volume when resume = 1: checkpoint
 #   defaulted: tdamp (2.0), dt (0.01), thermoevery (100), dumpevery (500),
 #             fastuntil (10000), slowevery (10000), checkpointevery (200000),
-#             resume (0)
+#             resume (0), boxx, boxy, boxz (0: the box is scaled to volume)
 #
 # Run from inside the directory that holds, or is to hold, the production.
 
@@ -47,6 +53,9 @@ variable    fastuntil       index 10000
 variable    slowevery       index 10000
 variable    checkpointevery index 200000
 variable    resume          index 0
+variable    boxx            index 0
+variable    boxy            index 0
+variable    boxz            index 0
 
 if "${resume} == 1" then &
   "log log.production.lammps append" &
@@ -56,7 +65,10 @@ else &
   "read_restart ${restartin}"
 include     "${model}/forcefield.in"
 
-if "${resume} != 1" then &
+if "(${resume} != 1) && (${boxx} > 0) && (${boxy} > 0) && (${boxz} > 0)" then &
+  "change_box all x final 0.0 ${boxx} y final 0.0 ${boxy} z final 0.0 ${boxz} remap units box" &
+  "reset_timestep 0" &
+elif "${resume} != 1" &
   "variable scale equal (${volume}/vol)^(1.0/3.0)" &
   "variable lxnew equal v_scale*lx" &
   "variable lynew equal v_scale*ly" &

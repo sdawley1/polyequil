@@ -48,4 +48,15 @@ package are documented in the module that defines them.
 .. automodule:: polyequil.io.atomistic
 
 .. automodule:: polyequil.plotting
+
+.. automodule:: polyequil.attractive
+   :no-members:
+
+.. automodule:: polyequil.attractive.driver
+
+.. automodule:: polyequil.attractive.history
+
+.. automodule:: polyequil.attractive.volume
+
+.. automodule:: polyequil.attractive.model
 ```

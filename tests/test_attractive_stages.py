@@ -17,6 +17,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from hypothesis import HealthCheck, example, given, settings
+from hypothesis import strategies as st
 
 from polyequil.io.lammps import read_log
 from polyequil.kg import _data, driver
@@ -53,7 +55,9 @@ PASSED = {
 INCLUDES = {"resume.in": ("nvt.in",)}
 # Defaults the contract fixes; the driver may pass any of them.
 DEFAULTS = {
-    "production.in": {"press": "0.0", "tdamp": "2.0", "dtnpt": "0.005"},
+    # D-016: the switch-on's damping times have names no KG file defines
+    "production.in": {"press": "0.0", "switchtdamp": "2.0", "dtnpt": "0.005"}
+    | {"switchpdamp": "10.0"},
     "stage.in": {"press": "0.0", "tdamp": "2.0", "dtnpt": "0.005"},
     "nvt.in": {"tdamp": "2.0", "dt": "0.01", "checkpointevery": "200000"},
 }
@@ -438,3 +442,420 @@ def test_an_interrupted_production_continues(switched):
     assert np.ptp(thermo["volume"]) == 0.0
     _, final, _ = _data.read_cell(where / "final.data")
     assert final.prod() == pytest.approx(float(volume), rel=1e-12)
+
+
+# ----- checkpoints of a stage and the switch-on's seed, without LAMMPS -----
+
+STAGE_PASSED = PASSED["stage.in"] - {"restartin"} | {"kg", "checkpoint"}
+
+
+def test_stage_resume_defines_every_variable_and_names_it():
+    """stage_resume.in with stage.in: the checkpoint stands in for restartin."""
+    text = code("stage_resume.in") + "\n" + code("stage.in")
+    defined = set(re.findall(r"^\s*[\"']?variable\s+(\w+)\s", text, re.MULTILINE))
+    used = set(re.findall(r"\$\{(\w+)\}", text)) | set(re.findall(r"\bv_(\w+)", text))
+    assert used - defined == STAGE_PASSED
+    assert "variable    restartin index ${checkpoint}" in code("stage_resume.in")
+    assert 'include     "${kg}/stage.in"' in code("stage_resume.in")
+    whole = (ATTRACTIVE / "stage_resume.in").read_text()
+    header = whole[: whole.index("\n\n")]
+    assert all(line.startswith("#") for line in header.split("\n"))
+    for variable in ("checkpoint", "lseed", "kg", "resume", "restartin"):
+        assert re.search(rf"\b{variable}\b", header), variable
+
+
+def test_stage_checkpoint_defaults_and_names():
+    found = dict(
+        re.findall(r"^variable\s+(\w+)\s+index\s+(\S+)", code("stage.in"), re.M)
+    )
+    nvt = dict(re.findall(r"^variable\s+(\w+)\s+index\s+(\S+)", code("nvt.in"), re.M))
+    assert found["checkpointevery"] == nvt["checkpointevery"] == "200000"
+    assert found["resume"] == "0" and found["targetevery"] == "0"
+    text = code("stage.in")
+    # not the name of production's checkpoints, which share the directory
+    assert "restart v_cknext stage.checkpoint.*.restart" in text
+    assert "checkpoint.*.restart" in code("nvt.in")
+    assert "run         ${nstage} upto" in text
+    # a resumed stage keeps the step counter: the ramp is a function of it
+    assert re.search(r'^if "\$\{resume\} != 1" then "reset_timestep 0"$', text, re.M)
+    assert not re.search(r"^reset_timestep 0", text, re.M)
+
+
+def test_the_switch_on_seed_defaults_to_the_protocol_s():
+    text = code("production.in")
+    assert re.search(r"^variable +switchseed +index \$\{lseed\}$", text, re.M)
+    assert re.search(r"^fix +thermostat all langevin .* \$\{switchseed\} zero yes$",
+                     text, re.M)  # fmt: skip
+    whole = (ATTRACTIVE / "production.in").read_text()
+    assert re.search(r"\bswitchseed\b", whole[: whole.index("\n\n")])
+
+
+# ----- checkpoints of a stage and the switch-on's seed, with LAMMPS -----
+
+
+def checkpoint_steps(where):
+    names = where.glob("stage.checkpoint.*.restart")
+    return sorted(int(path.name.split(".")[2]) for path in names)
+
+
+def resume_stage(where, common, step, check=True, **variables):
+    """Continue the stage in `where` from its checkpoint at `step`, as the driver
+    does: the outputs of the first attempt gone, the dump cut back."""
+    for name in ("stage.restart", "volume.txt"):
+        (where / name).unlink(missing_ok=True)
+    driver.truncate_dump(where / "traj.stage.lammpstrj", step)
+    settings = {"restartout": "stage.restart", "volfile": "volume.txt", "tstart": 1.0}
+    settings |= {"checkpoint": f"stage.checkpoint.{step}.restart", "kg": ATTRACTIVE}
+    return lammps(ATTRACTIVE / "stage_resume.in", where, check=check, **common,
+                  **(settings | variables))  # fmt: skip
+
+
+def target_rows(where):
+    """The (step, thermostat target) rows of the last run in target.stage.txt."""
+    text = (where / "target.stage.txt").read_text()
+    last = text[text.rindex("#") :].split("\n")[1:]
+    return np.array([line.split() for line in last if line], dtype=float)
+
+
+@pytest.mark.lammps
+def test_a_ramp_interrupted_in_the_middle_continues_on_schedule(switched):
+    """Resumed from a checkpoint inside the ramp, the thermostat is where the
+    linear schedule has it at that step, not back at tstart."""
+    replica, common = switched
+    steps = {"rampsteps": 8000, "holdsteps": 4000, "avgsteps": 2000}
+    steps |= {"tstop": 0.6, "thermoevery": 50, "checkpointevery": 1000}
+    steps |= {"targetevery": 50}
+    where = stage(replica, common, "ramp_resumed", **steps)
+    # checkpoints stop where the averaging window starts (step 10000)
+    assert checkpoint_steps(where) == list(range(1000, 10001, 1000))
+    whole = read_log(where / "log.stage.lammps")
+    before = (where / "log.stage.lammps").read_text()
+
+    def schedule(step):
+        return np.where(step < 8000, 0.6 + 0.4 * (1.0 - step / 8000), 0.6)
+
+    first = target_rows(where)
+    assert first[0, 0] <= 50 and first[-1, 0] == 12000
+    np.testing.assert_allclose(first[:, 1], schedule(first[:, 0]), rtol=1e-12)
+
+    resume_stage(where, common, 3000, lseed=4713, **steps)
+    target = target_rows(where)
+    assert 3000 <= target[0, 0] <= 3050 and target[-1, 0] == 12000
+    np.testing.assert_allclose(target[:, 1], schedule(target[:, 0]), rtol=1e-12)
+    assert target[0, 1] == pytest.approx(0.85, abs=0.003)  # not tstart = 1
+    # the log is appended to; its last block is the continuation
+    log = (where / "log.stage.lammps").read_text()
+    assert log.startswith(before)
+    assert "global fix info was re-assigned" in log[len(before) :]  # fix nph's state
+    assert read_log(where / "log.stage.lammps", block=0)["step"][0] == 0
+    thermo = read_log(where / "log.stage.lammps")
+    assert thermo["step"][0] == 3000 and thermo["step"][-1] == 12000
+    np.testing.assert_allclose(thermo["time"], 0.005 * thermo["step"], rtol=1e-9)
+    # it starts from the state of step 3000: the box of the first attempt
+    assert thermo["volume"][0] == pytest.approx(
+        whole["volume"][whole["step"] == 3000][0], rel=1e-7
+    )
+    # the melt follows the schedule from there, and ends at the target
+    after = (thermo["step"] >= 3000) & (thermo["step"] <= 3400)
+    assert thermo["temp"][after].mean() == pytest.approx(0.84, abs=0.06)
+    noise = 0.6 * (2 / (3 * N_CHAINS * N_BEADS)) ** 0.5
+    window = thermo["step"] > 10000
+    assert thermo["temp"][window].mean() == pytest.approx(0.6, abs=3 * noise)
+    # every frame once, and a volume over the whole window
+    grid = [*range(0, 10000, 500), 10000]
+    assert dump_steps(where / "traj.stage.lammpstrj") == grid
+    volume, _, n = (where / "volume.txt").read_text().split()
+    assert int(n) == 2000
+    assert float(volume) == pytest.approx(thermo["volume"][window].mean(), rel=5e-3)
+    assert (where / "stage.restart").exists()
+
+
+@pytest.mark.lammps
+def test_a_resumed_stage_averages_exactly_the_whole_window(switched):
+    """The volume of a resumed stage is the mean over the same avgsteps steps,
+    all run after the resume; a start inside the window is refused."""
+    replica, common = switched
+    steps = {"rampsteps": 0, "holdsteps": 3000, "avgsteps": 1200, "thermoevery": 1}
+    steps |= {"tstop": 0.8, "dumpevery": 100, "checkpointevery": 300}
+    where = stage(replica, common, "window_resumed", **steps)
+    assert checkpoint_steps(where) == list(range(300, 1801, 300))  # 1800 = 3000 - 1200
+    uninterrupted = (where / "volume.txt").read_text().split()
+    (where / "stage.restart").rename(where / "stage.checkpoint.3000.restart")
+    (where / "stage.checkpoint.1800.restart").rename(where / "kept.restart")
+    (where / "kept.restart").rename(where / "stage.checkpoint.1800.restart")
+
+    # from inside the window (here its last step): refused, nothing written
+    refused = resume_stage(where, common, 3000, check=False, lseed=4714, **steps)
+    assert refused.returncode == 1
+    message = "ERROR: stage.in: the checkpoint is at step 3000, inside the averaging"
+    assert re.search(rf"^{message}", (where / "log.lammps").read_text(), re.M)
+    assert not (where / "volume.txt").exists()
+    assert not (where / "stage.restart").exists()
+
+    # from the last step before it: the whole window is run again
+    (where / "stage.checkpoint.3000.restart").unlink()
+    resume_stage(where, common, 1800, lseed=4714, **steps)
+    thermo = read_log(where / "log.stage.lammps")
+    assert thermo["step"].tolist() == list(range(1800, 3001))
+    volume, density, n = (where / "volume.txt").read_text().split()
+    last = thermo["volume"][-1200:]
+    assert int(n) == 1200
+    assert float(volume) == pytest.approx(last.mean(), rel=2e-8)
+    assert float(density) == pytest.approx((800 / last).mean(), rel=2e-8)
+    assert float(volume) != pytest.approx(thermo["volume"][-1201:].mean(), rel=2e-8)
+    # another realisation from the checkpoint on (a new seed), the same definition
+    assert volume != uninterrupted[0] and n == uninterrupted[2]
+    assert dump_steps(where / "traj.stage.lammpstrj") == list(range(0, 3001, 100))
+    assert checkpoint_steps(where) == list(range(300, 1801, 300))
+
+
+@pytest.mark.lammps
+def test_a_killed_stage_resumes_to_the_target_with_every_frame_once(switched):
+    """Killed after a checkpoint, a cooling stage is continued to its end."""
+    replica, common = switched
+    where = replica / "killed"
+    where.mkdir()
+    steps = {"rampsteps": 20000, "holdsteps": 16000, "avgsteps": 8000}
+    steps |= {"tstop": 0.6, "tstart": 1.0, "checkpointevery": 2000}
+    first = {"restartin": "../switchon.restart", "restartout": "stage.restart"}
+    first |= {"volfile": "volume.txt", "lseed": 4715, **steps, **common}
+    command = ["lmp", "-in", str(ATTRACTIVE / "stage.in"), "-nocite", "-screen", "none"]
+    for name, value in first.items():
+        command += ["-var", name, str(value)]
+    process = subprocess.Popen(command, cwd=where)
+    for _ in range(2400):
+        if (where / "stage.checkpoint.4000.restart").exists():
+            break
+        time.sleep(0.05)
+    process.kill()
+    process.wait(timeout=60)
+    assert not (where / "volume.txt").exists()
+    assert not (where / "stage.restart").exists()
+    step = checkpoint_steps(where)[-1]
+    assert 4000 <= step <= 28000
+    resume_stage(where, common, step, lseed=4716, **steps)
+    thermo = read_log(where / "log.stage.lammps")
+    assert thermo["step"][0] == step and thermo["step"][-1] == 36000
+    assert thermo["time"][-1] == pytest.approx(180.0)
+    noise = 0.6 * (2 / (3 * N_CHAINS * N_BEADS)) ** 0.5
+    window = thermo["step"] > 28000
+    assert thermo["temp"][window].mean() == pytest.approx(0.6, abs=3 * noise)
+    grid = [*range(0, 10000, 500), 10000, 20000, 30000]
+    assert dump_steps(where / "traj.stage.lammpstrj") == grid
+    volume, _, n = (where / "volume.txt").read_text().split()
+    assert int(n) == 8000
+    assert float(volume) == pytest.approx(thermo["volume"][window].mean(), rel=5e-3)
+    assert checkpoint_steps(where)[-1] == 28000  # none inside the window
+    assert (where / "stage.restart").exists()
+
+
+@pytest.mark.lammps
+@pytest.mark.parametrize("step", [250, 500, 750])
+def test_the_time_column_continues_after_a_resume(switched, step):
+    """The time column of a resumed production is step * dt, not the time since
+    the checkpoint (LAMMPS restores it at the timestep command; see D-020)."""
+    replica, common = switched
+    where = stage(replica, common, f"time{step}", tstop=0.9, rampsteps=0,
+                  holdsteps=200, avgsteps=100)  # fmt: skip
+    volume = (where / "volume.txt").read_text().split()[0]
+    settings = {"temp": 0.9, "nprod": 1000, "checkpointevery": 250, **common}
+    start = {"restartin": "stage.restart", "volume": volume, "lseed": 5}
+    lammps(ATTRACTIVE / "nvt.in", where, **settings, **start)
+    whole = read_log(where / "log.production.lammps")
+    np.testing.assert_allclose(whole["time"], 0.01 * whole["step"], rtol=1e-9)
+    driver.truncate_dump(where / "traj.lammpstrj", step)
+    resume = {"checkpoint": f"checkpoint.{step}.restart", "lseed": 6, "kg": ATTRACTIVE}
+    lammps(ATTRACTIVE / "resume.in", where, **settings, **resume)
+    thermo = read_log(where / "log.production.lammps")
+    assert thermo["step"][0] == step and thermo["step"][-1] == 1000
+    assert thermo["time"][0] == pytest.approx(0.01 * step)
+    np.testing.assert_allclose(thermo["time"], 0.01 * thermo["step"], rtol=1e-9)
+
+
+@pytest.mark.lammps
+def test_the_switch_on_uses_switchseed_and_by_default_the_protocol_s_seed(switched):
+    """production.in by hand: without switchseed the thermostat takes lseed, as
+    it always did; with it, another random stream."""
+    replica, common = switched
+    wrapper = replica / "switch_on_again.in"
+    wrapper.write_text(
+        "read_restart ../switchon.restart\n"
+        'include "${model}/forcefield.in"\n'
+        "fix integrate all nve\n"
+        "fix thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes\n"
+        'include "${kg}/production.in"\n'
+    )
+    ends = {}
+    for name, seeds in (("default", {}), ("same", {"switchseed": 11}),
+                        ("other", {"switchseed": 977})):  # fmt: skip
+        where = replica / f"switch_{name}"
+        where.mkdir()
+        lammps(wrapper, where, kg=ATTRACTIVE, lseed=11, switchsteps=200, **common,
+               **seeds)  # fmt: skip
+        log = (where / "log.switchon.lammps").read_text()
+        seed = seeds.get("switchseed", 11)
+        assert re.search(rf"langevin 1\.0 1\.0 2\.0 {seed} zero yes", log)
+        thermo = read_log(where / "log.switchon.lammps")
+        ends[name] = (thermo["temp"][-1], thermo["volume"][-1])
+    assert ends["default"] == ends["same"]
+    assert ends["default"] != ends["other"]
+
+
+# ----- one production box for a set (D-017) -----
+
+
+def box_bounds(path):
+    """The three BOX BOUNDS lines of every frame of a dump, as text."""
+    text = path.read_text()
+    return re.findall(r"ITEM: BOX BOUNDS[^\n]*\n([^\n]*\n[^\n]*\n[^\n]*\n)", text)
+
+
+def test_nvt_takes_the_box_edges_when_given():
+    text = code("nvt.in")
+    found = dict(re.findall(r"^variable\s+(\w+)\s+index\s+(\S+)", text, re.M))
+    assert (found["boxx"], found["boxy"], found["boxz"]) == ("0", "0", "0")
+    edges = "x final 0.0 ${boxx} y final 0.0 ${boxy} z final 0.0 ${boxz}"
+    assert f"change_box all {edges} remap units box" in text
+    # the volume alone still works: the scaling by hand is kept
+    assert "variable scale equal (${volume}/vol)^(1.0/3.0)" in text
+
+
+@pytest.mark.lammps
+def test_regression_D017_nvt_gives_two_states_the_same_box_bit_for_bit(switched):
+    """D-017: two end states with volumes of their own, the same edges passed
+    as text: the production boxes are equal as printed, before and after a
+    resume. Scaled from the volume inside LAMMPS they need not be."""
+    replica, common = switched
+    edges = {"boxx": repr(9.8860217942788609), "boxy": repr(9.886021794278861),
+             "boxz": repr(9.7123456789012345)}  # fmt: skip
+    expected = "".join(f"{0.0:.16e} {float(e):.16e}\n" for e in edges.values())
+    volumes = []
+    for name, seed in (("box_a", 31), ("box_b", 32)):
+        where = stage(replica, common, name, tstop=0.9, rampsteps=0, holdsteps=400,
+                      avgsteps=200, lseed=seed)  # fmt: skip
+        volumes.append(float((where / "volume.txt").read_text().split()[0]))
+        settings = {"temp": 0.9, "nprod": 1000, "dumpevery": 250, **common}
+        settings |= {"checkpointevery": 500}
+        start = {"restartin": "stage.restart", "volume": "1.0", "lseed": seed + 10}
+        lammps(ATTRACTIVE / "nvt.in", where, **settings, **start, **edges)
+        bounds = box_bounds(where / "traj.lammpstrj")
+        assert len(bounds) == 5 and set(bounds) == {expected}
+        # the edges win over the volume (1.0 here), and the box is at the origin
+        _, final, _ = _data.read_cell(where / "final.data")
+        assert final.tolist() == [float(e) for e in edges.values()]
+        # a resumed production keeps the box of its checkpoint
+        driver.truncate_dump(where / "traj.lammpstrj", 500)
+        resume = {"checkpoint": "checkpoint.500.restart", "lseed": seed + 20}
+        lammps(ATTRACTIVE / "resume.in", where, kg=ATTRACTIVE, **settings, **resume)
+        bounds = box_bounds(where / "traj.lammpstrj")
+        assert len(bounds) == 5 and set(bounds) == {expected}
+        thermo = read_log(where / "log.production.lammps")
+        assert np.ptp(thermo["volume"]) == 0.0
+    assert volumes[0] != volumes[1]
+
+
+# ----- the switch-on inside a Kremer-Grest session (D-016) -----
+
+TABLE_PROTOCOLS = ("gamers.in", "svaneborg2016.in", "auhl2003.in")
+KG_FILES = ("fast_pushoff.in", "bruteforce.in", "21step.in", "handover.in",
+            *TABLE_PROTOCOLS)  # fmt: skip
+
+
+def lammps_definitions(text):
+    """Names a LAMMPS text defines with `variable`, whatever the style."""
+    text = "\n".join(line.split("#")[0] for line in text.split("\n"))
+    return set(re.findall(r"^[\s\"']*variable\s+(\w+)\s", text, re.MULTILINE))
+
+
+def defaulted(text):
+    """Names a LAMMPS text reads with a default (`variable <name> index`)."""
+    return set(re.findall(r"^variable\s+(\w+)\s+index", text, re.MULTILINE))
+
+
+@pytest.fixture(scope="module")
+def kg_definitions(tmp_path_factory):
+    """Per KG file, every variable defined in the session before production.in
+    is included: the file's own and make_protocol's protocol_vars.in."""
+    root = tmp_path_factory.mktemp("kg_definitions")
+    command = [sys.executable, "-m", "polyequil.kg.build_melt", str(root / "rep")]
+    command += ["--n-beads", "20", "--n-chains", "40", "--kappa", "1.5"]
+    command += ["--root-seed", "7", "--start-kuhn-length"]
+    subprocess.run(command, check=True, capture_output=True)
+    found = {name: lammps_definitions((KG / name).read_text()) for name in KG_FILES}
+    for name in TABLE_PROTOCOLS:
+        command = [sys.executable, "-m", "polyequil.kg.make_protocol"]
+        command += [str(root / "rep"), name, "--mainsteps", "500"]
+        subprocess.run(command, check=True, capture_output=True)
+        made = lammps_definitions((root / "rep/protocol_vars.in").read_text())
+        assert made  # the file was written and read
+        found[name] |= made | found["handover.in"]
+    return found
+
+
+def test_regression_D016_no_kg_file_defines_a_default_of_the_switch_on(kg_definitions):
+    """D-016: production.in runs at the end of a KG protocol's LAMMPS session,
+    where `variable x index <default>` is ignored if x exists. None of the
+    names it reads with a default may be defined by a KG file, by kg's
+    handover.in or by make_protocol's protocol_vars.in."""
+    names = defaulted(code("production.in"))
+    assert {"switchtdamp", "switchpdamp", "switchthermo", "switchseed"} <= names
+    for name, defined in kg_definitions.items():
+        assert not names & defined, (name, names & defined)
+    # the check sees the defect: 21step.in leaves tdamp and pdamp defined, and
+    # three protocols a thermoevery
+    old = "variable tdamp index 2.0\nvariable pdamp index 10.0\n"
+    assert defaulted(old) & kg_definitions["21step.in"] == {"tdamp", "pdamp"}
+    assert "thermoevery" in kg_definitions["fast_pushoff.in"]
+    text = code("production.in")
+    assert "${switchtdamp} ${switchseed} zero yes" in text
+    assert "iso ${press} ${press} ${switchpdamp} ptemp 1.0" in text
+    assert "thermo      ${switchthermo}" in text
+    assert not re.search(r"\$\{(tdamp|pdamp|thermoevery)\}", text)
+
+
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(st.from_regex(r"[a-z][a-z0-9_]{0,11}", fullmatch=True))
+@example("tdamp")
+@example("pdamp")
+@example("thermoevery")
+@example("dt")
+@example("damp")
+def test_a_default_is_shadowed_exactly_by_a_kg_definition(kg_definitions, name):
+    """Generalizes D-016: a name production.in would default is at risk if and
+    only if a KG file defines it; production.in's own are not among them."""
+    everything = set().union(*kg_definitions.values())
+    at_risk = bool(defaulted(f"variable    {name} index 1.0\n") & everything)
+    assert at_risk == (name in everything)
+    if at_risk:
+        assert name not in defaulted(code("production.in"))
+
+
+@pytest.mark.lammps
+def test_regression_D016_the_switch_on_after_21step_has_its_own_damping(tmp_path):
+    """D-016: after 21step.in, which leaves tdamp = 1 defined, the switch-on's
+    thermostat has damping time 2.0 and the barostat 10.0 by default, and
+    the values passed as switchtdamp and switchpdamp otherwise."""
+    if shutil.which("lmp") is None:
+        pytest.skip("no lmp on PATH")
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "forcefield.in").write_text(FORCEFIELD)
+    for name, extra, thermostat, barostat in (
+        ("default", {}, "2.0", "10.0"),
+        ("passed", {"switchtdamp": 3.0, "switchpdamp": 12.0}, "3.0", "12.0"),
+    ):
+        replica = tmp_path / name
+        command = [sys.executable, "-m", "polyequil.kg.build_melt", str(replica)]
+        command += ["--n-beads", str(N_BEADS), "--n-chains", str(N_CHAINS)]
+        command += ["--kappa", "1.5", "--root-seed", "7", "--start-kuhn-length"]
+        subprocess.run(command, check=True, capture_output=True)
+        seeds = json.loads((replica / "seeds.json").read_text())
+        lammps(KG / "21step.in", replica, kg=ATTRACTIVE, kgsrc=KG, model=model,
+               ktheta=1.5, vseed=seeds["velocity_seed"], lseed=seeds["langevin_seed"],
+               stepsperps=1, ncal=200, switchsteps=200, switchseed=977,
+               **extra)  # fmt: skip
+        log = (replica / "log.switchon.lammps").read_text()
+        assert re.search(rf"langevin 1\.0 1\.0 {thermostat} 977 zero yes", log)
+        assert re.search(rf"nph iso 0\.0 0\.0 {barostat} ptemp 1\.0", log)
+        assert "langevin 1.0 1.0 1 " not in log
+        assert read_log(replica / "log.switchon.lammps")["step"][-1] == 200

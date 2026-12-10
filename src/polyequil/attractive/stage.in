@@ -19,7 +19,8 @@
 # keeps neither tabulated potentials nor neighbour settings nor fixes.
 # Leaves, in the working directory: restartout (the state at the end of the
 # hold, still at constant pressure; the next stage or nvt.in starts from it),
-# volfile, log.stage.lammps and traj.stage.lammpstrj.
+# volfile, log.stage.lammps, traj.stage.lammpstrj and, while it runs,
+# stage.checkpoint.<step>.restart files (below).
 #
 # volfile is one line, `<mean volume> <mean density> <n samples>`: the time
 # averages of the volume and of the number density atoms/volume (the mean of
@@ -29,6 +30,37 @@
 # that is not an average would be read as one). avgsteps > holdsteps stops
 # LAMMPS with an error message and exit code 1 before anything is run, as does
 # rampsteps + holdsteps = 0.
+#
+# Checkpoints and resuming. Every checkpointevery steps a restart file
+# stage.checkpoint.<step>.restart is written (checkpointevery = 0: none), but
+# only up to step rampsteps + holdsteps - avgsteps, the last step before the
+# averaging window. With resume = 1 (set by stage_resume.in, which includes
+# this file with restartin = the checkpoint) the stage continues from one: the
+# step counter is kept, not reset, so the ramp, which is a function of the
+# step, the dump grid and the window are where they were; fix nph gets its
+# state back from the restart file (same ID); the log and the trajectory are
+# appended to. The caller cuts the trajectory back to the checkpoint's step
+# first and gives a new lseed (see stage_resume.in).
+# The rule for the average: the mean in volfile is always over all avgsteps
+# steps of the window, taken in one run. fix ave/time keeps nothing in a
+# restart file, so a run that started inside the window could only average
+# what was left of it. Hence no checkpoint is written inside the window, and
+# a resume from a restart file whose step is inside it (after step
+# rampsteps + holdsteps - avgsteps) is refused with an ERROR line and exit
+# code 1: continue from an earlier checkpoint, or start the stage again. A
+# resumed stage therefore runs the whole window again, and n samples in
+# volfile is avgsteps whether or not the stage was interrupted.
+# log.stage.lammps of a resumed stage has one thermo block per run. The last
+# block (polyequil.io.lammps.read_log's default, block = -1) is the last
+# continuation: from its checkpoint to the end of the stage, so it always
+# holds the whole averaging window. For the whole stage take the blocks in
+# order and drop from each the rows after the first step of the next one (an
+# interrupted run went on past its last checkpoint). The time column is
+# step * dtnpt in every block.
+#
+# With targetevery > 0 the thermostat's target temperature is written every
+# targetevery steps to target.stage.txt as `<step> <target>` (a check of the
+# schedule; appended to, after a comment line, by a resumed stage).
 #
 # Choices that are ours:
 # - Constant pressure is fix nph (isotropic: the three edges change by one
@@ -56,8 +88,12 @@
 # - The barostat's state is kept from one stage to the next: LAMMPS stores it
 #   in the restart file and gives it back to the fix of the same ID
 #   (`barostat`).
-# - No checkpoints: an interrupted stage starts again from restartin.
-# - The two refusals above print a line starting with ERROR and `quit 1`. The
+# - Checkpoints have their own name, not nvt.in's checkpoint.<step>.restart:
+#   the production runs in the same directory.
+# - A continuation is another realisation from the checkpoint on (a restart
+#   file does not keep the state of the Langevin random numbers), not the
+#   step-for-step continuation of the interrupted run.
+# - The refusals above print a line starting with ERROR and `quit 1`. The
 #   line is in log.lammps (and on the screen), where the echoed `if` commands
 #   also hold the word: match it at the start of a line.
 #
@@ -68,7 +104,11 @@
 #             forcefield.in uses (ktheta, tables, the model's own)
 #   defaulted: press (0.0), pdamp (10.0), tdamp (2.0), dtnpt (0.005),
 #             thermoevery (100), dumpevery (500), fastuntil (10000),
-#             slowevery (10000)
+#             slowevery (10000), checkpointevery (200000), resume (0),
+#             targetevery (0)
+#   with resume = 1: restartin is the checkpoint, lseed a seed not used by
+#             the interrupted run, and every other variable has the value it
+#             had there
 
 variable    press       index 0.0
 variable    pdamp       index 10.0
@@ -78,8 +118,12 @@ variable    thermoevery index 100
 variable    dumpevery   index 500
 variable    fastuntil   index 10000
 variable    slowevery   index 10000
+variable    checkpointevery index 200000
+variable    resume      index 0
+variable    targetevery index 0
 
 variable    nstage equal ${rampsteps}+${holdsteps}
+variable    cklast equal ${nstage}-${avgsteps}
 if "${avgsteps} > ${holdsteps}" then &
   "print 'ERROR: stage.in: avgsteps = ${avgsteps} is more than holdsteps = ${holdsteps}; the volume is averaged over the hold only'" &
   "quit 1"
@@ -87,11 +131,17 @@ if "${nstage} == 0" then &
   "print 'ERROR: stage.in: rampsteps + holdsteps = 0, nothing to run'" &
   "quit 1"
 
-log         log.stage.lammps
+if "${resume} != 1" then "log log.stage.lammps"
 read_restart ${restartin}
+# Before the log is appended to: the refusal belongs in log.lammps.
+if "(${resume} == 1) && ($(step) > ${cklast})" then &
+  "print 'ERROR: stage.in: the checkpoint is at step $(step), inside the averaging window (after step ${cklast}): the volume would be averaged over fewer than avgsteps = ${avgsteps} steps'" &
+  "quit 1"
+if "${resume} == 1" then "log log.stage.lammps append"
 include     "${model}/forcefield.in"
 
-reset_timestep 0
+if "${resume} != 1" then "reset_timestep 0"
+# After a restart file this also makes the thermo time step * dtnpt again.
 timestep    ${dtnpt}
 
 # Linear in time from tstart at step 0 to tstop at step rampsteps, then tstop.
@@ -113,7 +163,12 @@ thermo      ${thermoevery}
 variable    fastend equal ${fastuntil}*(${fastuntil}<${nstage})+${nstage}*(${fastuntil}>=${nstage})
 variable    dumpnext equal stride2(0,${nstage},${slowevery},0,${fastend},${dumpevery})
 dump        traj all custom 1 traj.stage.lammpstrj id mol type x y z ix iy iz vx vy vz
-dump_modify traj sort id format float %.12g every v_dumpnext first yes
+dump_modify traj sort id format float %.12g every v_dumpnext
+# A resumed run appends: the frame of its first step is already in the file.
+if "${resume} == 1" then &
+  "dump_modify traj append yes first no" &
+else &
+  "dump_modify traj first yes"
 
 # One average, over steps nstage - avgsteps + 1 to nstage.
 variable    volnow equal vol
@@ -121,7 +176,18 @@ variable    rhonow equal atoms/vol
 if "${avgsteps} > 0" then &
   "fix volavg all ave/time 1 ${avgsteps} ${nstage} v_volnow v_rhonow"
 
-run         ${nstage}
+if "(${targetevery} > 0) && (${resume} == 1)" then &
+  'fix target all print ${targetevery} "$(step) ${tnow}" append target.stage.txt screen no' &
+elif "${targetevery} > 0" &
+  'fix target all print ${targetevery} "$(step) ${tnow}" file target.stage.txt screen no title "# step target"'
+
+# stride ends at cklast: no checkpoint inside the averaging window.
+if "(${checkpointevery} > 0) && (${checkpointevery} <= ${cklast})" then &
+  "variable cknext equal stride(${checkpointevery},${cklast},${checkpointevery})" &
+  "restart v_cknext stage.checkpoint.*.restart"
+
+run         ${nstage} upto
+restart     0
 
 if "${avgsteps} > 0" then &
   "print '$(f_volavg[1]:%.17g) $(f_volavg[2]:%.17g) ${avgsteps}' file ${volfile} screen no"

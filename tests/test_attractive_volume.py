@@ -4,10 +4,15 @@ import math
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
-from polyequil.attractive.volume import linear_strain, mean_volume, read_volume
+from polyequil.attractive.volume import (
+    box_edges,
+    linear_strain,
+    mean_volume,
+    read_volume,
+)
 from polyequil.errors import FormatError, ValidationError
 
 volumes = st.floats(1.0, 1e9)
@@ -74,3 +79,36 @@ def test_read_volume_rejects_what_is_not_a_volume_file(tmp_path, text):
     path.write_text(text)
     with pytest.raises(FormatError, match=r"volume\.txt"):
         read_volume(path)
+
+
+# ----- the one box of a set (D-017) -----
+
+edges = st.floats(1.0, 1e3)
+
+
+@given(volumes, st.tuples(edges, edges, edges))
+@example(966.1947885305983, (9.799, 9.799, 9.799))  # the set of D-017
+def test_box_edges_have_the_volume_and_the_shape(volume, shape):
+    box = box_edges(volume, shape)
+    assert len(box) == 3 and all(type(edge) is float for edge in box)
+    assert math.prod(box) == pytest.approx(volume, rel=1e-12)
+    for edge, side in zip(box, shape, strict=True):  # one factor for the three
+        assert edge / side == pytest.approx(box[0] / shape[0], rel=1e-12)
+    # a pure function of its arguments, and its repr is the number: what every
+    # replica of a set is handed is the same text and the same double
+    assert box == box_edges(volume, list(shape))
+    assert all(float(repr(edge)) == edge for edge in box)
+    # the size of the shape does not matter, only its proportions
+    doubled = box_edges(volume, tuple(2.0 * side for side in shape))
+    assert doubled == pytest.approx(box, rel=1e-12)
+
+
+def test_box_edges_reference_and_validation():
+    assert box_edges(1000.0, (3.0, 3.0, 3.0)) == (10.0, 10.0, 10.0)
+    assert box_edges(8.0 * 6.0, (1.0, 2.0, 3.0)) == pytest.approx((2.0, 4.0, 6.0))
+    for volume, shape in [
+        (0.0, (1.0, 1.0, 1.0)), (math.inf, (1.0, 1.0, 1.0)), (1.0, (1.0, 1.0)),
+        (1.0, (1.0, 0.0, 1.0)), (1.0, (1.0, math.nan, 1.0)), (1.0, (1.0, -2.0, 1.0)),
+    ]:  # fmt: skip
+        with pytest.raises(ValidationError):
+            box_edges(volume, shape)

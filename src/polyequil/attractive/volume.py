@@ -6,7 +6,10 @@ Each replica ends a constant-pressure stage with its own time-averaged volume
 arithmetic mean of the replicas' volumes with equal weights, so that the
 replicas have the same wavevectors and S(k) can be averaged mode by mode. A
 replica is brought to that volume by scaling its three box edges by one
-factor; the linear strain is that factor minus one.
+factor; the linear strain is that factor minus one. The box itself is computed
+once per set (box_edges), from the mean volume and the shape of the set's
+cell, so that every replica has the same edges bit for bit: averaging over
+replicas needs exactly equal wavevectors.
 
 Andrea Aude
 12/2026
@@ -104,6 +107,48 @@ def mean_volume(volumes: Sequence[float]) -> float:
     if not np.all(np.isfinite(values) & (values > 0.0)):
         raise ValidationError(f"volumes must be positive and finite, got {volumes!r}")
     return float(np.mean(values))
+
+
+def box_edges(volume: float, shape: Sequence[float]) -> tuple[float, float, float]:
+    """Return the edges of the box of a given volume and a given shape.
+
+    Parameters
+    ----------
+    volume : float
+        Volume of the box, sigma^3; positive and finite.
+    shape : Sequence[float]
+        Three edge lengths in the proportions wanted (the cell the replicas
+        of a set were built with); positive and finite.
+
+    Returns
+    -------
+    tuple[float, float, float]
+        shape scaled by the one factor (volume / product of shape)^(1/3):
+        the product of the edges is volume to rounding. The edges depend on
+        the arguments only, so every replica handed them (as repr, which
+        gives the same double back) has the same box.
+
+    Raises
+    ------
+    ValidationError
+        If volume or an edge of shape is not positive and finite, or shape
+        does not have three edges.
+
+    Examples
+    --------
+    >>> box_edges(1000.0, (3.0, 3.0, 3.0))
+    (10.0, 10.0, 10.0)
+    >>> [round(edge, 12) for edge in box_edges(48.0, (1.0, 2.0, 3.0))]
+    [2.0, 4.0, 6.0]
+    """
+    sides = [float(side) for side in shape]
+    if len(sides) != 3:
+        raise ValidationError(f"shape must have three edges, got {shape!r}")
+    for name, value in (("volume", volume), *(("an edge", side) for side in sides)):
+        if not (math.isfinite(value) and value > 0.0):
+            raise ValidationError(f"{name} must be positive and finite, got {value}")
+    scale = math.cbrt(volume / math.prod(sides))
+    return (scale * sides[0], scale * sides[1], scale * sides[2])
 
 
 def linear_strain(volume: float, target: float) -> float:

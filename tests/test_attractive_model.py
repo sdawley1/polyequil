@@ -41,3 +41,14 @@ def test_a_model_validates(tmp_path):
     for name in ("", "Toy", "hsu-kremer", "2step", "a b"):
         with pytest.raises(ValidationError, match="lower-case identifier"):
             make(tmp_path, files=(), name=name)
+
+
+def test_a_model_may_carry_notes_for_its_help(tmp_path):
+    (tmp_path / "forcefield.in").write_text("")
+    assert make(tmp_path, files=()).notes == ""  # optional: nothing by default
+    assert make(tmp_path, files=(), notes="Use kappa 1.5.").notes == "Use kappa 1.5."
+    # the six fields that were there are still enough, in their order
+    plain = Model("toy", tmp_path, (), "none", lambda k: None, lambda t, k: ({}, {}))
+    assert plain.notes == ""
+    with pytest.raises(ValidationError, match="notes"):
+        make(tmp_path, files=(), notes=5)

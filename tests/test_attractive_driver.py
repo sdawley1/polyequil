@@ -6,6 +6,8 @@ is a stand-in defined here.
 """
 
 import json
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,8 +22,12 @@ from hypothesis import strategies as st
 
 from polyequil.attractive import driver
 from polyequil.attractive.model import Model
+from polyequil.attractive.volume import box_edges
+from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
+from polyequil.io.lammps import convert_lammps
 from polyequil.kg import driver as kg_driver
+from polyequil.observables.structure import structure_factor
 
 SET = "toy_N20_k0.0_fjc_isothermal_T0.5_P0"
 ISOTHERMAL = ("--history", "isothermal", "--temperature", "0.5", "--hold-time", "10")
@@ -49,7 +55,16 @@ with open(os.environ["FAKE_LMP_CALLS"], "a") as calls:
 where, _, what = os.environ.get("FAKE_LMP_FAIL", ":").partition(":")
 if what == script.name and where in str(cwd):
     sys.exit(1)
-if script.name == "stage.in":
+interrupt = os.environ.get("FAKE_LMP_INTERRUPT_STAGE")
+if script.name == "stage.in" and interrupt:  # checkpoints at these steps, then killed
+    steps = [int(step) for step in interrupt.split(",")]
+    frame = "ITEM: TIMESTEP\\n{{}}\\nITEM: ATOMS id x\\n1 0.5\\n"
+    Path("traj.stage.lammpstrj").write_text(
+        "".join(frame.format(step) for step in range(0, max(steps) + 101, 100)))
+    for step in steps:
+        Path(f"stage.checkpoint.{{step}}.restart").write_text("")
+    sys.exit(1)
+if script.name in ("stage.in", "stage_resume.in"):
     volume = 23000.0 + int(var["lseed"]) % 997 + 0.125
     Path(var["restartout"]).write_text("restart")
     Path(var["volfile"]).write_text(
@@ -280,19 +295,24 @@ def test_isothermal_runs_the_two_passes(tmp_path, toy, lmp, capsys):
     assert made[0]["var"] == shared | {
         "tables": "tables", "switchsteps": "1000",
         "vseed": str(seeds["velocity_seed"]), "lseed": str(seeds["langevin_seed"]),
+        "switchseed": str(seeds["switch_on_langevin_seed"]),
+        "switchtdamp": "2.0", "switchpdamp": "10.0",
     }  # fmt: skip
     assert made[1]["var"] == shared | {
         "tables": "../tables", "restartin": "../switchon.restart",
         "restartout": "stage.restart", "volfile": "volume.txt", "tstart": "1.0",
         "tstop": "0.5", "rampsteps": "0", "holdsteps": "2000", "avgsteps": "1000",
         "fastuntil": "0", "lseed": str(record["stage_langevin_seed"]),
+        "checkpointevery": "200000", "tdamp": "2.0", "pdamp": "10.0",
     }  # fmt: skip
     volumes = read(set_dir / "volumes.json")
     assert made[4]["var"] == shared | {
         "tables": "../tables", "restartin": "stage.restart",
         "volume": repr(volumes["stages"]["T0.5"]["mean_volume"]), "temp": "0.5",
         "nprod": "1000", "fastuntil": "1000", "checkpointevery": "200000",
-        "lseed": str(record["production_langevin_seed"]),
+        "lseed": str(record["production_langevin_seed"]), "tdamp": "2.0",
+        **dict(zip(("boxx", "boxy", "boxz"),
+                   map(repr, volumes["stages"]["T0.5"]["box_lengths"]), strict=True)),
     }  # fmt: skip
     assert made[4]["var"]["volume"] == made[5]["var"]["volume"]  # one box for the set
     # the model's hook: once per replica, its files and record kept
@@ -738,3 +758,461 @@ def test_tables_and_the_models_variables_reach_every_run(
         assert (Path(call["cwd"]) / tables / "toy.table").is_file()
         assert (call["var"]["rcut"], call["var"]["tablefile"]) == ("2.5", "toy.table")
         assert call["var"]["ktheta"] == "0.0"
+
+
+# ----- the switch-on's own seed -----
+
+
+@given(st.integers(0, 2**63 - 1), st.integers(0, 6))
+def test_switch_on_seed_is_valid_reproducible_and_new(root_seed, n_stages):
+    stages = [s for pair in driver.stage_seeds(root_seed, n_stages) for s in pair]
+    seed = driver.switch_on_seed(root_seed, stages)
+    assert type(seed) is int and 1 <= seed <= 900_000_000
+    assert seed == driver.switch_on_seed(root_seed, stages)
+    assert seed not in stages
+    # asking for it does not change the seeds of the stages (another stream)
+    assert driver.switch_on_seed(root_seed, [seed]) != seed
+
+
+def test_switch_on_seed_reference_and_validation():
+    sequence = np.random.SeedSequence(7, spawn_key=(20261209, 0, 2))
+    words = [int(w) % 900_000_000 + 1 for w in sequence.generate_state(8)]
+    assert driver.switch_on_seed(7) == words[0]
+    assert driver.switch_on_seed(7, taken=[words[0]]) == words[1]
+    # the stages and productions keep the seeds they had before it existed
+    flat = {s for pair in driver.stage_seeds(7, 3) for s in pair}
+    assert words[0] not in flat
+    with pytest.raises(ValidationError, match="-1"):
+        driver.switch_on_seed(-1)
+
+
+def test_the_switch_on_has_its_own_recorded_seed(tmp_path, toy, lmp):
+    runs = tmp_path / "runs"
+    stepwise = ("--history", "stepwise", "--temperature", "0.6", "--step-time", "10")
+    assert run(toy[0], runs, lmp, *stepwise, "--temperature-step", "0.2") == 0
+    switch_ons = [c for c in calls(tmp_path) if c["script"] == "fast_pushoff.in"]
+    used = []
+    for r, call in enumerate(switch_ons):
+        seeds = read(runs / f"toy_N20_k0.0_fjc_stepwise_T0.6_P0/rep00{r}/seeds.json")
+        own = [seeds["velocity_seed"], seeds["langevin_seed"]]
+        pairs = driver.stage_seeds(seeds["root_seed"], 2, own)
+        stages = [seed for pair in pairs for seed in pair]
+        assert [
+            (s["stage_langevin_seed"], s["production_langevin_seed"])
+            for s in seeds["stages"].values()
+        ] == pairs  # unchanged by the new seed
+        seed = seeds["switch_on_langevin_seed"]
+        assert seed == driver.switch_on_seed(seeds["root_seed"], [*own, *stages])
+        assert seed not in own and seed not in stages
+        # the protocol keeps its seed; the switch-on is given the new one
+        assert call["var"]["lseed"] == str(seeds["langevin_seed"])
+        assert call["var"]["switchseed"] == str(seed)
+        assert "(20261209, 0, 2)" in seeds["stage_seed_scheme"]
+        used.append(seed)
+    assert len(set(used)) == 2
+    # no later run is given it
+    assert all("switchseed" not in c["var"] for c in calls(tmp_path)
+               if c["script"] != "fast_pushoff.in")  # fmt: skip
+
+
+def test_a_replica_prepared_without_a_switch_on_seed_keeps_the_old_one(
+    tmp_path, toy, lmp, monkeypatch
+):
+    """seeds.json written before the seed existed: the switch-on is as it was."""
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_LMP_FAIL", "rep000:fast_pushoff.in")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    path = runs / SET / "rep000/seeds.json"
+    seeds = read(path)
+    del seeds["switch_on_langevin_seed"]
+    path.write_text(json.dumps(seeds))
+    monkeypatch.delenv("FAKE_LMP_FAIL")
+    calls(tmp_path, clear=True)
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    protocol = calls(tmp_path)[0]
+    assert protocol["script"] == "fast_pushoff.in"
+    assert "switchseed" not in protocol["var"]
+    assert "switch_on_langevin_seed" not in read(path)
+
+
+def test_a_model_variable_may_not_shadow_the_switch_on_seed(tmp_path, toy, lmp):
+    shadow = Model("toy", toy[0].directory, (), "none", lambda kappa: None,
+                   lambda tables, kappa: ({"switchseed": 5}, {}))  # fmt: skip
+    with pytest.raises(ValidationError, match="'switchseed'"):
+        run(shadow, tmp_path / "runs", lmp, *ISOTHERMAL, replicas=1)
+
+
+# ----- resuming a constant-pressure stage -----
+
+
+def test_stage_checkpoints_are_listed_newest_first(tmp_path):
+    for name in ("stage.checkpoint.900.restart", "stage.checkpoint.10000.restart",
+                 "stage.checkpoint.x.restart", "checkpoint.50.restart",
+                 "stage.restart"):  # fmt: skip
+        (tmp_path / name).write_text("")
+    found = driver._stage_checkpoints(tmp_path)
+    assert [(step, path.name) for step, path in found] == [
+        (10000, "stage.checkpoint.10000.restart"),
+        (900, "stage.checkpoint.900.restart"),
+    ]
+    # and production's checkpoints are not mistaken for a stage's, or the reverse
+    assert [step for step, _ in kg_driver._checkpoints(tmp_path)] == [50]
+
+
+def test_an_interrupted_stage_resumes(tmp_path, toy, lmp, capsys, monkeypatch):
+    runs = tmp_path / "runs"
+    stage = runs / SET / "rep000/T0.5"
+    monkeypatch.setenv("FAKE_LMP_INTERRUPT_STAGE", "100,200")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    assert len(list(stage.glob("stage.checkpoint.*.restart"))) == 2
+    assert not (stage / driver.STAGE_DONE).exists()
+    assert not (stage / "volume.txt").exists()
+    first = calls(tmp_path, clear=True)[-1]
+    assert first["script"] == "stage.in"
+    capsys.readouterr()
+    monkeypatch.delenv("FAKE_LMP_INTERRUPT_STAGE")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    assert f"resuming stage {stage} from step 200" in capsys.readouterr().out
+    resumed, production = calls(tmp_path)  # neither the protocol nor stage.in again
+    assert where(resumed, runs) == ("stage_resume.in", "rep000/T0.5")
+    assert resumed["folder"] == "attractive"
+    assert resumed["log"] == "log.stage_resume.lammps"
+    assert where(production, runs) == ("nvt.in", "rep000/T0.5")
+    seeds = read(runs / SET / "rep000/seeds.json")
+    record = seeds["stages"]["T0.5"]
+    (resume,) = record["stage_resumes"]
+    assert resume["from_step"] == 200
+    entropy = [record["stage_langevin_seed"], 200, 0]  # as kg's productions
+    assert resume["langevin_seed"] == (
+        int(np.random.SeedSequence(entropy).generate_state(1)[0]) % 900_000_000 + 1
+    )
+    assert resume["langevin_seed"] not in (
+        record["stage_langevin_seed"], record["production_langevin_seed"],
+        seeds["langevin_seed"], seeds["switch_on_langevin_seed"],
+    )  # fmt: skip
+    # the same variables, with the checkpoint in place of the stage's start
+    expected = {k: v for k, v in first["var"].items() if k != "restartin"}
+    expected |= {"checkpoint": "stage.checkpoint.200.restart"}
+    assert resumed["var"] == expected | {"lseed": str(resume["langevin_seed"])}
+    assert "resumes" not in record  # those are the production's
+    assert production["var"]["lseed"] == str(record["production_langevin_seed"])
+    # the trajectory is cut back to the checkpoint; markers and files are a
+    # finished stage's, with the whole window in the volume
+    assert (stage / "traj.stage.lammpstrj").read_text().count("ITEM: TIMESTEP") == 3
+    assert "\n300\n" not in (stage / "traj.stage.lammpstrj").read_text()
+    assert not list(stage.glob("stage.checkpoint.*"))
+    assert (stage / driver.STAGE_DONE).exists() and (stage / "final.data").exists()
+    assert (stage / "volume.txt").read_text().split()[2] == "1000"
+    assert record["n_samples"] == record["average_steps"] == 1000
+
+
+def test_a_stage_is_never_resumed_from_inside_the_averaging_window(
+    tmp_path, toy, lmp, capsys, monkeypatch
+):
+    """hold 2000 steps, average over the last 1000: step 1000 is the last start
+    from which the whole window is run again."""
+    runs = tmp_path / "runs"
+    stage = runs / SET / "rep000/T0.5"
+    monkeypatch.setenv("FAKE_LMP_INTERRUPT_STAGE", "900,1000,1001,1500")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    monkeypatch.delenv("FAKE_LMP_INTERRUPT_STAGE")
+    calls(tmp_path, clear=True)
+    capsys.readouterr()
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    captured = capsys.readouterr()
+    resumed = calls(tmp_path)[0]
+    assert resumed["script"] == "stage_resume.in"
+    assert resumed["var"]["checkpoint"] == "stage.checkpoint.1000.restart"
+    for step in (1001, 1500):
+        assert f"stage.checkpoint.{step}.restart is inside the averaging" in (
+            captured.err
+        )
+    assert f"resuming stage {stage} from step 1000" in captured.out
+    text = (stage / "traj.stage.lammpstrj").read_text()
+    assert text.count("ITEM: TIMESTEP") == 11 and "\n1100\n" not in text
+    assert (stage / "volume.txt").read_text().split()[2] == "1000"
+    record = read(runs / SET / "rep000/seeds.json")["stages"]["T0.5"]
+    assert [r["from_step"] for r in record["stage_resumes"]] == [1000]
+
+
+def test_a_stage_with_checkpoints_only_inside_the_window_starts_again(
+    tmp_path, toy, lmp, capsys, monkeypatch
+):
+    runs = tmp_path / "runs"
+    stage = runs / SET / "rep000/T0.5"
+    monkeypatch.setenv("FAKE_LMP_INTERRUPT_STAGE", "1500")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    first = calls(tmp_path, clear=True)[-1]
+    monkeypatch.delenv("FAKE_LMP_INTERRUPT_STAGE")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    again = calls(tmp_path)[0]
+    assert again["script"] == "stage.in" and again["var"] == first["var"]
+    assert "inside the averaging" in capsys.readouterr().err
+    assert not list(stage.glob("stage.checkpoint.*"))
+    record = read(runs / SET / "rep000/seeds.json")["stages"]["T0.5"]
+    assert "stage_resumes" not in record  # the same seed: it replaces the attempt
+    assert (stage / "volume.txt").read_text().split()[2] == "1000"
+
+
+def test_checkpoints_that_cannot_be_continued_are_kept_for_the_user(
+    tmp_path, toy, lmp, capsys, monkeypatch
+):
+    """Each checkpoint is tried, newest first; if none continues, the stage is
+    failed and nothing is deleted. Without checkpoints it starts again."""
+    runs = tmp_path / "runs"
+    stage = runs / SET / "rep000/T0.5"
+    monkeypatch.setenv("FAKE_LMP_INTERRUPT_STAGE", "100,200")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    monkeypatch.delenv("FAKE_LMP_INTERRUPT_STAGE")
+    monkeypatch.setenv("FAKE_LMP_FAIL", "rep000:stage_resume.in")
+    calls(tmp_path, clear=True)
+    capsys.readouterr()
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 1
+    made = calls(tmp_path, clear=True)
+    assert [c["script"] for c in made] == ["stage_resume.in", "stage_resume.in"]
+    assert [c["var"]["checkpoint"] for c in made] == [
+        "stage.checkpoint.200.restart", "stage.checkpoint.100.restart",
+    ]  # fmt: skip
+    err = capsys.readouterr().err
+    assert "stage.checkpoint.200.restart could not be continued; trying" in err
+    assert f"no checkpoint of {stage} could be continued" in err
+    assert "delete its stage.checkpoint.*.restart files" in err
+    assert f"FAILED: {stage}" in err
+    assert len(list(stage.glob("stage.checkpoint.*"))) == 2
+    assert not (stage / driver.STAGE_DONE).exists()
+    # every attempt is recorded, each with a seed of its own
+    record = read(runs / SET / "rep000/seeds.json")["stages"]["T0.5"]
+    assert [r["from_step"] for r in record["stage_resumes"]] == [200, 100]
+    tried = [r["langevin_seed"] for r in record["stage_resumes"]]
+    assert len({*tried, record["stage_langevin_seed"]}) == 3
+    assert [c["var"]["lseed"] for c in made] == [*map(str, tried)]
+    # the user deletes them: the stage starts again, with its first seed
+    for path in stage.glob("stage.checkpoint.*"):
+        path.unlink()
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    again = calls(tmp_path)[0]
+    assert again["script"] == "stage.in"
+    assert again["var"]["lseed"] == str(record["stage_langevin_seed"])
+    assert again["var"]["restartin"] == "../switchon.restart"
+
+
+def test_the_checkpoint_interval_reaches_the_stages(tmp_path, toy, lmp):
+    runs = tmp_path / "runs"
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, "--checkpoint-steps", "500",
+               replicas=1) == 0  # fmt: skip
+    _, stage, production = calls(tmp_path)
+    assert stage["var"]["checkpointevery"] == "500"
+    assert production["var"]["checkpointevery"] == "500"
+
+
+def test_stage_resume_is_in_the_provenance(tmp_path, toy, lmp):
+    runs = tmp_path / "runs"
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    provenance = read(runs / SET / "rep000/seeds.json")["provenance"]
+    assert "attractive/stage_resume.in" in provenance["sha256"]
+    assert "stage_resume.in" in driver.LAMMPS_FILES
+
+
+# ----- a model's notes in --help -----
+
+
+def test_a_model_s_notes_are_in_the_help(toy, capsys):
+    model, _ = toy
+    noted = Model("toy", model.directory, (), "Toy et al. (2026)", lambda kappa: None,
+                  lambda tables, kappa: ({}, {}),
+                  notes="Toy chains need --kappa 1.5.\n  It is a toy.")  # fmt: skip
+    with pytest.raises(SystemExit) as stop:
+        driver.main(noted, ["--help"])
+    shown = capsys.readouterr().out
+    assert stop.value.code == 0
+    # after the driver's own description, as written, before the options
+    assert "Toy chains need --kappa 1.5.\n  It is a toy." in shown
+    assert shown.index("Andrea Aude") < shown.index("Toy chains need")
+    assert shown.index("Toy chains need") < shown.index("\nthermal history:")
+    with pytest.raises(SystemExit):
+        driver.main(model, ["--help"])
+    plain = capsys.readouterr().out
+    assert "Toy chains" not in plain and "Model: toy (Toy et al. (2026))" in plain
+
+
+# ----- one box for the replicas of a set (D-017) -----
+
+
+def test_regression_D017_every_replica_is_given_the_same_box(tmp_path, toy, lmp):
+    """D-017: the production box is computed once per set and handed to every
+    replica as the same text, not scaled inside LAMMPS from each one's own."""
+    runs = tmp_path / "runs"
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=4) == 0
+    set_dir = runs / SET
+    entry = read(set_dir / "volumes.json")["stages"]["T0.5"]
+    productions = [c for c in calls(tmp_path) if c["script"] == "nvt.in"]
+    assert len(productions) == 4
+    given_boxes = {tuple(c["var"][name] for name in ("boxx", "boxy", "boxz"))
+                   for c in productions}  # fmt: skip
+    assert given_boxes == {tuple(repr(edge) for edge in entry["box_lengths"])}
+    # the set's mean volume in the shape of the set's cell
+    shapes = [read(set_dir / f"rep00{r}/seeds.json")["box_lengths"] for r in range(4)]
+    assert all(shape == shapes[0] for shape in shapes)
+    assert tuple(entry["box_lengths"]) == box_edges(entry["mean_volume"], shapes[0])
+    assert np.prod(entry["box_lengths"]) == pytest.approx(entry["mean_volume"],
+                                                          rel=1e-12)  # fmt: skip
+    # the replicas' own volumes differ, and each keeps its own strain on record
+    own = [mine["volume"] for mine in entry["replicas"].values()]
+    assert len(set(own)) == 4
+    for name, mine in entry["replicas"].items():
+        record = read(set_dir / name / "seeds.json")["stages"]["T0.5"]
+        assert record["linear_strain"] == mine["linear_strain"]
+        assert record["set_box_lengths"] == entry["box_lengths"]
+    # volume is still passed (nvt.in by hand needs nothing else)
+    assert {c["var"]["volume"] for c in productions} == {repr(entry["mean_volume"])}
+
+
+def test_regression_D017_each_temperature_and_an_elongated_cell(tmp_path, toy, lmp):
+    """Stepwise: a box per temperature; a cell that is not cubic keeps its shape."""
+    runs = tmp_path / "runs"
+    stepwise = ("--history", "stepwise", "--temperature", "0.6", "--step-time", "10",
+                "--temperature-step", "0.2", "--alignment", "0.3")  # fmt: skip
+    assert run(toy[0], runs, lmp, *stepwise, replicas=3) == 0
+    (set_dir,) = runs.iterdir()
+    stages = read(set_dir / "volumes.json")["stages"]
+    shape = read(set_dir / "rep000/seeds.json")["box_lengths"]
+    assert shape[2] > 1.5 * shape[0]
+    boxes = []
+    for label in ("T0.8", "T0.6"):
+        box = stages[label]["box_lengths"]
+        assert tuple(box) == box_edges(stages[label]["mean_volume"], shape)
+        given_boxes = {
+            tuple(c["var"][name] for name in ("boxx", "boxy", "boxz"))
+            for c in calls(tmp_path)
+            if c["script"] == "nvt.in" and c["cwd"].endswith(label)
+        }
+        assert given_boxes == {tuple(repr(edge) for edge in box)}
+        boxes.append(tuple(box))
+    assert boxes[0] != boxes[1]
+
+
+def test_replicas_built_with_different_cells_get_no_box(tmp_path, toy, lmp, capsys,
+                                                        monkeypatch):  # fmt: skip
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_LMP_FAIL", "rep001:stage.in")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL) == 1
+    monkeypatch.delenv("FAKE_LMP_FAIL")
+    path = runs / SET / "rep001/seeds.json"
+    seeds = read(path)
+    seeds["box_lengths"][2] *= 1.5
+    path.write_text(json.dumps(seeds))
+    calls(tmp_path, clear=True)
+    capsys.readouterr()
+    assert run(toy[0], runs, lmp, *ISOTHERMAL) == 1
+    err = capsys.readouterr().err
+    assert "NO MEAN VOLUME" in err and "box_lengths" in err and "rep001" in err
+    assert "nvt.in" not in [c["script"] for c in calls(tmp_path)]
+    assert not (runs / SET / "volumes.json").exists()
+
+
+def test_a_set_whose_volume_was_fixed_without_a_box_keeps_its_productions(
+    tmp_path, toy, lmp, capsys, monkeypatch
+):
+    """volumes.json written before D-017 was fixed: productions already run
+    were scaled by nvt.in from the volume; the rest are run the same way."""
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("FAKE_LMP_FAIL", "rep001:nvt.in")
+    assert run(toy[0], runs, lmp, *ISOTHERMAL) == 1
+    monkeypatch.delenv("FAKE_LMP_FAIL")
+    path = runs / SET / "volumes.json"
+    volumes = read(path)
+    del volumes["stages"]["T0.5"]["box_lengths"]
+    path.write_text(json.dumps(volumes))
+    calls(tmp_path, clear=True)
+    capsys.readouterr()
+    assert run(toy[0], runs, lmp, *ISOTHERMAL) == 0
+    (production,) = calls(tmp_path)
+    assert production["script"] == "nvt.in"
+    assert not {"boxx", "boxy", "boxz"} & set(production["var"])
+    assert production["var"]["volume"] == repr(volumes["stages"]["T0.5"]["mean_volume"])
+    assert "D-017" in capsys.readouterr().err
+    assert "box_lengths" not in read(path)["stages"]["T0.5"]
+
+
+@pytest.mark.lammps
+def test_regression_D017_the_replicas_of_a_set_have_one_box_in_lammps(tmp_path):
+    """Four replicas, two temperatures, real LAMMPS: at each temperature the
+    BOX BOUNDS of all productions are the same text, and the structure factor
+    of the converted replicas averages mode by mode."""
+    if shutil.which("lmp") is None:
+        pytest.skip("no lmp on PATH")
+    folder = tmp_path / "lj_model"
+    folder.mkdir()
+    (folder / "forcefield.in").write_text(
+        "bond_style  fene\nbond_coeff  1 30.0 1.5 1.0 1.0\n"
+        "angle_style cosine\nangle_coeff 1 ${ktheta}\nspecial_bonds fene\n"
+        "pair_style  lj/cut 2.5\npair_modify shift yes\n"
+        "pair_coeff  * * 1.0 1.0 2.5\nneighbor    0.4 bin\n"
+        "neigh_modify every 1 delay 0 check yes\ncomm_modify cutoff 2.9\n"
+    )
+    model = Model("lj", folder, (), "none: a test", lambda kappa: None,
+                  lambda tables, kappa: ({}, {}))  # fmt: skip
+    runs = tmp_path / "runs"
+    argv = ["--runs", str(runs), "--n-chains", "40", "--n-beads", "20", "--kappa", "0"]
+    argv += ["--replicas", "4", "--jobs", "4", "--switch-time", "2"]
+    argv += ["--history", "stepwise", "--temperature", "0.8", "--temperature-step"]
+    argv += ["0.1", "--step-time", "5", "--production-steps", "1000"]
+    driver.main(model, argv)
+    (set_dir,) = runs.iterdir()
+    replicas = sorted(set_dir.glob("rep00*"))
+    assert len(replicas) == 4
+    volumes = read(set_dir / "volumes.json")["stages"]
+    boxes = {}
+    for label in ("T0.9", "T0.8"):
+        bounds = set()
+        for replica in replicas:
+            text = (replica / label / "traj.lammpstrj").read_text()
+            found = re.findall(
+                r"ITEM: BOX BOUNDS[^\n]*\n([^\n]*\n[^\n]*\n[^\n]*\n)", text
+            )
+            assert len(found) == 3  # steps 0, 500 and 1000
+            bounds |= set(found)
+        (box,) = bounds  # one text for every frame of every replica
+        highs = [float(line.split()[1]) for line in box.splitlines()]
+        assert [float(line.split()[0]) for line in box.splitlines()] == [0.0] * 3
+        assert highs == volumes[label]["box_lengths"]
+        own = [mine["volume"] for mine in volumes[label]["replicas"].values()]
+        assert len(set(own)) == 4  # each replica came with a volume of its own
+        boxes[label] = box
+        files = [
+            convert_lammps(replica / label / "final.data",
+                           replica / label / "traj.lammpstrj",
+                           tmp_path / f"{replica.name}_{label}.h5", dt=0.01)
+            for replica in replicas
+        ]  # fmt: skip
+        result = TrajectoryEnsemble(files).evaluate(structure_factor, k_max=3.0)
+        assert result.replica_count == 4 and np.all(result.mean > 0.0)
+    assert boxes["T0.9"] != boxes["T0.8"]
+
+
+# ----- damping times (D-016) -----
+
+
+def test_regression_D016_damping_times_are_passed_and_recorded(tmp_path, toy, lmp):
+    """D-016: the driver passes the damping times to every run under names no
+    Kremer-Grest file defines (the switch-on) and records them."""
+    runs = tmp_path / "runs"
+    arguments = (*ISOTHERMAL, "--protocol", "21step", "--steps-per-ps", "1")
+    assert run(toy[0], runs, lmp, *arguments, "--start-kuhn-length", replicas=1) == 0
+    protocol, stage, production = calls(tmp_path)
+    assert protocol["script"] == "21step.in"
+    assert (protocol["var"]["switchtdamp"], protocol["var"]["switchpdamp"]) == (
+        "2.0", "10.0",
+    )  # fmt: skip
+    assert not {"tdamp", "pdamp", "thermoevery"} & set(protocol["var"])
+    assert (stage["var"]["tdamp"], stage["var"]["pdamp"]) == ("2.0", "10.0")
+    assert production["var"]["tdamp"] == "2.0" and "pdamp" not in production["var"]
+    (set_dir,) = runs.iterdir()
+    seeds = read(set_dir / "rep000/seeds.json")
+    assert seeds["damping_times"] == {"thermostat": 2.0, "barostat": 10.0}
+    assert (driver.TDAMP, driver.PDAMP) == (2.0, 10.0)
+    for name in ("tdamp", "switchtdamp", "switchpdamp", "switchthermo"):
+        shadow = Model("toy", toy[0].directory, (), "none", lambda kappa: None,
+                       lambda tables, kappa, name=name: ({name: 1.0}, {}))  # fmt: skip
+        with pytest.raises(ValidationError, match=f"'{name}'"):
+            run(shadow, tmp_path / name, lmp, *ISOTHERMAL, replicas=1)

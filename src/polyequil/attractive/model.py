@@ -62,12 +62,16 @@ class Model:
         directory, and returns the extra LAMMPS variables forcefield.in needs
         (name -> string or number) and a JSON-serialisable record of what it
         did, which the driver stores in the replica's seeds.json.
+    notes : str, optional
+        The model's own guidance for users (which stiffnesses, temperatures
+        or times it is meant for), shown as written in the --help of the
+        model's command after the driver's description. Default: none.
 
     Raises
     ------
     ValidationError
-        If name is not a lower-case identifier, or directory lacks
-        forcefield.in or one of files.
+        If name is not a lower-case identifier, notes is not a string, or
+        directory lacks forcefield.in or one of files.
 
     Examples
     --------
@@ -92,8 +96,13 @@ class Model:
     citation: str
     check_kappa: Callable[[float], str | None]
     write_files: Callable[[Path, float], tuple[dict[str, object], dict[str, Any]]]
+    notes: str = ""
 
     def __post_init__(self) -> None:
+        if not isinstance(self.notes, str):
+            raise ValidationError(
+                f"a model's notes must be a string, got {self.notes!r}"
+            )
         if not re.fullmatch(r"[a-z][a-z0-9_]*", self.name):
             raise ValidationError(
                 f"a model's name must be a lower-case identifier, got {self.name!r}"
