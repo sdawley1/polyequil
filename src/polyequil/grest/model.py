@@ -46,7 +46,9 @@ Published values kept here, with what the paper says about them:
   r_c = 2^(1/6) sigma), Langevin thermostat with damping
   constant Gamma = 0.01 / tau (N = 200) and 0.5 / tau (N = 500); melts built
   following Auhl et al. 2003 and equilibrated for 1e4 tau at T = 1 with
-  r_c = 2.5 sigma; cooled from T = 1 to 0.2 at 1e-7 eps/(k_B tau) (Figure 2
+  r_c = 2.5 sigma, a density "slightly larger than" 0.85 "since for
+  r_c = 2.5 sigma, (rho = 0.85, T = 1) is in the two phase regime"; cooled
+  from T = 1 to 0.2 at 1e-7 eps/(k_B tau) (Figure 2
   shows N = 200 at 1e-6 and 1e-7, and N = 500 at 1e-6).
 - The potential is shifted in energy, not in force: "there is small
   discontinuity in the force at the cutoff".
@@ -103,8 +105,9 @@ RUN_CHOICES = (
     "200 and 0.5 / tau for N = 500",
     "barostat: the shared driver's (fix nph, isotropic, with the Langevin "
     "thermostat); the paper names none",
-    "timestep at constant pressure: the shared driver's, recorded with the set; "
-    "Grest used 0.01 tau throughout",
+    "timestep: the shared driver's --timestep, one value for the switch-on, the "
+    "constant-pressure stages and the production, recorded with the set; Grest "
+    "used 0.01 tau",
 )
 
 # ----- Grest 2016, Table I: N = 200, k_theta = 1.5 -----
@@ -439,6 +442,10 @@ def _help_notes() -> str:
         f"{t_cold:g} in Table I): a melt prepared at T = 1 is out of equilibrium "
         "at another temperature until its chains have relaxed on all scales. A "
         "warning says so at every run.",
+        "switch-on": "starts where the melt was prepared, at rho = 0.85 and T = 1, "
+        "which for r_c = 2.5 sigma the paper places in the two-phase regime: the "
+        "melt is under tension there until the barostat has compressed it (to "
+        "about 0.89 within a few tau in our short runs, at P = 0 and 0.02).",
         "times": "none has a default. Grest equilibrated for 1e4 tau at T = 1 "
         "with the attraction on and cooled at 1e-7 (and 1e-6) eps/(k_B tau).",
         "box": f"every edge must stay above {2 * (CUTOFF + SKIN):g} sigma (twice "

@@ -19,11 +19,6 @@ version and date.
   per age and pooled over the ages together with a paired t test of whether
   the ages agree. The pooled `Estimate` is the `kappa_t` input of
   `density_index` (WP7, #22).
-- `polyequil.grest`: the model folder of Grest's attractive Kremer-Grest melts
-  (J. Chem. Phys. 145, 141101, 2016): `forcefield.in` (LJ truncated and
-  shifted at 2.5 sigma) and `polyequil.grest.model` with the pair energy and
-  force, the paper's Table I densities and T_g, and the `check_kappa` and
-  `write_files` hooks for the shared driver of the attractive models (WP7).
 - `polyequil.grest` and the `polyequil-grest` command: build and run ensembles
   of Grest's attractive Kremer-Grest melts (J. Chem. Phys. 145, 141101, 2016:
   LJ truncated and shifted at 2.5 sigma, `forcefield.in`). A melt is prepared

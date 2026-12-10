@@ -142,6 +142,7 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** aligned cells pre-packed with the default radius keep most of their long-wavelength density fluctuations across z; nothing is wrong in the positions, and `--probe-radius` avoids it. Cubic cells are affected only if the box is narrower than about 3 R_g, which `build_melt` warns about. The earlier single observation (107.2 -> 95.2) was one cell and two modes, where S of each mode scatters by its own size.
 - **Regression test:** `test_regression_D014_default_probes_even_the_density_across_long_rods` and, generalizing the choice of radius with the repro pinned, `test_default_probe_radius_is_rg_or_a_sixth_of_the_shortest_edge` (tests/test_kg.py).
 - **Fix:** `default_probe_radius`: when the chains' radius of gyration exceeds half the shortest edge, the default radius is a sixth of that edge (`PROBE_EDGE_FRACTION`), which gives six probes across the box. Otherwise it is the radius of gyration as before, so cells whose chains fit half the box are pre-packed exactly as they were. The default therefore jumps from just under half the edge to a sixth of it where the radius of gyration passes half the edge. Aligned cells pre-packed before the fix used half the edge (recorded as `probe_radius` in seeds.json).
+
 ## D-015 — kg's production.in stops with "Invalid math function" when nprod is below the default fastuntil
 - **Found:** 2026-12-09, while working on WP7 (Grest model, LAMMPS smoke tests in tests/test_grest.py)
 - **Status:** open
@@ -171,6 +172,38 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** every set made by the attractive driver before the fix (any model): quantities that need equal wavevectors cannot be evaluated across its replicas. No number is wrong; the box volume equals the recorded mean to 1e-13 relative. Such a set (volumes.json without `box_lengths`) is not continued: the driver refuses it as recorded with other volumes, and another set is made.
 - **Regression test:** `test_regression_D017_every_replica_is_given_the_same_box`, `test_regression_D017_each_temperature_and_an_elongated_cell` and, in LAMMPS with four replicas, two temperatures, `convert_lammps` and `TrajectoryEnsemble(...).evaluate(structure_factor, k_max=3.0)`, `test_regression_D017_the_replicas_of_a_set_have_one_box_in_lammps` (tests/test_attractive_driver.py; seen failing with the old scaling); `test_regression_D017_nvt_gives_two_states_the_same_box_bit_for_bit` (tests/test_attractive_stages.py, also after a resume); property test `test_box_edges_have_the_volume_and_the_shape` with the repro's volume pinned (tests/test_attractive_volume.py).
 - **Fix:** the driver computes the production box once per set (`polyequil.attractive.volume.box_edges`: the mean volume in the shape of the cell the replicas were built with, `box_lengths` of seeds.json, which must be the same in every replica or no volume is fixed), records it in volumes.json (`box_lengths` per stage) and in each replica's seeds.json (`set_box_lengths`), and passes the three edges to nvt.in as `boxx`, `boxy`, `boxz` in repr form, the same text for every replica. nvt.in gives the box those edges when all three are passed and scales to `volume` otherwise (hand use, unchanged).
+
+## D-018 — the brute-force reference of the pair_correlation test rounds a pair at exactly r_max to the other side
+- **Found:** 2026-12-10, running the default suite while working on WP7 (Grest model); not caused by that work (no file of `polyequil.observables` or tests/test_pair.py is changed on the branch). The cause was found in review the same day.
+- **Status:** open
+- **Where:** tests/test_pair.py (`test_histogram_matches_a_brute_force_double_loop` with `brute_force_counts`, and the `binnings` strategy with the chains of tests/strategies.py)
+- **Symptom:** the test requires `pair_counts` to equal a double loop that keeps a pair if `r < r_max`. The chains of tests/strategies.py have bonds of exactly 0.97 and `binnings` can draw `r_max = 0.97`, so every bonded pair sits on the last bin edge to within 1e-15. `pair_correlation` and the double loop compute the distance by different arithmetic, and one such pair can fall inside for one and outside for the other: in the frame Hypothesis found (31 beads, box lo = (-1, 0, 2), lengths = (6, 7, 8), binning (0.97, 1)) the counts were [31] against [32]. The same knife edge as D-011, in a second comparison.
+- **Repro:** two unbonded beads 0.97 apart, `r_max = 0.97`, `n_bins = 1`, 2000 random orientations and positions; the count of `pair_correlation` differs from `r < r_max` in 59 of them (the same loop through the test's own `brute_force_counts` and wrapped positions: 55 of 2000):
+  ```python
+  import numpy as np
+  from polyequil.box import Box
+  from polyequil.configuration import ChainConfiguration
+  from polyequil.observables.pair import pair_correlation
+  from polyequil.topology import linear_chains
+
+  box = Box(lo=np.array([-1.0, 0.0, 2.0]), lengths=np.array([6.0, 7.0, 8.0]))
+  rng, different = np.random.default_rng(0), 0
+  for _ in range(2000):
+      u = rng.normal(size=3)
+      u /= np.linalg.norm(u)
+      a = box.lo + rng.uniform(size=3) * box.lengths
+      x = np.array([a, a + 0.97 * u])
+      images = np.zeros((2, 3), dtype=np.int64)
+      frame = ChainConfiguration(box, x, images, linear_chains([1, 1]), 0, 0.0)
+      result = pair_correlation(frame, r_max=0.97, n_bins=1)
+      d = x[1] - x[0]
+      r = np.linalg.norm(d - box.lengths * np.round(d / box.lengths))
+      different += int(result.auxiliary["pair_counts"][0]) != int(r < 0.97)
+  print(different)  # 59
+  ```
+- **Impact:** a test that fails at random (Hypothesis must draw `r_max = 0.97`; it does not reproduce from a clean example database) and then on every run on the machine that found it, where the example is replayed. Not a wrong g(r): a pair whose distance equals a bin edge to rounding belongs to either side, and `pair_correlation` counts each pair once.
+- **Regression test:** none yet.
+- **Fix:** not fixed; it belongs with D-011, to the owner of the pair_correlation tests (keep `r_max` and the bin edges off the bond length in the strategy, or compare counts away from bin edges).
 
 ## D-019 — stage.in's `ptemp ${tstop}` is ignored: every stage keeps the barostat reference temperature of the switch-on
 - **Found:** 2026-12-10, by the physics review of the shared attractive layer (WP7); confirmed here
@@ -251,56 +284,3 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** wasted run time and misleading messages and resume records; the trajectory was cut back further than needed. Needs a checkpoint inside the window, which stage.in does not write (a file left by hand or by an older version).
 - **Regression test:** `test_regression_D026_a_failed_resume_after_a_new_checkpoint_does_not_go_back`; property test `test_the_newest_usable_checkpoint_ignores_the_window` with the repro pinned (tests/test_attractive_driver.py; seen failing).
 - **Fix:** progress is "the newest usable checkpoint (not after the last step before the window) is newer after the attempt than before it" (`_newest`), for stages and productions alike.
-## D-014 — kg's production.in stops with "Invalid math function" when nprod is below the default fastuntil
-- **Found:** 2026-12-09, while working on WP7 (Grest model, LAMMPS smoke tests in tests/test_grest.py)
-- **Status:** open
-- **Where:** src/polyequil/kg/production.in (`variable dumpnext equal stride2(0,${nprod},${slowevery},0,${fastuntil},${dumpevery})`)
-- **Symptom:** the header lists nprod as the only required variable and gives the others defaults, but with nprod < fastuntil (default 10000) the inner range of `stride2` ends after the outer one and LAMMPS stops at the first production step with `ERROR on proc 0: Invalid math function in variable formula (src/variable.cpp:4144)`. The constraint fastuntil <= nprod is written nowhere in the file.
-- **Repro:** in a directory with a build_melt `initial.data`: `lmp -in src/polyequil/kg/fast_pushoff.in -var kg src/polyequil/kg -var vseed 11 -var lseed 12 -var ktheta 0.0 -var nprod 5000` fails as above after the push-off; adding `-var fastuntil 5000` runs (LAMMPS 22 Jul 2025).
-- **Impact:** only runs that include the .in files by hand with a short production: `polyequil-kg` always passes `fastuntil = min(10000, production steps)` (driver.py, `_simulate`). A loud stop, never a wrong result. Any file that reuses production.in's dump grid with its defaults (the stages of polyequil.attractive) has the same constraint.
-- **Regression test:** none yet (the fix belongs in src/polyequil/kg/, which WP7's model branches do not modify); the `melt` fixture of tests/test_grest.py passes `fastuntil` explicitly.
-- **Fix:** not fixed. Either state the constraint in production.in's header or clamp there (`fastuntil` to at most `nprod`).
-
-## D-018 — pair_correlation and the brute-force double loop of its test disagree by one pair for a Hypothesis-found frame
-- **Found:** 2026-12-10, running the default suite while working on WP7 (Grest model); not caused by that work (no file of `polyequil.observables` or tests/test_pair.py is changed on the branch)
-## D-018 — the brute-force reference of the pair_correlation test rounds a pair at exactly r_max to the other side
-- **Found:** 2026-12-10, running the default suite while working on WP7 (Grest model); not caused by that work (no file of `polyequil.observables` or tests/test_pair.py is changed on the branch). The cause was found in review the same day.
-- **Status:** open
-- **Where:** tests/test_pair.py (`test_histogram_matches_a_brute_force_double_loop` with `brute_force_counts`, and the `binnings` strategy with the chains of tests/strategies.py)
-- **Symptom:** the test requires `pair_counts` to equal a double loop that keeps a pair if `r < r_max`. The chains of tests/strategies.py have bonds of exactly 0.97 and `binnings` can draw `r_max = 0.97`, so every bonded pair sits on the last bin edge to within 1e-15. `pair_correlation` and the double loop compute the distance by different arithmetic, and one such pair can fall inside for one and outside for the other: in the frame Hypothesis found (31 beads, box lo = (-1, 0, 2), lengths = (6, 7, 8), binning (0.97, 1)) the counts were [31] against [32]. The same knife edge as D-011, in a second comparison.
-- **Repro:** two unbonded beads 0.97 apart, `r_max = 0.97`, `n_bins = 1`, 2000 random orientations and positions; the count of `pair_correlation` differs from `r < r_max` in 59 of them (the same loop through the test's own `brute_force_counts` and wrapped positions: 55 of 2000):
-  ```python
-  import numpy as np
-  from polyequil.box import Box
-  from polyequil.configuration import ChainConfiguration
-  from polyequil.observables.pair import pair_correlation
-  from polyequil.topology import linear_chains
-
-  box = Box(lo=np.array([-1.0, 0.0, 2.0]), lengths=np.array([6.0, 7.0, 8.0]))
-  rng, different = np.random.default_rng(0), 0
-  for _ in range(2000):
-      u = rng.normal(size=3)
-      u /= np.linalg.norm(u)
-      a = box.lo + rng.uniform(size=3) * box.lengths
-      x = np.array([a, a + 0.97 * u])
-      images = np.zeros((2, 3), dtype=np.int64)
-      frame = ChainConfiguration(box, x, images, linear_chains([1, 1]), 0, 0.0)
-      result = pair_correlation(frame, r_max=0.97, n_bins=1)
-      d = x[1] - x[0]
-      r = np.linalg.norm(d - box.lengths * np.round(d / box.lengths))
-      different += int(result.auxiliary["pair_counts"][0]) != int(r < 0.97)
-  print(different)  # 59
-  ```
-- **Impact:** a test that fails at random (Hypothesis must draw `r_max = 0.97`; it does not reproduce from a clean example database) and then on every run on the machine that found it, where the example is replayed. Not a wrong g(r): a pair whose distance equals a bin edge to rounding belongs to either side, and `pair_correlation` counts each pair once.
-- **Regression test:** none yet.
-- **Fix:** not fixed; it belongs with D-011, to the owner of the pair_correlation tests (keep `r_max` and the bin edges off the bond length in the strategy, or compare counts away from bin edges).
-
-## D-020 — (withdrawn, not a defect) the time column of a thermo log after a resume from a checkpoint
-- **Found:** 2026-12-09, while adding checkpoints to the constant-pressure stages of polyequil.attractive (WP7)
-- **Status:** wontfix: not a defect. Logged from a prototype input before checking the package's files; the check showed they are right. The ID stays used.
-- **Where:** suspected in src/polyequil/attractive/nvt.in with `resume = 1` and src/polyequil/kg/resume.in + production.in; neither is affected
-- **Symptom:** none in the package. In LAMMPS (22 Jul 2025) the thermo keyword `time` counts from 0 at the checkpoint's step after a bare `read_restart`; a `timestep` command issued after it makes `time` step * dt again. nvt.in, stage.in and kg's production.in all issue `timestep` after reading the checkpoint, so their resumed logs have the right time.
-- **Repro:** an input with `read_restart` of a checkpoint at step 400 and no `timestep` command prints `400 0`; with `timestep 0.005` after it, `400 2`. nvt.in resumed from checkpoint.500.restart prints `500 5` (dt = 0.01), as it should.
-- **Impact:** none. A stage or production file that stopped issuing `timestep` after `read_restart` would shift the time column of resumed runs.
-- **Regression test:** none needed; `test_the_time_column_continues_after_a_resume` (tests/test_attractive_stages.py, needs LAMMPS) holds the right behaviour of nvt.in, and `test_a_ramp_interrupted_in_the_middle_continues_on_schedule` that of stage.in.
-- **Fix:** none.

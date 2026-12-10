@@ -93,9 +93,16 @@ What to know before running it:
 - **Ours, not the paper's.** The Langevin friction (the shared driver's,
   $\Gamma = 0.5/\tau$ for every system; Grest used $0.01/\tau$ for $N = 200$
   and $0.5/\tau$ for $N = 500$), the barostat (the paper names none) and the
-  timestep at constant pressure (Grest used $0.01\,\tau$ throughout); bonded
+  timestep (`--timestep`, default 0.005, one value for the switch-on, the
+  constant-pressure stages and the production; Grest used $0.01\,\tau$); bonded
   neighbours keep FENE's own WCA. Each replica's `seeds.json` lists the
   model's choices under `"model"`.
+- **Switch-on.** It starts where the melt was prepared, at $\rho = 0.85$ and
+  $T = 1$, which for $r_c = 2.5\sigma$ the paper places in the two-phase
+  regime: the melt is under tension until the barostat has compressed it (to
+  about 0.89 within a few $\tau$ in our short runs). A switch-on or stage whose
+  density falls below 0.3 is stopped with an error; that did not happen in any
+  Grest run here.
 - **Times.** `--switch-time`, `--hold-time`, `--cooling-rate`,
   `--temperature-step` and `--step-time` have no defaults.
 
@@ -125,7 +132,8 @@ polyequil-grest --kappa 0 --n-beads 500 --n-chains 500 --replicas 4 \
     --switch-time 10000 --hold-time 1000
 
 # stepwise: down to 0.4 in steps of 0.05 with 5e4 tau at each temperature (a
-# mean rate of 1e-6) and 5000 tau of production at each of the 12.
+# mean rate of 1e-6) and 2500 tau of production (500000 steps of 0.005) at
+# each of the 12.
 polyequil-grest --kappa 0 --n-beads 500 --n-chains 500 --replicas 4 \
     --pressure 0.02 --history stepwise --temperature 0.4 \
     --temperature-step 0.05 --step-time 50000 --switch-time 10000 \

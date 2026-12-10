@@ -32,7 +32,7 @@ pytestmark = pytest.mark.lammps
 
 KG = Path(kg_driver.__file__).resolve().parent
 N_CHAINS, N_BEADS = 30, 12
-PRODUCTION_STEPS = 2000  # 20 tau
+PRODUCTION_STEPS = 4000  # 20 tau of the default timestep, 0.005
 MIN_EDGE = 2 * (model.CUTOFF + model.SKIN)
 SYSTEM = ("--replicas", "2", "--n-chains", str(N_CHAINS), "--n-beads", str(N_BEADS))
 # One command per history: the default protocol, 5 tau of switch-on, 10 tau at
@@ -159,7 +159,13 @@ def test_a_history_runs_to_set_complete(finished):
     assert sorted(p.name for p in set_dir.glob("rep*")) == ["rep000", "rep001"]
     for replica in set_dir.glob("rep*"):
         assert sorted(p.name for p in replica.glob("T*")) == sorted(STAGES[history])
-        assert read_log(replica / "log.switchon.lammps")["step"][-1] == 1000
+        switch_on = read_log(replica / "log.switchon.lammps")
+        assert switch_on["step"][-1] == 1000
+        # (rho = 0.85, T = 1) is two-phase for this model (Grest 2016), and
+        # the switch-on starts there: the melt stays far from the density
+        # floor (rhomin = 0.3) that would stop it
+        assert switch_on["density"][0] == pytest.approx(0.85, rel=1e-6)
+        assert switch_on["density"].min() > 0.8
         for log in replica.rglob("log*.lammps"):
             assert not re.search(r"^ERROR", log.read_text(), re.MULTILINE), log
         seeds = read(replica / "seeds.json")
@@ -184,7 +190,7 @@ def test_the_replicas_share_the_recorded_box(finished):
         assert entry["temperature"] == float(stage[1:])
         for replica in set_dir.glob("rep*"):
             steps, _ = dump_frames(replica / stage / "traj.lammpstrj")
-            assert steps == [0, 500, 1000, 1500, 2000]
+            assert steps == [*range(0, PRODUCTION_STEPS + 1, 500)]
 
 
 def test_the_records_agree_with_the_thermo_logs(finished):
@@ -230,12 +236,12 @@ def test_the_records_agree_with_the_thermo_logs(finished):
                 production["volume"], entry["mean_volume"], rtol=1e-6
             )
             settled = production["time"] >= 5.0  # 2.5 thermostat damping times
-            assert production["step"][-1] == PRODUCTION_STEPS and settled.sum() == 16
-            # Samples a tau apart are taken as independent (the Langevin
-            # damping time is 2 tau), so this is about five standard errors;
-            # it also covers the bias of dt = 0.01 (1 to 2 %).
+            assert production["step"][-1] == PRODUCTION_STEPS and settled.sum() == 31
+            # Samples 2 tau apart (the Langevin damping time) are taken as
+            # independent, so this is about five standard errors;
+            # it also covers the bias of the finite timestep.
             noise = record["t_stop"] * math.sqrt(2 / (3 * n_atoms))
-            tolerance = 5 * noise / math.sqrt(settled.sum() / 2)
+            tolerance = 5 * noise / math.sqrt(settled.sum() / 4)
             assert production["temp"][settled].mean() == pytest.approx(
                 record["t_stop"], abs=tolerance
             )
@@ -267,10 +273,10 @@ def test_the_production_trajectory_converts_and_loads(finished, tmp_path):
             log=where / "log.production.lammps",
         )
         trajectory = Trajectory(out)
-        assert len(trajectory) == 5
-        first, last = trajectory.frame(0), trajectory.frame(4)
+        assert len(trajectory) == 9
+        first, last = trajectory.frame(0), trajectory.frame(8)
         assert first.topology.chain_lengths.tolist() == [N_BEADS] * N_CHAINS
-        assert (first.time, last.time) == (0.0, 20.0)  # dt = 0.01, from the log
+        assert (first.time, last.time) == (0.0, 20.0)  # 4000 steps of 0.005
         assert first.box.lo.tolist() == [0.0, 0.0, 0.0]
         assert first.box == last.box
         assert first.box.lengths.tolist() == entry["box_lengths"]

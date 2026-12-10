@@ -338,8 +338,9 @@ def test_help_says_what_a_user_of_the_model_must_know():
         "Grest used Gamma = 0.01 / tau for N = 200 and 0.5 / tau for N = 500" in notes
     )
     assert "barostat: the shared driver's" in notes and "names none" in notes
-    assert "timestep at constant pressure: the shared driver's" in notes
+    assert "timestep: the shared driver's --timestep, one value" in notes
     assert "Grest used 0.01 tau" in notes
+    assert "rho = 0.85 and T = 1" in notes and "two-phase regime" in notes
     assert max(map(len, model.HELP_NOTES.split("\n"))) <= 79
 
 
