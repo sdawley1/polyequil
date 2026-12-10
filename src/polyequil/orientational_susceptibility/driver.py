@@ -8,11 +8,14 @@ from fluctuations.
 
 For every replica (parent) of a run set made by polyequil-kg, this command
 continues the parent from its final.restart in the field
-U = -h sum_b P2(u_b . n) at h = 0 and +-each strength (response.in), with the
+U = -h sum_s P2(u_s . n) at h = 0 and +-each strength (response.in), with the
 force field, integrator, thermostat and timestep of production, logging the
-mean order tensor of the bonds. Each parent's time-averaged order p(h) is
-then fitted by a quadratic, whose slope at h = 0 is its chi
-(estimate.response_fit). Error bars come from the spread across parents.
+mean order tensor of the segments. A segment is one bond by default;
+--segment-bonds N takes the segments of N bonds instead (bead i to bead
+i + N of a chain, every i), for comparison with S_Q(0) of the same N. Each
+parent's time-averaged order p(h) is then fitted by a quadratic, whose slope
+at h = 0 is its chi (estimate.response_fit). Error bars come from the spread
+across parents.
 
 Directions. In a cubic periodic box a field along a box axis and one along a
 body diagonal probe two classes of the order tensor that need not respond
@@ -142,12 +145,15 @@ LOG_TAIL: int = 500  # bytes that hold LAMMPS's closing line
 # The -var names the driver passes to response.in.
 LAMMPS_VARIABLES: tuple[str, ...] = (
     "parent", "h", "nx", "ny", "nz", "here", "ktheta", "lseed", "nsteps", "dt",
-    "thermoevery", "fieldfix", "plugin",
+    "thermoevery", "nseg", "fieldfix", "plugin",
 )  # fmt: skip
 # Options that change the result: recorded in chi.json and compared.
 RECORDED_OPTIONS: tuple[str, ...] = (
     "strengths", "run_time", "discard", "dt", "ktheta", "root_seed",
+    "segment_bonds",
 )  # fmt: skip
+# Options added after the first sets were made, and what those sets used.
+OPTIONS_ADDED_LATER: dict[str, Any] = {"segment_bonds": 1}
 SEED_SCHEME = (
     "numpy SeedSequence(root_seed, spawn_key=(replica number, field index)), "
     "first uint32 mod MAX_SEED, plus 1"
@@ -494,6 +500,14 @@ def _add_measurement_arguments(ap: argparse.ArgumentParser) -> None:
         default=0,
         help="root of the Langevin seeds (default: %(default)s)",
     )
+    ap.add_argument(
+        "--segment-bonds",
+        type=int,
+        default=1,
+        metavar="N",
+        help="bonds spanned by one segment of the field, n_s; compare chi "
+        "with S_Q(0) of the same segment_bonds (default: %(default)s)",
+    )
 
 
 def _add_run_arguments(ap: argparse.ArgumentParser) -> None:
@@ -536,6 +550,8 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
             ap.error(f"--{name.replace('_', '-')} must be {least}, got {value}")
     if a.root_seed < 0:
         ap.error(f"--root-seed must be >= 0, got {a.root_seed}")
+    if a.segment_bonds < 1:
+        ap.error(f"--segment-bonds must be >= 1, got {a.segment_bonds}")
     if a.jobs is not None and a.jobs < 1:
         ap.error(f"--jobs must be >= 1, got {a.jobs}")
     if a.out is not None and len(a.sets) > 1:
@@ -583,6 +599,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     options = {
         "strengths": a.strengths, "run_time": a.run_time, "discard": a.discard,
         "dt": a.dt, "ktheta": _ktheta(a, parents), "root_seed": a.root_seed,
+        "segment_bonds": a.segment_bonds,
     }  # fmt: skip
     assert tuple(options) == RECORDED_OPTIONS, "one value per recorded option"
     out = (a.out or set_dir / "chi").resolve()
@@ -611,6 +628,7 @@ def _record_options(path: Path, options: dict[str, Any]) -> None:
         raise ValidationError(
             f"{path} is not a readable JSON object; use another --out"
         )
+    recorded = OPTIONS_ADDED_LATER | recorded
     changed = {
         k: (recorded.get(k), v) for k, v in options.items() if recorded.get(k) != v
     }
@@ -665,7 +683,7 @@ def _commands(
                 "here": HERE, "ktheta": repr(options["ktheta"]),
                 "lseed": langevin_seed(options["root_seed"], number, k),
                 "nsteps": plan["nsteps"], "dt": repr(options["dt"]),
-                "thermoevery": THERMO_EVERY,
+                "thermoevery": THERMO_EVERY, "nseg": options["segment_bonds"],
                 "fieldfix": "plugin" if a.plugin else "python",
                 "plugin": a.plugin.resolve() if a.plugin else "none",
             }  # fmt: skip

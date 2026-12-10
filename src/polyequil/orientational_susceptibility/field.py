@@ -1,11 +1,12 @@
 """
 The aligning field of the orientational susceptibility, and its LAMMPS hooks.
 
-The field is ``U = -h sum_s P2(u_s . n)`` over the one-bond segments of every
-chain (``conventions.ALIGNING_FIELD``). :func:`field_forces` is the reference
-implementation: a pure function of the positions. The ``lammps_*`` functions
-apply it inside a LAMMPS run through ``fix python/invoke`` (field.in in this
-directory), and the C++ fix in ``fix_orient_field/`` is checked against it.
+The field is ``U = -h sum_s P2(u_s . n)`` over the segments of every chain,
+of one bond by default (``conventions.ALIGNING_FIELD``). :func:`field_forces`
+is the reference implementation: a pure function of the positions. The
+``lammps_*`` functions apply it inside a LAMMPS run through
+``fix python/invoke`` (field.in in this directory), and the C++ fix in
+``fix_orient_field/`` is checked against it.
 
 This file is also imported by the Python interpreter embedded in LAMMPS, where
 polyequil is usually not installed. It therefore imports NumPy only, never
@@ -210,12 +211,36 @@ def component_weights(direction: ArrayLike) -> FloatArray:
     return weights
 
 
-def chain_segments(molecule: ArrayLike) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
-    """Return the two bead indices of every bond of linear chains.
+def chain_segments(
+    molecule: ArrayLike, segment_bonds: int = 1
+) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    """Return the two bead indices of every segment of linear chains.
 
     Beads are in backbone order and a chain's beads are contiguous (the
-    polyequil topology convention), so bead k is bonded to bead k + 1 exactly
-    when both carry the same molecule number.
+    polyequil topology convention), so bead k and bead k + n_s are the ends
+    of a segment of n_s bonds exactly when both carry the same molecule
+    number: every such k, so segments of more than one bond overlap
+    (``conventions.SEGMENT_DEFINITION``).
+
+    Parameters
+    ----------
+    molecule : ArrayLike
+        Molecule number of every bead, in bead order, shape (n,).
+    segment_bonds : int
+        Bonds spanned by one segment, n_s.
+
+    Returns
+    -------
+    tuple[NDArray[np.intp], NDArray[np.intp]]
+        First and last bead index of every segment, each shape (S,); empty if
+        no chain is long enough.
+
+    Raises
+    ------
+    ValueError
+        If ``segment_bonds`` is not a positive integer, ``molecule`` is not
+        one-dimensional, or the beads of a molecule are not contiguous (the
+        segments could then not be told from the molecule numbers).
 
     Examples
     --------
@@ -223,10 +248,28 @@ def chain_segments(molecule: ArrayLike) -> tuple[NDArray[np.intp], NDArray[np.in
     >>> first, last = chain_segments([1, 1, 1, 2, 2])
     >>> first.tolist(), last.tolist()
     ([0, 1, 3], [1, 2, 4])
+    >>> first, last = chain_segments([1, 1, 1, 2, 2], 2)
+    >>> first.tolist(), last.tolist()
+    ([0], [2])
     """
+    if isinstance(segment_bonds, bool) or not isinstance(
+        segment_bonds, (int, np.integer)
+    ):
+        raise ValueError(f"segment_bonds must be an integer, got {segment_bonds!r}")
+    if segment_bonds < 1:
+        raise ValueError(f"segment_bonds must be at least 1, got {segment_bonds}")
     mol = np.asarray(molecule)
-    first = np.flatnonzero(mol[:-1] == mol[1:])
-    return first, first + 1
+    if mol.ndim != 1:
+        raise ValueError(f"molecule must be one-dimensional, got shape {mol.shape}")
+    runs = 1 + int(np.count_nonzero(mol[:-1] != mol[1:])) if mol.size else 0
+    if runs != np.unique(mol).size:
+        raise ValueError(
+            "the beads of a molecule are not contiguous: segments need chains "
+            "whose beads follow one another"
+        )
+    n = int(segment_bonds)
+    first = np.flatnonzero(mol[:-n] == mol[n:])
+    return first, first + n
 
 
 # ============================================================
@@ -234,11 +277,19 @@ def chain_segments(molecule: ArrayLike) -> tuple[NDArray[np.intp], NDArray[np.in
 # ============================================================
 
 
-def lammps_setup(strength: float, nx: float, ny: float, nz: float) -> None:
-    """Set the field of this LAMMPS run: strength h and axis (nx, ny, nz)."""
+def lammps_setup(
+    strength: float, nx: float, ny: float, nz: float, segment_bonds: int = 1
+) -> None:
+    """Set the field of this LAMMPS run: strength h, axis (nx, ny, nz) and n_s.
+
+    It raises ValueError if the axis is not a non-zero vector of three finite
+    numbers or ``segment_bonds`` is not a positive integer.
+    """
+    chain_segments([], segment_bonds)  # refuses a bad segment_bonds
     _STATE.clear()
     _STATE["strength"] = float(strength)
     _STATE["direction"] = unit_direction([nx, ny, nz])
+    _STATE["segment_bonds"] = int(segment_bonds)
 
 
 def lammps_post_force(pointer: Any, vflag: int) -> None:
@@ -247,8 +298,9 @@ def lammps_post_force(pointer: Any, vflag: int) -> None:
     The callback of ``fix python/invoke ... post_force``. It also stores the
     energy and the mean order tensor of this step for :func:`lammps_value`.
     It raises RuntimeError if :func:`lammps_setup` was not called, or if
-    LAMMPS runs on more than one MPI process (a bond's two beads may then sit
-    on different processes; use the C++ fix).
+    LAMMPS runs on more than one MPI process (a segment's two beads may then
+    sit on different processes; use the C++ fix), and ValueError if the atoms
+    of a molecule do not have consecutive IDs (:func:`chain_segments`).
     """
     from lammps import lammps  # type: ignore[import-not-found,unused-ignore]
 
@@ -261,7 +313,7 @@ def lammps_post_force(pointer: Any, vflag: int) -> None:
     order = np.argsort(lmp.numpy.extract_atom("id")[:count])
     molecule = lmp.numpy.extract_atom("molecule")[:count][order]
     low, high = lmp.extract_box()[:2]
-    first, last = chain_segments(molecule)
+    first, last = chain_segments(molecule, _STATE["segment_bonds"])
     forces, energy, tensor = field_forces(
         lmp.numpy.extract_atom("x")[:count][order],
         first,

@@ -104,7 +104,8 @@ INDEX_ERROR_PROPAGATION: str = (
 
 # ----- orientational susceptibility as a response (k_B = 1, LJ units) -----
 ALIGNING_FIELD: str = (
-    "U = -h sum_s P2(u_s.n) over the one-bond segments of SEGMENT_DEFINITION; "
+    "U = -h sum_s P2(u_s.n) over the segments of SEGMENT_DEFINITION, of n_s bonds "
+    "(n_s = 1 unless stated), each taken by minimum image; "
     "chi = d<p>/dh at h = 0, p = sum_s P2(u_s.n) / N_seg"
 )
 CHI_RESPONSE: str = (

@@ -2,7 +2,7 @@
 #
 # Continues a finished Kremer-Grest replica (the parent) from its
 # final.restart with the aligning field U = -h sum_b P2(u_b . n) switched on
-# (field.in), and logs the mean order tensor of the bonds. polyequil-chi
+# (field.in), and logs the mean order tensor of the segments. polyequil-chi
 # (driver.py in this directory) runs this file once per parent and field
 # strength and fits chi to the time averages.
 #
@@ -26,6 +26,7 @@
 #   ktheta   bending stiffness    lseed   Langevin seed
 #   nsteps   steps to run         dt      timestep, tau
 #   thermoevery   steps between thermo lines
+#   nseg     bonds per segment of the field (1: the bonds)
 # Optional: fieldfix and plugin (see field.in).
 #
 # Run from inside the directory that is to hold log.lammps.
@@ -47,6 +48,9 @@ comm_modify cutoff 2.0
 
 fix         integrate all nve
 fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
+# A segment of nseg FENE bonds is at most 1.5 nseg long; on several processes
+# its two ends must see each other as ghosts.
+if "${nseg} > 1" then "comm_modify cutoff $(1.5*v_nseg+0.5)"
 include     "${here}/field.in"
 
 reset_timestep 0

@@ -17,7 +17,10 @@ version and date.
   a body diagonal for the others (`chi = (2 chi_axis + 3 chi_diagonal) / 5`),
   error bars across replicas, and checks of linearity, plateau and isotropy.
   The field runs inside LAMMPS in Python (`field.py`) or as the C++ plugin
-  `fix orient/field`, which is tested against it (WP7).
+  `fix orient/field`, which is tested against it. `--segment-bonds N` (the
+  fix's `nseg`) applies the field to segments of N bonds, for comparison with
+  `S_Q(0)` at the same segment length; both implementations then refuse
+  chains whose atom IDs are not consecutive (WP7).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue

@@ -1,5 +1,7 @@
-# The aligning field U = -h sum_b P2(u_b . n) over every bond, and its
-# measurements as thermo variables. Included by response.in (and by tests).
+# The aligning field U = -h sum_s P2(u_s . n) over every segment of nseg
+# bonds (from bead i to bead i + nseg of a chain, every i; the bonds when
+# nseg = 1), and its measurements as thermo variables. Included by
+# response.in (and by tests).
 #
 # Two implementations of the same field (polyequil conventions.ALIGNING_FIELD):
 #   fieldfix = python (default): field.py of this directory, run by the Python
@@ -16,16 +18,20 @@
 # Defines, for thermo output:
 #   v_efield   field energy U, epsilon (extensive)
 #   v_qxx v_qyy v_qzz v_qxy v_qxz v_qyz   mean order tensor
-#              sum_b (u_b u_b - I/3) / N_b; <P2> along n is (3/2) n.q.n
+#              sum_s (u_s u_s - I/3) / N_s; <P2> along n is (3/2) n.q.n
 #
 # Variables: h (field strength, epsilon), nx ny nz (direction; normalized by
-# the field), here (this directory), fieldfix and plugin (see above).
+# the field), here (this directory), fieldfix and plugin (see above), and
+# nseg (bonds per segment; default 1). With nseg > 1 the atom IDs of every
+# chain must be consecutive (both implementations check), and on several
+# processes the ghost cutoff must exceed the longest segment.
 
 variable    fieldfix index python
+variable    nseg index 1
 
 if "${fieldfix} == python" then &
   "python      source ${here}/field.py" &
-  "python      lammps_setup input 4 ${h} ${nx} ${ny} ${nz} format ffff exists" &
+  "python      lammps_setup input 5 ${h} ${nx} ${ny} ${nz} ${nseg} format ffffi exists" &
   "python      lammps_setup invoke" &
   "python      lammps_energy return v_efield format f exists" &
   "python      lammps_qxx return v_qxx format f exists" &
@@ -44,7 +50,7 @@ if "${fieldfix} == python" then &
   "fix         field all python/invoke 1 post_force lammps_post_force" &
 else &
   "plugin      load ${plugin}" &
-  "fix         field all orient/field ${h} ${nx} ${ny} ${nz}" &
+  "fix         field all orient/field ${h} ${nx} ${ny} ${nz} nseg ${nseg}" &
   "fix_modify  field energy yes virial yes" &
   "variable    efield equal f_field" &
   "variable    qxx equal f_field[1]" &

@@ -20,9 +20,10 @@ from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
 from polyequil.box import Box
+from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import CHI_DIRECTIONS, CHI_WEIGHTS
 from polyequil.errors import ValidationError
-from polyequil.io.lammps import read_log
+from polyequil.io.lammps import read_data, read_log
 from polyequil.kg.driver import _lammps_info
 from polyequil.observables.structure import order_tensor, q_components, segments
 from polyequil.orientational_susceptibility import driver
@@ -38,10 +39,11 @@ from polyequil.orientational_susceptibility.field import (
     chain_segments,
     component_weights,
     field_forces,
+    lammps_setup,
     mean_p2,
     unit_direction,
 )
-from tests.conftest import rod_order
+from tests.conftest import chain_frame, rod_order
 from tests.strategies import directions, frames
 
 HERE = Path(driver.__file__).resolve().parent
@@ -206,6 +208,59 @@ def test_unit_direction_has_unit_length(n):
     assert np.linalg.norm(unit_direction(n)) == pytest.approx(1.0)
 
 
+@given(frames(BIG_BOX), st.integers(1, 12))
+def test_chain_segments_are_the_pairs_of_the_topology(frame, n_s):
+    first, last = chain_segments(frame.topology.chain_id, n_s)
+    want_first, want_last = frame.topology.pairs_at_separation(n_s)
+    assert first.tolist() == want_first.tolist()
+    assert last.tolist() == want_last.tolist()
+
+
+@pytest.mark.parametrize("n_s", [2, 3])
+def test_longer_segments_give_the_order_tensor_of_the_observable(n_s):
+    """The field of n_s-bond segments drives exactly what S_Q of n_s measures."""
+    frame = chain_frame(3, chain_lengths=(12, 7, 12) * 10, box_length=30.0)
+    first, last = chain_segments(frame.topology.chain_id, n_s)
+    assert first.size == 10 * (2 * (12 - n_s) + 7 - n_s)
+    n = [1.0, 2.0, 3.0]
+    forces, energy, tensor = field_forces(
+        frame.positions, first, last, frame.box.lengths, strength=0.3, direction=n
+    )
+    want = order_tensor(frame, segment_bonds=n_s).values
+    np.testing.assert_allclose(tensor, want, atol=1e-12)
+    assert energy == pytest.approx(-0.3 * first.size * mean_p2(want, n), rel=1e-12)
+    np.testing.assert_allclose(forces.sum(axis=0), 0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("molecule", "segment_bonds", "message"),
+    [
+        ([1, 2, 1, 2], 1, "not contiguous"),
+        ([1, 1, 2, 2, 1], 2, "not contiguous"),
+        ([1, 1, 1], 0, "at least 1"),
+        ([1, 1, 1], 1.5, "integer"),
+        ([1, 1, 1], True, "integer"),
+        ([[1, 1], [2, 2]], 1, "one-dimensional"),
+    ],
+)
+def test_chain_segments_refuse_what_they_cannot_tell_apart(
+    molecule, segment_bonds, message
+):
+    with pytest.raises(ValueError, match=message):
+        chain_segments(molecule, segment_bonds)
+
+
+def test_chain_segments_of_chains_too_short_are_none():
+    first, last = chain_segments([1, 1, 2, 2], 2)
+    assert first.size == 0 and last.size == 0
+
+
+@pytest.mark.parametrize("segment_bonds", [0, -2, 1.5])
+def test_lammps_setup_refuses_a_bad_segment_length(segment_bonds):
+    with pytest.raises(ValueError, match="segment_bonds"):
+        lammps_setup(0.1, 0.0, 0.0, 1.0, segment_bonds)
+
+
 # ============================================================
 # the estimator
 # ============================================================
@@ -340,6 +395,7 @@ for k in range(0, int(v["nsteps"]) + 1, 10):
     rows.append(f"{{k}} {{k * float(v['dt'])}} 1.0 {{q}}")
 rows += ["Loop time of 1", "Total wall time: 0:00:00", ""]
 open("log.lammps", "w").write("\\n".join(rows))
+open("variables.txt", "w").write(repr(v))
 """
 
 
@@ -505,11 +561,39 @@ def test_command_needs_two_parents_per_direction(tmp_path):
         ["--strengths", "1.5"],
         ["--run-time", "0"],
         ["--jobs", "0"],
+        ["--segment-bonds", "0"],
     ],
 )
 def test_command_refuses_bad_options(tmp_path, arguments):
     set_dir, fake = fake_set(tmp_path)
     assert run_chi(set_dir, fake, *arguments).returncode == 2
+
+
+def test_command_passes_and_records_the_segment_length(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    done = run_chi(set_dir, fake, "--segment-bonds", "3")
+    assert done.returncode == 0, done.stderr
+    passed = [eval(p.read_text()) for p in (set_dir / "chi").glob("*/*/variables.txt")]
+    assert len(passed) == 4 * STANDARD_FIELDS.size
+    assert {v["nseg"] for v in passed} == {"3"}
+    report = json.loads((set_dir / "chi" / "chi.json").read_text())
+    assert report["options"]["segment_bonds"] == 3
+    # chi of other segments is another quantity: never mixed into this set
+    refused = run_chi(set_dir, fake)
+    assert refused.returncode == 1 and "segment_bonds" in refused.stderr
+
+
+def test_a_set_made_before_segment_bonds_existed_used_one_bond(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    assert run_chi(set_dir, fake).returncode == 0
+    path = set_dir / "chi" / "options.json"
+    options = json.loads(path.read_text())
+    assert options.pop("segment_bonds") == 1
+    path.write_text(json.dumps(options))
+    again = run_chi(set_dir, fake)
+    assert again.returncode == 0 and "0 runs to do" in again.stdout
+    refused = run_chi(set_dir, fake, "--segment-bonds", "2")
+    assert refused.returncode == 1 and "segment_bonds" in refused.stderr
 
 
 def test_seeds_are_valid_and_distinct():
@@ -614,6 +698,7 @@ def run_rods(directory, **variables):
         "here": HERE, "h": 0.5, "nx": 0, "ny": 0, "nz": 1, "seed": 4711,
         "langevin": 0, "dt": 0.002, "nsteps": 0, "thermoevery": 10, "dump": 0,
         "bondk": 500.0, "addfield": 1, "fieldfix": "python", "plugin": "none",
+        "nseg": 1,
     } | variables  # fmt: skip
     command = ["lmp", "-in", "rods.in", "-nocite", "-screen", "none"]
     for name, value in values.items():
@@ -694,6 +779,101 @@ def test_cpp_fix_matches_the_python_field_to_round_off(tmp_path, plugin):
     )
 
 
+CHAINS, CHAIN_BEADS = 150, 8
+
+
+def write_chains(directory, seed=1, interleaved=False):
+    """Random-walk chains with unit bonds, wrapped into the box, as rods.data.
+
+    Returns the wrapped positions and the molecule numbers, in atom-ID order.
+    ``interleaved`` numbers the molecules so that no chain's atom IDs are
+    consecutive, which segments of several bonds cannot be built from.
+    """
+    rng = np.random.default_rng(seed)
+    steps = rng.normal(size=(CHAINS, CHAIN_BEADS, 3))
+    steps /= np.linalg.norm(steps, axis=2, keepdims=True)
+    steps[:, 0] = rng.uniform(0.0, ROD_BOX, (CHAINS, 3))
+    x = np.cumsum(steps, axis=1).reshape(-1, 3) % ROD_BOX
+    atoms = CHAINS * CHAIN_BEADS
+    molecule = np.arange(atoms) // CHAIN_BEADS + 1
+    if interleaved:
+        molecule = np.arange(atoms) % CHAINS + 1
+    bonds = [k for k in range(atoms - 1) if (k + 1) % CHAIN_BEADS]
+    lines = ["chains", "", f"{atoms} atoms", f"{len(bonds)} bonds", "1 atom types"]
+    lines += ["1 bond types", ""]
+    lines += [f"0 {ROD_BOX} {a}lo {a}hi" for a in "xyz"]
+    lines += ["", "Masses", "", "1 1.0", "", "Atoms # angle", ""]
+    for k, p in enumerate(x.tolist()):
+        lines.append(f"{k + 1} {molecule[k]} 1 {p[0]!r} {p[1]!r} {p[2]!r}")
+    lines += ["", "Bonds", ""]
+    lines += [f"{b + 1} 1 {k + 1} {k + 2}" for b, k in enumerate(bonds)]
+    (directory / "rods.data").write_text("\n".join(lines) + "\n")
+    (directory / "rods.in").write_text(RODS_IN)
+    return x, molecule
+
+
+@pytest.mark.lammps
+@pytest.mark.parametrize("n_s", [2, 3])
+def test_both_fields_apply_the_reference_forces_of_longer_segments(
+    tmp_path, plugin, n_s
+):
+    """Segments of n_s bonds: Python hook and C++ fix against field_forces."""
+    need_lammps("PYTHON")
+    for name in ("python", "plugin"):
+        directory = tmp_path / name
+        directory.mkdir()
+        x, molecule = write_chains(directory)
+        thermo = run_rods(
+            directory, dump=1, h=0.37, nx=1, ny=2, nz=-0.5, fieldfix=name,
+            plugin=plugin, bondk=0, addfield=0, nseg=n_s,
+        )  # fmt: skip
+        first, last = chain_segments(molecule, n_s)
+        assert first.size == CHAINS * (CHAIN_BEADS - n_s)
+        forces, energy, tensor = field_forces(
+            x, first, last, [ROD_BOX] * 3, strength=0.37, direction=[1, 2, -0.5]
+        )
+        # chains cross the periodic boundary, so some segments do too
+        assert np.any(np.abs(x[last] - x[first]) > ROD_BOX / 2)
+        dumped = np.loadtxt(directory / "forces.dump", skiprows=9)[:, 1:4]
+        assert np.abs(forces).max() > 0.1
+        np.testing.assert_allclose(dumped, forces, atol=1e-12)
+        assert thermo["v_efield"][0] == pytest.approx(energy, abs=1e-10)
+        logged = [thermo[f"v_q{c}"][0] for c in ("xx", "yy", "zz", "xy", "xz", "yz")]
+        np.testing.assert_allclose(
+            logged, tensor[TENSOR_ROWS, TENSOR_COLUMNS], atol=1e-13
+        )
+
+
+@pytest.mark.lammps
+@pytest.mark.parametrize("name", ["python", "plugin"])
+def test_longer_segments_need_chains_with_consecutive_atom_ids(tmp_path, plugin, name):
+    need_lammps("PYTHON")
+    write_chains(tmp_path, interleaved=True)
+    with pytest.raises(subprocess.CalledProcessError) as failed:
+        run_rods(tmp_path, bondk=0, fieldfix=name, plugin=plugin, nseg=2)
+    said = failed.value.stderr.decode() + (tmp_path / "log.lammps").read_text()
+    assert "not contiguous" in said or "must be consecutive" in said
+
+
+@pytest.mark.lammps
+def test_cpp_fix_refuses_a_bad_segment_length(tmp_path, plugin):
+    write_chains(tmp_path)
+    with pytest.raises(subprocess.CalledProcessError):
+        run_rods(tmp_path, bondk=0, fieldfix="plugin", plugin=plugin, nseg=0)
+    assert "nseg must be at least 1" in (tmp_path / "log.lammps").read_text()
+
+
+@pytest.mark.lammps
+def test_cpp_fix_conserves_energy_with_longer_segments(tmp_path, plugin):
+    write_chains(tmp_path)
+    thermo = run_rods(
+        tmp_path, nsteps=4000, nx=1, ny=1, nz=1, fieldfix="plugin", plugin=plugin,
+        addfield=0, nseg=2,
+    )  # fmt: skip
+    assert np.ptp(thermo["v_efield"]) > 10.0
+    assert np.ptp(thermo["toteng"]) < 0.05 * np.ptp(thermo["v_efield"])
+
+
 @pytest.mark.lammps
 def test_cpp_fix_conserves_energy(tmp_path, plugin):
     write_rods(tmp_path)
@@ -753,3 +933,40 @@ def test_polyequil_chi_measures_a_small_melt(tmp_path):
     assert 0.05 < report["chi"]["value"] < 0.5
     assert report["chi"]["error"] > 0.0
     assert report["temperature"]["mean"] == pytest.approx(1.0, abs=0.05)
+
+
+@pytest.mark.lammps
+@pytest.mark.slow
+def test_polyequil_chi_runs_a_small_melt_with_two_bond_segments(tmp_path, plugin):
+    """--segment-bonds 2 with the C++ fix, through response.in on a real melt."""
+    make = [sys.executable, "-m", "polyequil.kg.driver", "--runs", str(tmp_path)]
+    make += ["--kappa", "0", "--replicas", "4", "--n-chains", "40", "--n-beads", "20"]
+    subprocess.run(
+        [*make, "--production-steps", "2000"], check=True, capture_output=True
+    )
+    (set_dir,) = tmp_path.glob("N20_k0*")
+    command = [sys.executable, "-m", "polyequil.orientational_susceptibility.driver"]
+    command += [str(set_dir), "--strengths", "0.2", "0.4", "--discard", "10"]
+    command += ["--run-time", "40", "--segment-bonds", "2", "--plugin", str(plugin)]
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    report = json.loads((set_dir / "chi" / "chi.json").read_text())
+    assert report["options"]["segment_bonds"] == 2
+    # far too short for a measurement: only that every part works and is sane
+    assert 0.0 < report["chi"]["value"] < 1.0 and report["chi"]["error"] > 0.0
+    assert report["temperature"]["mean"] == pytest.approx(1.0, abs=0.05)
+    logs = list((set_dir / "chi").glob("rep*/h*/log.lammps"))
+    assert len(logs) == 4 * 5
+    assert all("ERROR" not in log.read_text() for log in logs)
+    # the order LAMMPS logs at step 0 is that of the parent's two-bond segments
+    for parent in sorted(set_dir.glob("rep*")):
+        data = read_data(parent / "final.data")
+        frame = ChainConfiguration(
+            data.box, data.positions, data.images, data.topology, 0, 0.0
+        )
+        thermo = read_log(set_dir / "chi" / parent.name / "h+0.0000" / "log.lammps")
+        logged = [thermo[f"v_q{c}"][0] for c in ("xx", "yy", "zz", "xy", "xz", "yz")]
+        two = order_tensor(frame, segment_bonds=2).values[TENSOR_ROWS, TENSOR_COLUMNS]
+        one = order_tensor(frame, segment_bonds=1).values[TENSOR_ROWS, TENSOR_COLUMNS]
+        np.testing.assert_allclose(logged, two, atol=1e-8)
+        assert np.abs(two - one).max() > 1e-4
