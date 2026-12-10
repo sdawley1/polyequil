@@ -1,0 +1,80 @@
+# Switch-on stage of an attractive bead-spring model: the end of every
+# Kremer-Grest preparation protocol when `kg` points at this directory.
+#
+# The protocols of polyequil.kg end with `include "${kg}/production.in"`. For
+# an attractive model that include reaches this file instead of kg's NVT
+# production: the model's interactions replace FENE + WCA, and the melt, which
+# was prepared at rho = 0.85, relaxes at constant pressure and T = 1 for
+# switchsteps steps. No production is run here: the stages that follow
+# (stage.in, then nvt.in) start from switchon.restart.
+#
+# Expects the state kg's production.in expects (the one fast_pushoff.in and
+# kg's handover.in leave): atoms and topology, FENE + WCA, cosine bending,
+# `fix integrate` (nve) and `fix thermostat` (langevin 1.0 1.0 2.0) defined.
+# Leaves switchon.restart and log.switchon.lammps in the working directory,
+# with the step counter at switchsteps (it is set to 0 at the start).
+#
+# Constant pressure is fix nph (isotropic, Martyna-Tobias-Klein as LAMMPS
+# implements it) with a Langevin thermostat, as in stage.in; see there for the
+# choices (pdamp, ptemp, the temperature the pressure uses). Both fixes of the
+# protocol are replaced: fix nph integrates, so fix nve must go, and the
+# thermostat is defined again so that it has damping time switchtdamp, with
+# the seed switchseed. The driver passes one derived for the switch-on alone; by
+# default it is the protocol's lseed again, as in kg's handover.in (the random
+# stream the protocol started with is then replayed from its start).
+# No trajectory is dumped: the switch-on is a transient at T = 1 that no
+# analysis uses (our choice).
+#
+# Names. This file runs inside the LAMMPS session of a Kremer-Grest protocol,
+# and LAMMPS ignores `variable x index <default>` if x is defined already. So
+# no variable read here with a default may have a name that a protocol file,
+# kg's handover.in or make_protocol's protocol_vars.in defines: 21step.in
+# leaves tdamp = 1 and pdamp defined, and three protocols a thermoevery, which
+# would silently replace the defaults (DEFECTS.md D-022; a test holds the
+# rule). The damping times and the thermo interval of the switch-on therefore
+# have names of their own (switchtdamp, switchpdamp, switchthermo), and
+# tdamp, pdamp and thermoevery, which this file read before, are not read
+# here any more; stage.in and nvt.in, which are sessions of their own, keep
+# those names. press and dtnpt are defined by no Kremer-Grest file.
+#
+# Variables
+#   required: model (directory holding the model's forcefield.in), switchsteps
+#             (steps at constant pressure, >= 0), lseed (Langevin seed; every
+#             kg protocol requires it already), and whatever forcefield.in
+#             uses (ktheta, tables, the model's own)
+#   defaulted: press (0.0), dtnpt (0.005), switchpdamp (10.0: barostat
+#             damping time, tau), switchtdamp (2.0: thermostat damping time,
+#             tau), switchthermo (100: steps between thermo lines),
+#             switchseed (lseed: the Langevin seed of the switch-on), rhomin
+#             (0.3: the density floor of stage.in; below it the switch-on
+#             stops with an ERROR of fix densityfloor, because the model has
+#             no liquid at T = 1 and this pressure; 0 never stops)
+
+variable    press        index 0.0
+variable    dtnpt        index 0.005
+variable    switchpdamp  index 10.0
+variable    switchtdamp  index 2.0
+variable    switchthermo index 100
+variable    switchseed   index ${lseed}
+variable    rhomin       index 0.3
+
+log         log.switchon.lammps
+reset_timestep 0
+
+include     "${model}/forcefield.in"
+
+unfix       integrate
+unfix       thermostat
+fix         thermostat all langevin 1.0 1.0 ${switchtdamp} ${switchseed} zero yes
+fix         barostat all nph iso ${press} ${press} ${switchpdamp} ptemp 1.0
+timestep    ${dtnpt}
+variable    switchrho equal atoms/vol
+fix         densityfloor all halt ${switchthermo} v_switchrho < ${rhomin} error hard
+
+thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond eangle density vol
+thermo_modify norm yes flush yes
+thermo      ${switchthermo}
+
+run         ${switchsteps}
+
+write_restart switchon.restart

@@ -30,6 +30,18 @@ version and date.
   per age and pooled over the ages together with a paired t test of whether
   the ages agree. The pooled `Estimate` is the `kappa_t` input of
   `density_index` (WP7, #22).
+- `polyequil.grest` and the `polyequil-grest` command: build and run ensembles
+  of Grest's attractive Kremer-Grest melts (J. Chem. Phys. 145, 141101, 2016:
+  LJ truncated and shifted at 2.5 sigma, `forcefield.in`). A melt is prepared
+  by any of the six Kremer-Grest protocols, the attraction is switched on at
+  constant pressure, and one of four thermal histories (`--history
+  isothermal`, `quench`, `cooling`, `stepwise`) takes it to the target
+  temperature, with NVT production in the box the replicas of a set share.
+  `polyequil.grest.model` holds the pair energy and force, the paper's Table I
+  densities and T_g, and the model's hooks for the shared driver; `--help`
+  says what is particular to the model (the published densities are at
+  P = 0.02 while the default pressure is 0; k_theta > 0 drifts on cooling)
+  (WP7, #25).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
@@ -94,6 +106,47 @@ version and date.
   changing the box shape.
   `polyequil-kg --alignment S` builds such sets, named `..._align<S>...`
   (WP7, #20).
+- `polyequil.attractive`: the layer shared by attractive bead-spring models
+  (WP7, #24). A model's command (`polyequil.attractive.driver.main` with the
+  model's `Model`, which carries its folder, citation, hooks and optional
+  `notes` for `--help`) prepares an ensemble with the unchanged Kremer-Grest
+  pipeline and then:
+  - switches the model's interactions on at constant pressure and T = 1
+    (`production.in`, reached at the end of any Kremer-Grest protocol), with a
+    Langevin seed of its own (`switchseed`) and damping times under names no
+    protocol defines (`switchtdamp`, `switchpdamp`, `switchthermo`);
+  - takes every replica through a thermal history: isothermal, quench,
+    continuous cooling or stepwise cooling, each a sequence of
+    constant-pressure stages (`stage.in`: `fix nph` with a Langevin
+    thermostat whose target ramps and holds; the barostat starts each stage
+    at the stage's temperature);
+  - runs NVT production after each stage (`nvt.in`) in one box per set: the
+    mean of the replicas' time-averaged volumes in the shape of the set's
+    cell (`box_edges`), computed once and passed as `boxx`, `boxy`, `boxz`,
+    so the replicas' boxes are equal bit for bit and S(k) averages across
+    them mode by mode.
+  One `--timestep` (default 0.005 tau) serves the switch-on, the stages and
+  the productions. Each stage writes its mean volume over the second half of
+  its hold with the means of the two halves of that window and the variance
+  (`volume.txt`, `read_volume`, `read_volume_halves`); volumes.json records
+  them with `half_mean_drift` and `replica_spread`, and the driver warns when
+  the volume was still drifting by more than the replicas differ. Stages and
+  productions checkpoint every `--checkpoint-steps` steps and continue after
+  an interruption (`stage_resume.in`, `resume.in`) with a new recorded seed;
+  no checkpoint is written or accepted inside the averaging window, so the
+  volume is always the mean over all of it. The switch-on and the stages
+  stop when the density falls below a floor (`rhomin`): a state point
+  without a liquid. A set keeps its replicas and its box: other options,
+  other replicas, replica directories beyond `--replicas`, and an unreadable
+  or inconsistent volumes.json are refused. set.json, volumes.json and each
+  replica's seeds.json record the options, timestep, seeds, damping times,
+  volumes, box and provenance. The commands' `--help` is a user's guide: the
+  two passes, the histories (a jump is a jump of the thermostat's target),
+  the constant-pressure trajectory of a quench and its per-replica box,
+  failures and re-running. `polyequil.attractive.history` (`schedule`,
+  `Stage`, `time_steps`, `step_temperatures`) and
+  `polyequil.attractive.volume` (`mean_volume`, `linear_strain`,
+  `half_mean_drift`, `replica_spread`) are in the API reference.
 
 ### Fixed
 
