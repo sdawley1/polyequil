@@ -367,3 +367,17 @@ def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
             for s, length in zip(top.chain_starts, top.chain_lengths, strict=True)
         ]
     )
+
+
+def rod_order(a: float) -> tuple[float, float]:
+    """T8: mean and variance of P2 of one rod in the field -h P2, a = h / T.
+
+    By quadrature over cos(theta) of the weight exp(a P2): the exact reference
+    for the aligning-field response, independent of the series in a.
+    """
+    x = np.linspace(0.0, 1.0, 200_001)
+    p2 = 1.5 * x * x - 0.5
+    weight = np.exp(a * p2)
+    norm = np.trapezoid(weight, x)
+    mean = float(np.trapezoid(p2 * weight, x) / norm)
+    return mean, float(np.trapezoid(p2 * p2 * weight, x) / norm) - mean * mean

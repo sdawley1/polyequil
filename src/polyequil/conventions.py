@@ -112,3 +112,28 @@ KAPPA_T_POOLING: str = (
     "mean and standard error across independent parents; a parent's values at "
     "several ages are averaged before pooling"
 )
+
+# ----- orientational susceptibility as a response (k_B = 1, LJ units) -----
+ALIGNING_FIELD: str = (
+    "U = -h sum_s P2(u_s.n) over the segments of SEGMENT_DEFINITION, of n_s bonds "
+    "(n_s = 1 unless stated), each taken by minimum image; "
+    "chi = d<p>/dh at h = 0, p = sum_s P2(u_s.n) / N_seg"
+)
+CHI_RESPONSE: str = (
+    "slope at h = 0 of p0 + chi h + c2 h^2 fitted, with equal weights, to one "
+    "replica's time-averaged p at fields of both signs; mean and standard error "
+    "across the independent replicas of one field direction"
+)
+# In a cubic periodic box the five components of Q fall into two classes that
+# need not be equal at finite size: a field along a box axis probes the two
+# axis components of Q_BASIS, one along a body diagonal the three off-diagonal
+# ones. S_Q(0) averages all five, hence the weights.
+CHI_DIRECTIONS: dict[str, tuple[int, int, int]] = {
+    "axis": (0, 0, 1),
+    "diagonal": (1, 1, 1),
+}
+CHI_WEIGHTS: dict[str, float] = {"axis": 2.0 / 5.0, "diagonal": 3.0 / 5.0}
+CHI_COMBINATION: str = (
+    "chi = (2 chi_axis + 3 chi_diagonal) / 5, the response that S_Q(0) = T chi "
+    "holds for in a cubic periodic box; errors of the two added in quadrature"
+)

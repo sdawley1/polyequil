@@ -142,3 +142,63 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** aligned cells pre-packed with the default radius keep most of their long-wavelength density fluctuations across z; nothing is wrong in the positions, and `--probe-radius` avoids it. Cubic cells are affected only if the box is narrower than about 3 R_g, which `build_melt` warns about. The earlier single observation (107.2 -> 95.2) was one cell and two modes, where S of each mode scatters by its own size.
 - **Regression test:** `test_regression_D014_default_probes_even_the_density_across_long_rods` and, generalizing the choice of radius with the repro pinned, `test_default_probe_radius_is_rg_or_a_sixth_of_the_shortest_edge` (tests/test_kg.py).
 - **Fix:** `default_probe_radius`: when the chains' radius of gyration exceeds half the shortest edge, the default radius is a sixth of that edge (`PROBE_EDGE_FRACTION`), which gives six probes across the box. Otherwise it is the radius of gyration as before, so cells whose chains fit half the box are pre-packed exactly as they were. The default therefore jumps from just under half the edge to a sixth of it where the radius of gyration passes half the edge. Aligned cells pre-packed before the fix used half the edge (recorded as `probe_radius` in seeds.json).
+
+## D-015 — polyequil-chi forgets on a re-run that a plugin was built for another LAMMPS version
+- **Found:** 2026-12-09, standards review of WP7's `polyequil.orientational_susceptibility` (D-014 is taken by pull request #21)
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/driver.py (`_finished`, `_commands`, `_run`)
+- **Symptom:** the check for LAMMPS's "compiled for LAMMPS version" line ran only right after a run was launched. `_finished` looked only for "Total wall time", so a second, identical invocation skipped the mismatched runs as finished and analysed them.
+- **Repro:** with a LAMMPS whose log carries the mismatch line, `polyequil-chi SET` exits 1; the same command again printed `0 runs to do`, exited 0 and wrote chi.json.
+- **Impact:** a chi computed by a fix that may read the wrong memory, with no warning, after one retry.
+- **Regression test:** tests/test_orientational_susceptibility.py::test_regression_D015_a_mismatched_plugin_is_refused_again_on_a_rerun
+- **Fix:** `_finished` is False for a log with the mismatch line, so such runs are never analysed and are run again.
+
+## D-016 — polyequil-chi records a set's options only after every run and the analysis succeeded
+- **Found:** 2026-12-09, standards review of WP7's `polyequil.orientational_susceptibility`
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/driver.py (`_plan`, `main`)
+- **Symptom:** the options were compared with those in chi.json, which is written last. After a failed or interrupted first invocation there was nothing to compare with, and finished runs were reused under other options.
+- **Repro:** an invocation with `--ktheta 0` that is stopped part-way, then `polyequil-chi SET --ktheta 3 --root-seed 5`: `0 runs to do` for the finished runs, exit 0, chi.json recording ktheta 3 for logs made at ktheta 0.
+- **Impact:** a chi labelled with a stiffness, seed, discard or strengths other than those its runs were made with.
+- **Regression test:** tests/test_orientational_susceptibility.py::test_regression_D016_options_are_recorded_before_the_first_run
+- **Fix:** `_plan` writes OUT/options.json before any run starts and compares every later invocation with it; an unreadable file is refused by name.
+
+## D-017 — polyequil-chi chose a parent's field direction and seeds by its place in the list of finished replicas
+- **Found:** 2026-12-09, physics review of WP7's `polyequil.orientational_susceptibility`
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/driver.py (`analyse`, `_commands`; the module docstring said "replica number")
+- **Symptom:** direction and Langevin seed came from `enumerate` over the replicas that had a final.restart. A replica that finished later shifted every parent after it to the other direction, while their existing logs were kept.
+- **Repro:** rep000 to rep005 with rep003 unfinished at the first call; after rep003 finishes, the same call relabelled rep004 from diagonal to axis and projected its [111] runs on [001]: with a response of 0.2 (axis) and 0.3 (diagonal), `chi = 0.173 +/- 0.066` instead of 0.26, exit 0.
+- **Impact:** a wrong chi with no error, whenever the set of finished replicas grows between invocations.
+- **Regression test:** tests/test_orientational_susceptibility.py::test_regression_D017_direction_follows_the_replica_number, generalized by test_direction_and_seed_depend_only_on_the_replica_number
+- **Fix:** direction and seed are functions of the number in the directory name `repNNN` (`replica_number`).
+
+## D-018 — the "undriven order" check of polyequil-chi cannot see a response in the wrong direction
+- **Found:** 2026-12-09, physics review of WP7's `polyequil.orientational_susceptibility`
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/driver.py (`analyse`, `_direction_report`)
+- **Symptom:** the part of the order tensor not along the field was averaged over all fields of a parent. The fields are symmetric in +-h, so anything linear in h cancelled: exactly what a wrong field direction or swapped components produce.
+- **Repro:** the relabelled runs of D-017 left an "undriven order" of 1e-4, from the h^2 term only.
+- **Impact:** a check that was reported as passed for the errors it was meant to expose.
+- **Regression test:** tests/test_orientational_susceptibility.py::test_regression_D018_a_response_off_the_field_axis_is_reported
+- **Fix:** chi.json also holds "undriven_response", the slope against h of each undriven component (mean and standard error across parents), and the command prints the largest.
+
+## D-019 — the test of the C++ aligning field cannot see a missing 1/r
+- **Found:** 2026-12-09, physics review of WP7's `polyequil.orientational_susceptibility` (the shipped fix is correct: it matched `field_forces` to 6e-16 on bonds of length 0.6 to 1.4)
+- **Status:** fixed
+- **Where:** tests/test_orientational_susceptibility.py (`write_rods`, `test_cpp_fix_matches_the_python_field_to_round_off`, `test_lammps_applies_the_reference_forces`)
+- **Symptom:** every test bond had length exactly 1, so a force without its 1/r factor passed both force comparisons (verified by mutating the fix).
+- **Repro:** build the fix with `pre = 3.0 * strength * c`; the plugin tests pass.
+- **Impact:** tests only; a wrong dependence on bond length in either implementation would not have been caught.
+- **Regression test:** the two tests named above now use bonds of length 0.6 to 1.4.
+- **Fix:** `write_rods(..., lengths=(0.6, 1.4))` in the force comparisons.
+
+## D-020 — a doctest of `Susceptibility` prints an index of zero with the sign of its round-off
+- **Found:** 2026-12-10, CI of PR #23 (job ubuntu-latest, py3.11; the py3.12 and py3.13 jobs passed)
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/estimate.py (docstring of `Susceptibility`)
+- **Symptom:** the example has `S_Q(0) = T chi` exactly, so `X_Q` is zero up to round-off, and it was printed with `:.3f`. Where the round-off is negative the output is `-0.000 +/- 0.041`, not the expected `0.000 +/- 0.041`.
+- **Repro:** `uv run pytest --hypothesis-profile=ci` on Python 3.11 on Linux (CI run 48592695573): 1 failed, 882 passed.
+- **Impact:** tests only; CI fails on one Python version for a value that is correct.
+- **Regression test:** the doctest itself, which now checks `abs(X_Q) < 1e-12` and rounds the error.
+- **Fix:** compare the magnitude of the index with a tolerance instead of printing a formatted zero.
