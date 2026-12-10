@@ -30,6 +30,7 @@ polyequil-chi = "polyequil.orientational_susceptibility.driver:main"
 # kappa_T of finished run sets, as a response
 polyequil-kappa-t = "polyequil.isothermal_compressibility.driver:main"
 polyequil-grest = "polyequil.grest:main"  # Grest's attractive melts
+polyequil-hsu-kremer = "polyequil.hsu_kremer:main"  # the Hsu-Kremer model
 
 [project.optional-dependencies]
 # polyequil.io.atomistic: map all-atom trajectories to monomer beads by SMILES

@@ -344,3 +344,14 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** wasted run time and misleading messages and resume records; the trajectory was cut back further than needed. Needs a checkpoint inside the window, which stage.in does not write (a file left by hand or by an older version).
 - **Regression test:** `test_regression_D032_a_failed_resume_after_a_new_checkpoint_does_not_go_back`; property test `test_the_newest_usable_checkpoint_ignores_the_window` with the repro pinned (tests/test_attractive_driver.py; seen failing).
 - **Fix:** progress is "the newest usable checkpoint (not after the last step before the window) is newer after the attempt than before it" (`_newest`), for stages and productions alike.
+
+## D-033 — a Hsu-Kremer test requires the pair functions to agree bit for bit between an array and its elements
+- **Found:** 2026-12-10, in CI of #26 on ubuntu-latest (py3.11 and py3.13); the test passed on macOS (WP7)
+- **Status:** fixed
+- **Where:** tests/test_hsu_kremer.py (`test_pair_functions_take_arrays_and_refuse_bad_distances`)
+- **Symptom:** the test compared `pair_energy(r).tolist()` with `[pair_energy(float(x)) for x in r]` by `==`. On Linux, NumPy evaluates the powers of an array and of a scalar by different routines, and the two differed in the last bits: 6.607118953252915 against 6.607118953252911 at r = 0.9 (relative difference 6e-16).
+- **Repro:** `uv run pytest tests/test_hsu_kremer.py::test_pair_functions_take_arrays_and_refuse_bad_distances` on ubuntu-latest with the NumPy of CI; not reproduced on macOS.
+- **Impact:** a test that fails on one platform; the potentials are not wrong, and nothing in the package relies on bit-identical array and scalar values.
+- **Regression test:** the test itself, which now compares to a relative tolerance of 1e-12; CI on Linux is where it is seen.
+- **Fix:** `pytest.approx(..., rel=1e-12)` for the energies and the forces in that test.
+
