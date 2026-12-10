@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil.errors import FormatError, ValidationError
@@ -925,6 +925,52 @@ def test_prepack_keeps_the_alignment_of_an_aligned_cell(tmp_path, method, option
     assert after[0]["S"] < start[0]["S"]
 
 
+def straight_rods(seed, n_chains, n_beads, box):
+    """Rods along z with bonds of 0.97 and random centres, (n_chains, n_beads, 3)."""
+    x = np.repeat(
+        np.random.default_rng(seed).uniform(0.0, box, (n_chains, 1, 3)), n_beads, axis=1
+    )
+    x[:, :, 2] += (np.arange(n_beads) - (n_beads - 1) / 2) * 0.97
+    return x
+
+
+def test_regression_D014_default_probes_even_the_density_across_long_rods():
+    # 100 rods of 40 beads, longer (R_g = 11.2) than their box is wide
+    box = np.array([10.99, 10.99, 38.95])
+    x = straight_rods(0, 100, 40, box)
+    radius = prepack.default_probe_radius(x, box)
+    assert radius == pytest.approx(box[0] / 6, rel=1e-12)
+    prepack.gamers_style_prepack(x, box, np.random.default_rng(1000), 30 * 100, radius)
+    after = [group["S"] for group in prepack.shell_structure_factor(x, box)[:2]]
+    # Rods placed at random have S = n_beads = 40 across z. Probes of half the
+    # width, the default before, left 25 and 17 in these two groups of this
+    # cell; a pre-packing that works leaves a small fraction of 40.
+    assert max(after) < 40 / 10
+
+
+@given(
+    st.integers(0, 2**32 - 1),
+    st.integers(2, 12),
+    st.floats(0.05, 3.0),
+    st.tuples(st.floats(4.0, 30.0), st.floats(4.0, 30.0), st.floats(4.0, 30.0)),
+)
+@example(0, 50, 1.0, (21.99, 21.99, 48.65))  # D-014: rods longer than the box is wide
+def test_default_probe_radius_is_rg_or_a_sixth_of_the_shortest_edge(
+    seed, n_beads, scale, lengths
+):
+    box = np.array(lengths)
+    x = straight_rods(seed, 3, n_beads, box)
+    x[:, :, 2] *= scale
+    radius = prepack.default_probe_radius(x, box)
+    rg = 0.97 * scale * math.sqrt((n_beads**2 - 1) / 12)  # a rod of n_beads sites
+    if rg <= box.min() / 2:
+        assert radius == pytest.approx(rg, rel=1e-9)
+    else:
+        assert radius == pytest.approx(box.min() / 6, rel=1e-12)
+    # always a radius that probe_centres accepts
+    assert 0.0 < radius <= box.min() / 2
+
+
 @pytest.mark.parametrize(("stretch", "refused"), [(0.2, True), (0.0, False)])
 def test_prepack_auhl_refuses_a_cell_aligned_by_an_affine_stretch(
     tmp_path, stretch, refused
@@ -1228,8 +1274,10 @@ def test_alignment_names_the_set_and_reaches_the_builder(tmp_path):
         assert seeds["alignment_achieved"] == 1.0 and seeds["n_chains"] == 40
         lx, ly, lz = seeds["box_lengths"]
         assert lx == ly < lz and "box_length" not in seeds
-        # rods longer than the box is wide: the probe radius is capped
-        assert seeds["prepack"]["our_choices"]["probe_radius"] == lx / 2
+        # rods longer than the box is wide: probes a sixth of its width (D-014)
+        assert seeds["prepack"]["our_choices"]["probe_radius"] == pytest.approx(
+            lx / 6, rel=1e-12
+        )
 
 
 def test_stretch_names_the_set_and_deforms_the_cell_before_the_protocol(tmp_path):
