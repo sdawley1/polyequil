@@ -20,7 +20,7 @@ version and date.
   `fix orient/field`, which is tested against it. `--segment-bonds N` (the
   fix's `nseg`) applies the field to segments of N bonds, for comparison with
   `S_Q(0)` at the same segment length; both implementations then refuse
-  chains whose atom IDs are not consecutive (WP7).
+  chains whose atom IDs are not consecutive (WP7, #23).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
