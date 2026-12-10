@@ -30,7 +30,7 @@ version and date.
   takes every replica to NVT production in the set's mean volume. k_theta = 0
   (no bending potential, our choice) and the published 0.5, 1.0, 1.5, 2.0
   only; `--help` and the package docstring say which settings are the papers'
-  and which are ours, with one example command per history (WP7).
+  and which are ours, with one example command per history (WP7, #26).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
