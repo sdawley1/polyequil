@@ -18,7 +18,7 @@ version and date.
   ln(rho / rho0), with the error bar from the spread across replicas, reported
   per age and pooled over the ages together with a paired t test of whether
   the ages agree. The pooled `Estimate` is the `kappa_t` input of
-  `density_index` (WP7).
+  `density_index` (WP7, #22).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
