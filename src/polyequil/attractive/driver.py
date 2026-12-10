@@ -309,7 +309,7 @@ DT_NPT = 0.005  # default --timestep, tau: switch-on, stages and productions
 DEVELOPERS = "For developers."  # the module docstring before it is the guide
 COMMAND = "polyequil-<model>"  # stands for the command's name in the guide
 # Damping times, tau: passed to every run, so that what seeds.json records
-# ("damping_times") is what was used and no file's default decides (D-016).
+# ("damping_times") is what was used and no file's default decides (D-022).
 TDAMP = 2.0  # Langevin thermostat: switch-on, stages and production
 PDAMP = 10.0  # barostat (fix nph): switch-on and stages
 STAGE_SPAWN_KEY = 20261209  # marks the stage seeds among a root seed's streams
@@ -726,8 +726,8 @@ def _check_replicas(set_dir: Path, names: list[str]) -> None:
     """Stop if the set has, or had its volume fixed for, other replicas.
 
     A set keeps its replicas: the mean volume is over all of them. Stops too
-    if volumes.json is there and cannot be read (D-021), and if the set has
-    replica directories beyond the ones asked for (D-022).
+    if volumes.json is there and cannot be read (D-027), and if the set has
+    replica directories beyond the ones asked for (D-028).
     """
     path = set_dir / "volumes.json"
     record = _read_json(path)
@@ -887,7 +887,7 @@ def _other_box(s: _Set, name: str, entry: dict[str, Any]) -> str | None:
     A replica whose seeds.json has "set_volume" at the stage was given that
     box for its production (_produce records it before LAMMPS starts): the
     set has one box, so an entry with another is refused, whatever
-    volumes.json says or does not say (D-021).
+    volumes.json says or does not say (D-027).
     """
     for replica, _ in s.replicas:
         seeds = _read_json(replica / "seeds.json") or {}
@@ -1205,7 +1205,7 @@ def _continue(
     stopping, None if there is no checkpoint to continue from (or, for a
     production, none could be continued), so the run must start again.
     Nothing is recorded, cut or announced unless LAMMPS is about to be
-    started (D-023). A checkpoint after step `last` is never used: the
+    started (D-029). A checkpoint after step `last` is never used: the
     volume of a stage is the mean over all of its averaging window, so a
     resumed stage runs the whole window again (stage.in writes no checkpoint
     there, and refuses one itself). After a failed continuation an earlier

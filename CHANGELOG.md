@@ -10,6 +10,17 @@ version and date.
 
 ### Added
 
+- `polyequil.orientational_susceptibility` and the command `polyequil-chi`:
+  the susceptibility chi of finished Kremer-Grest run sets, measured as the
+  response of the mean bond order to an aligning field of three strengths and
+  both signs, with the field along a box axis for half the replicas and along
+  a body diagonal for the others (`chi = (2 chi_axis + 3 chi_diagonal) / 5`),
+  error bars across replicas, and checks of linearity, plateau and isotropy.
+  The field runs inside LAMMPS in Python (`field.py`) or as the C++ plugin
+  `fix orient/field`, which is tested against it. `--segment-bonds N` (the
+  fix's `nseg`) applies the field to segments of N bonds, for comparison with
+  `S_Q(0)` at the same segment length; both implementations then refuse
+  chains whose atom IDs are not consecutive (WP7, #23).
 - `polyequil.isothermal_compressibility` and the `polyequil-kappa-t` command:
   kappa_T of finished Kremer-Grest run sets, measured as a response. Short NVT
   runs at rho0 (1 + eps), eps = 0, ±1 % and ±2 %, branch off each replica's
@@ -19,6 +30,18 @@ version and date.
   per age and pooled over the ages together with a paired t test of whether
   the ages agree. The pooled `Estimate` is the `kappa_t` input of
   `density_index` (WP7, #22).
+- `polyequil.grest` and the `polyequil-grest` command: build and run ensembles
+  of Grest's attractive Kremer-Grest melts (J. Chem. Phys. 145, 141101, 2016:
+  LJ truncated and shifted at 2.5 sigma, `forcefield.in`). A melt is prepared
+  by any of the six Kremer-Grest protocols, the attraction is switched on at
+  constant pressure, and one of four thermal histories (`--history
+  isothermal`, `quench`, `cooling`, `stepwise`) takes it to the target
+  temperature, with NVT production in the box the replicas of a set share.
+  `polyequil.grest.model` holds the pair energy and force, the paper's Table I
+  densities and T_g, and the model's hooks for the shared driver; `--help`
+  says what is particular to the model (the published densities are at
+  P = 0.02 while the default pressure is 0; k_theta > 0 drifts on cooling)
+  (WP7, #25).
 - `polyequil.hsu_kremer` and the `polyequil-hsu-kremer` command: the
   attractive bead-spring model of Hsu and Kremer (J. Chem. Phys. 150, 091101,
   2019), written from the papers: pair and bending potentials as functions,
@@ -96,7 +119,7 @@ version and date.
   `polyequil-kg --alignment S` builds such sets, named `..._align<S>...`
   (WP7, #20).
 - `polyequil.attractive`: the layer shared by attractive bead-spring models
-  (WP7). A model's command (`polyequil.attractive.driver.main` with the
+  (WP7, #24). A model's command (`polyequil.attractive.driver.main` with the
   model's `Model`, which carries its folder, citation, hooks and optional
   `notes` for `--help`) prepares an ensemble with the unchanged Kremer-Grest
   pipeline and then:

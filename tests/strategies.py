@@ -65,3 +65,14 @@ def frames_with_separations(
     shortest = int(np.min(frame.topology.chain_lengths))
     ns = draw(st.lists(st.integers(1, shortest - 1), min_size=1, unique=True))
     return frame, ns
+
+
+@st.composite
+def directions(draw: st.DrawFn) -> np.ndarray:
+    """A non-zero vector of any length in [0.1, 10], uniform in the two angles."""
+    cosine = draw(st.floats(-1.0, 1.0, allow_nan=False))
+    azimuth = draw(st.floats(0.0, 2.0 * np.pi, allow_nan=False))
+    length = draw(st.floats(0.1, 10.0, allow_nan=False))
+    sine = np.sqrt(1.0 - cosine * cosine)
+    unit = np.array([sine * np.cos(azimuth), sine * np.sin(azimuth), cosine])
+    return length * unit

@@ -321,7 +321,7 @@ def check_stage(set_dir, name, average_steps=HOLD_STEPS // 2):
     assert mean == float(np.mean(own)) and entry["n_replicas"] == 2
     boxes = [dump_boxes(replica / name / "traj.lammpstrj") for replica in replicas]
     assert boxes[0][0] == boxes[1][0] == FRAMES
-    # one box for the set, bit for bit (DEFECTS.md D-017): the same text in
+    # one box for the set, bit for bit (DEFECTS.md D-023): the same text in
     # every frame of every replica, and the edges volumes.json records
     texts = [box_bounds(replica / name / "traj.lammpstrj") for replica in replicas]
     assert texts[0] == texts[1] and len(set(texts[0])) == 1
@@ -420,7 +420,7 @@ def test_the_replicas_of_a_set_have_one_box_and_their_structure_factor_averages(
     TrajectoryEnsemble averages results only if their wavevectors are equal
     exactly, so the replicas' production boxes must be equal bit for bit.
     Four replicas, because two sometimes agree by chance. This fails while
-    DEFECTS.md D-017 (the shared layer's nvt.in) is open.
+    DEFECTS.md D-023 (the shared layer's nvt.in) is open.
     """
     run(tmp_path / "runs", *ISOTHERMAL, "--replicas", "4", "--jobs", "4")
     (set_dir,) = (tmp_path / "runs").iterdir()

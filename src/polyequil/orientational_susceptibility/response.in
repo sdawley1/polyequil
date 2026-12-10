@@ -1,0 +1,61 @@
+# Response run for the orientational susceptibility: one field, one parent.
+#
+# Continues a finished Kremer-Grest replica (the parent) from its
+# final.restart with the aligning field U = -h sum_b P2(u_b . n) switched on
+# (field.in), and logs the mean order tensor of the segments. polyequil-chi
+# (driver.py in this directory) runs this file once per parent and field
+# strength and fits chi to the time averages.
+#
+# A restart file keeps neither the fixes nor the neighbour settings, so the
+# force field, the neighbour settings, the integrator and the thermostat are
+# set again exactly as resume.in of polyequil.kg sets them (FENE + WCA, cosine
+# bending, fix nve + fix langevin with Gamma = 0.5), and dt must be
+# production's: the response has to be measured in the ensemble S_Q(0) was
+# sampled from. A test compares these lines with resume.in. The restart does
+# not keep the state of the Langevin random numbers either, so lseed must be
+# a seed not used before.
+#
+# The field is switched on at once at t = 0; the driver discards the start of
+# the log, which must cover the slowest orientational relaxation of the
+# chains. Nothing is dumped.
+#
+# Required variables (pass with -var NAME VALUE):
+#   parent   replica directory holding final.restart
+#   h        field strength, epsilon; either sign, 0 for the reference
+#   nx ny nz field direction      here    this directory (field.in, field.py)
+#   ktheta   bending stiffness    lseed   Langevin seed
+#   nsteps   steps to run         dt      timestep, tau
+#   thermoevery   steps between thermo lines
+#   nseg     bonds per segment of the field (1: the bonds)
+# Optional: fieldfix and plugin (see field.in).
+#
+# Run from inside the directory that is to hold log.lammps.
+
+read_restart ${parent}/final.restart
+
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+angle_style cosine
+angle_coeff 1 ${ktheta}
+special_bonds fene
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0
+
+fix         integrate all nve
+fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
+# A segment of nseg FENE bonds is at most 1.5 nseg long; on several processes
+# its two ends must see each other as ghosts.
+if "${nseg} > 1" then "comm_modify cutoff $(1.5*v_nseg+0.5)"
+include     "${here}/field.in"
+
+reset_timestep 0
+timestep    ${dt}
+thermo_style custom step time temp press pe v_efield v_qxx v_qyy v_qzz v_qxy v_qxz v_qyz
+thermo_modify norm yes flush yes format float %.10g
+thermo      ${thermoevery}
+run         ${nsteps}

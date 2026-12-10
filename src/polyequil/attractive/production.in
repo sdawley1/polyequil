@@ -30,7 +30,7 @@
 # no variable read here with a default may have a name that a protocol file,
 # kg's handover.in or make_protocol's protocol_vars.in defines: 21step.in
 # leaves tdamp = 1 and pdamp defined, and three protocols a thermoevery, which
-# would silently replace the defaults (DEFECTS.md D-016; a test holds the
+# would silently replace the defaults (DEFECTS.md D-022; a test holds the
 # rule). The damping times and the thermo interval of the switch-on therefore
 # have names of their own (switchtdamp, switchpdamp, switchthermo), and
 # tdamp, pdamp and thermoevery, which this file read before, are not read

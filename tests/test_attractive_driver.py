@@ -1031,11 +1031,11 @@ def test_a_model_s_notes_are_in_the_help(toy, capsys):
     assert "Toy chains" not in plain and "Model: toy (Toy et al. (2026))" in plain
 
 
-# ----- one box for the replicas of a set (D-017) -----
+# ----- one box for the replicas of a set (D-023) -----
 
 
-def test_regression_D017_every_replica_is_given_the_same_box(tmp_path, toy, lmp):
-    """D-017: the production box is computed once per set and handed to every
+def test_regression_D023_every_replica_is_given_the_same_box(tmp_path, toy, lmp):
+    """D-023: the production box is computed once per set and handed to every
     replica as the same text, not scaled inside LAMMPS from each one's own."""
     runs = tmp_path / "runs"
     assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=4) == 0
@@ -1063,7 +1063,7 @@ def test_regression_D017_every_replica_is_given_the_same_box(tmp_path, toy, lmp)
     assert {c["var"]["volume"] for c in productions} == {repr(entry["mean_volume"])}
 
 
-def test_regression_D017_each_temperature_and_an_elongated_cell(tmp_path, toy, lmp):
+def test_regression_D023_each_temperature_and_an_elongated_cell(tmp_path, toy, lmp):
     """Stepwise: a box per temperature; a cell that is not cubic keeps its shape."""
     runs = tmp_path / "runs"
     stepwise = ("--history", "stepwise", "--temperature", "0.6", "--step-time", "10",
@@ -1107,7 +1107,7 @@ def test_replicas_built_with_different_cells_get_no_box(tmp_path, toy, lmp, caps
 
 
 @pytest.mark.lammps
-def test_regression_D017_the_replicas_of_a_set_have_one_box_in_lammps(tmp_path):
+def test_regression_D023_the_replicas_of_a_set_have_one_box_in_lammps(tmp_path):
     """Four replicas, two temperatures, real LAMMPS: at each temperature the
     BOX BOUNDS of all productions are the same text, and the structure factor
     of the converted replicas averages mode by mode."""
@@ -1162,11 +1162,11 @@ def test_regression_D017_the_replicas_of_a_set_have_one_box_in_lammps(tmp_path):
     assert boxes["T0.9"] != boxes["T0.8"]
 
 
-# ----- damping times (D-016) -----
+# ----- damping times (D-022) -----
 
 
-def test_regression_D016_damping_times_are_passed_and_recorded(tmp_path, toy, lmp):
-    """D-016: the driver passes the damping times to every run under names no
+def test_regression_D022_damping_times_are_passed_and_recorded(tmp_path, toy, lmp):
+    """D-022: the driver passes the damping times to every run under names no
     Kremer-Grest file defines (the switch-on) and records them."""
     runs = tmp_path / "runs"
     arguments = (*ISOTHERMAL, "--protocol", "21step", "--steps-per-ps", "1")
@@ -1193,10 +1193,10 @@ def test_regression_D016_damping_times_are_passed_and_recorded(tmp_path, toy, lm
 # ----- one timestep for the stages, the switch-on and the production -----
 
 
-def test_regression_D025_one_timestep_for_stages_switch_on_and_production(
+def test_regression_D031_one_timestep_for_stages_switch_on_and_production(
     tmp_path, toy, lmp
 ):
-    """D-025: the production ran at dt = 0.01 in a box fixed at 0.005, so at
+    """D-031: the production ran at dt = 0.01 in a box fixed at 0.005, so at
     another pressure: --timestep is used for all three runs and recorded."""
     runs = tmp_path / "runs"
     assert run(toy[0], runs, lmp, *ISOTHERMAL, "--timestep", "0.0025", replicas=1) == 0
@@ -1319,10 +1319,10 @@ def test_a_volume_file_without_half_means_fixes_no_volume(tmp_path, toy, lmp, ca
 # ----- a set keeps its replicas and its box -----
 
 
-def test_regression_D021_a_missing_volumes_json_does_not_give_a_second_box(
+def test_regression_D027_a_missing_volumes_json_does_not_give_a_second_box(
     tmp_path, toy, lmp, capsys
 ):
-    """D-021: with volumes.json gone, a set accepted another replica, took a
+    """D-027: with volumes.json gone, a set accepted another replica, took a
     new mean and completed with productions in two different boxes."""
     runs = tmp_path / "runs"
     assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=2) == 0
@@ -1351,7 +1351,7 @@ def test_regression_D021_a_missing_volumes_json_does_not_give_a_second_box(
     assert not calls(tmp_path)
 
 
-def test_regression_D021_an_unreadable_volumes_json_is_an_error(tmp_path, toy, lmp):
+def test_regression_D027_an_unreadable_volumes_json_is_an_error(tmp_path, toy, lmp):
     runs = tmp_path / "runs"
     assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=2) == 0
     path = runs / SET / "volumes.json"
@@ -1364,9 +1364,9 @@ def test_regression_D021_an_unreadable_volumes_json_is_an_error(tmp_path, toy, l
     assert not (runs / SET / "rep002").exists()
 
 
-def test_regression_D022_a_failed_replica_cannot_be_dropped(tmp_path, toy, lmp,
+def test_regression_D028_a_failed_replica_cannot_be_dropped(tmp_path, toy, lmp,
                                                             monkeypatch):  # fmt: skip
-    """D-022: before the volume was fixed, lowering --replicas completed the
+    """D-028: before the volume was fixed, lowering --replicas completed the
     set without the replica that had failed."""
     runs = tmp_path / "runs"
     monkeypatch.setenv("FAKE_LMP_FAIL", "rep002:stage.in")
@@ -1386,9 +1386,9 @@ def test_regression_D022_a_failed_replica_cannot_be_dropped(tmp_path, toy, lmp,
 
 
 @given(st.integers(1, 6), st.integers(1, 6))
-@example(3, 2)  # the repro of D-022
+@example(3, 2)  # the repro of D-028
 def test_replica_directories_beyond_the_count_are_refused(made, asked):
-    """Generalizes D-022: a set with directories rep000 .. rep<made - 1> runs
+    """Generalizes D-028: a set with directories rep000 .. rep<made - 1> runs
     with --replicas asked only if asked >= made."""
     with tempfile.TemporaryDirectory() as tmp:
         set_dir = Path(tmp)
@@ -1432,10 +1432,10 @@ def stop_at_first_lammps(monkeypatch):
         ),
     ],
 )
-def test_regression_D023_a_signal_leaves_no_record_of_continuations_not_started(
+def test_regression_D029_a_signal_leaves_no_record_of_continuations_not_started(
     tmp_path, toy, lmp, capsys, monkeypatch, interrupt, key, dump, marker
 ):
-    """D-023: on a signal, the replicas still queued were given a resume
+    """D-029: on a signal, the replicas still queued were given a resume
     record, a cut trajectory and a 'resuming' line without LAMMPS starting."""
     runs = tmp_path / "runs"
     monkeypatch.setenv(interrupt, "100,200" if "STAGE" in interrupt else "1")
@@ -1457,10 +1457,10 @@ def test_regression_D023_a_signal_leaves_no_record_of_continuations_not_started(
     assert len(first[key]) == 1
 
 
-def test_regression_D026_a_failed_resume_after_a_new_checkpoint_does_not_go_back(
+def test_regression_D032_a_failed_resume_after_a_new_checkpoint_does_not_go_back(
     tmp_path, toy, lmp, capsys, monkeypatch
 ):
-    """D-026: a continuation that wrote a newer checkpoint and then failed is
+    """D-032: a continuation that wrote a newer checkpoint and then failed is
     not followed by one from an older checkpoint, also when a checkpoint
     inside the averaging window (never used) is the newest file there."""
     runs = tmp_path / "runs"
@@ -1482,9 +1482,9 @@ def test_regression_D026_a_failed_resume_after_a_new_checkpoint_does_not_go_back
 
 
 @given(st.sets(st.integers(0, 5000), max_size=6), st.integers(0, 5000))
-@example({200, 400, 800, 1500}, 1000)  # the repro of D-026, after the attempt
+@example({200, 400, 800, 1500}, 1000)  # the repro of D-032, after the attempt
 def test_the_newest_usable_checkpoint_ignores_the_window(steps, last):
-    """Generalizes D-026: progress is measured on the checkpoints that may be
+    """Generalizes D-032: progress is measured on the checkpoints that may be
     used, so one inside the averaging window never counts."""
     with tempfile.TemporaryDirectory() as tmp:
         for step in steps:
