@@ -27,6 +27,7 @@ dependencies = [
 polyequil-kg = "polyequil.kg.driver:main"  # build and run Kremer-Grest melts
 # kappa_T of finished run sets, as a response
 polyequil-kappa-t = "polyequil.isothermal_compressibility.driver:main"
+polyequil-grest = "polyequil.grest:main"  # Grest's attractive melts
 
 [project.optional-dependencies]
 # polyequil.io.atomistic: map all-atom trajectories to monomer beads by SMILES

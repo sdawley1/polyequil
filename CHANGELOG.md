@@ -19,6 +19,18 @@ version and date.
   per age and pooled over the ages together with a paired t test of whether
   the ages agree. The pooled `Estimate` is the `kappa_t` input of
   `density_index` (WP7, #22).
+- `polyequil.grest` and the `polyequil-grest` command: build and run ensembles
+  of Grest's attractive Kremer-Grest melts (J. Chem. Phys. 145, 141101, 2016:
+  LJ truncated and shifted at 2.5 sigma, `forcefield.in`). A melt is prepared
+  by any of the six Kremer-Grest protocols, the attraction is switched on at
+  constant pressure, and one of four thermal histories (`--history
+  isothermal`, `quench`, `cooling`, `stepwise`) takes it to the target
+  temperature, with NVT production in the box the replicas of a set share.
+  `polyequil.grest.model` holds the pair energy and force, the paper's Table I
+  densities and T_g, and the model's hooks for the shared driver; `--help`
+  says what is particular to the model (the published densities are at
+  P = 0.02 while the default pressure is 0; k_theta > 0 drifts on cooling)
+  (WP7, #25).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
