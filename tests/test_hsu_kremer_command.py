@@ -419,8 +419,8 @@ def test_the_replicas_of_a_set_have_one_box_and_their_structure_factor_averages(
 
     TrajectoryEnsemble averages results only if their wavevectors are equal
     exactly, so the replicas' production boxes must be equal bit for bit.
-    Four replicas, because two sometimes agree by chance. This fails while
-    DEFECTS.md D-023 (the shared layer's nvt.in) is open.
+    Four replicas, because two sometimes agree by chance. It failed before
+    DEFECTS.md D-023 (the shared layer's nvt.in) was fixed.
     """
     run(tmp_path / "runs", *ISOTHERMAL, "--replicas", "4", "--jobs", "4")
     (set_dir,) = (tmp_path / "runs").iterdir()
