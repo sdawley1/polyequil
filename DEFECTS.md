@@ -142,6 +142,15 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Impact:** aligned cells pre-packed with the default radius keep most of their long-wavelength density fluctuations across z; nothing is wrong in the positions, and `--probe-radius` avoids it. Cubic cells are affected only if the box is narrower than about 3 R_g, which `build_melt` warns about. The earlier single observation (107.2 -> 95.2) was one cell and two modes, where S of each mode scatters by its own size.
 - **Regression test:** `test_regression_D014_default_probes_even_the_density_across_long_rods` and, generalizing the choice of radius with the repro pinned, `test_default_probe_radius_is_rg_or_a_sixth_of_the_shortest_edge` (tests/test_kg.py).
 - **Fix:** `default_probe_radius`: when the chains' radius of gyration exceeds half the shortest edge, the default radius is a sixth of that edge (`PROBE_EDGE_FRACTION`), which gives six probes across the box. Otherwise it is the radius of gyration as before, so cells whose chains fit half the box are pre-packed exactly as they were. The default therefore jumps from just under half the edge to a sixth of it where the radius of gyration passes half the edge. Aligned cells pre-packed before the fix used half the edge (recorded as `probe_radius` in seeds.json).
+## D-015 — kg's production.in stops with "Invalid math function" when nprod is below the default fastuntil
+- **Found:** 2026-12-09, while working on WP7 (Grest model, LAMMPS smoke tests in tests/test_grest.py)
+- **Status:** open
+- **Where:** src/polyequil/kg/production.in (`variable dumpnext equal stride2(0,${nprod},${slowevery},0,${fastuntil},${dumpevery})`)
+- **Symptom:** the header lists nprod as the only required variable and gives the others defaults, but with nprod < fastuntil (default 10000) the inner range of `stride2` ends after the outer one and LAMMPS stops at the first production step with `ERROR on proc 0: Invalid math function in variable formula (src/variable.cpp:4144)`. The constraint fastuntil <= nprod is written nowhere in the file.
+- **Repro:** in a directory with a build_melt `initial.data`: `lmp -in src/polyequil/kg/fast_pushoff.in -var kg src/polyequil/kg -var vseed 11 -var lseed 12 -var ktheta 0.0 -var nprod 5000` fails as above after the push-off; adding `-var fastuntil 5000` runs (LAMMPS 22 Jul 2025).
+- **Impact:** only runs that include the .in files by hand with a short production: `polyequil-kg` always passes `fastuntil = min(10000, production steps)` (driver.py, `_simulate`). A loud stop, never a wrong result. Any file that reuses production.in's dump grid with its defaults (the stages of polyequil.attractive) has the same constraint.
+- **Regression test:** none yet (the fix belongs in src/polyequil/kg/, which WP7's model branches do not modify); the `melt` fixture of tests/test_grest.py passes `fastuntil` explicitly.
+- **Fix:** not fixed. Either state the constraint in production.in's header or clamp there (`fastuntil` to at most `nprod`).
 
 ## D-016 — after --protocol 21step the switch-on thermostat has damping time 1, not 2
 - **Found:** 2026-12-10, by the Grest branch (WP7), which logged it under this ID; the defect is in the shared layer and is fixed here
@@ -252,3 +261,22 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Regression test:** none yet (the fix belongs in src/polyequil/kg/, which WP7's model branches do not modify); the `melt` fixture of tests/test_grest.py passes `fastuntil` explicitly.
 - **Fix:** not fixed. Either state the constraint in production.in's header or clamp there (`fastuntil` to at most `nprod`).
 
+## D-018 — pair_correlation and the brute-force double loop of its test disagree by one pair for a Hypothesis-found frame
+- **Found:** 2026-12-10, running the default suite while working on WP7 (Grest model); not caused by that work (no file of `polyequil.observables` or tests/test_pair.py is changed on the branch)
+- **Status:** open
+- **Where:** src/polyequil/observables/pair.py (`pair_correlation`) or tests/test_pair.py (`brute_force_counts`); which of the two is wrong was not investigated
+- **Symptom:** `test_histogram_matches_a_brute_force_double_loop` failed in one run of `uv run pytest` (dev profile, random examples) after passing in the runs before: for a frame of 31 beads in the box lo = (-1, 0, 2), lengths = (6, 7, 8) and binning (r_max, n_bins) = (0.97, 1), `pair_counts` is [31] and the double loop gives [32]. One pair is counted by one and not by the other, presumably a pair whose minimum-image distance equals r_max to rounding (the last bin edge).
+- **Repro:** the falsifying example is long (31 positions with image flags); Hypothesis printed it in full and replays it from the local `.hypothesis` database of the worktree where it was found (`uv run pytest tests/test_pair.py -k brute_force` fails there every time). To make it permanent it must be pinned with `@example(...)`; the printed example was kept outside the repository and is quoted in the WP7 report.
+- **Impact:** at most one pair in the last bin of g(r) for a frame with a pair at distance r_max to rounding; or none, if the reference loop of the test is the one that is off. The default suite fails at random until this is settled.
+- **Regression test:** none yet.
+- **Fix:** not fixed.
+
+## D-020 — (withdrawn, not a defect) the time column of a thermo log after a resume from a checkpoint
+- **Found:** 2026-12-09, while adding checkpoints to the constant-pressure stages of polyequil.attractive (WP7)
+- **Status:** wontfix: not a defect. Logged from a prototype input before checking the package's files; the check showed they are right. The ID stays used.
+- **Where:** suspected in src/polyequil/attractive/nvt.in with `resume = 1` and src/polyequil/kg/resume.in + production.in; neither is affected
+- **Symptom:** none in the package. In LAMMPS (22 Jul 2025) the thermo keyword `time` counts from 0 at the checkpoint's step after a bare `read_restart`; a `timestep` command issued after it makes `time` step * dt again. nvt.in, stage.in and kg's production.in all issue `timestep` after reading the checkpoint, so their resumed logs have the right time.
+- **Repro:** an input with `read_restart` of a checkpoint at step 400 and no `timestep` command prints `400 0`; with `timestep 0.005` after it, `400 2`. nvt.in resumed from checkpoint.500.restart prints `500 5` (dt = 0.01), as it should.
+- **Impact:** none. A stage or production file that stopped issuing `timestep` after `read_restart` would shift the time column of resumed runs.
+- **Regression test:** none needed; `test_the_time_column_continues_after_a_resume` (tests/test_attractive_stages.py, needs LAMMPS) holds the right behaviour of nvt.in, and `test_a_ramp_interrupted_in_the_middle_continues_on_schedule` that of stage.in.
+- **Fix:** none.

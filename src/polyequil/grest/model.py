@@ -17,11 +17,11 @@ no tail correction, neighbour and communication settings).
 
 Everything is in Lennard-Jones reduced units (sigma, eps, tau, k_B = 1).
 
-This module holds what does not need the shared driver of the attractive
-models (polyequil.attractive): the cutoff, the pair energy and force as
-Python functions (for tests and documentation; LAMMPS computes its own), the
-paper's reference values, and the two hooks the driver calls, check_kappa and
-write_files. The place where the driver is joined is marked at the end.
+This module holds the cutoff, the pair energy and force as Python functions
+(for tests and documentation; LAMMPS computes its own), the paper's reference
+values, the two hooks the shared driver of the attractive models
+(polyequil.attractive) calls, check_kappa and write_files, and, at the end,
+the join with that driver: MODEL and main(), the command polyequil-grest.
 
 Published values kept here, with what the paper says about them:
 
@@ -60,6 +60,8 @@ Andrea Aude
 
 # ----- standard library -----
 import math
+import textwrap
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, overload
 
@@ -68,6 +70,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 # ----- local -----
+from polyequil.attractive import driver
+from polyequil.attractive.model import Model
 from polyequil.errors import ValidationError
 
 # ============================================================
@@ -87,6 +91,7 @@ CITATION = (
 # ----- the model -----
 CUTOFF = 2.5  # r_c, sigma; forcefield.in repeats it (tests compare the two)
 WCA_CUTOFF = 2 ** (1 / 6)  # the potential's minimum, and kg's cutoff, sigma
+SKIN = 0.4  # neighbour-list skin of forcefield.in, sigma (tests compare the two)
 
 # ----- Grest 2016, Table I: N = 200, k_theta = 1.5 -----
 TABLE_I_N_BEADS, TABLE_I_K_THETA = 200, 1.5
@@ -392,25 +397,94 @@ def _distances(r: float | FloatArray) -> FloatArray:
     return x
 
 
+def _help_notes() -> str:
+    """Return what a user of polyequil-grest must know, from the constants."""
+    p, n, k = PUBLISHED_PRESSURE, TABLE_I_N_BEADS, TABLE_I_K_THETA
+    rows = zip(TABLE_I_TEMPERATURES, TABLE_I_DENSITIES, strict=True)
+    table = ", ".join(f"{t:g}: {rho:g}" for t, rho in rows)
+    r2_t1, r2_cold, t_cold = (
+        TABLE_I_END_TO_END[1],
+        TABLE_I_END_TO_END[3],
+        TABLE_I_TEMPERATURES[3],
+    )
+    notes = {
+        "pressure": f"Grest's published densities are at P = {p:g} eps/sigma^3. "
+        f"The default --pressure is 0: pass --pressure {p:g} to compare with them.",
+        "densities": f"at T = 1 and P = {p:g}: {DENSITY_T1_N500_FLEXIBLE:g} "
+        f"(N = 500, k_theta = 0) and {DENSITY_T1_N200_K_THETA_1P5:g} (N = {n}, "
+        f"k_theta = {k:g}). Table I (N = {n}, k_theta = {k:g}), T: rho = {table}. "
+        "Shorter chains are less dense (chain ends).",
+        "T_g": f"about {T_GLASS_FLEXIBLE:g} for k_theta = 0 and "
+        f"{T_GLASS_K_THETA_1P5:g} for k_theta = {k:g}, from the break in the slope "
+        "of rho(T) on cooling at 1e-6 and 1e-7 eps/(k_B tau). Below it the melt "
+        "does not equilibrate: the result depends on the history.",
+        "--kappa": "is k_theta in eps; any finite value is accepted, and the "
+        "default is two sets, 0.0 and 1.5. With k_theta > 0 the chain dimensions "
+        f"drift on cooling (<R^2> = {r2_t1:g} at T = 1 and {r2_cold:g} at T = "
+        f"{t_cold:g} in Table I): a melt prepared at T = 1 is out of equilibrium "
+        "at another temperature until its chains have relaxed on all scales. A "
+        "warning says so at every run.",
+        "times": "none has a default. Grest equilibrated for 1e4 tau at T = 1 "
+        "with the attraction on and cooled at 1e-7 (and 1e-6) eps/(k_B tau).",
+        "box": f"every edge must stay above {2 * (CUTOFF + SKIN):g} sigma (twice "
+        "the cutoff plus the neighbour skin): about 210 beads at rho = 1.05.",
+    }
+    lines = ["notes for Grest's model (polyequil.grest.model):"]
+    for name, text in notes.items():
+        indent = " " * 14
+        body = textwrap.fill(text, 78, initial_indent=indent, subsequent_indent=indent)
+        lines.append(f"  {name:<12}{body[14:]}")
+    return "\n".join(lines) + "\n"
+
+
 # ============================================================
-# JOIN WITH THE SHARED DRIVER (polyequil.attractive): not here yet
+# JOIN WITH THE SHARED DRIVER (polyequil.attractive)
 # ============================================================
-# polyequil.attractive is written on another branch. Once it is merged, add
-# here (and `polyequil-grest = "polyequil.grest.model:main"` under
-# [project.scripts] in pyproject.toml):
-#
-#     from polyequil.attractive import driver
-#     from polyequil.attractive.model import Model
-#
-#     MODEL = Model(
-#         name=NAME,
-#         directory=DIRECTORY,
-#         files=FILES,
-#         citation=CITATION,
-#         check_kappa=check_kappa,
-#         write_files=write_files,
-#     )
-#
-#     def main() -> None:
-#         """Build and run Grest melts (the command polyequil-grest)."""
-#         driver.main(MODEL)
+
+HELP_NOTES = _help_notes()  # what polyequil-grest --help adds to the driver's
+
+MODEL = Model(
+    name=NAME,
+    directory=DIRECTORY,
+    files=FILES,
+    citation=CITATION,
+    check_kappa=check_kappa,
+    write_files=write_files,
+    notes=HELP_NOTES,
+)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Build and run Grest melts: the command polyequil-grest.
+
+    The shared driver of the attractive models with this module's MODEL
+    (polyequil.attractive.driver.main, whose docstring describes the options,
+    the run sets and the files). --help shows the driver's description and
+    then HELP_NOTES, what is particular to Grest's model.
+
+    Parameters
+    ----------
+    argv : Sequence[str], optional
+        Command-line arguments (default: sys.argv[1:]).
+
+    Raises
+    ------
+    SystemExit
+        As polyequil.attractive.driver.main: status 0 after --help, 2 for a
+        usage error, 1 if a set could not be completed, 128 + signal if
+        interrupted.
+
+    Examples
+    --------
+    The command line `polyequil-grest --history isothermal --temperature 0.6
+    --pressure 0.02 --switch-time 10000 --hold-time 10000` is
+    ``main(["--history", "isothermal", ...])`` with this model:
+
+    >>> MODEL.name, MODEL.hashed_files()
+    ('grest', ('forcefield.in', 'model.py'))
+    """
+    driver.main(MODEL, argv)
+
+
+if __name__ == "__main__":
+    main()

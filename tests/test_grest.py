@@ -4,6 +4,8 @@ The tests marked ``lammps`` load forcefield.in on a few beads and on a tiny
 melt and need ``lmp`` on PATH.
 """
 
+import dataclasses
+import importlib.metadata
 import json
 import math
 import re
@@ -17,6 +19,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from polyequil.attractive.model import Model
 from polyequil.errors import ValidationError
 from polyequil.grest import model
 from polyequil.kg import driver, make_protocol
@@ -270,6 +273,94 @@ def test_write_files_refuses_what_check_kappa_refuses():
         model.write_files(Path("unused"), math.nan)
 
 
+# ----- the join with the shared driver -----
+
+
+def test_model_is_what_the_shared_driver_needs():
+    assert isinstance(model.MODEL, Model)
+    assert model.MODEL.name == "grest" == model.NAME
+    assert model.MODEL.directory == model.DIRECTORY
+    assert model.MODEL.citation == model.CITATION
+    assert model.MODEL.hashed_files() == ("forcefield.in", "model.py")
+    for name in model.MODEL.hashed_files():
+        assert (model.MODEL.directory / name).is_file()
+    # the hooks are the module's own
+    assert model.MODEL.check_kappa is model.check_kappa
+    assert model.MODEL.write_files is model.write_files
+    assert model.MODEL.check_kappa(0.0) is None
+    assert "Table I" in (model.MODEL.check_kappa(1.5) or "")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        model.MODEL.name = "other"
+
+
+def test_the_command_is_registered_and_resolves():
+    (entry,) = importlib.metadata.entry_points(
+        group="console_scripts", name="polyequil-grest"
+    )
+    assert entry.value == "polyequil.grest.model:main"
+    assert entry.load() is model.main
+
+
+def grest_command(*arguments):
+    command = [sys.executable, "-m", "polyequil.grest.model", *arguments]
+    return subprocess.run(command, capture_output=True, text=True)
+
+
+def test_help_says_what_a_user_of_the_model_must_know():
+    done = grest_command("--help")
+    assert done.returncode == 0 and done.stderr == ""
+    text = " ".join(done.stdout.split())  # the help is wrapped
+    assert text.startswith("usage: polyequil-grest")
+    assert "Model: grest (G. S. Grest" in text and "145, 141101" in text
+    for option in ("--history", "--temperature", "--pressure", "--switch-time",
+                   "--hold-time", "--cooling-rate", "--temperature-step",
+                   "--step-time", "--protocol", "--kappa", "--replicas"):  # fmt: skip
+        assert option in text
+    # the model's own notes follow the driver's description, as written
+    assert done.stdout.count(model.HELP_NOTES) == 1
+    assert done.stdout.index(model.HELP_NOTES) < done.stdout.index("\noptions:")
+    notes = " ".join(model.HELP_NOTES.split())
+    assert "published densities are at P = 0.02" in notes
+    assert "default --pressure is 0: pass --pressure 0.02" in notes
+    assert "0.889 (N = 500, k_theta = 0)" in notes
+    assert "0.885 (N = 200, k_theta = 1.5)" in notes
+    assert "1.5: 0.765, 1: 0.885, 0.75: 0.952, 0.6: 0.994, 0.5: 1.022" in notes
+    assert "about 0.43 for k_theta = 0 and 0.48 for k_theta = 1.5" in notes
+    assert "With k_theta > 0 the chain dimensions drift on cooling" in notes
+    assert "<R^2> = 532 at T = 1 and 734 at T = 0.6" in notes
+    assert "above 5.8 sigma" in notes
+    assert max(map(len, model.HELP_NOTES.split("\n"))) <= 79
+
+
+def test_the_notes_are_the_models_and_only_help_shows_them(capsys):
+    assert model.MODEL.notes == model.HELP_NOTES
+    with pytest.raises(SystemExit) as stopped:
+        model.main(["--help"])
+    assert stopped.value.code == 0
+    assert capsys.readouterr().out.count(model.HELP_NOTES) == 1
+    # a usage error is the driver's, without the notes
+    with pytest.raises(SystemExit) as stopped:
+        model.main(["--history", "isothermal", "--temperature", "0.5"])
+    assert stopped.value.code == 2
+    captured = capsys.readouterr()
+    assert "--switch-time" in captured.err
+    assert "notes for Grest" not in captured.out + captured.err
+
+
+def test_a_refused_stiffness_is_a_usage_error_before_anything_is_built(tmp_path):
+    done = grest_command(
+        "--runs", str(tmp_path / "runs"), "--kappa", "nan", "--history", "isothermal",
+        "--temperature", "0.5", "--switch-time", "5", "--hold-time", "5",
+    )  # fmt: skip
+    assert done.returncode == 2
+    assert not (tmp_path / "runs").exists()
+
+
+def test_the_skin_is_forcefield_ins():
+    (skin,) = re.findall(r"^neighbor\s+(\S+) bin\s*$", forcefield_code(), re.MULTILINE)
+    assert float(skin) == model.SKIN
+
+
 # ----- forcefield.in as text -----
 
 
@@ -481,7 +572,7 @@ def melt(tmp_path_factory):
     command = ["lmp", "-in", str(KG / "fast_pushoff.in"), "-log", "none"]
     command += ["-var", "kg", str(KG), "-var", "vseed", "11", "-var", "lseed", "12"]
     command += ["-var", "nprod", "5000", "-var", "ktheta", "0.0"]
-    # production.in needs fastuntil <= nprod (D-014); kg's driver passes it too
+    # production.in needs fastuntil <= nprod (D-015); kg's driver passes it too
     command += ["-var", "fastuntil", "5000"]
     done = subprocess.run(command, cwd=replica, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout[-2000:]
