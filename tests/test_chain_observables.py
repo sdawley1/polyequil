@@ -4,9 +4,14 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil.box import Box
-from polyequil.conventions import MSID_AVERAGE, UNIT_SYSTEMS
+from polyequil.conventions import (
+    BOND_ANGLE_DISTRIBUTION,
+    BOND_ANGLES,
+    MSID_AVERAGE,
+    UNIT_SYSTEMS,
+)
 from polyequil.errors import ValidationError
-from polyequil.observables import msid
+from polyequil.observables import bond_angle_distribution, msid
 from polyequil.observables.chain import (
     _same_chain,
     per_chain_rg2,
@@ -389,3 +394,158 @@ def test_msid_rejects_any_separation_when_a_chain_has_one_bead():
 def test_msid_threads_that_are_not_a_positive_int_raise(threads):
     with pytest.raises(ValidationError, match="threads"):
         msid(SHORTEST_FIVE, separations=[1], threads=threads)
+
+
+# ----- bond_angle_distribution -----
+
+ANGLE_FLAGS = st.sampled_from([(a, v) for a in BOND_ANGLES for v in ("cos", "angle")])
+
+
+def _cosines(frame, angle):
+    """Brute force: the cosine of every angle of the topology, one at a time."""
+    x = frame.unwrapped()
+    sign = 1.0 if angle == "bond" else -1.0
+    values = []
+    for i, j, k in frame.topology.angles:
+        b1, b2 = x[j] - x[i], x[k] - x[j]
+        values.append(sign * np.dot(b1, b2) / np.linalg.norm(b1) / np.linalg.norm(b2))
+    return np.clip(values, -1.0, 1.0)
+
+
+def _width(result):
+    return np.diff(result.coordinates.edges[0][1])
+
+
+@pytest.mark.parametrize("c", [-0.6, 0.1, 0.3, 0.85])  # none on a bin edge
+def test_freely_rotating_chains_have_one_bond_angle(c):
+    """T4: every bond angle has cosine c, the vertex angle -c."""
+    frame = freely_rotating_frame((30,) * 20, c, seed=4)
+    bond = bond_angle_distribution(frame, n_bins=8)
+    vertex = bond_angle_distribution(frame, n_bins=8, angle="vertex")
+    np.testing.assert_allclose(bond.auxiliary["mean_cos"], c, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(vertex.auxiliary["mean_cos"], -c, rtol=0, atol=1e-12)
+    counts = bond.auxiliary["counts"]
+    assert bond.auxiliary["n_angles"] == 20 * 28
+    assert counts[int((c + 1.0) / 0.25)] == 20 * 28  # the bin holding c
+    # C_inf from <cos theta> is the large-n limit of the freely rotating MSID
+    mean = float(bond.auxiliary["mean_cos"])
+    n = 40000
+    np.testing.assert_allclose((1 + mean) / (1 - mean), frc_msid(n, c) / n, rtol=2e-3)
+
+
+@pytest.mark.parametrize("variable", ["cos", "angle"])
+def test_independent_isotropic_bonds_give_the_isotropic_distribution(variable):
+    """Random-walk bonds: cos theta uniform on [-1, 1], so theta has sin(theta)/2."""
+    top = linear_chains([50] * 400)
+    frame = random_walk_frame(top, BIG_BOX, np.random.default_rng(7))
+    result = bond_angle_distribution(frame, n_bins=10, variable=variable)
+    edges = result.coordinates.edges[0][1]
+    if variable == "cos":
+        probability = np.diff(edges) / 2.0
+    else:
+        probability = (np.cos(edges[:-1]) - np.cos(edges[1:])) / 2.0
+    total = result.auxiliary["n_angles"]
+    expected = total * probability
+    spread = np.sqrt(expected * (1.0 - probability))
+    assert np.all(np.abs(result.auxiliary["counts"] - expected) < 5.0 * spread)
+    assert abs(float(result.auxiliary["mean_cos"])) < 5.0 / np.sqrt(3.0 * total)
+
+
+@given(topologies(min_length=3), st.integers(0, 2**32 - 1), ANGLE_FLAGS)
+def test_bond_angles_match_a_brute_force_loop(top, seed, flags):
+    angle, variable = flags
+    frame = random_walk_frame(top, BIG_BOX, np.random.default_rng(seed))
+    result = bond_angle_distribution(frame, n_bins=6, angle=angle, variable=variable)
+    cosines = _cosines(frame, angle)
+    values = cosines if variable == "cos" else np.arccos(cosines)
+    span = (-1.0, 1.0) if variable == "cos" else (0.0, np.pi)
+    counts, _ = np.histogram(values, bins=6, range=span)
+    np.testing.assert_array_equal(result.auxiliary["counts"], counts)
+    np.testing.assert_allclose(
+        result.auxiliary["mean_cos"], cosines.mean(), rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(np.sum(result.values * _width(result)), 1.0, rtol=1e-12)
+
+
+@given(
+    topologies(min_length=3),
+    st.integers(0, 2**32 - 1),
+    ANGLE_FLAGS,
+    st.permutations([0, 1, 2]),
+    st.integers(-3, 3),
+    st.lists(st.floats(-50.0, 50.0), min_size=3, max_size=3),
+)
+def test_bond_angles_do_not_depend_on_the_frame_placement(
+    top, seed, flags, axes, shift, vector
+):
+    """Translation, image shifts and a permutation of the axes (cubic box)."""
+    angle, variable = flags
+    frame = random_walk_frame(top, BIG_BOX, np.random.default_rng(seed))
+    moved = frame_from_unwrapped(
+        frame.unwrapped()[:, axes] + np.asarray(vector), top, BIG_BOX
+    )
+    shifted = type(frame)(BIG_BOX, frame.positions, frame.images + shift, top, 0, 0.0)
+    a = bond_angle_distribution(frame, n_bins=5, angle=angle, variable=variable)
+    for other in (moved, shifted):
+        b = bond_angle_distribution(other, n_bins=5, angle=angle, variable=variable)
+        np.testing.assert_allclose(
+            b.auxiliary["mean_cos"], a.auxiliary["mean_cos"], rtol=1e-9, atol=1e-12
+        )
+        np.testing.assert_array_equal(b.auxiliary["counts"], a.auxiliary["counts"])
+
+
+@given(
+    topologies(min_length=3),
+    st.integers(0, 2**32 - 1),
+    st.sampled_from(["cos", "angle"]),
+)
+def test_the_vertex_histogram_is_the_bond_histogram_reversed(top, seed, variable):
+    frame = random_walk_frame(top, BIG_BOX, np.random.default_rng(seed))
+    bond = bond_angle_distribution(frame, n_bins=7, variable=variable)
+    vertex = bond_angle_distribution(frame, n_bins=7, angle="vertex", variable=variable)
+    np.testing.assert_array_equal(
+        vertex.auxiliary["counts"], bond.auxiliary["counts"][::-1]
+    )
+
+
+def test_bond_angle_result_layout():
+    frame = _rods([(1.0, 4), (1.0, 3)])
+    result = bond_angle_distribution(frame, n_bins=4, angle="vertex", variable="angle")
+    assert result.auxiliary["counts"].tolist() == [0, 0, 0, 3]  # straight: pi
+    name, centres = result.coordinates.axes[0]
+    assert name == "theta"
+    np.testing.assert_allclose(centres, (np.arange(4) + 0.5) * np.pi / 4)
+    assert result.convention["angle"] == BOND_ANGLES["vertex"]
+    assert result.convention["normalization"] == BOND_ANGLE_DISTRIBUTION
+    assert result.convention["units"] == "rad^-1"
+    cos = bond_angle_distribution(frame, n_bins=4)
+    assert cos.coordinates.axes[0][0] == "cos_theta"
+    assert cos.convention["units"] == "1"
+    assert cos.auxiliary["counts"].tolist() == [0, 0, 0, 3]  # straight: cos 1
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"n_bins": 0}, "n_bins"),
+        ({"n_bins": True}, "n_bins"),
+        ({"n_bins": 2.0}, "n_bins"),
+        ({"n_bins": 4, "angle": "lammps"}, "angle"),
+        ({"n_bins": 4, "variable": "degrees"}, "variable"),
+        ({"n_bins": 4, "threads": 0}, "threads"),
+    ],
+)
+def test_bond_angle_distribution_rejects_bad_input(kwargs, match):
+    with pytest.raises(ValidationError, match=match):
+        bond_angle_distribution(SHORTEST_FIVE, **kwargs)
+
+
+def test_bond_angle_distribution_rejects_a_topology_without_angles():
+    with pytest.raises(ValidationError, match="no angles"):
+        bond_angle_distribution(_rods([(1.0, 2), (1.0, 2)]), n_bins=4)
+
+
+def test_bond_angle_distribution_rejects_a_bond_of_zero_length():
+    frame = _rods([(1.0, 5), (0.0, 3)])
+    with pytest.raises(ValidationError, match=r"zero length.*\(5, 6, 7\)"):
+        bond_angle_distribution(frame, n_bins=4)

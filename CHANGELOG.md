@@ -187,6 +187,14 @@ version and date.
   counterpart of `chi_from_response`. `polyequil-kappa-t` now goes through
   it, and `PooledCompressibility.per_parent` holds the value of each parent
   at each age (WP7, #33).
+- `polyequil.observables.density`: the number density of a frame, or with
+  `axis` and `n_bins` its profile in equal slabs along one box axis; and
+  `polyequil.observables.bond_angle_distribution`: the probability density of
+  the topology's bond angles, as the angle between bonds (`angle="bond"`, 0
+  for a straight chain) or at the vertex as LAMMPS measures it
+  (`angle="vertex"`), binned in cos or in the angle (`variable`), with the
+  mean cosine for C_inf. Both conventions are defined in `conventions.py`
+  (WP4, #34).
 
 ### Changed
 

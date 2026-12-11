@@ -1,7 +1,12 @@
 """Observables: pure functions of one frame or window returning ObservableResult."""
 
-from polyequil.observables.chain import msid, radius_of_gyration
+from polyequil.observables.chain import (
+    bond_angle_distribution,
+    msid,
+    radius_of_gyration,
+)
 from polyequil.observables.extrapolation import small_k_limit
+from polyequil.observables.number_density import density
 from polyequil.observables.pair import pair_correlation
 from polyequil.observables.structure import (
     order_tensor,
@@ -11,6 +16,8 @@ from polyequil.observables.structure import (
 from polyequil.observables.window import window_mean
 
 __all__ = [
+    "bond_angle_distribution",
+    "density",
     "msid",
     "order_tensor",
     "orientational_structure_factor",
