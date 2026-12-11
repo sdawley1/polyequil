@@ -1,0 +1,40 @@
+# Continue a constant-pressure stage of stage.in from a checkpoint.
+#
+# stage.in writes stage.checkpoint.<step>.restart files up to the start of its
+# averaging window. This file sets resume = 1 and restartin = checkpoint and
+# includes stage.in, which then reads the checkpoint, keeps its step counter
+# (the temperature ramp, the dump grid and the averaging window are functions
+# of the step), sets the model and the fixes again (fix nph takes its state
+# from the restart file; a restart file keeps neither the thermostat nor the
+# neighbour settings nor tabulated potentials), and runs to the end of the
+# stage, appending to log.stage.lammps and traj.stage.lammpstrj. The caller
+# must first cut traj.stage.lammpstrj back to the frames up to the
+# checkpoint's step (polyequil.melts._kg_driver.truncate_dump), or the frames
+# written after the checkpoint appear twice.
+#
+# stage.in refuses a checkpoint inside the averaging window (see its header):
+# the volume in volfile is always the mean over all avgsteps steps, run after
+# the resume.
+#
+# A restart file does not keep the state of the Langevin random numbers, so a
+# resumed stage is not the step-for-step continuation of the interrupted one:
+# it is another, equally valid, realisation from the checkpoint on. lseed
+# must differ from the seed used before, or the random sequence of the first
+# segment is replayed.
+#
+# Variables
+#   required: checkpoint (the restart file), lseed (a new Langevin seed), kg
+#             (this directory), and stage.in's model, restartout, volfile,
+#             tstart, tstop, rampsteps, holdsteps, avgsteps and whatever
+#             forcefield.in uses; restartin is not given (it is set here)
+#   defaulted: resume (1), restartin (checkpoint), and stage.in's (press,
+#             pdamp, tdamp, dtnpt, thermoevery, dumpevery, fastuntil,
+#             slowevery, checkpointevery, targetevery), which must be the
+#             values of the interrupted run
+#
+# Run from inside the directory holding the stage.
+
+variable    resume index 1
+variable    restartin index ${checkpoint}
+
+include     "${kg}/stage.in"

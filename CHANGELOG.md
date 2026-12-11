@@ -160,6 +160,23 @@ version and date.
   `polyequil.attractive.volume` (`mean_volume`, `linear_strain`,
   `half_mean_drift`, `replica_spread`) are in the API reference.
 
+### Changed
+
+- The melt-building code is one package, `polyequil.melts`, in place of
+  `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and
+  `polyequil.hsu_kremer`: `cell/` (`build_melt`, `prepack`, `affine`,
+  `make_protocol`), `protocols/` and `stages/` (the LAMMPS files), and
+  `models/grest` and `models/hsu_kremer`. The helpers that the melt drivers
+  and the response protocols share (`MAX_SEED`, `default_jobs`,
+  `lammps_info`, `read_json`, `write_json`) are in `polyequil._run`. The old
+  import paths are gone; the commands `polyequil-kg`, `polyequil-grest` and
+  `polyequil-hsu-kremer`, their options, the run sets they write and the
+  physics are unchanged. In the records, the file hashes of `seeds.json`
+  differ and one is added (`_run.py`, the shared helpers), and two texts of
+  the Hsu-Kremer model name the package differently (the header comment of
+  its pair table and one entry of `our_choices`).
+  Older entries below name the modules as they were (WP7, #28).
+
 ### Fixed
 
 - D-007: `density_index`, `orientational_index`, and `normalized_msid` raise

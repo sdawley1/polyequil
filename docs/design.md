@@ -58,7 +58,7 @@ These are the points the draft left undefined; each is a place an implementation
 
 **Model.** Kremer–Grest bead–spring melt (FENE + WCA) with a bending potential $U=k_\theta(1+\cos\theta)$ in LJ units, at the standard state point $\rho=0.85$, $T=1$. Additional state points near $T_g$, with attractive interactions, test H3 and H4 **[PILOT]**.
 
-**Attractive models.** The purely repulsive melt has no glass transition at accessible pressure, so the near-$T_g$ state points use two published attractive variants of the same bead–spring chain, each in its own subpackage next to `polyequil.kg`:
+**Attractive models.** The purely repulsive melt has no glass transition at accessible pressure, so the near-$T_g$ state points use two published attractive variants of the same bead–spring chain, each in its own subpackage under `polyequil.melts.models`:
 
 | Model | Change from Kremer–Grest | Reported $T_g$ | Use |
 |---|---|---|---|

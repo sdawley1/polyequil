@@ -98,6 +98,14 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from polyequil._run import (
+    MAX_SEED,
+    default_jobs,
+    lammps_info,
+    read_json,
+    write_json,
+)
+
 # ----- local -----
 from polyequil.conventions import (
     ALIGNING_FIELD,
@@ -108,8 +116,6 @@ from polyequil.conventions import (
 from polyequil.errors import FormatError, ValidationError
 from polyequil.indices import Estimate
 from polyequil.io.lammps import read_log
-from polyequil.kg._data import write_json
-from polyequil.kg.driver import MAX_SEED, _default_jobs, _lammps_info, _read_json
 from polyequil.orientational_susceptibility.estimate import (
     ResponseFit,
     chi_from_response,
@@ -133,7 +139,7 @@ HERE = Path(__file__).resolve().parent  # this directory: response.in, field.in
 DEFAULT_STRENGTHS: tuple[float, ...] = (0.05, 0.1, 0.2)
 DISCARD: float = 9000.0  # tau dropped after the field is switched on
 RUN_TIME: float = 10_000.0  # tau kept
-PRODUCTION_DT: float = 0.01  # the timestep of polyequil.kg's production.in
+PRODUCTION_DT: float = 0.01  # the timestep of melts/protocols/production.in
 THERMO_EVERY: int = 10  # steps between logged order tensors
 MAX_STRENGTH: float = 1.0  # epsilon; far beyond any linear response
 MIN_PARENTS: int = 2  # per direction: the fewest that give an error bar
@@ -370,7 +376,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 f"fields, {len(todo)} runs to do, {plan['nsteps']} steps each",
                 flush=True,
             )
-            with ThreadPoolExecutor(max_workers=a.jobs or _default_jobs()) as pool:
+            with ThreadPoolExecutor(max_workers=a.jobs or default_jobs()) as pool:
                 done = list(pool.map(_run, todo))
             if not all(done):
                 raise ValidationError(
@@ -561,7 +567,7 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     command = shlex.split(a.lammps)
     if not command or shutil.which(command[0]) is None:
         ap.error(f"LAMMPS not found: {a.lammps!r} (set --lammps)")
-    _, words = _lammps_info(command)
+    _, words = lammps_info(command)
     # No package list: not checked (a wrapper script, say); LAMMPS will report.
     missing = {"MOLECULE", "PLUGIN" if a.plugin else "PYTHON"} - words
     if words and missing:
@@ -623,7 +629,7 @@ def _record_options(path: Path, options: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, options)
         return
-    recorded = _read_json(path)
+    recorded = read_json(path)
     if recorded is None:
         raise ValidationError(
             f"{path} is not a readable JSON object; use another --out"

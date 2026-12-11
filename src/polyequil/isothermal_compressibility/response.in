@@ -6,7 +6,7 @@
 # polyequil-kappa-t (driver.py in this directory) runs this file once per
 # parent, age and strain and fits kappa_T to the pressures.
 #
-# The frame is restored as handover.in of polyequil.kg restores one:
+# The frame is restored as melts/protocols/handover.in restores one:
 # initial.data gives the topology, read_dump the positions, image flags and
 # velocities (and here the box too). The force field, the neighbour settings,
 # the integrator and the thermostat are those of handover.in and

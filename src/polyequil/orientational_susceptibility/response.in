@@ -8,7 +8,7 @@
 #
 # A restart file keeps neither the fixes nor the neighbour settings, so the
 # force field, the neighbour settings, the integrator and the thermostat are
-# set again exactly as resume.in of polyequil.kg sets them (FENE + WCA, cosine
+# set again exactly as melts/protocols/resume.in sets them (FENE + WCA, cosine
 # bending, fix nve + fix langevin with Gamma = 0.5), and dt must be
 # production's: the response has to be measured in the ensemble S_Q(0) was
 # sampled from. A test compares these lines with resume.in. The restart does

@@ -2,6 +2,8 @@
 
 Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-002, ...) and never reused; entries are updated, never deleted.
 
+Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths.
+
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
 - **Found:** 2026-10-24, while working on WP5 (structure factors)
 - **Status:** fixed
@@ -206,11 +208,11 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 ## D-021 — kg's production.in stops with "Invalid math function" when nprod is below the default fastuntil
 - **Found:** 2026-12-09, while working on WP7 (Grest model, LAMMPS smoke tests in tests/test_grest.py)
 - **Status:** open
-- **Where:** src/polyequil/kg/production.in (`variable dumpnext equal stride2(0,${nprod},${slowevery},0,${fastuntil},${dumpevery})`)
+- **Where:** src/polyequil/melts/protocols/production.in (`variable dumpnext equal stride2(0,${nprod},${slowevery},0,${fastuntil},${dumpevery})`)
 - **Symptom:** the header lists nprod as the only required variable and gives the others defaults, but with nprod < fastuntil (default 10000) the inner range of `stride2` ends after the outer one and LAMMPS stops at the first production step with `ERROR on proc 0: Invalid math function in variable formula (src/variable.cpp:4144)`. The constraint fastuntil <= nprod is written nowhere in the file.
-- **Repro:** in a directory with a build_melt `initial.data`: `lmp -in src/polyequil/kg/fast_pushoff.in -var kg src/polyequil/kg -var vseed 11 -var lseed 12 -var ktheta 0.0 -var nprod 5000` fails as above after the push-off; adding `-var fastuntil 5000` runs (LAMMPS 22 Jul 2025).
+- **Repro:** in a directory with a build_melt `initial.data`: `lmp -in src/polyequil/melts/protocols/fast_pushoff.in -var kg src/polyequil/melts/protocols -var vseed 11 -var lseed 12 -var ktheta 0.0 -var nprod 5000` fails as above after the push-off; adding `-var fastuntil 5000` runs (LAMMPS 22 Jul 2025).
 - **Impact:** only runs that include the .in files by hand with a short production: `polyequil-kg` always passes `fastuntil = min(10000, production steps)` (driver.py, `_simulate`). A loud stop, never a wrong result. The stages of polyequil.attractive use the same dump grid but do not have the constraint: stage.in and nvt.in cut a `fastuntil` beyond the end of the run back to it.
-- **Regression test:** none yet (the fix belongs in src/polyequil/kg/, which WP7's model branches do not modify); the `melt` fixture of tests/test_grest.py passes `fastuntil` explicitly.
+- **Regression test:** none yet (the fix belongs with the Kremer-Grest production file, which WP7's model branches did not modify); the `melt` fixture of tests/test_melts_grest.py passes `fastuntil` explicitly.
 - **Fix:** not fixed. Either state the constraint in production.in's header or clamp there (`fastuntil` to at most `nprod`).
 
 ## D-022 — after --protocol 21step the switch-on thermostat has damping time 1, not 2
@@ -318,7 +320,7 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 ## D-030 — polyequil-kg records and announces a resume that never starts when it is stopping on a signal
 - **Found:** 2026-12-10, while fixing D-029 (the attractive driver's helper was written after this one)
 - **Status:** open
-- **Where:** src/polyequil/kg/driver.py: `_resume` (called from `_simulate`, from `_replica`)
+- **Where:** src/polyequil/melts/_kg_driver.py: `_resume` (called from `_simulate`, from `_replica`)
 - **Symptom:** as D-029: `_resume` appends to "resumes" in seeds.json, calls `truncate_dump` and prints "resuming <replica> from step N" before `_lammps`, which starts nothing when the session is stopping; the queued replicas of an interrupted invocation go through it.
 - **Repro:** by reading the code (not run here): several replicas with production checkpoints, `--jobs 1`, signal during the first continuation.
 - **Impact:** as D-029: a wrong record and frames cut early, no changed result.
@@ -355,3 +357,13 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 - **Regression test:** the test itself, which now compares to a relative tolerance of 1e-12; CI on Linux is where it is seen.
 - **Fix:** `pytest.approx(..., rel=1e-12)` for the energies and the forces in that test.
 
+
+## D-034 — the provenance of a replica does not hash polyequil/_run.py
+- **Found:** 2026-12-10, in the review of the step that made one driver of the two (WP7); introduced by the move to `polyequil.melts`, never merged
+- **Status:** fixed
+- **Where:** src/polyequil/melts/_kg_driver.py (`_provenance`, `_source`); the driver of the attractive models takes its provenance from there
+- **Symptom:** `write_json`, `MAX_SEED`, `lammps_info`, `default_jobs` and `read_json` were code of the drivers and of `_data.py`, files whose sha256 is in `seeds.json["provenance"]`. The move put them in src/polyequil/_run.py, which no record names: a change to how seeds are bounded or records are written no longer showed in the provenance of the replicas made with it.
+- **Repro:** `polyequil-kg --runs R --kappa 1.5 --replicas 1 --n-chains 40 --n-beads 20 --lammps false`, then `seeds.json["provenance"]["sha256"]` of `rep000`: no key for `_run.py` (expected: one, with the file's hash).
+- **Impact:** a gap in the record only; no result changes. A later invocation with another `_run.py` was not seen as a new provenance (`later_provenance` of the attractive models).
+- **Regression test:** `test_regression_D034_the_provenance_hashes_the_shared_run_helpers` (tests/test_melts_kg.py) and `test_regression_D034_a_model_s_provenance_hashes_the_shared_run_helpers` (tests/test_melts_driver.py), both seen failing with `KeyError: '_run.py'` before the fix; property test `test_the_provenance_names_the_helpers_its_modules_import` (tests/test_melts_kg.py: for any protocol, prepack and stretch, a hashed module that imports `polyequil._run` comes with `_run.py` and the file's hash), with the repro pinned.
+- **Fix:** `_provenance` lists `_run.py` always (the driver itself imports it), and `_source` maps the name to src/polyequil/_run.py. Other modules of the package that the hashed ones import (`polyequil.errors`, `polyequil.io.lammps`, `polyequil.box`, `polyequil.reciprocal`) are not hashed, as before the move.

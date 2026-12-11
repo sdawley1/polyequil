@@ -19,12 +19,12 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
+from polyequil._run import lammps_info
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import CHI_DIRECTIONS, CHI_WEIGHTS
 from polyequil.errors import ValidationError
 from polyequil.io.lammps import read_data, read_log
-from polyequil.kg.driver import _lammps_info
 from polyequil.observables.structure import order_tensor, q_components, segments
 from polyequil.orientational_susceptibility import driver
 from polyequil.orientational_susceptibility.estimate import (
@@ -47,7 +47,7 @@ from tests.conftest import chain_frame, rod_order
 from tests.strategies import directions, frames
 
 HERE = Path(driver.__file__).resolve().parent
-KG = HERE.parent / "kg"
+KG = HERE.parent / "melts" / "protocols"
 BIG_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 20.0))
 strengths = st.floats(-2.0, 2.0, allow_nan=False)
 SERIES = (1 / 5, 1 / 35, -1 / 175)  # <P2> = a/5 + a^2/35 - a^3/175, design T8
@@ -663,7 +663,7 @@ run         ${nsteps}
 def need_lammps(package):
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
-    if package not in _lammps_info(["lmp"])[1]:
+    if package not in lammps_info(["lmp"])[1]:
         pytest.skip(f"lmp lacks the {package} package")
 
 
@@ -916,7 +916,7 @@ def test_T8_rods_in_lammps_respond_as_the_exact_result(tmp_path):
 def test_polyequil_chi_measures_a_small_melt(tmp_path):
     """polyequil-kg makes four short replicas; polyequil-chi gives a finite chi."""
     need_lammps("PYTHON")
-    make = [sys.executable, "-m", "polyequil.kg.driver", "--runs", str(tmp_path)]
+    make = [sys.executable, "-m", "polyequil.melts._kg_driver", "--runs", str(tmp_path)]
     make += ["--kappa", "0", "--replicas", "4", "--n-chains", "40", "--n-beads", "20"]
     subprocess.run(
         [*make, "--production-steps", "2000"], check=True, capture_output=True
@@ -939,7 +939,7 @@ def test_polyequil_chi_measures_a_small_melt(tmp_path):
 @pytest.mark.slow
 def test_polyequil_chi_runs_a_small_melt_with_two_bond_segments(tmp_path, plugin):
     """--segment-bonds 2 with the C++ fix, through response.in on a real melt."""
-    make = [sys.executable, "-m", "polyequil.kg.driver", "--runs", str(tmp_path)]
+    make = [sys.executable, "-m", "polyequil.melts._kg_driver", "--runs", str(tmp_path)]
     make += ["--kappa", "0", "--replicas", "4", "--n-chains", "40", "--n-beads", "20"]
     subprocess.run(
         [*make, "--production-steps", "2000"], check=True, capture_output=True
