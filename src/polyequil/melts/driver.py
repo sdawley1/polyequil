@@ -87,8 +87,10 @@ replicas are still being built.
 
 Interrupting: Ctrl-C or SIGTERM stops the running child processes and exits.
 A replica being worked on holds a .lock file, so a second invocation into the
-same directory skips it; delete a .lock left behind by a crash. Re-running
-the same command continues: a replica that was prepared is not rebuilt, and
+same directory skips it, says so on stderr (NOT RUN) and ends with exit status
+1, since it leaves the set incomplete; delete a .lock left behind by a crash.
+Re-running the same command continues: a replica that was prepared is not
+rebuilt, and
 one interrupted during production continues from its newest checkpoint
 (production.in writes one every --checkpoint-steps steps; resume.in). The
 continuation is recorded under "resumes" in seeds.json; it uses a new
@@ -2081,7 +2083,7 @@ def _simulate(run: _Run, kappa: float, replica: Path) -> bool:
 def _replica(run: _Run, kappa: float, replica: Path, r: int) -> bool:
     """Prepare and run one replica of a model without a switch-on.
 
-    Returns False if it failed or was stopped.
+    Returns False if it failed, was stopped, or is held by another invocation.
     """
     session = run.session
     if (replica / "final.data").exists():
@@ -2089,7 +2091,12 @@ def _replica(run: _Run, kappa: float, replica: Path, r: int) -> bool:
         return True
     if not session.lock(replica):
         print(f"skip (locked by another run): {replica}", flush=True)
-        return True
+        # not a success: this invocation cannot say that the replica will be run
+        held = (
+            f"NOT RUN: {replica} holds a .lock (delete it if no run is working there)"
+        )
+        print(held, file=sys.stderr, flush=True)
+        return False
     try:
         if not _prepare(run, kappa, replica, r):
             if not session.stop.is_set():

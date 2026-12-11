@@ -241,6 +241,10 @@ version and date.
   provenance of replicas for which LAMMPS was never started (WP7, #29).
 - D-036: `polyequil-kg` no longer reports a production FAILED once two
   checkpoints cannot be continued; see "Changed" (WP7, #29).
+- D-037: `polyequil-kg` ends with exit status 1, and says which replica on
+  stderr, when it skipped a replica held by another invocation (a `.lock`
+  file); it ended with 0, as if the set were complete. `polyequil-grest` and
+  `polyequil-hsu-kremer` already did (WP7).
 
 ## [0.1.0] - 2026-11-25
 

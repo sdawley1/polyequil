@@ -86,6 +86,13 @@ def calls_among_replicas(draw: st.DrawFn, max_replicas: int = 4) -> tuple[int, i
 
 
 @st.composite
+def locked_replicas(draw: st.DrawFn, max_replicas: int = 4) -> tuple[int, set[int]]:
+    """A number of replicas and the numbers of those another invocation holds."""
+    n_replicas = draw(st.integers(1, max_replicas))
+    return n_replicas, draw(st.sets(st.integers(0, n_replicas - 1)))
+
+
+@st.composite
 def unreadable_checkpoints(
     draw: st.DrawFn, max_checkpoints: int = 4
 ) -> tuple[list[int], set[int]]:
