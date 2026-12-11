@@ -1290,7 +1290,7 @@ def test_a_set_made_before_is_continued_and_keeps_its_first_provenance(tmp_path)
         seeds = json.loads((replica / "seeds.json").read_text())
         assert seeds["provenance"] == old
         (later,) = seeds["later_provenance"]
-        assert later["first_used_for"] == "production"
+        assert later["first_used_for"] == "protocol and production"
         assert later["sha256"] == first["sha256"] and later["model"] == "kg"
     assert list(json.loads(set_file.read_text())) == [*driver.SET_OPTIONS, "kappa"]
 
@@ -1715,8 +1715,9 @@ def signal_at_lammps_call(patch, number):
 @given(st.integers(1, 4).flatmap(lambda n: st.tuples(st.just(n), st.integers(1, n))))
 @example((3, 1))  # the repro of D-030: the signal comes with the first continuation
 def test_a_signal_leaves_no_record_of_continuations_not_started(case):
-    """Generalizes D-030: whichever continuation the signal comes with, the
-    replicas after it have no resume record and their trajectories are whole."""
+    """Generalizes D-030 and D-035: whichever continuation the signal comes
+    with, the replicas after it have no resume record and no new provenance,
+    and their trajectories are whole."""
     n_replicas, number = case
     with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch:
         arguments, replicas = interrupted_set(Path(tmp).resolve() / "runs", n_replicas)
@@ -1730,6 +1731,8 @@ def test_a_signal_leaves_no_record_of_continuations_not_started(case):
             frames = (replica / "traj.lammpstrj").read_text()
             assert len(seeds.get("resumes", [])) == (1 if r < number else 0)
             assert ("\n300\n" in frames) == (r >= number)
+            # D-035: the files of this invocation are recorded where they ran
+            assert len(seeds.get("later_provenance", [])) == (1 if r < number else 0)
         assert not list(Path(tmp).rglob(".lock"))
 
 
@@ -1758,6 +1761,25 @@ def test_regression_D030_a_signal_leaves_no_record_of_resumes_not_started(
     with pytest.raises(SystemExit):
         kg.main([*arguments, "--lammps", "true"])
     assert len(json.loads((alone / "seeds.json").read_text())["resumes"]) == 1
+
+
+def test_regression_D035_a_signal_adds_no_provenance_for_replicas_not_run(
+    tmp_path, monkeypatch
+):
+    """D-035: stopping on a signal, the driver added this invocation's files
+    to the provenance of replicas for which LAMMPS was never started."""
+    arguments, replicas = interrupted_set(tmp_path / "runs", 3)
+    signal_at_lammps_call(monkeypatch, 1)
+    with pytest.raises(SystemExit) as stop:
+        kg.main([*arguments, "--lammps", "true"])
+    assert stop.value.code == 128 + signal.SIGTERM
+    first, *queued = (json.loads((r / "seeds.json").read_text()) for r in replicas)
+    for seeds in queued:
+        assert seeds.get("later_provenance", []) == []
+    # the one that was started names what it was started with, and for what
+    (later,) = first["later_provenance"]
+    assert later["first_used_for"] == "continued production"
+    assert later["model"] == "kg" and "stages/resume.in" in later["sha256"]
 
 
 @pytest.mark.lammps

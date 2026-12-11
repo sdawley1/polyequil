@@ -77,7 +77,9 @@ protocol file it is run with, and under "provenance" the command line, the
 production length, the LAMMPS, Python and numpy versions and the SHA-256 of
 the modules and LAMMPS files used. If a later invocation continues the
 replica with other files or versions, that provenance is appended to
-"later_provenance" with what it was first used for.
+"later_provenance" with what it was first used for when LAMMPS was started
+with it ("continued production" from a checkpoint, or "protocol and
+production").
 
 Replicas are prepared and run --jobs at a time; each one is built and then
 simulated by the same worker, so the first LAMMPS runs start while later
@@ -587,6 +589,7 @@ class _Part:
     dump: str  # its trajectory, cut back to the checkpoint
     seed: str  # in its seeds.json record: the seed it started with
     resumes: str  # there: the list of its continuations
+    used_for: str  # in the provenance, with the directory's name for {}
     checkpoints: Callable[[Path], list[tuple[int, Path]]]  # newest first
     starts_again: bool  # by itself, when no checkpoint can be continued
 
@@ -1756,6 +1759,25 @@ def _lammps(
     return session.call(command, cwd=directory) == 0
 
 
+def _start(
+    run: _Run,
+    replica: Path,
+    used_for: str,
+    directory: Path,
+    script: Path,
+    variables: dict[str, object],
+) -> bool:
+    """Run LAMMPS for a replica, after adding the invocation to its provenance.
+
+    A stopping invocation records nothing: LAMMPS would not be started (D-035).
+    `used_for` says what the files are first used for, if they are new.
+    """
+    if run.session.stop.is_set():
+        return False
+    _record_provenance(run, replica, used_for)
+    return _lammps(run.session, directory, script, variables)
+
+
 def _switch_on(run: _Run, kappa: float, replica: Path) -> bool:
     """Run the replica's protocol, which ends with the switch-on."""
     marker = replica / SWITCHED
@@ -1764,7 +1786,6 @@ def _switch_on(run: _Run, kappa: float, replica: Path) -> bool:
     seeds = json.loads((replica / "seeds.json").read_text())
     seeds["damping_times"] = {"thermostat": TDAMP, "barostat": PDAMP}
     write_json(replica / "seeds.json", seeds)
-    _record_provenance(run, replica, "switch-on")
     variables = _variables(run, kappa, seeds, "") | {"switchsteps": run.switch_steps}
     variables |= {"nextfile": STAGES / "switch_on.in"}
     # Names of the switch-on's own: no Kremer-Grest file defines them, so no
@@ -1773,7 +1794,7 @@ def _switch_on(run: _Run, kappa: float, replica: Path) -> bool:
     variables |= _protocol_variables(seeds, run.session.a)
     variables["switchseed"] = seeds["switch_on_langevin_seed"]
     script = PROTOCOLS_DIR / seeds["protocol"]
-    ok = _lammps(run.session, replica, script, variables)
+    ok = _start(run, replica, "switch-on", replica, script, variables)
     if ok and (replica / "switchon.restart").exists():
         marker.touch()
         return True
@@ -1834,14 +1855,17 @@ def _stage_checkpoints(directory: Path) -> list[tuple[int, Path]]:
 
 
 STAGE_PART = _Part("stage ", "stage_resume.in", "stage.in", STAGE_DUMP,
-                   "stage_langevin_seed", "stage_resumes", _stage_checkpoints,
+                   "stage_langevin_seed", "stage_resumes", "{} stage",
+                   _stage_checkpoints,
                    starts_again=False)  # fmt: skip
 PRODUCTION_PART = _Part("", "resume.in", "nvt.in", "traj.lammpstrj",
-                        "production_langevin_seed", "resumes", _checkpoints,
+                        "production_langevin_seed", "resumes", "{} production",
+                        _checkpoints,
                         starts_again=True)  # fmt: skip
 # The production of a model without a switch-on, in the replica directory.
 PLAIN_PART = _Part("", "resume.in", "production.in", "traj.lammpstrj",
-                   "langevin_seed", "resumes", _checkpoints,
+                   "langevin_seed", "resumes", "continued production",
+                   _checkpoints,
                    starts_again=True)  # fmt: skip
 
 
@@ -1900,7 +1924,9 @@ def _continue(
         before = _newest(part, directory, last)
         extra = {"checkpoint": path.name, "lseed": lseed}
         extra |= {"nextfile": STAGES / part.nextfile}
-        if _lammps(run.session, directory, STAGES / part.script, variables | extra):
+        used_for = part.used_for.format(directory.name)
+        script = STAGES / part.script
+        if _start(run, replica, used_for, directory, script, variables | extra):
             return True
         if run.session.stop.is_set() or _newest(part, directory, last) > before:
             return False  # interrupted, or it failed after a new checkpoint
@@ -1928,7 +1954,6 @@ def _run_stage(run: _Run, kappa: float, replica: Path, index: int) -> bool:
     for name in STAGE_FILES:  # of an interrupted attempt
         (directory / name).unlink(missing_ok=True)
     seeds = json.loads((replica / "seeds.json").read_text())
-    _record_provenance(run, replica, f"{stage.directory} stage")
     start = "../switchon.restart"
     if index > 0:
         start = f"../{run.stages[index - 1].directory}/stage.restart"
@@ -1952,7 +1977,8 @@ def _run_stage(run: _Run, kappa: float, replica: Path, index: int) -> bool:
         for _, path in _stage_checkpoints(directory):  # none usable: start again
             path.unlink()
         fresh = {"restartin": start} | variables
-        ok = _lammps(run.session, directory, STAGES / "stage.in", fresh)
+        used_for = STAGE_PART.used_for.format(stage.directory)
+        ok = _start(run, replica, used_for, directory, STAGES / "stage.in", fresh)
     ok = ok and all((directory / name).exists() for name in STAGE_FILES)
     if ok:
         for _, path in _stage_checkpoints(directory):
@@ -1978,7 +2004,6 @@ def _produce(
         record |= entry["replicas"][replica.name] | {"set_volume": entry["mean_volume"]}
         box = record["set_box_lengths"] = entry["box_lengths"]
         write_json(replica / "seeds.json", seeds)
-        _record_provenance(run, replica, f"{stage.directory} production")
         steps = session.a.production_steps
         variables = _variables(run, kappa, seeds, "../") | {
             "restartin": STAGE_FILES[0],
@@ -1997,7 +2022,9 @@ def _produce(
         if ok is None:
             for _, path in _checkpoints(directory):  # none usable: start again
                 path.unlink()
-            ok = _lammps(session, directory, STAGES / "nvt.in", variables)
+            used_for = PRODUCTION_PART.used_for.format(stage.directory)
+            script = STAGES / "nvt.in"
+            ok = _start(run, replica, used_for, directory, script, variables)
         ok = ok and (directory / "final.data").exists()
         if ok:
             for _, path in _checkpoints(directory):
@@ -2022,7 +2049,6 @@ def _simulate(run: _Run, kappa: float, replica: Path) -> bool:
     session = run.session
     a = session.a
     seeds = json.loads((replica / "seeds.json").read_text())
-    _record_provenance(run, replica, "production")
     variables = _variables(run, kappa, seeds, "") | {
         "nprod": a.production_steps,
         "fastuntil": min(FAST_UNTIL, a.production_steps),
@@ -2034,7 +2060,8 @@ def _simulate(run: _Run, kappa: float, replica: Path) -> bool:
             path.unlink()
         start = _protocol_variables(seeds, a) | {"nextfile": STAGES / "production.in"}
         script = PROTOCOLS_DIR / seeds["protocol"]
-        ok = _lammps(session, replica, script, variables | start)
+        used_for = "protocol and production"
+        ok = _start(run, replica, used_for, replica, script, variables | start)
     if ok:
         for _, path in _checkpoints(replica):
             path.unlink()
