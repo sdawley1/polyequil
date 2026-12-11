@@ -102,11 +102,22 @@ INDEX_ERROR_PROPAGATION: str = (
     "first order, independent errors in numerator and response"
 )
 
+# ----- responses measured on finished productions -----
+# A response run has the thermostat of the production it branches from. The
+# kinetic temperature averaged over all runs of a set may differ from the
+# thermostat's by this fraction before the command says so
+# (polyequil._run.temperature_offset); the result is reported either way. Our
+# choice: single runs of 800 beads over 80 tau scatter by 0.5 % (measured on
+# a Kremer-Grest set), so the mean of a set is far inside it unless the
+# thermostat is not the production's.
+RESPONSE_TEMPERATURE_TOLERANCE: float = 0.02
+
 # ----- isothermal compressibility as a response (k_B = 1, LJ units) -----
 KAPPA_T_RESPONSE: str = (
     "kappa_T = 1 / K, K = dP/dln(rho) at rho0: slope at 0 of a quadratic fitted, "
     "with equal weights, to the mean NVT pressures against ln(rho / rho0), at "
-    "densities reached by an affine rescaling of one configuration"
+    "densities reached by an affine rescaling of one configuration, at the "
+    "production's temperature"
 )
 KAPPA_T_POOLING: str = (
     "mean and standard error across independent parents; a parent's values at "

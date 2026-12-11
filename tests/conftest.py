@@ -1,8 +1,14 @@
 """Shared fixtures and Hypothesis profiles."""
 
+import ast
+import json
 import re
+import shutil
 import signal
 import struct
+import subprocess
+import sys
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,6 +22,7 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.io.atomistic import AtomisticTopology
 from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.melts import driver as melt_driver
+from polyequil.melts.history import temperature_label
 from polyequil.topology import ChainTopology, linear_chains
 
 # ----- hypothesis profiles -----
@@ -395,6 +402,18 @@ STAGES = MELTS / "stages"  # production, switch-on, stages and their continuatio
 KG_FORCEFIELD = MELTS / "models/kg/forcefield.in"  # the Kremer-Grest force field
 
 
+def _with_forcefield(text: str, variable: str, forcefield: Path) -> str:
+    """Return a LAMMPS text with `include "${variable}/forcefield.in"` replaced
+    by the lines of the file `forcefield`."""
+    include = re.compile(
+        rf"""^\s*["']?include\s+"\$\{{{variable}\}}/forcefield\.in".*$"""
+    )
+    lines = []
+    for line in text.split("\n"):
+        lines += forcefield.read_text().split("\n") if include.match(line) else [line]
+    return "\n".join(lines)
+
+
 def with_kg_forcefield(text: str) -> str:
     """Return a LAMMPS text with its includes of the Kremer-Grest force field
     replaced by that file's lines.
@@ -403,13 +422,22 @@ def with_kg_forcefield(text: str) -> str:
     `${wca}/forcefield.in`; a test that compares the commands of two files
     reads them through this.
     """
-    include = re.compile(r"""^\s*["']?include\s+"\$\{wca\}/forcefield\.in".*$""")
-    lines = []
-    for line in text.split("\n"):
-        lines += (
-            KG_FORCEFIELD.read_text().split("\n") if include.match(line) else [line]
-        )
-    return "\n".join(lines)
+    return _with_forcefield(text, "wca", KG_FORCEFIELD)
+
+
+def with_model_forcefield(text: str, model: str) -> str:
+    """Return a LAMMPS text with its includes of `${model}/forcefield.in`
+    replaced by the lines of that file of the model named (models/<model>)."""
+    return _with_forcefield(text, "model", MELTS / "models" / model / "forcefield.in")
+
+
+def lammps_settings(text: str) -> list[str]:
+    """Return the commands of a LAMMPS text that set interactions, neighbour
+    lists, communication and fixes, each once, single-spaced and sorted."""
+    keep = ("bond_", "angle_", "special_", "pair_", "neighbor", "neigh_", "comm_",
+            "fix ")  # fmt: skip
+    lines = [" ".join(line.split()) for line in text.split("\n")]
+    return sorted({line for line in lines if line.startswith(keep)})
 
 
 # ----- stand-ins for LAMMPS -----
@@ -424,6 +452,69 @@ def fake_lammps(path: Path, body: str) -> Path:
     path.write_text(f'#!/bin/sh\n[ "$1" = "-h" ] && exit 0\n{body}')
     path.chmod(0o755)
     return path
+
+
+# Stands in for LAMMPS under the melt driver: appends its call to
+# $FAKE_LMP_CALLS, fails where $FAKE_LMP_FAIL (<part of the working
+# directory>:<input file>) says, and otherwise writes what the input file
+# would leave.
+FAKE_MELT_LAMMPS = """\
+#!{python}
+import json, os, sys
+from pathlib import Path
+
+arguments = sys.argv[1:]
+if "-h" in arguments:
+    sys.exit(0)
+script = Path(arguments[arguments.index("-in") + 1])
+var = {{arguments[i + 1]: arguments[i + 2]
+       for i, word in enumerate(arguments) if word == "-var"}}
+cwd = Path.cwd()
+call = {{"script": script.name, "folder": script.parent.name, "var": var,
+        "cwd": str(cwd), "log": "-log" in arguments
+        and arguments[arguments.index("-log") + 1]}}
+with open(os.environ["FAKE_LMP_CALLS"], "a") as calls:
+    calls.write(json.dumps(call) + "\\n")
+where, _, what = os.environ.get("FAKE_LMP_FAIL", ":").partition(":")
+if what == script.name and where in str(cwd):
+    sys.exit(1)
+interrupt = os.environ.get("FAKE_LMP_INTERRUPT_STAGE")
+if script.name == "stage.in" and interrupt:  # checkpoints at these steps, then killed
+    steps = [int(step) for step in interrupt.split(",")]
+    frame = "ITEM: TIMESTEP\\n{{}}\\nITEM: ATOMS id x\\n1 0.5\\n"
+    Path("traj.stage.lammpstrj").write_text(
+        "".join(frame.format(step) for step in range(0, max(steps) + 101, 100)))
+    for step in steps:
+        Path(f"stage.checkpoint.{{step}}.restart").write_text("")
+    sys.exit(1)
+again = os.environ.get("FAKE_LMP_INTERRUPT_RESUME")
+if script.name == "stage_resume.in" and again:  # a continuation killed in turn
+    for step in again.split(","):
+        Path(f"stage.checkpoint.{{step}}.restart").write_text("")
+    sys.exit(1)
+if script.name in ("stage.in", "stage_resume.in"):
+    volume = 23000.0 + int(var["lseed"]) % 997 + 0.125
+    drift = float(os.environ.get("FAKE_LMP_DRIFT", "0"))
+    Path(var["restartout"]).write_text("restart")
+    Path(var["volfile"]).write_text(
+        f"{{volume:.17g}} {{800 / volume:.17g}} {{var['avgsteps']}} "
+        f"{{volume - drift:.17g}} {{volume + drift:.17g}} 6.25\\n")
+elif script.name == "nvt.in" and os.environ.get("FAKE_LMP_INTERRUPT"):
+    frame = "ITEM: TIMESTEP\\n{{}}\\nITEM: ATOMS id x\\n1 0.5\\n"
+    Path("traj.lammpstrj").write_text(
+        "".join(frame.format(step) for step in (0, 100, 200, 300)))
+    for step in (100, 200):
+        Path(f"checkpoint.{{step}}.restart").write_text("")
+    sys.exit(1)
+elif script.name in ("nvt.in", "resume.in"):
+    Path("final.data").write_text("data")
+    Path("final.restart").write_text("restart")
+elif Path(var.get("nextfile", "")).name == "production.in":
+    Path("final.data").write_text("data")  # a kg protocol, then its production
+    Path("final.restart").write_text("restart")
+else:  # a kg protocol, ending with the switch-on
+    Path("switchon.restart").write_text("restart")
+"""
 
 
 def signal_at_lammps_call(patch: pytest.MonkeyPatch, number: int) -> list[str]:
@@ -442,3 +533,120 @@ def signal_at_lammps_call(patch: pytest.MonkeyPatch, number: int) -> list[str]:
 
     patch.setattr(melt_driver, "_lammps", call)
     return made
+
+
+# ----- run sets as the melt driver leaves them, without running anything -----
+
+# What the model's write_files hands the driver (seeds.json: model.variables).
+MODEL_VARIABLES: dict[str, dict[str, object]] = {
+    "grest": {},
+    "hsu_kremer": {"hkpairpoints": 28001, "hkanglepoints": 19636, "hkbend": 1},
+}
+SET_BEADS = 6  # beads of the one chain in a made set's initial.data
+
+
+def dump_text(steps: Sequence[int]) -> str:
+    """Return a LAMMPS dump of one atom with a frame at each step."""
+    return "".join(f"ITEM: TIMESTEP\n{s}\nITEM: ATOMS id\n1\n" for s in steps)
+
+
+def _chain_data() -> str:
+    """Return a LAMMPS data file of one straight chain of SET_BEADS beads."""
+    lines = ["chain", "", f"{SET_BEADS} atoms", f"{SET_BEADS - 1} bonds"]
+    lines += ["1 atom types", "1 bond types", ""]
+    lines += [f"0 20.0 {a}lo {a}hi" for a in "xyz"]
+    lines += ["", "Masses", "", "1 1.0", "", "Atoms # angle", ""]
+    lines += [f"{k + 1} 1 1 {k + 0.5} 1.0 1.0" for k in range(SET_BEADS)]
+    lines += ["", "Bonds", ""]
+    lines += [f"{k + 1} 1 {k + 1} {k + 2}" for k in range(SET_BEADS - 1)]
+    return "\n".join(lines) + "\n"
+
+
+def make_run_set(
+    set_dir: Path,
+    *,
+    model: str = "kg",
+    replicas: Collection[int] = (0, 1, 2, 3),
+    temperatures: Sequence[float] = (0.5,),
+    finished: Collection[tuple[int, float]] | None = None,
+    timestep: float = 0.005,
+    damping: float | None = 2.0,
+    kappa: float = 1.5,
+    frames: Sequence[int] = (0, 500, 1000),
+) -> Path:
+    """Write the files of a run set that the response commands read.
+
+    A Kremer-Grest set (``model="kg"``) has its production in ``rep<NNN>/``,
+    at T = 1, and a seeds.json that names no model (the reader reads no
+    other record of it). Any other model has one stage per temperature, in the order
+    given, with its production in ``rep<NNN>/T<temperature>/``;
+    ``damping=None`` leaves out "damping_times" (replicas older than D-022).
+    ``finished`` lists the (replica number, temperature) pairs whose
+    production is finished (default: all; T = 1 for Kremer-Grest). Every
+    production directory gets traj.lammpstrj with ``frames``, every replica
+    initial.data (one chain of SET_BEADS beads).
+    """
+    switch_on = model != "kg"
+    temperatures = tuple(temperatures) if switch_on else (1.0,)
+    for number in replicas:
+        replica = set_dir / f"rep{number:03d}"
+        replica.mkdir(parents=True)
+        (replica / "initial.data").write_text(_chain_data())
+        seeds: dict[str, Any] = {"kappa": kappa}
+        if switch_on:
+            (replica / "tables").mkdir()
+            seeds["model"] = {"name": model, "variables": MODEL_VARIABLES[model]}
+            seeds["timestep"] = timestep
+            seeds["stages"] = {
+                temperature_label(t): {"index": i, "t_stop": t, "timestep": timestep}
+                for i, t in enumerate(temperatures)
+            }
+            if damping is not None:
+                seeds["damping_times"] = {"thermostat": damping, "barostat": 10.0}
+        (replica / "seeds.json").write_text(json.dumps(seeds))
+        for t in temperatures:
+            directory = replica / temperature_label(t) if switch_on else replica
+            directory.mkdir(exist_ok=True)
+            (directory / "traj.lammpstrj").write_text(dump_text(frames))
+            if finished is None or (number, t) in finished:
+                (directory / "final.restart").write_bytes(b"")
+    return set_dir
+
+
+MELT_MODELS = ("kg", "grest", "hsu_kremer")  # the folders of polyequil/melts/models
+# A system small enough for a test that runs LAMMPS: 40 chains of 20 beads.
+SMALL_MELT = ["--n-chains", "40", "--n-beads", "20", "--switch-time", "20"]
+
+
+def make_set(module: str, runs: Path, *arguments: str) -> Path:
+    """Run a model's command (polyequil.melts.models.<module>) on SMALL_MELT
+    with the arguments given, in LAMMPS; return its one run set under `runs`.
+
+    Skips the test if there is no ``lmp`` on PATH.
+    """
+    if shutil.which("lmp") is None:
+        pytest.skip("no lmp on PATH")
+    command = [sys.executable, "-m", f"polyequil.melts.models.{module}"]
+    command += ["--runs", str(runs), *SMALL_MELT, *arguments]
+    subprocess.run(command, check=True, capture_output=True)
+    (set_dir,) = runs.iterdir()
+    return set_dir
+
+
+def passed_variables(out: Path) -> dict[str, dict[str, str]]:
+    """Return the variables of every run under an output directory, by run
+    directory: what the response commands' stand-ins for LAMMPS wrote to
+    variables.txt."""
+    return {
+        path.parent.relative_to(out).as_posix(): ast.literal_eval(path.read_text())
+        for path in out.rglob("variables.txt")
+    }
+
+
+def lammps_variables(command: Sequence[str]) -> dict[str, str]:
+    """Return the ``-var name value`` pairs of a LAMMPS command line."""
+    return {
+        command[i + 1]: command[i + 2]
+        for i, word in enumerate(command)
+        if word == "-var"
+    }

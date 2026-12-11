@@ -159,6 +159,28 @@ version and date.
   `Stage`, `time_steps`, `step_temperatures`) and
   `polyequil.attractive.volume` (`mean_volume`, `linear_strain`,
   `half_mean_drift`, `replica_spread`) are in the API reference.
+- `polyequil.melts.runset`: reads a finished run set back. `productions`
+  lists the finished NVT productions of a set (one per replica, at one of the
+  set's temperatures) with the model, temperature, timestep and thermostat
+  damping time each was run with, `temperatures` the temperatures of its
+  thermal history, and `forcefield_variables` the LAMMPS variables its
+  `forcefield.in` needs. A replica whose `seeds.json` names no model is a
+  Kremer-Grest one (T = 1, timestep 0.01, damping time 2), which covers the
+  sets made before the models shared a driver. The rules the response
+  commands share are there once: `kappa` (the set's recorded bending
+  stiffness, and when a given one is accepted), `timestep`,
+  `output_directory`, `lammps_path` (a path LAMMPS can take unquoted) and
+  `unfinished_note`. The reader refuses what it cannot read: a path that is
+  not a directory, a directory named `rep<anything but digits>`, two
+  replica directories with one number, a `seeds.json` that exists and is not
+  a JSON object, a stage whose temperature or timestep is not positive and
+  finite, model variables that are not a mapping or that carry a name of
+  the command's own (WP7, #31).
+- `polyequil._run`: `response_seed` (the Langevin seed of a response run,
+  with the stage's index appended to the key for a thermal history),
+  `temperature_check` and `temperature_warning` (the runs' mean kinetic
+  temperature against the production's, one record and one message for both
+  response commands) and `temperature_offset` (WP7, #31).
 
 ### Changed
 
@@ -215,6 +237,58 @@ version and date.
     and "in this directory", describes `later_provenance`, no longer ends
     with the author and date, and names the command `polyequil-kg` in its
     usage line however it is run.
+- `polyequil-kappa-t` measures sets of `polyequil-grest` and
+  `polyequil-hsu-kremer` as well as Kremer-Grest ones: `response.in` includes
+  the `forcefield.in` of the set's model and runs at the temperature,
+  timestep and thermostat damping time the set records, read through
+  `polyequil.melts.runset`. `--temperature` names which temperature of a set
+  with several (a stepwise history) is measured; without it such a set is
+  refused with the list. Output goes to `<set>/kappa_T/T<temperature>/` for
+  those models and stays `<set>/kappa_T/` for Kremer-Grest. For a set with a
+  thermal history an age is the time since the start of the production at
+  that temperature, not since the preparation (`ages_since` in the JSON
+  file). The relaxed and glassy responses below the glass transition are not
+  separated yet, and the defaults of `--strains`, `--discard` and
+  `--run-time` are still those of the Kremer-Grest pilot. For Kremer-Grest
+  sets the runs are unchanged (the same LAMMPS commands, seeds and thermo
+  output for a complete set), but the command and its files are not:
+  - `--dt` defaults to the set's timestep (it was 0.01) and another value is
+    refused; `--ktheta` must be the `kappa` the set's `seeds.json` records
+    and is needed only where none is recorded (any value was accepted, and
+    the runs then had another stiffness than their production, D-047); a
+    `--ktheta` that is not finite is a usage error.
+  - A replica is a parent once its production is finished (`final.restart`;
+    it was: `initial.data` and `traj.lammpstrj` exist). A set whose finished
+    replica lacks one of those two files is refused; the replica was skipped
+    before. Replicas that are not finished are named in a "not measured"
+    line (D-051).
+  - A set is refused if it holds a directory named `rep...` that is not
+    `rep<digits>` (such a directory was counted as one more parent), if a
+    `seeds.json` cannot be read, or if the path of its data file or dump
+    contains white space, which fails inside LAMMPS (D-049).
+  - `kappa_T.json` gains `model`, `temperature`, `ages_since`,
+    `temperature_check` (mean, min and max of the runs' kinetic
+    temperatures, the production's, their relative offset, the tolerance of
+    2 %, `conventions.RESPONSE_TEMPERATURE_TOLERANCE`, and whether it is
+    met) and `temperature_offset` in every entry of `checks`; its
+    `quantity` and `seed_scheme` strings are reworded (the temperature; the
+    stage's index in the seed key of a thermal history). The numbers that
+    were there are the same; the file is not identical.
+  - A line starting with `WARNING` is printed if the mean kinetic
+    temperature is off by more than the tolerance; no number is changed.
+  - `response.in`, for those who run it by hand: the variable `parent` is
+    replaced by `datafile` (the replica's `initial.data`) and `dumpfile`
+    (the production's `traj.lammpstrj`), and `model` (the folder of the
+    model's `forcefield.in`), `temp` and `tdamp` are required.
+  - Python names: `driver.PRODUCTION_DT` is removed (the timestep is the
+    set's, `polyequil.melts.runset`); `langevin_seed` takes the replica
+    number and an optional `stage`; `driver.AGES_SINCE` and
+    `driver.RECORDED_STATE` are added.
+  (WP7, #31).
+- The melt driver takes the names it shares with the reader of a set from
+  `polyequil.melts.runset` (`MODELS`, `KG`, `TABLES`, `TDAMP`, the model's
+  recorded variables), and the provenance of a replica of a model with a
+  switch-on hashes `runset.py` too (WP7, #31).
 
 ### Fixed
 
@@ -245,6 +319,14 @@ version and date.
   stderr, when it skipped a replica held by another invocation (a `.lock`
   file); it ended with 0, as if the set were complete. `polyequil-grest` and
   `polyequil-hsu-kremer` already did (WP7, #30).
+- D-038: `polyequil-kappa-t` derives a run's Langevin seed from the parent's
+  replica number (and, for a thermal history, the stage's index), not from
+  its place among the replicas that happen to be finished; a complete set
+  keeps the seeds it had (WP7, #31).
+- D-050, D-052: `polyequil-kappa-t` names a `kappa_T.json` it cannot read
+  instead of ending with a traceback, and reads one made before the model
+  and temperature were recorded as a Kremer-Grest file at T = 1, so that it
+  is refused for a set of another model reached with `--out` (WP7, #31).
 
 ## [0.1.0] - 2026-11-25
 

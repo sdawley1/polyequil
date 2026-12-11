@@ -7,11 +7,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from polyequil import _run
+from polyequil import _run, conventions
+from polyequil.errors import ValidationError
+from tests.strategies import temperatures
 
 REPO = Path(__file__).resolve().parents[1]
 PACKAGE = REPO / "src" / "polyequil"
@@ -100,3 +103,124 @@ def test_no_package_folder_has_a_name_the_repository_ignores():
         pytest.skip("not a git checkout")
     folders = {part for f in tracked.stdout.split("\n") for part in Path(f).parts[:-1]}
     assert not folders & ignored
+
+
+# ----- temperature_offset -----
+
+
+def test_temperature_offset_is_the_relative_difference():
+    assert _run.temperature_offset(0.51, 0.5) == pytest.approx(0.02, abs=1e-15)
+    assert _run.temperature_offset(0.98, 1.0) == pytest.approx(-0.02, abs=1e-15)
+    assert _run.temperature_offset(0.7, 0.7) == 0.0
+
+
+@given(temperatures, temperatures, st.floats(0.1, 10.0))
+def test_temperature_offset_does_not_depend_on_the_unit(logged, target, scale):
+    """Invariance: both temperatures in another unit give the same offset; and
+    the offset gives the logged temperature back."""
+    offset = _run.temperature_offset(logged, target)
+    assert _run.temperature_offset(scale * logged, scale * target) == pytest.approx(
+        offset, abs=1e-12
+    )
+    assert target * (1.0 + offset) == pytest.approx(logged, rel=1e-12)
+    assert (offset > 0.0) == (logged > target)
+
+
+@pytest.mark.parametrize(
+    ("logged", "target"),
+    [
+        (float("nan"), 1.0),
+        (float("inf"), 1.0),
+        (1.0, 0.0),
+        (1.0, -0.5),
+        (1.0, float("nan")),
+    ],
+)
+def test_temperature_offset_refuses_what_is_not_a_temperature(logged, target):
+    with pytest.raises(ValidationError, match="temperature"):
+        _run.temperature_offset(logged, target)
+
+
+# ----- temperature_check and its warning -----
+
+
+def test_the_temperature_check_compares_the_mean_with_the_production():
+    check = _run.temperature_check([0.69, 0.70, 0.74], 0.7)
+    assert check == {
+        "mean": pytest.approx(0.71),
+        "min": 0.69,
+        "max": 0.74,
+        "production": 0.7,
+        "offset": pytest.approx(0.01 / 0.7),
+        "tolerance": conventions.RESPONSE_TEMPERATURE_TOLERANCE,
+        "within_tolerance": True,
+    }
+    assert _run.temperature_warning(check) == ""
+    hot = _run.temperature_check([1.05, 1.05], 1.0)
+    assert hot["within_tolerance"] is False
+    warning = _run.temperature_warning(hot)
+    assert "WARNING" in warning and "+5.0%" in warning and "T = 1" in warning
+    assert "2%" in warning
+
+
+@given(st.lists(temperatures, min_size=1, max_size=20), temperatures)
+def test_the_temperature_check_is_numpy_s_mean_against_the_tolerance(logged, target):
+    """Oracle: NumPy's mean, min and max, and the offset of that mean."""
+    check = _run.temperature_check(logged, target)
+    assert check["mean"] == float(np.mean(logged))
+    assert (check["min"], check["max"]) == (min(logged), max(logged))
+    assert check["offset"] == _run.temperature_offset(check["mean"], target)
+    inside = abs(check["offset"]) <= conventions.RESPONSE_TEMPERATURE_TOLERANCE
+    assert check["within_tolerance"] is inside
+    assert (_run.temperature_warning(check) == "") is inside
+
+
+@pytest.mark.parametrize(
+    ("logged", "target"),
+    [([], 1.0), ([float("nan")], 1.0), ([1.0], 0.0), ([1.0, float("inf")], 1.0)],
+)
+def test_the_temperature_check_refuses_what_it_cannot_compare(logged, target):
+    with pytest.raises(ValidationError, match="temperature"):
+        _run.temperature_check(logged, target)
+
+
+# ----- response_seed -----
+
+
+def test_a_response_seed_is_the_pinned_numpy_stream():
+    """The scheme, pinned: SeedSequence(1, spawn_key=(2, 500, 3)), mod, plus 1."""
+    assert _run.response_seed(1, (2, 500, 3)) == 347471017
+    assert _run.response_seed(1, (2, 500, 3), None) == 347471017
+    assert _run.response_seed(1, (2, 500, 3), 0) != 347471017
+    assert "stage" in _run.SEED_STAGE and "MAX_SEED" in _run.SEED_STAGE
+
+
+@given(
+    st.integers(0, 2**32 - 1),
+    st.lists(st.integers(0, 10**7), min_size=1, max_size=3),
+    st.one_of(st.none(), st.integers(0, 20)),
+)
+def test_a_response_seed_is_the_numpy_stream_of_its_key(root, key, stage):
+    """Oracle: the stage's index is appended to the spawn key; LAMMPS's bounds."""
+    whole = tuple(key) if stage is None else (*key, stage)
+    word = np.random.SeedSequence(root, spawn_key=whole).generate_state(1)[0]
+    seed = _run.response_seed(root, key, stage)
+    assert seed == int(word) % _run.MAX_SEED + 1
+    assert 1 <= seed <= _run.MAX_SEED
+
+
+@pytest.mark.parametrize(
+    ("root", "key", "stage"),
+    [
+        (-1, (0,), None),
+        (0, (-1, 0), None),
+        (0, (0,), -2),
+        (0, (1.5,), None),
+        (0, (), None),
+        (True, (0,), None),
+        ("7", (0,), None),
+    ],
+)
+def test_a_response_seed_refuses_what_is_not_a_count(root, key, stage):
+    with pytest.raises(ValidationError, match="seed"):
+        _run.response_seed(root, key, stage)

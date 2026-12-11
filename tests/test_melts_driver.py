@@ -29,75 +29,17 @@ from polyequil.melts import driver
 from polyequil.melts.model import Model
 from polyequil.melts.volume import box_edges
 from polyequil.observables.structure import structure_factor
-from tests.conftest import fake_lammps, signal_at_lammps_call
+from tests.conftest import FAKE_MELT_LAMMPS, fake_lammps, signal_at_lammps_call
 
 SET = "toy_N20_k0.0_fjc_isothermal_T0.5_P0"
 ISOTHERMAL = ("--history", "isothermal", "--temperature", "0.5", "--hold-time", "10")
-
-# Stands in for LAMMPS: appends its call to $FAKE_LMP_CALLS, fails where
-# $FAKE_LMP_FAIL (<part of the working directory>:<input file>) says, and
-# otherwise writes what the input file would leave.
-FAKE_LAMMPS = """\
-#!{python}
-import json, os, sys
-from pathlib import Path
-
-arguments = sys.argv[1:]
-if "-h" in arguments:
-    sys.exit(0)
-script = Path(arguments[arguments.index("-in") + 1])
-var = {{arguments[i + 1]: arguments[i + 2]
-       for i, word in enumerate(arguments) if word == "-var"}}
-cwd = Path.cwd()
-call = {{"script": script.name, "folder": script.parent.name, "var": var,
-        "cwd": str(cwd), "log": "-log" in arguments
-        and arguments[arguments.index("-log") + 1]}}
-with open(os.environ["FAKE_LMP_CALLS"], "a") as calls:
-    calls.write(json.dumps(call) + "\\n")
-where, _, what = os.environ.get("FAKE_LMP_FAIL", ":").partition(":")
-if what == script.name and where in str(cwd):
-    sys.exit(1)
-interrupt = os.environ.get("FAKE_LMP_INTERRUPT_STAGE")
-if script.name == "stage.in" and interrupt:  # checkpoints at these steps, then killed
-    steps = [int(step) for step in interrupt.split(",")]
-    frame = "ITEM: TIMESTEP\\n{{}}\\nITEM: ATOMS id x\\n1 0.5\\n"
-    Path("traj.stage.lammpstrj").write_text(
-        "".join(frame.format(step) for step in range(0, max(steps) + 101, 100)))
-    for step in steps:
-        Path(f"stage.checkpoint.{{step}}.restart").write_text("")
-    sys.exit(1)
-again = os.environ.get("FAKE_LMP_INTERRUPT_RESUME")
-if script.name == "stage_resume.in" and again:  # a continuation killed in turn
-    for step in again.split(","):
-        Path(f"stage.checkpoint.{{step}}.restart").write_text("")
-    sys.exit(1)
-if script.name in ("stage.in", "stage_resume.in"):
-    volume = 23000.0 + int(var["lseed"]) % 997 + 0.125
-    drift = float(os.environ.get("FAKE_LMP_DRIFT", "0"))
-    Path(var["restartout"]).write_text("restart")
-    Path(var["volfile"]).write_text(
-        f"{{volume:.17g}} {{800 / volume:.17g}} {{var['avgsteps']}} "
-        f"{{volume - drift:.17g}} {{volume + drift:.17g}} 6.25\\n")
-elif script.name == "nvt.in" and os.environ.get("FAKE_LMP_INTERRUPT"):
-    frame = "ITEM: TIMESTEP\\n{{}}\\nITEM: ATOMS id x\\n1 0.5\\n"
-    Path("traj.lammpstrj").write_text(
-        "".join(frame.format(step) for step in (0, 100, 200, 300)))
-    for step in (100, 200):
-        Path(f"checkpoint.{{step}}.restart").write_text("")
-    sys.exit(1)
-elif script.name in ("nvt.in", "resume.in"):
-    Path("final.data").write_text("data")
-    Path("final.restart").write_text("restart")
-else:  # a kg protocol, ending with the switch-on
-    Path("switchon.restart").write_text("restart")
-"""
 
 
 @pytest.fixture
 def lmp(tmp_path, monkeypatch):
     """Path of the stand-in for LAMMPS; its calls go to tmp_path/calls."""
     fake = tmp_path / "fake_lmp"
-    fake.write_text(FAKE_LAMMPS.format(python=sys.executable))
+    fake.write_text(FAKE_MELT_LAMMPS.format(python=sys.executable))
     fake.chmod(0o755)
     monkeypatch.setenv("FAKE_LMP_CALLS", str(tmp_path / "calls"))
     monkeypatch.delenv("FAKE_LMP_FAIL", raising=False)
@@ -409,7 +351,7 @@ def test_records_of_a_set_and_its_replicas(tmp_path, toy, lmp):
     assert provenance["production_steps"] == 1000
     # every file by its path below melts/; the model's as models/<name>/<file>
     assert set(provenance["sha256"]) == {
-        "driver.py", "model.py", "../_run.py", "history.py", "volume.py",
+        "driver.py", "model.py", "../_run.py", "history.py", "volume.py", "runset.py",
         "cell/build_melt.py", "cell/_data.py", "protocols/fast_pushoff.in",
         "models/kg/forcefield.in",
         "stages/switch_on.in", "stages/stage.in", "stages/stage_resume.in",
