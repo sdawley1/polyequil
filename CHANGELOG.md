@@ -195,6 +195,17 @@ version and date.
   (`angle="vertex"`), binned in cos or in the angle (`variable`), with the
   mean cosine for C_inf. Both conventions are defined in `conventions.py`
   (WP4, #34).
+- `polyequil.observables.block_average`: the standard error of the mean of
+  one trajectory's time series by a Flyvbjerg-Petersen block scan. The
+  plateau is the first level with at least 64 blocks that the next two
+  levels do not exceed by more than 1.5 of their error bars, and the error
+  is the largest over those three levels; without a plateau it raises,
+  unless `allow_unconverged=True`. `block_standard_error` gives the estimate
+  for a given number of blocks, and `replica_consistency` tests the block
+  errors of independent replicas against the spread of their means (chi2),
+  which catches a slow mode one trajectory cannot show. The rules are in
+  `conventions.py`, chosen by a sweep over AR(1) and two-time-scale series;
+  check T7 is a test (WP5, #36).
 
 ### Changed
 

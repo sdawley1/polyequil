@@ -2,6 +2,7 @@ import pytest
 
 import polyequil.observables as observables
 from polyequil.observables import (
+    blocking,
     chain,
     extrapolation,
     number_density,
@@ -11,6 +12,9 @@ from polyequil.observables import (
 )
 
 EXPORTED = {
+    "block_average": blocking,
+    "block_standard_error": blocking,
+    "replica_consistency": blocking,
     "bond_angle_distribution": chain,
     "density": number_density,
     "msid": chain,

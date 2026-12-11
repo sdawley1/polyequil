@@ -107,6 +107,32 @@ DENSITY: str = (
     "the slab volume V / n_bins"
 )
 
+# ----- block averaging (within one trajectory) -----
+# The plateau rule was chosen by a sweep over AR(1) and fast + slow series
+# (2^14 samples): it misses the plateau of about 1 % of series with >= 100
+# effective samples, and accepts too small an error for at most ~6 % of series
+# that hide a slow mode of 16-40 effective samples, which only replicas reveal.
+BLOCK_PLATEAU_MIN_COUNT: int = 64  # fewest blocks at the plateau level
+BLOCK_PLATEAU_LEVELS: int = 2  # deeper levels that must not rise past it
+BLOCK_PLATEAU_TOLERANCE: float = 1.5  # in units of each deeper level's error
+BLOCK_AVERAGE: str = (
+    "Flyvbjerg-Petersen: level l has the last m_l 2^l samples in m_l = n >> l "
+    "blocks of 2^l (an odd count drops its oldest block); se_l = std(block means, "
+    "ddof 1) / sqrt(m_l), err_l = se_l / sqrt(2 (m_l - 1)); the plateau is the "
+    f"first l with m_l >= {BLOCK_PLATEAU_MIN_COUNT} and se_(l+k) <= se_l + "
+    f"{BLOCK_PLATEAU_TOLERANCE:g} err_(l+k) for k = 1..{BLOCK_PLATEAU_LEVELS}; "
+    "the error is the largest se over levels l..l+"
+    f"{BLOCK_PLATEAU_LEVELS} and the value the mean of the whole series"
+)
+# Replicas whose block errors disagree with the spread of their means at this
+# level hide correlation longer than one trajectory shows.
+REPLICA_SIGNIFICANCE: float = 0.01
+REPLICA_CONSISTENCY: str = (
+    "chi2 = sum_i (mean_i - mu)^2 / se_i^2 over M independent replicas, mu their "
+    "inverse-variance weighted mean, against chi2(M - 1); consistent unless the "
+    f"upper tail probability is below {REPLICA_SIGNIFICANCE:g}"
+)
+
 # ----- pair correlation -----
 PAIR_CORRELATION_NORMALIZATION: str = (
     "g(r) = 2 n(r) V / (N (N - 1) v_shell): n(r) unordered pairs of distinct "
