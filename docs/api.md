@@ -31,6 +31,8 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.errors
 
+.. automodule:: polyequil.observables.blocking
+
 .. automodule:: polyequil.observables.chain
 
 .. automodule:: polyequil.observables.number_density

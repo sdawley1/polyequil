@@ -369,6 +369,33 @@ def frc_msid(n, c, b=1.0):
     return n * b**2 * ((1 + c) / (1 - c) - 2 * c * (1 - c**n) / (n * (1 - c) ** 2))
 
 
+def ar1_series(phi: float, n: int, count: int, seed: int) -> np.ndarray:
+    """Return ``count`` stationary AR(1) series x_t = phi x_(t-1) + e_t (T7).
+
+    The noise e_t has unit variance; x_0 is drawn from the stationary
+    distribution, variance 1 / (1 - phi^2), so every series is stationary
+    from its first sample. Shape (count, n).
+    """
+    from scipy.signal import lfilter
+
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(size=(count, n))
+    noise[:, 0] /= np.sqrt(1.0 - phi**2)
+    series: np.ndarray = lfilter([1.0], [1.0, -phi], noise, axis=1)
+    return series
+
+
+def ar1_mean_variance(phi: float, n: int) -> float:
+    """Exact variance of the mean of n samples of the stationary AR(1) (T7).
+
+    Var(mean) = (gamma_0 / n) [1 + 2 sum_{k=1}^{n-1} (1 - k/n) phi^k],
+    gamma_0 = 1 / (1 - phi^2).
+    """
+    k = np.arange(1, n)
+    gamma0 = 1.0 / (1.0 - phi**2)
+    return float(gamma0 / n * (1.0 + 2.0 * np.sum((1.0 - k / n) * phi**k)))
+
+
 def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
     """Mean squared distance at separation n of each chain, by an explicit loop."""
     x, top = frame.unwrapped(), frame.topology

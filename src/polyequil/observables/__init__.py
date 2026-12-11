@@ -1,5 +1,10 @@
 """Observables: pure functions of one frame or window returning ObservableResult."""
 
+from polyequil.observables.blocking import (
+    block_average,
+    block_standard_error,
+    replica_consistency,
+)
 from polyequil.observables.chain import (
     bond_angle_distribution,
     msid,
@@ -16,6 +21,8 @@ from polyequil.observables.structure import (
 from polyequil.observables.window import window_mean
 
 __all__ = [
+    "block_average",
+    "block_standard_error",
     "bond_angle_distribution",
     "density",
     "msid",
@@ -23,6 +30,7 @@ __all__ = [
     "orientational_structure_factor",
     "pair_correlation",
     "radius_of_gyration",
+    "replica_consistency",
     "small_k_limit",
     "structure_factor",
     "window_mean",
