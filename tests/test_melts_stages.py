@@ -24,7 +24,7 @@ from polyequil.io.lammps import read_log
 from polyequil.melts import driver
 from polyequil.melts.cell import _data
 
-KG = driver.PROTOCOLS_DIR
+PROTOCOLS = driver.PROTOCOLS_DIR
 STAGES = driver.STAGES
 WCA = driver.WCA  # the directory of the Kremer-Grest force field
 
@@ -47,7 +47,7 @@ comm_modify cutoff 2.9
 # another one of this directory is checked together with it.
 PASSED = {
     "switch_on.in": {"model", "lseed", "switchsteps"},
-    "production.in": {"model", "lseed", "checkpoint", "nprod"},
+    "production.in": {"wca", "lseed", "checkpoint", "nprod"},
     "stage.in": {"model", "restartin", "restartout", "volfile", "tstart", "tstop"}
     | {"rampsteps", "holdsteps", "avgsteps", "lseed"},
     "nvt.in": {"model", "restartin", "checkpoint", "volume", "temp", "nprod", "lseed"},
@@ -57,7 +57,7 @@ PASSED = {
 INCLUDES = {"resume.in": ("nvt.in",)}
 # Defaults the contract fixes; the driver may pass any of them.
 DEFAULTS = {
-    # D-022: the switch-on's damping times have names no KG file defines
+    # D-022: the switch-on's damping times have names no protocol file defines
     "switch_on.in": {"press": "0.0", "switchtdamp": "2.0", "dtnpt": "0.005"}
     | {"switchpdamp": "10.0"},
     "stage.in": {"press": "0.0", "tdamp": "2.0", "dtnpt": "0.005"},
@@ -100,7 +100,7 @@ def prepared(root, *extra, kappa=0.0):
     seeds = json.loads((replica / "seeds.json").read_text())
     common = {"model": model, "ktheta": kappa}
     lammps(
-        KG / "fast_pushoff.in",
+        PROTOCOLS / "fast_pushoff.in",
         replica,
         wca=WCA,
         nextfile=STAGES / "switch_on.in",
@@ -246,9 +246,9 @@ def test_a_table_protocol_reaches_the_switch_on_through_handover(tmp_path):
     subprocess.run(command, check=True, capture_output=True)
     seeds = json.loads((replica / "seeds.json").read_text())
     lammps(
-        KG / "svaneborg2016.in",
+        PROTOCOLS / "svaneborg2016.in",
         replica,
-        kg=KG,
+        protocols=PROTOCOLS,
         wca=WCA,
         nextfile=STAGES / "switch_on.in",
         model=model,
@@ -790,7 +790,7 @@ def defaulted(text):
 
 @pytest.fixture(scope="module")
 def kg_definitions(tmp_path_factory):
-    """Per KG file, every variable defined in the session before the switch-on
+    """Per protocol file, every variable defined in the session before the switch-on
     is included: the file's own, the Kremer-Grest forcefield.in's and
     make_protocol's protocol_vars.in."""
     root = tmp_path_factory.mktemp("kg_definitions")
@@ -805,7 +805,7 @@ def kg_definitions(tmp_path_factory):
     subprocess.run(command, check=True, capture_output=True)
     forcefield = lammps_definitions((WCA / "forcefield.in").read_text())
     found = {
-        name: lammps_definitions((KG / name).read_text()) | forcefield
+        name: lammps_definitions((PROTOCOLS / name).read_text()) | forcefield
         for name in KG_FILES
     }
     for name in TABLE_PROTOCOLS:
@@ -821,7 +821,7 @@ def kg_definitions(tmp_path_factory):
 def test_regression_D022_no_kg_file_defines_a_default_of_the_switch_on(kg_definitions):
     """D-022: switch_on.in runs at the end of a KG protocol's LAMMPS session,
     where `variable x index <default>` is ignored if x exists. None of the
-    names it reads with a default may be defined by a KG file, by kg's
+    names it reads with a default may be defined by a protocol file, by kg's
     handover.in or by make_protocol's protocol_vars.in."""
     names = defaulted(code("switch_on.in"))
     assert {"switchtdamp", "switchpdamp", "switchthermo", "switchseed"} <= names
@@ -848,7 +848,7 @@ def test_regression_D022_no_kg_file_defines_a_default_of_the_switch_on(kg_defini
 @example("damp")
 def test_a_default_is_shadowed_exactly_by_a_kg_definition(kg_definitions, name):
     """Generalizes D-022: a name switch_on.in would default is at risk if and
-    only if a KG file defines it; switch_on.in's own are not among them."""
+    only if a protocol file defines it; switch_on.in's own are not among them."""
     everything = set().union(*kg_definitions.values())
     at_risk = bool(defaulted(f"variable    {name} index 1.0\n") & everything)
     assert at_risk == (name in everything)
@@ -881,7 +881,7 @@ def test_regression_D022_the_switch_on_after_21step_has_its_own_damping(tmp_path
         command += ["--kappa", "1.5", "--root-seed", "7", "--start-kuhn-length"]
         subprocess.run(command, check=True, capture_output=True)
         seeds = json.loads((replica / "seeds.json").read_text())
-        lammps(KG / "21step.in", replica, wca=WCA,
+        lammps(PROTOCOLS / "21step.in", replica, wca=WCA,
                nextfile=STAGES / "switch_on.in", model=model,
                ktheta=1.5, vseed=seeds["velocity_seed"], lseed=seeds["langevin_seed"],
                stepsperps=1, ncal=200, switchsteps=200, switchseed=977,

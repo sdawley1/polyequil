@@ -395,13 +395,10 @@ def with_kg_forcefield(text: str) -> str:
     replaced by that file's lines.
 
     The files of polyequil.melts include forcefield.in of models/kg as
-    `${wca}/forcefield.in` or, where the model is Kremer-Grest, as
-    `${model}/forcefield.in`; a test that compares the commands of two files
+    `${wca}/forcefield.in`; a test that compares the commands of two files
     reads them through this.
     """
-    include = re.compile(
-        r"""^\s*["']?include\s+"\$\{(wca|model)\}/forcefield\.in".*$"""
-    )
+    include = re.compile(r"""^\s*["']?include\s+"\$\{wca\}/forcefield\.in".*$""")
     lines = []
     for line in text.split("\n"):
         lines += (

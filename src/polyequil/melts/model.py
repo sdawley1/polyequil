@@ -79,7 +79,11 @@ class Model:
         follow; the command takes the options of the history. False: the
         model is the one the melt is prepared with, so NVT production follows
         the preparation at once, at its density and T = 1, and the command
-        has no thermal-history options.
+        has no thermal-history options. That production and its
+        continuations run with the Kremer-Grest force field of the
+        preparation (LAMMPS variable ``wca``), never with the model's own
+        folder (``model``, which is what a switch-on switches to): False is
+        for the model the melts are prepared with, polyequil.melts.models.kg.
     set_prefix : str, optional
         What the names of the model's run sets start with. Default (None):
         the name and an underscore (``grest_N50_k1.5_fjc_...``). The empty

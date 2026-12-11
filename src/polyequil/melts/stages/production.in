@@ -10,7 +10,7 @@
 #
 # With resume = 1 (set by resume.in, which includes this file) the run
 # continues from the restart file `checkpoint` instead: the checkpoint is
-# read, the model's forcefield.in and the two fixes are set again, exactly as
+# read, the Kremer-Grest force field and the two fixes are set again, exactly as
 # handover.in sets them (a restart file keeps neither the fixes nor the
 # neighbour settings), the step counter is kept, and the log and the
 # trajectory are appended to. lseed must then be a new seed: see resume.in.
@@ -24,8 +24,10 @@
 #
 # Variables: nprod (production steps; required) and, with the defaults below,
 # thermoevery, dumpevery, fastuntil, slowevery, checkpointevery, and resume.
-# Required as well when resume = 1: checkpoint, lseed, model (the directory
-# holding forcefield.in: models/kg) and what forcefield.in uses (ktheta).
+# Required as well when resume = 1: checkpoint, lseed, wca (the directory of
+# the Kremer-Grest force field, models/kg: the one the protocol included, so
+# that a continued run has the interactions of the run it continues) and what
+# forcefield.in uses (ktheta).
 
 variable    thermoevery     index 100
 variable    dumpevery       index 500
@@ -37,7 +39,7 @@ variable    resume          index 0
 if "${resume} == 1" then &
   "log log.production.lammps append" &
   "read_restart ${checkpoint}" &
-  'include "${model}/forcefield.in"' &
+  'include "${wca}/forcefield.in"' &
   "fix integrate all nve" &
   "fix thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes" &
 else &

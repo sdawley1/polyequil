@@ -326,8 +326,11 @@ protocols/. Where a protocol reaches the full Kremer-Grest force field it
 includes forcefield.in of models/kg (variable wca: every model is prepared
 with it), and it ends with `include "${nextfile}"`: the driver names
 stages/production.in, the NVT production, for a model without a switch-on,
-and stages/switch_on.in for the others. kg is the directory protocols/ (the
-table protocols include handover.in from it) and model the model's folder.
+and stages/switch_on.in for the others. protocols is the directory
+protocols/, passed to that session only (the table protocols include
+handover.in from it); model is the model's folder, wca that of Kremer-Grest.
+A continued production.in includes the force field from wca again, as the
+protocol before it did.
 After the switch-on a stage is stage.in (continued by stage_resume.in) and a
 production nvt.in; resume.in continues a production, production.in or
 nvt.in. The continuing files are told what to include by nextfile as well.
@@ -1645,7 +1648,7 @@ def _model_record(run: _Run, kappa: float, replica: Path) -> dict[str, Any]:
          "rampsteps", "holdsteps", "avgsteps", "lseed", "vseed", "volume", "temp",
          "nprod", "checkpointevery", "fastuntil", "checkpoint", "resume",
          "switchseed", "targetevery", "boxx", "boxy", "boxz", "tdamp", "pdamp",
-         "switchtdamp", "switchpdamp", "switchthermo", "dt", "nextfile")
+         "switchtdamp", "switchpdamp", "switchthermo", "dt", "nextfile", "protocols")
     )  # fmt: skip
     for name, value in variables.items():
         if name in reserved or not isinstance(value, str | int | float):
@@ -1712,7 +1715,6 @@ def _variables(
 ) -> dict[str, object]:
     """Return the LAMMPS variables every file needs; `up` leads to the replica."""
     variables: dict[str, object] = {
-        "kg": PROTOCOLS_DIR,
         "wca": WCA,
         "model": run.model.directory,
         "ktheta": kappa,
@@ -1732,6 +1734,7 @@ def _protocol_variables(seeds: dict[str, Any], a: argparse.Namespace
                         ) -> dict[str, object]:  # fmt: skip
     """Return the LAMMPS variables of a replica's protocol: its seeds and options."""
     variables: dict[str, object] = {
+        "protocols": PROTOCOLS_DIR,
         "vseed": seeds["velocity_seed"],
         "lseed": seeds["langevin_seed"],
     }

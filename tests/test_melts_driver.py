@@ -303,11 +303,12 @@ def test_isothermal_runs_the_two_passes(tmp_path, toy, lmp, capsys):
     ] * 2
     seeds = read(set_dir / "rep000/seeds.json")
     record = seeds["stages"]["T0.5"]
-    shared = {"kg": str(driver.PROTOCOLS_DIR), "wca": str(driver.WCA)}
+    shared = {"wca": str(driver.WCA)}
     shared |= {"model": str(model.directory), "ktheta": "0.0", "press": "0.0"}
     shared |= {"dtnpt": "0.005", "rcut": "2.5", "tablefile": "toy.table"}
     assert made[0]["var"] == shared | {
         "nextfile": str(driver.STAGES / "switch_on.in"),
+        "protocols": str(driver.PROTOCOLS_DIR),  # in the protocol session only
         "tables": "tables", "switchsteps": "1000",
         "vseed": str(seeds["velocity_seed"]), "lseed": str(seeds["langevin_seed"]),
         "switchseed": str(seeds["switch_on_langevin_seed"]),

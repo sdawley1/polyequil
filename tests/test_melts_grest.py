@@ -26,7 +26,7 @@ from polyequil.melts.model import Model
 from polyequil.melts.models import grest
 from polyequil.melts.models.grest import model
 
-KG = driver.PROTOCOLS_DIR
+PROTOCOLS = driver.PROTOCOLS_DIR
 FORCEFIELD = model.DIRECTORY / "forcefield.in"
 WCA_CUTOFF = 2 ** (1 / 6)
 # Variables forcefield.in may use without defining them: the driver passes them.
@@ -582,7 +582,7 @@ def melt(tmp_path_factory):
         "3",
     ]
     subprocess.run(command, check=True, capture_output=True)
-    command = ["lmp", "-in", str(KG / "fast_pushoff.in"), "-log", "none"]
+    command = ["lmp", "-in", str(PROTOCOLS / "fast_pushoff.in"), "-log", "none"]
     command += ["-var", "wca", str(driver.WCA), "-var", "vseed", "11"]
     command += ["-var", "nextfile", str(driver.STAGES / "production.in")]
     command += ["-var", "lseed", "12", "-var", "nprod", "5000", "-var", "ktheta", "0.0"]

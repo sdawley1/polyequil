@@ -3,7 +3,7 @@
 # production.in (Kremer-Grest melts) and nvt.in (the models with a switch-on)
 # write checkpoint.<step>.restart files. This file sets resume = 1 and
 # includes the production file, nextfile, which then reads the checkpoint
-# instead of starting, sets the model and the production fixes again (a
+# instead of starting, sets the force field and the production fixes again (a
 # restart file keeps neither the fixes nor the neighbour settings nor
 # tabulated potentials), and runs up to step nprod, appending to
 # log.production.lammps and traj.lammpstrj. The caller must first cut
@@ -21,9 +21,10 @@
 #   required: nextfile (the file of the production that is continued:
 #             production.in or nvt.in of this directory, with its path),
 #             checkpoint (the restart file), lseed (a new Langevin seed), and
-#             that file's own: model, nprod and whatever forcefield.in uses
-#             (and nvt.in's temp); nvt.in's restartin and volume are not
-#             needed
+#             that file's own: nprod, the directory of its force field
+#             (production.in: wca; nvt.in: model) and whatever
+#             forcefield.in uses (and nvt.in's temp); nvt.in's restartin
+#             and volume are not needed
 #   defaulted: that file's (thermoevery, dumpevery, fastuntil, slowevery,
 #             checkpointevery; nvt.in's tdamp and dt), which must be the
 #             values of the interrupted run

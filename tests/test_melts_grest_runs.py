@@ -29,7 +29,7 @@ from polyequil.trajectory import Trajectory
 
 pytestmark = pytest.mark.lammps
 
-KG = driver.PROTOCOLS_DIR
+PROTOCOLS_DIR = driver.PROTOCOLS_DIR
 N_CHAINS, N_BEADS = 30, 12
 PRODUCTION_STEPS = 4000  # 20 tau of the default timestep, 0.005
 MIN_EDGE = 2 * (model.CUTOFF + model.SKIN)
@@ -345,7 +345,7 @@ def test_every_kg_protocol_hands_over_to_the_switch_on(tmp_path, protocol):
         f"grest_N12_k1.5_msid_matching_fixed{suffix}_isothermal_T0.8_P0"
     )
     check_shared_box(set_dir, "T0.8")
-    source = KG / f"{protocol}.in"
+    source = PROTOCOLS_DIR / f"{protocol}.in"
     for replica in sorted(set_dir.glob("rep*")):
         seeds = read(replica / "seeds.json")
         assert seeds["protocol"] == source.name and seeds["kappa"] == 1.5
@@ -359,7 +359,7 @@ def test_every_kg_protocol_hands_over_to_the_switch_on(tmp_path, protocol):
         assert "pair_style  lj/cut 1.122462048309373" in logs
         assert 'include     "${nextfile}"' in logs
         table_protocol = protocol in ("gamers", "svaneborg2016", "auhl2003")
-        assert ('include     "${kg}/handover.in"' in logs) == table_protocol
+        assert ('include     "${protocols}/handover.in"' in logs) == table_protocol
         # the switch-on took the place of kg's production
         switch_on = (replica / "log.switchon.lammps").read_text()
         assert "pair_style  lj/cut 2.5" in switch_on
@@ -394,7 +394,7 @@ def test_the_package_and_the_runs_may_be_in_directories_with_a_space(tmp_path):
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
     copy = tmp_path / "site packages"
-    shutil.copytree(KG.parents[1], copy / "polyequil")
+    shutil.copytree(PROTOCOLS_DIR.parents[1], copy / "polyequil")
     forcefield = copy / "polyequil/melts/models/grest/forcefield.in"
     forcefield.write_text("# the copy in use\n" + forcefield.read_text())
     runs = tmp_path / "my runs"

@@ -31,7 +31,7 @@ from polyequil.melts.cell import _data, build_melt, make_protocol, prepack
 from polyequil.melts.models import grest, kg
 from tests.strategies import calls_among_replicas, unreadable_checkpoints
 
-KG = driver.PROTOCOLS_DIR
+PROTOCOLS = driver.PROTOCOLS_DIR
 STAGES = driver.STAGES
 TABLE_FILES = ("gamers.in", "svaneborg2016.in", "auhl2003.in")
 PROTOCOL_FILES = ("fast_pushoff.in", "bruteforce.in", "21step.in", *TABLE_FILES)
@@ -1138,9 +1138,9 @@ def test_every_lammps_variable_is_defined(tmp_path, protocol):
     """Each ${name} a protocol uses comes from the driver, the files or
     protocol_vars.in."""
     replica = cell(tmp_path)
-    defined = {"kg", "wca", "model", "nextfile", "vseed", "lseed", "ktheta"}
+    defined = {"protocols", "wca", "nextfile", "vseed", "lseed", "ktheta"}
     defined |= {"nprod", "r0push", "checkpoint"}
-    texts = [(KG / protocol).read_text(), (STAGES / "production.in").read_text()]
+    texts = [(PROTOCOLS / protocol).read_text(), (STAGES / "production.in").read_text()]
     texts += [(STAGES / "resume.in").read_text()]
     texts += [(kg.MODEL.directory / "forcefield.in").read_text()]
     if protocol in TABLE_FILES:
@@ -1151,7 +1151,7 @@ def test_every_lammps_variable_is_defined(tmp_path, protocol):
             str(replica),
         ]
         subprocess.run([*command, protocol], check=True, capture_output=True)
-        texts += [(KG / "handover.in").read_text()]
+        texts += [(PROTOCOLS / "handover.in").read_text()]
         texts += [(replica / "protocol_vars.in").read_text()]
         seeds = json.loads((replica / "seeds.json").read_text())
         assert seeds["protocol"] == protocol
@@ -1229,9 +1229,9 @@ def test_the_force_field_is_written_once_and_included_elsewhere():
     assert fene == {f"models/{name}/forcefield.in" for name in models}
     include = 'include     "${wca}/forcefield.in"'
     for name in (*PROTOCOL_FILES, "handover.in"):
-        text = (KG / name).read_text()
+        text = (PROTOCOLS / name).read_text()
         assert (include in text) == (name != "auhl2003.in"), name  # by handover.in
-    assert 'include "${model}/forcefield.in"' in (STAGES / "production.in").read_text()
+    assert 'include "${wca}/forcefield.in"' in (STAGES / "production.in").read_text()
     assert kg.MODEL.directory / "forcefield.in" == melts / "models/kg/forcefield.in"
 
 
@@ -1259,9 +1259,10 @@ def test_a_run_set_has_the_name_layout_and_records_it_always_had(tmp_path):
     assert not {"model", "stages", "timestep", "later_provenance"} & set(seeds)
     words = (set_dir / "rep000/called").read_text().split()
     passed = {words[i + 1]: words[i + 2] for i, w in enumerate(words) if w == "-var"}
-    assert words[words.index("-in") + 1] == str(KG / "fast_pushoff.in")
+    assert words[words.index("-in") + 1] == str(PROTOCOLS / "fast_pushoff.in")
     assert passed == {
-        "kg": str(KG), "wca": str(kg.MODEL.directory), "model": str(kg.MODEL.directory),
+        "protocols": str(PROTOCOLS), "wca": str(kg.MODEL.directory),
+        "model": str(kg.MODEL.directory),
         "nextfile": str(STAGES / "production.in"), "ktheta": "1.5",
         "nprod": "2000000", "fastuntil": "10000", "checkpointevery": "200000",
         "vseed": str(seeds["velocity_seed"]), "lseed": str(seeds["langevin_seed"]),
@@ -1944,7 +1945,7 @@ def test_21step_returns_to_the_density_and_shape_of_its_cell(tmp_path, density):
     seeds = json.loads((replica / "seeds.json").read_text())
     box = np.array(seeds["box_lengths"])
     assert box[2] > 1.5 * box[0]
-    command = ["lmp", "-in", str(KG / "21step.in"), "-nocite", "-screen", "none"]
+    command = ["lmp", "-in", str(PROTOCOLS / "21step.in"), "-nocite", "-screen", "none"]
     variables = {"wca": kg.MODEL.directory, "ktheta": 1.5, "nprod": 100}
     variables |= {"nextfile": STAGES / "production.in", "stepsperps": 1}
     variables |= {"fastuntil": 100, "checkpointevery": 100}
@@ -1999,7 +2000,7 @@ def test_the_package_works_from_a_directory_with_a_space(tmp_path):
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
     copy = tmp_path / "site packages"
-    shutil.copytree(KG.parents[1], copy / "polyequil")
+    shutil.copytree(PROTOCOLS.parents[1], copy / "polyequil")
     protocol = copy / "polyequil/melts/protocols/svaneborg2016.in"
     protocol.write_text("# the copy in use\n" + protocol.read_text())
     command = [sys.executable, "-m", "polyequil.melts.models.kg"]
@@ -2074,7 +2075,7 @@ def test_regression_D021_a_dense_part_beyond_the_run_is_cut_back(
     trajectories = []
     for name, dense in (("default", fastuntil), ("reference", nprod)):
         replica = cell(tmp_path / name, kuhn=False, kappa=0.0)
-        command = ["lmp", "-in", str(KG / "fast_pushoff.in"), "-nocite"]
+        command = ["lmp", "-in", str(PROTOCOLS / "fast_pushoff.in"), "-nocite"]
         command += ["-screen", "none"]
         for variable, value in (variables | {"fastuntil": dense}).items():
             if value is not None:

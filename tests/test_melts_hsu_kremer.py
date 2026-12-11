@@ -21,7 +21,7 @@ from hypothesis import strategies as st
 from polyequil.errors import ValidationError
 from polyequil.melts.models.hsu_kremer import potentials as hk
 
-KG = Path(__file__).resolve().parents[1] / "src/polyequil/melts/protocols"
+PROTOCOLS = Path(__file__).resolve().parents[1] / "src/polyequil/melts/protocols"
 R_CUT = 2 ** (1 / 6)
 R_ATT = math.sqrt(2.0) * R_CUT
 ALPHA, A_THETA = 0.5145, 4.5
