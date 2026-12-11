@@ -43,11 +43,10 @@ from polyequil.orientational_susceptibility.field import (
     mean_p2,
     unit_direction,
 )
-from tests.conftest import chain_frame, rod_order, with_kg_forcefield
+from tests.conftest import STAGES, chain_frame, rod_order, with_kg_forcefield
 from tests.strategies import directions, frames
 
 HERE = Path(driver.__file__).resolve().parent
-STAGES = HERE.parent / "melts" / "stages"
 BIG_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 20.0))
 strengths = st.floats(-2.0, 2.0, allow_nan=False)
 SERIES = (1 / 5, 1 / 35, -1 / 175)  # <P2> = a/5 + a^2/35 - a^3/175, design T8

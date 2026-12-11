@@ -84,8 +84,8 @@ def test_no_package_folder_has_a_name_the_repository_ignores():
 
     hatchling and ruff follow .gitignore, and pytest does not collect from
     folders named build or dist: a subpackage with such a name is tracked by
-    git but missing from an installed package (this happened with
-    polyequil/melts/build).
+    git but missing from an installed package (this happened to a folder
+    named build under polyequil/melts, before it was called cell).
     """
     ignored = {"build", "dist"}  # pytest's norecursedirs that could name a package
     for line in (REPO / ".gitignore").read_text().splitlines():

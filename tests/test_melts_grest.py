@@ -25,8 +25,8 @@ from polyequil.melts.cell import make_protocol
 from polyequil.melts.model import Model
 from polyequil.melts.models import grest
 from polyequil.melts.models.grest import model
+from tests.conftest import PROTOCOLS
 
-PROTOCOLS = driver.PROTOCOLS_DIR
 FORCEFIELD = model.DIRECTORY / "forcefield.in"
 WCA_CUTOFF = 2 ** (1 / 6)
 # Variables forcefield.in may use without defining them: the driver passes them.

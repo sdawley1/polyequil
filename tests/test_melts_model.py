@@ -1,8 +1,13 @@
 """Tests of the model description (polyequil.melts.model)."""
 
 import dataclasses
+import re
+import tempfile
+from pathlib import Path
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from polyequil.errors import ValidationError
 from polyequil.melts.model import Model
@@ -77,3 +82,34 @@ def test_the_kremer_grest_model_is_the_one_melts_are_prepared_with():
     assert kg.MODEL.hashed_files() == ("forcefield.in",)
     for model in (grest.MODEL, hsu_kremer.MODEL):
         assert model.switch_on and model.prefix() == f"{model.name}_"
+
+
+names = st.from_regex(r"[a-z][a-z0-9_]{0,8}", fullmatch=True)
+
+
+@given(
+    name=names,
+    prefix=st.none() | st.text(max_size=6) | st.integers(),
+    switch_on=st.booleans() | st.sampled_from([0, 1, "yes", None]),
+)
+@example(name="kg", prefix="", switch_on=False)  # Kremer-Grest
+@example(name="grest", prefix=None, switch_on=True)  # the default
+def test_a_model_has_a_prefix_or_is_refused(name, prefix, switch_on):
+    """A model exists exactly for a bool switch_on and a set_prefix that is
+    None or made of lower-case letters, digits and "_"; its prefix is then the
+    one given, or the name and an underscore, and can start a directory name."""
+    valid = isinstance(switch_on, bool) and (
+        prefix is None
+        or (isinstance(prefix, str) and re.fullmatch(r"[a-z0-9_]*", prefix) is not None)
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "forcefield.in").write_text("")
+        options = {"name": name, "files": (), "set_prefix": prefix}
+        if not valid:
+            with pytest.raises(ValidationError, match=r"switch_on|set_prefix"):
+                make(Path(tmp), switch_on=switch_on, **options)
+            return
+        model = make(Path(tmp), switch_on=switch_on, **options)
+    assert model.switch_on is switch_on
+    assert model.prefix() == (f"{name}_" if prefix is None else prefix)
+    assert re.fullmatch(r"[a-z0-9_]*", model.prefix())

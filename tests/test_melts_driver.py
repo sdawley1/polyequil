@@ -29,6 +29,7 @@ from polyequil.melts import driver
 from polyequil.melts.model import Model
 from polyequil.melts.volume import box_edges
 from polyequil.observables.structure import structure_factor
+from tests.conftest import fake_lammps, signal_at_lammps_call
 
 SET = "toy_N20_k0.0_fjc_isothermal_T0.5_P0"
 ISOTHERMAL = ("--history", "isothermal", "--temperature", "0.5", "--hold-time", "10")
@@ -713,11 +714,7 @@ def test_a_model_variable_may_not_shadow_the_drivers(tmp_path, toy, lmp):
 def test_sigterm_stops_lammps(tmp_path, toy):
     """SIGTERM ends the running stand-in for LAMMPS and frees the lock."""
     model, _ = toy
-    fake = tmp_path / "slow_lmp"
-    fake.write_text(
-        '#!/bin/sh\n[ "$1" = "-h" ] && exit 0\ntouch started\nexec sleep 60\n'
-    )
-    fake.chmod(0o755)
+    fake = fake_lammps(tmp_path / "slow_lmp", "touch started\nexec sleep 60\n")
     script = tmp_path / "toy_command.py"
     script.write_text(textwrap.dedent(f"""\
         from pathlib import Path
@@ -1411,20 +1408,6 @@ def test_replica_directories_beyond_the_count_are_refused(made, asked):
 # ----- continuations that never start leave no trace -----
 
 
-def stop_at_first_lammps(monkeypatch):
-    """Make the first LAMMPS call of the driver receive SIGTERM instead."""
-    real, state = driver._lammps, {"n": 0}
-
-    def first_call_gets_sigterm(session, directory, script, variables):
-        state["n"] += 1
-        if state["n"] == 1:
-            session.on_signal(signal.SIGTERM, None)
-            return False
-        return real(session, directory, script, variables)
-
-    monkeypatch.setattr(driver, "_lammps", first_call_gets_sigterm)
-
-
 @pytest.mark.parametrize(
     ("interrupt", "key", "dump", "marker"),
     [
@@ -1448,7 +1431,7 @@ def test_regression_D029_a_signal_leaves_no_record_of_continuations_not_started(
     monkeypatch.delenv(interrupt)
     calls(tmp_path, clear=True)
     capsys.readouterr()
-    stop_at_first_lammps(monkeypatch)
+    signal_at_lammps_call(monkeypatch, 1)
     assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=3) == 128 + signal.SIGTERM
     assert not calls(tmp_path)  # LAMMPS was never started
     out = capsys.readouterr().out

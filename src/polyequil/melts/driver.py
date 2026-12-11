@@ -1757,10 +1757,8 @@ def _lammps(
     """Run LAMMPS on a file in a replica or stage directory; return success."""
     command = [*session.a.lammps_command, "-in", str(script), "-nocite"]
     command += ["-screen", "none"]
-    if script.name in (
-        "resume.in",
-        "stage_resume.in",
-    ):  # keep the log of the first part
+    # A continuation keeps the log of the first part.
+    if script.name in ("resume.in", "stage_resume.in"):
         command += ["-log", f"log.{script.stem}.lammps"]
     for name, value in variables.items():
         command += ["-var", name, str(value)]

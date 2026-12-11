@@ -19,9 +19,9 @@ Everything is in Lennard-Jones reduced units (sigma, eps, tau, k_B = 1).
 
 This module holds the cutoff, the pair energy and force as Python functions
 (for tests and documentation; LAMMPS computes its own), the paper's reference
-values, the two hooks the shared driver of the attractive models
-(polyequil.melts) calls, check_kappa and write_files, and, at the end,
-the join with that driver: MODEL and main(), the command polyequil-grest.
+values, the two hooks the shared driver (polyequil.melts.driver) calls,
+check_kappa and write_files, and, at the end, the join with that driver:
+MODEL and main(), the command polyequil-grest.
 
 Published values kept here, with what the paper says about them:
 
@@ -482,7 +482,7 @@ MODEL = Model(
 def main(argv: Sequence[str] | None = None) -> None:
     """Build and run Grest melts: the command polyequil-grest.
 
-    The shared driver of the attractive models with this module's MODEL
+    The shared driver with this module's MODEL
     (polyequil.melts.driver.main, whose docstring describes the options,
     the run sets and the files). --help shows the driver's description and
     then HELP_NOTES, what is particular to Grest's model.

@@ -26,10 +26,10 @@ from polyequil.io.lammps import convert_lammps, read_log
 from polyequil.melts import driver
 from polyequil.melts.models.grest import model
 from polyequil.trajectory import Trajectory
+from tests.conftest import PROTOCOLS as PROTOCOLS_DIR
 
 pytestmark = pytest.mark.lammps
 
-PROTOCOLS_DIR = driver.PROTOCOLS_DIR
 N_CHAINS, N_BEADS = 30, 12
 PRODUCTION_STEPS = 4000  # 20 tau of the default timestep, 0.005
 MIN_EDGE = 2 * (model.CUTOFF + model.SKIN)

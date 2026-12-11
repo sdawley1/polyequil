@@ -29,10 +29,9 @@ from polyequil.errors import FormatError, ValidationError
 from polyequil.melts import driver
 from polyequil.melts.cell import _data, build_melt, make_protocol, prepack
 from polyequil.melts.models import grest, kg
+from tests.conftest import PROTOCOLS, STAGES, fake_lammps, signal_at_lammps_call
 from tests.strategies import calls_among_replicas, unreadable_checkpoints
 
-PROTOCOLS = driver.PROTOCOLS_DIR
-STAGES = driver.STAGES
 TABLE_FILES = ("gamers.in", "svaneborg2016.in", "auhl2003.in")
 PROTOCOL_FILES = ("fast_pushoff.in", "bruteforce.in", "21step.in", *TABLE_FILES)
 kappas = st.floats(-1.0, 5.0)
@@ -1238,12 +1237,8 @@ def test_the_force_field_is_written_once_and_included_elsewhere():
 def test_a_run_set_has_the_name_layout_and_records_it_always_had(tmp_path):
     """No model prefix, the replica's files in rep<NNN>/, set.json with the
     options of the preparation and nothing of a thermal history."""
-    fake = tmp_path / "fake_lmp"
-    fake.write_text(
-        '#!/bin/sh\n[ "$1" = "-h" ] && exit 0\necho "$@" > called\n'
-        "touch traj.lammpstrj final.data final.restart\n"
-    )
-    fake.chmod(0o755)
+    body = 'echo "$@" > called\ntouch traj.lammpstrj final.data final.restart\n'
+    fake = fake_lammps(tmp_path / "fake_lmp", body)
     done = run_driver(tmp_path / "runs", "--kappa", "1.5", "--replicas", "1",
                       lammps=str(fake))  # fmt: skip
     assert done.returncode == 0 and "1 replicas in" in done.stdout
@@ -1269,13 +1264,24 @@ def test_a_run_set_has_the_name_layout_and_records_it_always_had(tmp_path):
     }  # fmt: skip
 
 
+def test_a_stiffness_given_twice_makes_one_set(tmp_path):
+    """Repeated --kappa values, 0 and -0.0 among them, are one set each: its
+    replicas are queued once, not built once and skipped as locked."""
+    arguments = ["--kappa", "0", "1.5", "-0.0", "1.5", "--replicas", "1"]
+    done = run_driver(tmp_path, *arguments, "--jobs", "1")
+    assert done.returncode == 1 and "2 replicas in" in done.stdout
+    assert "skip" not in done.stdout and done.stderr.count("FAILED") == 2
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "N20_k0.0_fjc",
+        "N20_k1.5_fjc",
+    ]
+
+
 def test_a_set_made_before_is_continued_and_keeps_its_first_provenance(tmp_path):
     """A replica recorded with the file names of an earlier version (kg's
     driver.py, fast_pushoff.in, ...) is continued; what is used now is added
     under later_provenance, once."""
-    fake = tmp_path / "fake_lmp"
-    fake.write_text('#!/bin/sh\n[ "$1" = "-h" ] && exit 0\nexit 1\n')
-    fake.chmod(0o755)
+    fake = fake_lammps(tmp_path / "fake_lmp", "exit 1\n")
     arguments = ["--kappa", "1.5", "--replicas", "1", "--jobs", "1"]
     assert run_driver(tmp_path, *arguments, lammps=str(fake)).returncode == 1
     replica = tmp_path / "N20_k1.5_fjc/rep000"
@@ -1574,11 +1580,7 @@ def test_an_unreadable_record_is_rebuilt(tmp_path):
 
 def test_sigterm_stops_lammps(tmp_path):
     """SIGTERM ends the running stand-in for LAMMPS and frees the lock."""
-    fake = tmp_path / "fake_lmp"
-    fake.write_text(
-        '#!/bin/sh\n[ "$1" = "-h" ] && exit 0\ntouch started\nexec sleep 60\n'
-    )
-    fake.chmod(0o755)
+    fake = fake_lammps(tmp_path / "fake_lmp", "touch started\nexec sleep 60\n")
     command = [
         sys.executable,
         "-m",
@@ -1659,9 +1661,7 @@ def test_truncate_dump_validates_and_ignores_a_missing_file(tmp_path):
 
 def test_production_resumes_from_the_newest_checkpoint(tmp_path):
     """A prepared replica with checkpoints is continued with resume.in."""
-    fake = tmp_path / "fake_lmp"
-    fake.write_text('#!/bin/sh\n[ "$1" = "-h" ] && exit 0\necho "$@" > called\n')
-    fake.chmod(0o755)
+    fake = fake_lammps(tmp_path / "fake_lmp", 'echo "$@" > called\n')
     arguments = ["--kappa", "1.5", "--replicas", "1", "--jobs", "1"]
     assert run_driver(tmp_path / "runs", *arguments).returncode == 1  # built
     replica = tmp_path / "runs/N20_k1.5_fjc/rep000"
@@ -1697,20 +1697,6 @@ def interrupted_set(runs, n_replicas):
         (replica / "checkpoint.200.restart").write_text("")
         (replica / "traj.lammpstrj").write_text("".join(dump_text([0, 100, 200, 300])))
     return arguments, replicas
-
-
-def signal_at_lammps_call(patch, number):
-    """Make the driver's LAMMPS call `number` receive SIGTERM; earlier ones succeed."""
-    made = []
-
-    def call(session, directory, script, variables):
-        made.append(script.name)
-        if len(made) == number:
-            session.on_signal(signal.SIGTERM, None)
-        return len(made) < number
-
-    patch.setattr(driver, "_lammps", call)
-    return made
 
 
 @settings(max_examples=10, deadline=None)

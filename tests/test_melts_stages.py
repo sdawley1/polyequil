@@ -1,4 +1,4 @@
-"""Tests of the LAMMPS stages shared by the attractive models.
+"""Tests of the LAMMPS files of the stages: productions, switch-on, history.
 
 The files of src/polyequil/melts/stages (switch_on.in, stage.in,
 stage_resume.in, nvt.in, resume.in, production.in) are run directly with
@@ -23,9 +23,8 @@ from hypothesis import strategies as st
 from polyequil.io.lammps import read_log
 from polyequil.melts import driver
 from polyequil.melts.cell import _data
+from tests.conftest import PROTOCOLS, STAGES
 
-PROTOCOLS = driver.PROTOCOLS_DIR
-STAGES = driver.STAGES
 WCA = driver.WCA  # the directory of the Kremer-Grest force field
 
 FORCEFIELD = """\
