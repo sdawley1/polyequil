@@ -180,26 +180,43 @@ version and date.
   Kremer-Grest is the model `polyequil.melts.models.kg` (no switch-on, no
   thermal history; `Model` gains `switch_on` and `set_prefix`), and
   `polyequil-kg` is that driver with it, as `polyequil-grest` and
-  `polyequil-hsu-kremer` are with theirs. The Kremer-Grest force field is
-  written once, in `models/kg/forcefield.in`, which the six protocols,
-  `handover.in` and the production include. A protocol ends with the file
-  the driver names (`nextfile`: `stages/production.in`, or
-  `stages/switch_on.in`, the former `stages/production.in`) in place of
-  `${kg}/production.in` in a directory chosen by the model. Run sets keep
-  their names and layout and the trajectories are unchanged byte for byte;
-  the provenance in `seeds.json` names every file by its path below
-  `polyequil/melts/` and records the model, and a `polyequil-kg` replica
-  continued with other files keeps its first provenance and lists the new
-  one under `later_provenance` (WP7).
+  `polyequil-hsu-kremer` are with theirs; as a module it is
+  `python -m polyequil.melts.models.kg` (it was `polyequil.kg.driver`). Run
+  sets keep their names and layout and the trajectories are unchanged byte
+  for byte. What changes for a user (WP7):
+  - The Kremer-Grest force field is written once, in
+    `models/kg/forcefield.in`. Five protocols, `handover.in` and a continued
+    production include it; `auhl2003.in` reaches it through `handover.in`.
+  - A LAMMPS file run by hand takes other variables. In place of `-var kg`,
+    a protocol needs `-var wca` (the directory `models/kg`), `-var nextfile`
+    (the file it ends with: `stages/production.in`, or `stages/switch_on.in`,
+    the former `stages/production.in` of the attractive models) and, for
+    `gamers.in`, `svaneborg2016.in` and `auhl2003.in`, `-var protocols` (the
+    directory `protocols/`, for `handover.in`). The Kremer-Grest production
+    is `stages/production.in`; `stages/resume.in` continues it with
+    `-var nextfile` and `-var wca`.
+  - A continued `polyequil-kg` production writes the reading of the restart
+    file and the force field into `log.production.lammps`;
+    `log.resume.lammps` is still made, and holds only the few lines that
+    lead there.
+  - `polyequil-kg` goes back through every older checkpoint when one cannot
+    be continued, and runs the protocol again if none can (D-036).
+  - Values of `--kappa` given twice make one set, 0 and -0.0 included; they
+    were queued twice, and the second was skipped as locked.
+  - `seeds.json`: the provenance names every file by its path from
+    `polyequil/melts/` (`../_run.py` for the shared helpers) and records the
+    model. A replica continued with other files keeps its first provenance
+    and lists the new one under `later_provenance`, for `polyequil-kg` too,
+    which replaced the record before; its entry says "continued production"
+    or "protocol and production". Because the names changed, every replica
+    made before, of any model, gains one such entry when it is next run.
+  - `polyequil-kg --help` starts with the model and its citation, says
+    "the driver" and `protocols/<protocol>.in` where it said "this module"
+    and "in this directory", describes `later_provenance`, no longer ends
+    with the author and date, and names the command `polyequil-kg` in its
+    usage line however it is run.
 
 ### Fixed
-
-- D-021: `production.in` cuts a `fastuntil` beyond `nprod` back to `nprod`;
-  by hand, a production shorter than the default 10000 dense steps stopped
-  with "Invalid math function" (WP7).
-- D-030: `polyequil-kg` stopping on a signal no longer records a resume, cuts
-  the trajectory and prints "resuming" for replicas whose continuation never
-  starts (WP7).
 
 - D-007: `density_index`, `orientational_index`, and `normalized_msid` raise
   `ValidationError` (not a bare `ValueError`/`TypeError`) for a length or
@@ -214,6 +231,16 @@ version and date.
   box edge wide, not half of it, for chains longer than the box is wide
   (`build_melt --alignment`); probes of half the width left the density
   fluctuations across the box in place (WP7, #21).
+- D-021: `production.in` cuts a `fastuntil` beyond `nprod` back to `nprod`;
+  by hand, a production shorter than the default 10000 dense steps stopped
+  with "Invalid math function" (WP7).
+- D-030: `polyequil-kg` stopping on a signal no longer records a resume, cuts
+  the trajectory and prints "resuming" for replicas whose continuation never
+  starts (WP7).
+- D-035: a command stopping on a signal no longer adds its files to the
+  provenance of replicas for which LAMMPS was never started (WP7).
+- D-036: `polyequil-kg` no longer reports a production FAILED once two
+  checkpoints cannot be continued; see "Changed" (WP7).
 
 ## [0.1.0] - 2026-11-25
 
