@@ -175,8 +175,7 @@ version and date.
   differ and one is added (`_run.py`, the shared helpers), and two texts of
   the Hsu-Kremer model name the package differently (the header comment of
   its pair table and one entry of `our_choices`).
-<<<<<<< HEAD
-  Older entries below name the modules as they were (WP7).
+  Older entries below name the modules as they were (WP7, #28).
 - One driver, `polyequil.melts.driver.main(model)`, runs every model:
   Kremer-Grest is the model `polyequil.melts.models.kg` (no switch-on, no
   thermal history; `Model` gains `switch_on` and `set_prefix`), and
@@ -216,9 +215,6 @@ version and date.
     and "in this directory", describes `later_provenance`, no longer ends
     with the author and date, and names the command `polyequil-kg` in its
     usage line however it is run.
-=======
-  Older entries below name the modules as they were (WP7, #28).
->>>>>>> wp7-melts-move
 
 ### Fixed
 
