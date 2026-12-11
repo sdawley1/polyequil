@@ -30,7 +30,11 @@ from polyequil.melts import driver
 from polyequil.melts.cell import _data, build_melt, make_protocol, prepack
 from polyequil.melts.models import grest, kg
 from tests.conftest import PROTOCOLS, STAGES, fake_lammps, signal_at_lammps_call
-from tests.strategies import calls_among_replicas, unreadable_checkpoints
+from tests.strategies import (
+    calls_among_replicas,
+    locked_replicas,
+    unreadable_checkpoints,
+)
 
 TABLE_FILES = ("gamers.in", "svaneborg2016.in", "auhl2003.in")
 PROTOCOL_FILES = ("fast_pushoff.in", "bruteforce.in", "21step.in", *TABLE_FILES)
@@ -1558,13 +1562,60 @@ def test_a_set_recorded_before_alignment_is_still_accepted(tmp_path):
     assert (tmp_path / "N20_k1.5_fjc/rep001/initial.data").exists()
 
 
-def test_a_locked_replica_is_skipped(tmp_path):
-    replica = tmp_path / "N20_k1.5_fjc/rep000"
-    replica.mkdir(parents=True)
-    (replica / ".lock").write_text("held by a test")
-    done = run_driver(tmp_path, "--kappa", "1.5", "--replicas", "1")
-    assert done.returncode == 0 and "locked" in done.stdout
-    assert not (replica / "initial.data").exists()
+def run_with_locked(runs, patch, n_replicas, locked):
+    """Run polyequil-kg on one set whose replicas `locked` another run holds.
+
+    The other replicas are prepared and simulated by stand-ins that succeed.
+    Returns the exit status, the held replicas and the names of those run.
+    """
+    held = [runs / f"N20_k1.5_fjc/rep{r:03d}" for r in sorted(locked)]
+    for replica in held:
+        replica.mkdir(parents=True)
+        (replica / ".lock").write_text("held by a test")
+    ran = []
+    patch.setattr(driver, "_prepare", lambda run, kappa, replica, r: True)
+    patch.setattr(
+        driver, "_simulate", lambda run, kappa, replica: not ran.append(replica.name)
+    )
+    arguments = ["--runs", str(runs), "--n-chains", "40", "--n-beads", "20"]
+    arguments += ["--kappa", "1.5", "--replicas", str(n_replicas), "--jobs", "1"]
+    try:
+        kg.main([*arguments, "--lammps", "true"])
+    except SystemExit as stop:
+        return stop.code, held, ran
+    return 0, held, ran
+
+
+def test_regression_D037_a_replica_held_by_another_run_is_not_a_success(
+    tmp_path, monkeypatch, capsys
+):
+    """D-037: polyequil-kg skipped a replica that held a .lock and exited with
+    status 0, as if the set were complete (the other models exit with 1)."""
+    status, (held,), ran = run_with_locked(tmp_path / "runs", monkeypatch, 3, {1})
+    assert status == 1
+    printed = capsys.readouterr()
+    assert f"skip (locked by another run): {held}" in printed.out
+    assert f"NOT RUN: {held}" in printed.err and ".lock" in printed.err
+    assert ran == ["rep000", "rep002"]  # the others are not held up
+    assert (held / ".lock").exists() and not (held / "initial.data").exists()
+
+
+@settings(max_examples=25, deadline=None)
+@given(locked_replicas())
+@example((3, {1}))  # the repro of D-037
+@example((1, {0}))
+@example((2, set()))
+def test_the_exit_status_says_whether_every_replica_was_run(case):
+    """Generalizes D-037: the status is 0 exactly when no replica is held;
+    the replicas that are not held are run either way, the held ones never."""
+    n_replicas, locked = case
+    with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch:
+        status, held, ran = run_with_locked(
+            Path(tmp) / "runs", patch, n_replicas, locked
+        )
+        assert status == (1 if locked else 0)
+        assert ran == [f"rep{r:03d}" for r in range(n_replicas) if r not in locked]
+        assert all((replica / ".lock").exists() for replica in held)
 
 
 def test_an_unreadable_record_is_rebuilt(tmp_path):
