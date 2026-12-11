@@ -214,6 +214,123 @@ def test_pool_ages_rejects_bad_input(kappa):
         estimate.pool_ages(kappa)
 
 
+def test_pool_ages_keeps_each_parents_values_read_only():
+    kappa = np.array([[0.044, 0.046], [0.046, 0.044], [0.045, 0.045]])
+    pooled = estimate.pool_ages(kappa)
+    np.testing.assert_array_equal(pooled.per_parent, kappa)
+    with pytest.raises(ValueError, match="read-only"):
+        pooled.per_parent[0, 0] = 1.0
+
+
+# ============================================================
+# kappa_T_from_response
+# ============================================================
+
+
+def _response(moduli_by_run, curvature=50.0, rho0=0.85, strains=STRAINS):
+    """Run means of an equation of state P = 5 + K x + c x^2, x = ln(rho/rho0)."""
+    k = np.asarray(moduli_by_run, dtype=float)[..., None]
+    density = np.broadcast_to(
+        rho0 * (1.0 + np.asarray(strains)), (*k.shape[:-1], len(strains))
+    )
+    x = np.log(density / rho0)
+    return density.copy(), 5.0 + k * x + curvature * x**2
+
+
+def test_kappa_t_from_response_recovers_each_modulus_and_pools_them():
+    moduli_by_run = 22.0 + 0.1 * np.arange(3)[:, None] + 0.01 * np.arange(2)
+    density, pressure = _response(moduli_by_run)
+    result = estimate.kappa_T_from_response(STRAINS, density, pressure)
+    np.testing.assert_allclose(result.per_parent, 1.0 / moduli_by_run, rtol=1e-9)
+    expected = estimate.pool_ages(1.0 / moduli_by_run)
+    np.testing.assert_allclose(result.pooled.value, expected.pooled.value, rtol=1e-9)
+    np.testing.assert_allclose(result.pooled.error, expected.pooled.error, rtol=1e-6)
+    assert result.parent_count == 3
+
+
+def test_kappa_t_from_response_of_an_ideal_gas_is_one_over_the_density():
+    """At T = 1, P = rho, so K = rho0 and kappa_T = 1 / rho0.
+
+    P = rho0 exp(x) is not a quadratic in x: the fit is off by its cubic term,
+    about 1e-4 at strains of 2 % (as in the bulk_modulus example).
+    """
+    density = np.broadcast_to(0.85 * (1.0 + STRAINS), (2, 1, STRAINS.size))
+    result = estimate.kappa_T_from_response(STRAINS, density, density)
+    np.testing.assert_allclose(result.per_parent, 1.0 / 0.85, rtol=2e-4)
+
+
+@given(
+    st.lists(st.lists(moduli, min_size=2, max_size=2), min_size=2, max_size=4),
+    curvatures,
+)
+def test_kappa_t_from_response_is_a_fit_per_run_then_pool_ages(rows, curvature):
+    density, pressure = _response(rows, curvature)
+    noise = np.random.default_rng(len(rows)).normal(0.0, 0.01, pressure.shape)
+    pressure = pressure + noise
+    result = estimate.kappa_T_from_response(STRAINS, density, pressure)
+    kappa = np.empty(density.shape[:2])
+    for m in range(kappa.shape[0]):
+        for a in range(kappa.shape[1]):
+            modulus = estimate.bulk_modulus(
+                density[m, a], pressure[m, a], reference_density=density[m, a, 2]
+            )
+            kappa[m, a] = 1.0 / modulus
+    expected = estimate.pool_ages(kappa)
+    np.testing.assert_array_equal(result.per_parent, kappa)
+    for got, want in (
+        (result.pooled, expected.pooled),
+        (result.per_age, expected.per_age),
+    ):
+        np.testing.assert_array_equal(got.value, want.value)
+        np.testing.assert_array_equal(got.error, want.error)
+    assert result.age_t == expected.age_t
+
+
+@given(
+    st.lists(st.lists(moduli, min_size=1, max_size=1), min_size=2, max_size=4),
+    curvatures,
+    st.permutations(range(STRAINS.size)),
+)
+def test_kappa_t_from_response_does_not_depend_on_the_order_of_the_strains(
+    rows, curvature, order
+):
+    density, pressure = _response(rows, curvature)
+    a = estimate.kappa_T_from_response(STRAINS, density, pressure)
+    b = estimate.kappa_T_from_response(
+        STRAINS[order], density[..., order], pressure[..., order]
+    )
+    np.testing.assert_allclose(a.per_parent, b.per_parent, rtol=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("strains", "shape", "message"),
+    [
+        ([-0.01, 0.01, 0.02], (2, 1, 3), "0"),  # no reference run
+        ([-0.01, 0.0, 0.0], (2, 1, 3), "repeat"),
+        ([-0.01, 0.0, 0.01], (2, 1, 4), "shape"),
+        ([-0.01, 0.0, 0.01], (2, 3), "shape"),
+        ([-0.01, 0.0, 0.01], (1, 1, 3), "parents"),
+    ],
+)
+def test_kappa_t_from_response_rejects_bad_input(strains, shape, message):
+    density = np.full(shape, 0.85)
+    with pytest.raises(ValidationError, match=message):
+        estimate.kappa_T_from_response(strains, density, density)
+
+
+def test_kappa_t_from_response_rejects_values_that_are_not_finite():
+    density, pressure = _response([[22.0], [22.0]])
+    pressure[1, 0, 3] = np.nan
+    with pytest.raises(ValidationError, match="finite"):
+        estimate.kappa_T_from_response(STRAINS, density, pressure)
+
+
+def test_kappa_t_from_response_names_the_run_with_a_modulus_that_is_not_positive():
+    density, pressure = _response([[22.0, 22.0], [22.0, -3.0]], curvature=0.0)
+    with pytest.raises(ValidationError, match=r"parent 1, age 1"):
+        estimate.kappa_T_from_response(STRAINS, density, pressure)
+
+
 # ============================================================
 # frames and ages
 # ============================================================
@@ -397,10 +514,13 @@ def test_analysis_recovers_the_equation_of_state_written_to_the_logs(tmp_path):
                 run = driver.run_directory(tmp_path, f"rep{r:03d}", step, strain)
                 write_log(run / "log.lammps", density, 5.0 + modulus * x + 50 * x**2)
     replicas = [f"rep{r:03d}" for r in range(3)]
-    kappa, checks = driver.analyse(tmp_path, replicas, steps, strains, discard=0.5)
-    np.testing.assert_allclose(kappa, expected, rtol=1e-9)
+    result, checks = driver.analyse(tmp_path, replicas, steps, strains, discard=0.5)
+    np.testing.assert_allclose(result.per_parent, expected, rtol=1e-9)
     assert len(checks) == 6
     assert checks[0]["replica"] == "rep000"
+    np.testing.assert_allclose(
+        [check["kappa_t"] for check in checks], expected.ravel(), rtol=1e-9
+    )
     np.testing.assert_allclose(checks[0]["pressure"][2], 5.0, rtol=1e-12)
     # the two-point values carry the cubic error of the quadratic only
     np.testing.assert_allclose(

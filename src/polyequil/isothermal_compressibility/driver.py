@@ -14,8 +14,8 @@ box and the beads are rescaled affinely, then the melt runs with the force
 field, integrator, thermostat and timestep of production, logging the
 pressure. For each parent and age, P is then fitted by a quadratic in
 ln(rho / rho0) over the mean pressures after the transient; its slope is the
-bulk modulus K and kappa_T = 1 / K (estimate.bulk_modulus). Error bars come
-from the spread across parents (estimate.pool_ages).
+bulk modulus K and kappa_T = 1 / K; error bars come from the spread across
+parents (estimate.kappa_T_from_response).
 
 The set says how it was run. The model, the temperature, the timestep and
 the damping time of the thermostat are read from the set's own records
@@ -121,7 +121,6 @@ from typing import Any
 
 # ----- third party -----
 import numpy as np
-from numpy.typing import NDArray
 
 # ----- local -----
 from polyequil._run import (
@@ -141,7 +140,7 @@ from polyequil.isothermal_compressibility.estimate import (
     AGE_SIGNIFICANCE,
     PooledCompressibility,
     bulk_modulus,
-    pool_ages,
+    kappa_T_from_response,
     run_average,
 )
 from polyequil.melts import runset
@@ -375,8 +374,8 @@ def analyse(
     strains: Sequence[float],
     *,
     discard: float,
-) -> tuple[NDArray[np.float64], list[dict[str, Any]]]:
-    r"""Return kappa_T of every parent at every age from the finished runs' logs.
+) -> tuple[PooledCompressibility, list[dict[str, Any]]]:
+    r"""Return kappa_T of the parents at their ages from the finished runs' logs.
 
     Parameters
     ----------
@@ -393,8 +392,10 @@ def analyse(
 
     Returns
     -------
-    tuple[NDArray[np.float64], list[dict[str, Any]]]
-        kappa_T with shape (len(replicas), len(steps)), and one record of
+    tuple[PooledCompressibility, list[dict[str, Any]]]
+        kappa_T from
+        :func:`~polyequil.isothermal_compressibility.estimate.kappa_T_from_response`,
+        whose ``per_parent`` has shape (len(replicas), len(steps)), and one record of
         checks per parent and age: ``replica``, ``step``, ``density``,
         ``pressure``, ``temperature`` and ``pressure_drift`` per strain,
         ``kappa_t`` from the fit, and ``two_point_kappa_t`` per symmetric
@@ -405,43 +406,51 @@ def analyse(
     ValidationError
         If a run is not finished, 0 is not among the strains, or
         :func:`~polyequil.isothermal_compressibility.estimate.run_average`
-        or :func:`~polyequil.isothermal_compressibility.estimate.bulk_modulus`
-        rejects the logged values.
+        or :func:`~polyequil.isothermal_compressibility.estimate.kappa_T_from_response`
+        rejects the logged values, or there are fewer than two replicas.
     FormatError
         If a log has no thermo block.
 
     Examples
     --------
-    Logs of an ideal gas at T = 1 (P = rho), for which kappa_T = 1 / rho0:
+    Logs of two parents of an ideal gas at T = 1 (P = rho), for which
+    kappa_T = 1 / rho0:
 
     >>> import tempfile
     >>> from polyequil.isothermal_compressibility.driver import analyse, run_directory
     >>> strains = [-0.01, 0.0, 0.01]
     >>> with tempfile.TemporaryDirectory() as tmp:
-    ...     for strain in strains:
-    ...         rho = 0.85 * (1.0 + strain)
-    ...         run = run_directory(Path(tmp), "rep000", 0, strain)
-    ...         run.mkdir(parents=True)
-    ...         rows = "".join(f"{i} {i}.0 1.0 {rho} {rho}\n" for i in range(3))
-    ...         text = "Step Time Temp Press Density\n" + rows + "Loop time of 1 s\n"
-    ...         _ = (run / "log.lammps").write_text(text)
-    ...     kappa, checks = analyse(Path(tmp), ["rep000"], [0], strains, discard=0.0)
-    >>> round(float(kappa[0, 0]) * 0.85, 4)
+    ...     for replica in ("rep000", "rep001"):
+    ...         for strain in strains:
+    ...             rho = 0.85 * (1.0 + strain)
+    ...             run = run_directory(Path(tmp), replica, 0, strain)
+    ...             run.mkdir(parents=True)
+    ...             rows = "".join(f"{i} {i}.0 1.0 {rho} {rho}\n" for i in range(3))
+    ...             head = "Step Time Temp Press Density\n"
+    ...             text = head + rows + "Loop time of 1 s\n"
+    ...             _ = (run / "log.lammps").write_text(text)
+    ...     replicas = ["rep000", "rep001"]
+    ...     result, checks = analyse(Path(tmp), replicas, [0], strains, discard=0.0)
+    >>> round(float(result.per_parent[0, 0]) * 0.85, 4)
     1.0
     >>> [round(value, 4) for value in checks[0]["density"]]
     [0.8415, 0.85, 0.8585]
     """
     if 0.0 not in strains:
         raise ValidationError("the strains must include 0, the reference run")
-    kappa = np.empty((len(replicas), len(steps)))
+    shape = (len(replicas), len(steps), len(strains))
+    density, pressure = np.empty(shape), np.empty(shape)
     checks = []
     for r, replica in enumerate(replicas):
         for a, step in enumerate(steps):
             runs = [run_directory(out, replica, step, strain) for strain in strains]
             record = _fit_runs(runs, strains, discard)
-            kappa[r, a] = record["kappa_t"]
+            density[r, a], pressure[r, a] = record["density"], record["pressure"]
             checks.append({"replica": replica, "step": int(step), **record})
-    return kappa, checks
+    result = kappa_T_from_response(strains, density, pressure)
+    for check, kappa in zip(checks, result.per_parent.ravel(), strict=True):
+        check["kappa_t"] = float(kappa)
+    return result, checks
 
 
 # ============================================================
@@ -458,7 +467,7 @@ def _finished(run: Path) -> bool:
 def _fit_runs(
     runs: Sequence[Path], strains: Sequence[float], discard: float
 ) -> dict[str, Any]:
-    """Return kappa_T and the checks of one parent at one age."""
+    """Return the run means and the checks of one parent at one age."""
     density, pressure, temperature, drift = [], [], [], []
     for run in runs:
         if not _finished(run):
@@ -472,7 +481,6 @@ def _fit_runs(
         half = kept.size // 2
         drift.append(float(kept[half:].mean() - kept[:half].mean()))
     reference = density[list(strains).index(0.0)]
-    modulus = bulk_modulus(density, pressure, reference_density=reference)
     two_point = []
     for i, strain in enumerate(strains):
         if strain > 0.0 and -strain in strains:
@@ -491,7 +499,6 @@ def _fit_runs(
         "pressure": pressure,
         "temperature": temperature,
         "pressure_drift": drift,
-        "kappa_t": 1.0 / modulus,
         "two_point_kappa_t": two_point,
     }
 
@@ -733,11 +740,10 @@ def _report(plan: dict[str, Any]) -> None:
     """Analyse the finished runs of one set; write kappa_T.json and print it."""
     options = plan["options"]
     names = [production.replica.name for production in plan["productions"]]
-    kappa, checks = analyse(
+    result, checks = analyse(
         plan["out"], names, plan["steps"], options["strains"],
         discard=options["discard"],
     )  # fmt: skip
-    result = pool_ages(kappa)
     ages = [step * options["dt"] for step in plan["steps"]]
     record = {
         "quantity": KAPPA_T_RESPONSE,
@@ -752,7 +758,7 @@ def _report(plan: dict[str, Any]) -> None:
         "ages_tau": ages,
         "ages_since": plan["ages_since"],
         "steps": plan["steps"],
-        "kappa_t_by_parent_and_age": kappa.tolist(),
+        "kappa_t_by_parent_and_age": result.per_parent.tolist(),
         "per_age": {
             "kappa_t": result.per_age.value.tolist(),
             "standard_error": result.per_age.error.tolist(),

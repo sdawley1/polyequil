@@ -181,6 +181,12 @@ version and date.
   `temperature_check` and `temperature_warning` (the runs' mean kinetic
   temperature against the production's, one record and one message for both
   response commands) and `temperature_offset` (WP7, #31).
+- `polyequil.isothermal_compressibility.estimate.kappa_T_from_response`:
+  kappa_T from the run means (density and pressure) of every parent, age and
+  strain, fitted per parent and age and pooled across parents, the
+  counterpart of `chi_from_response`. `polyequil-kappa-t` now goes through
+  it, and `PooledCompressibility.per_parent` holds the value of each parent
+  at each age (WP7, #33).
 
 ### Changed
 
