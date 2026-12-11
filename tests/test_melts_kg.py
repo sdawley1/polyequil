@@ -2055,7 +2055,8 @@ def test_the_provenance_names_the_helpers_its_modules_import(
 @pytest.mark.parametrize(
     ("nprod", "fastuntil", "steps"),
     [
-        (300, None, [0]),  # the repro: nprod below the default fastuntil
+        (5000, None, list(range(0, 5001, 500))),  # the repro logged in D-021
+        (300, None, [0]),  # shorter than one dump interval
         (1200, None, [0, 500, 1000]),
         (1000, 1000, [0, 500, 1000]),  # the edge that always ran
         (800, 5000, [0, 500]),  # a fastuntil given by hand beyond nprod
@@ -2090,27 +2091,57 @@ def test_regression_D021_a_dense_part_beyond_the_run_is_cut_back(
     assert trajectories[0] == trajectories[1]
 
 
-@pytest.mark.parametrize(
-    ("name", "length"),
-    [("production.in", "nprod"), ("nvt.in", "nprod"), ("stage.in", "nstage")],
-)
-@given(fastuntil=st.integers(0, 10**9), steps=st.integers(1, 10**9))
+DUMP_GRIDS = [("production.in", "nprod"), ("nvt.in", "nprod"), ("stage.in", "nstage")]
+
+
+def dump_grid_lines(name):
+    """The lines of a stage file that define the dump grid, in the file's order."""
+    text = (STAGES / name).read_text()
+    return re.findall(r"^variable\s+(?:fastend|dumpnext)\s+equal\s+\S+$", text, re.M)
+
+
+@pytest.mark.lammps
+@pytest.mark.parametrize(("name", "length"), DUMP_GRIDS)
+@settings(max_examples=20, deadline=None)
+@given(fastuntil=st.integers(0, 10**6), steps=st.integers(1, 10**6))
 @example(fastuntil=10_000, steps=5000)  # D-021's repro: the default beyond nprod
-@example(fastuntil=1000, steps=1000)  # the edge
-def test_the_dense_part_of_the_dump_grid_ends_within_the_run(
+@example(fastuntil=1000, steps=1000)  # the edge, which always ran
+def test_lammps_accepts_the_dump_grid_whatever_the_dense_part(
     name, length, fastuntil, steps
 ):
-    """D-021, without LAMMPS: the formula a file hands to stride2 as the end of
-    the dense part is min(fastuntil, run length) for any pair, and stride2 is
-    given that value and not fastuntil."""
-    text = (STAGES / name).read_text()
-    (formula,) = re.findall(r"^variable\s+fastend\s+equal\s+(\S+)$", text, re.M)
-    assert set(re.findall(r"\$\{(\w+)\}", formula)) == {"fastuntil", length}
-    values = {"fastuntil": fastuntil, length: steps}
-    filled = re.sub(r"\$\{(\w+)\}", lambda found: str(values[found[1]]), formula)
-    assert re.fullmatch(r"[\d*+()<>=]+", filled), filled
-    assert eval(filled) == min(fastuntil, steps)  # LAMMPS: a comparison is 0 or 1
-    (grid,) = re.findall(r"^variable\s+dumpnext\s+equal\s+(\S+)$", text, re.M)
-    assert grid == (
-        f"stride2(0,${{{length}}},${{slowevery}},0,${{fastend}},${{dumpevery}})"
-    )
+    """Generalizes D-021: LAMMPS evaluates the dump grid of a file, as the file
+    defines it, for any fastuntil and run length, and the dense part it is
+    given ends at the smaller of the two."""
+    if shutil.which("lmp") is None:
+        pytest.skip("no lmp on PATH")
+    lines = [*dump_grid_lines(name), 'print "FASTEND ${fastend} NEXT ${dumpnext}"']
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "grid.in").write_text("\n".join(lines) + "\n")
+        command = ["lmp", "-in", "grid.in", "-nocite", "-screen", "none"]
+        values = {"fastuntil": fastuntil, length: steps}
+        for variable, value in (
+            values | {"slowevery": 10000, "dumpevery": 500}
+        ).items():
+            command += ["-var", variable, str(value)]
+        done = subprocess.run(command, cwd=tmp, capture_output=True, text=True)
+        log = (Path(tmp) / "log.lammps").read_text()
+    assert done.returncode == 0 and "ERROR" not in log, log[-300:]
+    # NEXT is the step of the next frame, or LAMMPS's largest integer for none
+    (end,) = re.findall(r"^FASTEND (\d+) NEXT \S+$", log, re.M)
+    assert int(end) == min(fastuntil, steps)
+
+
+@pytest.mark.parametrize(("name", "length"), DUMP_GRIDS)
+@given(fastuntil=st.integers(0, 10**9), steps=st.integers(1, 10**9))
+@example(fastuntil=10_000, steps=5000)  # D-021's repro
+def test_the_dump_grid_is_written_with_the_clamped_end(name, length, fastuntil, steps):
+    """The text of the fix of D-021, without LAMMPS: a file defines fastend as
+    a*(a<b)+b*(a>=b) with a = fastuntil and b = the run length, which is their
+    minimum (a comparison is 0 or 1 in LAMMPS as here), and hands stride2
+    that and not fastuntil. What LAMMPS makes of the lines is the test above."""
+    fastend, grid = (line.split()[-1] for line in dump_grid_lines(name))
+    a, b = "${fastuntil}", f"${{{length}}}"
+    assert fastend == f"{a}*({a}<{b})+{b}*({a}>={b})"
+    assert grid == f"stride2(0,{b},${{slowevery}},0,${{fastend}},${{dumpevery}})"
+    clamp = fastuntil * (fastuntil < steps) + steps * (fastuntil >= steps)
+    assert clamp == min(fastuntil, steps)
