@@ -65,7 +65,8 @@
 # - the starting cell. The paper places freely jointed chains at random; the
 #   cell here is whatever build_melt (and prepack) made.
 #
-# Variables: vseed, lseed, ktheta, kg (this directory), plus production.in's.
+# Variables: vseed, lseed, ktheta, kg (this directory), wca and nextfile (as
+# in fast_pushoff.in), plus production.in's.
 # protocol_vars.in, written into the replica directory by make_protocol and
 # recorded in seeds.json, sets kcap_<U0> and mainsteps, and the numbers given
 # above: dt, shortsteps, shortdamp, maindamp, fenesteps and l0.
@@ -153,12 +154,8 @@ angle_coeff 1 ${ktheta}
 run         ${shortsteps}
 
 # ---------------- full WCA and FENE bonds ----------------
-bond_style  fene
-bond_coeff  1 30.0 1.5 1.0 1.0
-special_bonds fene
+include     "${wca}/forcefield.in"
 run         ${fenesteps}
 
 include     "${kg}/handover.in"
-# nextfile: the file that follows, with its path (production.in of this
-# directory, or the switch-on of an attractive model); the driver names it.
 include     "${nextfile}"

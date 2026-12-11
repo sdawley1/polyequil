@@ -1,11 +1,10 @@
-"""Tests of the shared driver of the attractive models (polyequil.melts.driver).
+"""Tests of the shared driver (polyequil.melts.driver) with a switch-on model.
 
 LAMMPS is replaced by a script that records its command line and writes the
 files the real stages would, so the driver is tested without LAMMPS; the model
 is a stand-in defined here.
 """
 
-import dataclasses
 import hashlib
 import json
 import re
@@ -26,7 +25,6 @@ from hypothesis import strategies as st
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.io.lammps import convert_lammps
-from polyequil.melts import _kg_driver as kg_driver
 from polyequil.melts import driver
 from polyequil.melts.model import Model
 from polyequil.melts.volume import box_edges
@@ -212,7 +210,7 @@ def test_set_names(toy):
     model, _ = toy
 
     def name(*arguments, kappa=1.5):
-        ap = driver._attractive_parser(model)
+        ap = driver._parser(model)
         a = ap.parse_args(["--switch-time", "5", *arguments])
         return driver._set_name(model, a, kappa)
 
@@ -305,11 +303,11 @@ def test_isothermal_runs_the_two_passes(tmp_path, toy, lmp, capsys):
     ] * 2
     seeds = read(set_dir / "rep000/seeds.json")
     record = seeds["stages"]["T0.5"]
-    shared = {"kg": str(driver.ATTRACTIVE), "kgsrc": str(kg_driver.KG)}
-    shared |= {"nextfile": str(driver.ATTRACTIVE / "switch_on.in")}
+    shared = {"kg": str(driver.PROTOCOLS_DIR), "wca": str(driver.WCA)}
     shared |= {"model": str(model.directory), "ktheta": "0.0", "press": "0.0"}
     shared |= {"dtnpt": "0.005", "rcut": "2.5", "tablefile": "toy.table"}
     assert made[0]["var"] == shared | {
+        "nextfile": str(driver.STAGES / "switch_on.in"),
         "tables": "tables", "switchsteps": "1000",
         "vseed": str(seeds["velocity_seed"]), "lseed": str(seeds["langevin_seed"]),
         "switchseed": str(seeds["switch_on_langevin_seed"]),
@@ -389,7 +387,7 @@ def test_records_of_a_set_and_its_replicas(tmp_path, toy, lmp):
     both = [read(set_dir / f"rep00{r}/seeds.json") for r in (0, 1)]
     used = []
     for r, seeds in enumerate(both):
-        assert seeds["root_seed"] == kg_driver._replica_seed(20261202, 20, 0.0, r)
+        assert seeds["root_seed"] == driver._replica_seed(20261202, 20, 0.0, r)
         record = seeds["stages"]["T0.5"]
         pair = (record["stage_langevin_seed"], record["production_langevin_seed"])
         taken = (seeds["velocity_seed"], seeds["langevin_seed"])
@@ -407,12 +405,14 @@ def test_records_of_a_set_and_its_replicas(tmp_path, toy, lmp):
     )
     assert provenance["command_line"][:2] == ["--runs", str(runs)]
     assert provenance["production_steps"] == 1000
-    assert set(provenance["sha256"]) >= {
-        "fast_pushoff.in", "build_melt.py", "attractive/driver.py",
-        "attractive/history.py", "attractive/volume.py", "attractive/model.py",
-        "attractive/switch_on.in", "attractive/stage.in", "attractive/nvt.in",
-        "attractive/resume.in", "attractive/handover.in", "toy/forcefield.in",
-        "toy/toy.py",
+    # every file by its path below melts/; the model's as models/<name>/<file>
+    assert set(provenance["sha256"]) == {
+        "driver.py", "model.py", "../_run.py", "history.py", "volume.py",
+        "cell/build_melt.py", "cell/_data.py", "protocols/fast_pushoff.in",
+        "models/kg/forcefield.in",
+        "stages/switch_on.in", "stages/stage.in", "stages/stage_resume.in",
+        "stages/nvt.in", "stages/resume.in", "models/toy/forcefield.in",
+        "models/toy/toy.py",
     }  # fmt: skip
     assert "later_provenance" not in both[0] or both[0]["later_provenance"] == []
 
@@ -672,6 +672,7 @@ def test_an_interrupted_production_resumes(tmp_path, toy, lmp, capsys, monkeypat
     assert resume["langevin_seed"] != record["production_langevin_seed"]
     assert resumed["var"] == first["var"] | {
         "checkpoint": "checkpoint.200.restart", "lseed": str(resume["langevin_seed"]),
+        "nextfile": str(driver.STAGES / "nvt.in"),  # what resume.in goes on with
     }  # fmt: skip
     # the trajectory is cut back to the checkpoint, and the checkpoints are removed
     assert (stage / "traj.lammpstrj").read_text().count("ITEM: TIMESTEP") == 3
@@ -693,8 +694,8 @@ def test_new_files_are_added_to_the_provenance(tmp_path, toy, lmp, monkeypatch):
     (later,) = seeds["later_provenance"]
     assert later["first_used_for"] == "T0.5 production"
     assert (
-        later["sha256"]["toy/forcefield.in"]
-        != first["provenance"]["sha256"]["toy/forcefield.in"]
+        later["sha256"]["models/toy/forcefield.in"]
+        != first["provenance"]["sha256"]["models/toy/forcefield.in"]
     )
     assert seeds["provenance"] == first["provenance"]
 
@@ -854,7 +855,7 @@ def test_stage_checkpoints_are_listed_newest_first(tmp_path):
         (900, "stage.checkpoint.900.restart"),
     ]
     # and production's checkpoints are not mistaken for a stage's, or the reverse
-    assert [step for step, _ in kg_driver._checkpoints(tmp_path)] == [50]
+    assert [step for step, _ in driver._checkpoints(tmp_path)] == [50]
 
 
 def test_an_interrupted_stage_resumes(tmp_path, toy, lmp, capsys, monkeypatch):
@@ -891,6 +892,7 @@ def test_an_interrupted_stage_resumes(tmp_path, toy, lmp, capsys, monkeypatch):
     # the same variables, with the checkpoint in place of the stage's start
     expected = {k: v for k, v in first["var"].items() if k != "restartin"}
     expected |= {"checkpoint": "stage.checkpoint.200.restart"}
+    expected |= {"nextfile": str(driver.STAGES / "stage.in")}  # stage_resume.in's
     assert resumed["var"] == expected | {"lseed": str(resume["langevin_seed"])}
     assert "resumes" not in record  # those are the production's
     assert production["var"]["lseed"] == str(record["production_langevin_seed"])
@@ -1007,8 +1009,8 @@ def test_stage_resume_is_in_the_provenance(tmp_path, toy, lmp):
     runs = tmp_path / "runs"
     assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
     provenance = read(runs / SET / "rep000/seeds.json")["provenance"]
-    assert "attractive/stage_resume.in" in provenance["sha256"]
-    assert "stage_resume.in" in driver.LAMMPS_FILES
+    assert "stages/stage_resume.in" in provenance["sha256"]
+    assert "stage_resume.in" in driver.LAMMPS_FILES[True]
 
 
 # ----- a model's notes in --help -----
@@ -1410,7 +1412,7 @@ def test_replica_directories_beyond_the_count_are_refused(made, asked):
 
 def stop_at_first_lammps(monkeypatch):
     """Make the first LAMMPS call of the driver receive SIGTERM instead."""
-    real, state = driver._attractive_lammps, {"n": 0}
+    real, state = driver._lammps, {"n": 0}
 
     def first_call_gets_sigterm(session, directory, script, variables):
         state["n"] += 1
@@ -1419,7 +1421,7 @@ def stop_at_first_lammps(monkeypatch):
             return False
         return real(session, directory, script, variables)
 
-    monkeypatch.setattr(driver, "_attractive_lammps", first_call_gets_sigterm)
+    monkeypatch.setattr(driver, "_lammps", first_call_gets_sigterm)
 
 
 @pytest.mark.parametrize(
@@ -1648,46 +1650,35 @@ def test_the_module_says_it_is_a_command_s_script():
     assert "the script of a command" in text and "prints" in text
 
 
-# ----- provenance and what is taken from kg -----
+# ----- provenance -----
 
 
 def test_the_provenance_hashes_only_files_that_are_run(tmp_path, toy, lmp):
-    """kg's production.in and resume.in are never executed for these models."""
+    """The NVT production of a model without a switch-on, production.in, is
+    never executed for a model with one; the Kremer-Grest force field is,
+    by the preparation protocol."""
     runs = tmp_path / "runs"
     assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
     hashed = read(runs / SET / "rep000/seeds.json")["provenance"]["sha256"]
-    assert "production.in" not in hashed and "resume.in" not in hashed
-    assert {"attractive/switch_on.in", "attractive/resume.in", "fast_pushoff.in",
-            "build_melt.py", "driver.py", "_data.py"} <= set(hashed)  # fmt: skip
+    assert "stages/production.in" not in hashed
+    assert not [name for name in hashed if "handover" in name or "make_" in name]
+    assert {"stages/switch_on.in", "stages/resume.in", "protocols/fast_pushoff.in",
+            "models/kg/forcefield.in", "cell/build_melt.py", "driver.py",
+            "cell/_data.py"} <= set(hashed)  # fmt: skip
+    # each name is the file it hashes
+    for name, digest in hashed.items():
+        path = driver.HERE / name
+        if name.startswith("models/toy/"):
+            path = toy[0].directory / name.removeprefix("models/toy/")
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, name
 
 
 def test_regression_D034_a_model_s_provenance_hashes_the_shared_run_helpers(
     tmp_path, toy, lmp
 ):
-    """D-034, for the attractive models: polyequil/_run.py is in the record."""
+    """D-034, for a model with a switch-on: polyequil/_run.py is in the record."""
     runs = tmp_path / "runs"
     assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
     hashed = read(runs / SET / "rep000/seeds.json")["provenance"]["sha256"]
     helpers = Path(driver.__file__).parents[1] / "_run.py"
-    assert hashed["_run.py"] == hashlib.sha256(helpers.read_bytes()).hexdigest()
-
-
-def test_the_names_taken_from_kg_s_driver_exist():
-    """One place that fails if polyequil.melts._kg_driver is refactored: the private
-    names the attractive driver imports, and what it relies on in them."""
-    private = ("_Session", "_build", "_check_tools", "_check_values", "_checkpoints",
-               "_lammps", "_parser", "_provenance", "_set_suffix")  # fmt: skip
-    public = ("FAST_UNTIL", "KG", "SET_DEFAULTS", "SET_OPTIONS",
-              "truncate_dump")  # fmt: skip
-    for name in (*private, *public):
-        assert getattr(driver, name) is getattr(kg_driver, name), name
-    for method in ("lock", "unlock", "call", "on_signal"):
-        assert callable(getattr(kg_driver._Session, method))
-    fields = {field.name for field in dataclasses.fields(kg_driver._Session)}
-    assert {"a", "stop", "signals"} <= fields
-    ap = kg_driver._parser()
-    dests = {action.dest for action in ap._actions}
-    used = {"runs", "kappa", "replicas", "production_steps", "checkpoint_steps",
-            "lammps", "jobs", "n_beads", "protocol", "steps_per_ps"}  # fmt: skip
-    assert used <= dests
-    assert set(driver.OPTION_HELP) <= dests
+    assert hashed["../_run.py"] == hashlib.sha256(helpers.read_bytes()).hexdigest()

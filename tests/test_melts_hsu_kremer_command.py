@@ -23,8 +23,7 @@ import pytest
 import polyequil.melts.models.hsu_kremer as command
 from polyequil import TrajectoryEnsemble
 from polyequil.io.lammps import convert_lammps, read_log
-from polyequil.melts import _kg_driver as kg_driver
-from polyequil.melts import driver as attractive_driver
+from polyequil.melts import driver
 from polyequil.melts.history import HISTORIES
 from polyequil.melts.model import Model
 from polyequil.melts.models.hsu_kremer import potentials
@@ -62,7 +61,7 @@ PROTOCOL_OPTIONS = {
 
 def command_default(option):
     """The default of an option of the command, from its own parser."""
-    return attractive_driver._attractive_parser(command.MODEL).get_default(option)
+    return driver._parser(command.MODEL).get_default(option)
 
 
 def call(*arguments):
@@ -388,8 +387,8 @@ def test_each_history_runs_to_a_complete_set_in_one_box(tmp_path, history):
         }
         assert seeds["model"]["record"]["parameters"]["bending"]["b_theta"] == 1.5
         assert set(seeds["provenance"]["sha256"]) >= {
-            "hsu_kremer/forcefield.in", "hsu_kremer/potentials.py",
-            "attractive/stage.in", "fast_pushoff.in",
+            "models/hsu_kremer/forcefield.in", "models/hsu_kremer/potentials.py",
+            "stages/stage.in", "protocols/fast_pushoff.in",
         }  # fmt: skip
         switch_on = read_log(replica / "log.switchon.lammps")
         assert switch_on["step"][-1] == SWITCH_STEPS
@@ -455,7 +454,7 @@ def test_the_replicas_of_a_set_have_one_box_and_their_structure_factor_averages(
 )
 def test_each_other_protocol_reaches_production(tmp_path, protocol):
     """fast_pushoff is the default of the test above; here are the other five."""
-    assert {*PROTOCOL_OPTIONS, "fast_pushoff"} == set(kg_driver.PROTOCOLS)
+    assert {*PROTOCOL_OPTIONS, "fast_pushoff"} == set(driver.PROTOCOLS)
     done = run(tmp_path / "runs", *ISOTHERMAL, "--protocol", protocol,
                *PROTOCOL_OPTIONS[protocol])  # fmt: skip
     (set_dir,) = (tmp_path / "runs").iterdir()

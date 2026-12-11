@@ -1,5 +1,6 @@
 """Shared fixtures and Hypothesis profiles."""
 
+import re
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -381,3 +382,29 @@ def rod_order(a: float) -> tuple[float, float]:
     norm = np.trapezoid(weight, x)
     mean = float(np.trapezoid(p2 * weight, x) / norm)
     return mean, float(np.trapezoid(p2 * p2 * weight, x) / norm) - mean * mean
+
+
+# ----- LAMMPS input files -----
+
+MELTS = Path(__file__).resolve().parents[1] / "src/polyequil/melts"
+KG_FORCEFIELD = MELTS / "models/kg/forcefield.in"  # the Kremer-Grest force field
+
+
+def with_kg_forcefield(text: str) -> str:
+    """Return a LAMMPS text with its includes of the Kremer-Grest force field
+    replaced by that file's lines.
+
+    The files of polyequil.melts include forcefield.in of models/kg as
+    `${wca}/forcefield.in` or, where the model is Kremer-Grest, as
+    `${model}/forcefield.in`; a test that compares the commands of two files
+    reads them through this.
+    """
+    include = re.compile(
+        r"""^\s*["']?include\s+"\$\{(wca|model)\}/forcefield\.in".*$"""
+    )
+    lines = []
+    for line in text.split("\n"):
+        lines += (
+            KG_FORCEFIELD.read_text().split("\n") if include.match(line) else [line]
+        )
+    return "\n".join(lines)

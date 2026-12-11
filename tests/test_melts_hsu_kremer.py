@@ -564,7 +564,7 @@ def prepared_melt(directory, kappa=1.5):
     command = [
         sys.executable,
         "-m",
-        "polyequil.melts._kg_driver",
+        "polyequil.melts.models.kg",
         "--runs",
         str(directory),
     ]

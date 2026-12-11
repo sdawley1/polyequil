@@ -52,3 +52,28 @@ def test_a_model_may_carry_notes_for_its_help(tmp_path):
     assert plain.notes == ""
     with pytest.raises(ValidationError, match="notes"):
         make(tmp_path, files=(), notes=5)
+
+
+def test_a_model_says_how_it_is_run_and_how_its_sets_are_named(tmp_path):
+    (tmp_path / "forcefield.in").write_text("")
+    plain = make(tmp_path, files=())
+    assert plain.switch_on is True and plain.prefix() == "toy_"  # the defaults
+    prepared_only = make(tmp_path, files=(), switch_on=False, set_prefix="")
+    assert prepared_only.switch_on is False and prepared_only.prefix() == ""
+    assert make(tmp_path, files=(), set_prefix="t2_").prefix() == "t2_"
+    with pytest.raises(ValidationError, match="switch_on"):
+        make(tmp_path, files=(), switch_on="no")
+    for prefix in ("Toy_", "a/b", "a b", 5):
+        with pytest.raises(ValidationError, match="set_prefix"):
+            make(tmp_path, files=(), set_prefix=prefix)
+
+
+def test_the_kremer_grest_model_is_the_one_melts_are_prepared_with():
+    from polyequil.melts import driver
+    from polyequil.melts.models import grest, hsu_kremer, kg
+
+    assert (kg.MODEL.name, kg.MODEL.switch_on, kg.MODEL.prefix()) == ("kg", False, "")
+    assert kg.MODEL.directory == driver.WCA
+    assert kg.MODEL.hashed_files() == ("forcefield.in",)
+    for model in (grest.MODEL, hsu_kremer.MODEL):
+        assert model.switch_on and model.prefix() == f"{model.name}_"

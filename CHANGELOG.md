@@ -176,8 +176,30 @@ version and date.
   the Hsu-Kremer model name the package differently (the header comment of
   its pair table and one entry of `our_choices`).
   Older entries below name the modules as they were (WP7).
+- One driver, `polyequil.melts.driver.main(model)`, runs every model:
+  Kremer-Grest is the model `polyequil.melts.models.kg` (no switch-on, no
+  thermal history; `Model` gains `switch_on` and `set_prefix`), and
+  `polyequil-kg` is that driver with it, as `polyequil-grest` and
+  `polyequil-hsu-kremer` are with theirs. The Kremer-Grest force field is
+  written once, in `models/kg/forcefield.in`, which the six protocols,
+  `handover.in` and the production include. A protocol ends with the file
+  the driver names (`nextfile`: `stages/production.in`, or
+  `stages/switch_on.in`, the former `stages/production.in`) in place of
+  `${kg}/production.in` in a directory chosen by the model. Run sets keep
+  their names and layout and the trajectories are unchanged byte for byte;
+  the provenance in `seeds.json` names every file by its path below
+  `polyequil/melts/` and records the model, and a `polyequil-kg` replica
+  continued with other files keeps its first provenance and lists the new
+  one under `later_provenance` (WP7).
 
 ### Fixed
+
+- D-021: `production.in` cuts a `fastuntil` beyond `nprod` back to `nprod`;
+  by hand, a production shorter than the default 10000 dense steps stopped
+  with "Invalid math function" (WP7).
+- D-030: `polyequil-kg` stopping on a signal no longer records a resume, cuts
+  the trajectory and prints "resuming" for replicas whose continuation never
+  starts (WP7).
 
 - D-007: `density_index`, `orientational_index`, and `normalized_msid` raise
   `ValidationError` (not a bare `ValueError`/`TypeError`) for a length or

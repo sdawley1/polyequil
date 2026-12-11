@@ -1,20 +1,31 @@
-# Production stage shared by every preparation protocol in this directory:
-# standard Kremer-Grest NVT, with t = 0 at the end of the protocol's last
-# stage. It expects the state fast_pushoff.in leaves:
-# FENE + WCA, cosine bending, fix nve and fix langevin (Gamma = 0.5) defined;
-# the other protocols restore exactly that state with handover.in first, and
-# resume.in restores it from a checkpoint.
+# NVT production of a Kremer-Grest melt, shared by every preparation protocol
+# of protocols/: standard Kremer-Grest NVT (T = 1, fix nve and fix langevin
+# with Gamma = 0.5, dt = 0.01), with t = 0 at the end of the protocol's last
+# stage.
+#
+# Included at the end of a protocol's LAMMPS session, as its `nextfile`. It
+# expects the state fast_pushoff.in leaves: FENE + WCA, cosine bending, fix nve
+# and fix langevin (Gamma = 0.5) defined; the other protocols restore exactly
+# that state with handover.in first.
+#
+# With resume = 1 (set by resume.in, which includes this file) the run
+# continues from the restart file `checkpoint` instead: the checkpoint is
+# read, the model's forcefield.in and the two fixes are set again, exactly as
+# handover.in sets them (a restart file keeps neither the fixes nor the
+# neighbour settings), the step counter is kept, and the log and the
+# trajectory are appended to. lseed must then be a new seed: see resume.in.
 #
 # Frames are dumped every dumpevery steps until step fastuntil, then every
-# slowevery steps. Every checkpointevery steps a restart file
-# checkpoint.<step>.restart is written; resume.in continues from one (the
-# driver, polyequil-kg, does that for an interrupted replica and deletes the
-# checkpoints of a finished one).
+# slowevery steps; a fastuntil beyond nprod is cut back to nprod, which
+# LAMMPS would otherwise refuse (DEFECTS.md D-021). Every checkpointevery
+# steps a restart file checkpoint.<step>.restart is written; the driver
+# continues an interrupted replica from one and deletes the checkpoints of a
+# finished one.
 #
 # Variables: nprod (production steps; required) and, with the defaults below,
-# thermoevery, dumpevery, fastuntil, slowevery, checkpointevery, and resume
-# (1 when included from resume.in: the step counter, the log and the
-# trajectory then continue instead of starting).
+# thermoevery, dumpevery, fastuntil, slowevery, checkpointevery, and resume.
+# Required as well when resume = 1: checkpoint, lseed, model (the directory
+# holding forcefield.in: models/kg) and what forcefield.in uses (ktheta).
 
 variable    thermoevery     index 100
 variable    dumpevery       index 500
@@ -25,6 +36,10 @@ variable    resume          index 0
 
 if "${resume} == 1" then &
   "log log.production.lammps append" &
+  "read_restart ${checkpoint}" &
+  'include "${model}/forcefield.in"' &
+  "fix integrate all nve" &
+  "fix thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes" &
 else &
   "log log.production.lammps" &
   "reset_timestep 0"
@@ -34,7 +49,9 @@ thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond ean
 thermo_modify norm yes flush yes
 thermo      ${thermoevery}
 
-variable    dumpnext equal stride2(0,${nprod},${slowevery},0,${fastuntil},${dumpevery})
+# stride2 refuses a dense part that ends after the run does.
+variable    fastend equal ${fastuntil}*(${fastuntil}<${nprod})+${nprod}*(${fastuntil}>=${nprod})
+variable    dumpnext equal stride2(0,${nprod},${slowevery},0,${fastend},${dumpevery})
 dump        traj all custom 1 traj.lammpstrj id mol type x y z ix iy iz vx vy vz
 dump_modify traj sort id format float %.12g every v_dumpnext
 # A resumed run appends: the frame of its first step is already in the file.

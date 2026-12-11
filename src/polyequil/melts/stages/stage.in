@@ -8,7 +8,7 @@
 # tstart is not used). Isothermal relaxation, an instant quench, continuous
 # cooling and one step of stepwise cooling are all this file with different
 # numbers. The step counter starts at 0, so t = 0 is the start of the ramp (the
-# jump, for a quench), and frames are dumped on the grid of kg's production.in
+# jump, for a quench), and frames are dumped on the grid of production.in
 # (every dumpevery steps until step fastuntil, then every slowevery steps;
 # fastuntil = 0 leaves the slowevery grid only, and a fastuntil beyond the end
 # of the stage is cut back to it, which LAMMPS would otherwise refuse).

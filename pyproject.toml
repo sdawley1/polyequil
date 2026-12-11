@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.scripts]
-polyequil-kg = "polyequil.melts._kg_driver:main"  # build and run Kremer-Grest melts
+polyequil-kg = "polyequil.melts.models.kg:main"  # build and run Kremer-Grest melts
 # chi of finished run sets, as the response to an aligning field
 polyequil-chi = "polyequil.orientational_susceptibility.driver:main"
 # kappa_T of finished run sets, as a response
@@ -137,7 +137,7 @@ markers = [
 [tool.coverage.run]
 source = ["polyequil"]
 branch = true
-patch = ["subprocess"]  # the melt drivers run their steps as child processes
+patch = ["subprocess"]  # the melt driver runs its steps as child processes
 parallel = true
 sigterm = true  # the polyequil-kg signal tests end a measured process
 
