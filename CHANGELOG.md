@@ -335,7 +335,7 @@ version and date.
     `PRODUCTION_DT` (the set's timestep) and `replica_number` (the number
     is `polyequil.melts.runset.Production.number`); `langevin_seed` takes
     an optional `stage`; `round_strength` is added.
-  (WP7, #31).
+  (WP7, #32).
 - The melt driver takes the names it shares with the reader of a set from
   `polyequil.melts.runset` (`MODELS`, `KG`, `TABLES`, `TDAMP`, the model's
   recorded variables), and the provenance of a replica of a model with a
