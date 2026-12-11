@@ -1,8 +1,10 @@
 """Shared fixtures and Hypothesis profiles."""
 
+import json
 import re
 import signal
 import struct
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -395,6 +397,18 @@ STAGES = MELTS / "stages"  # production, switch-on, stages and their continuatio
 KG_FORCEFIELD = MELTS / "models/kg/forcefield.in"  # the Kremer-Grest force field
 
 
+def _with_forcefield(text: str, variable: str, forcefield: Path) -> str:
+    """Return a LAMMPS text with `include "${variable}/forcefield.in"` replaced
+    by the lines of the file `forcefield`."""
+    include = re.compile(
+        rf"""^\s*["']?include\s+"\$\{{{variable}\}}/forcefield\.in".*$"""
+    )
+    lines = []
+    for line in text.split("\n"):
+        lines += forcefield.read_text().split("\n") if include.match(line) else [line]
+    return "\n".join(lines)
+
+
 def with_kg_forcefield(text: str) -> str:
     """Return a LAMMPS text with its includes of the Kremer-Grest force field
     replaced by that file's lines.
@@ -403,13 +417,13 @@ def with_kg_forcefield(text: str) -> str:
     `${wca}/forcefield.in`; a test that compares the commands of two files
     reads them through this.
     """
-    include = re.compile(r"""^\s*["']?include\s+"\$\{wca\}/forcefield\.in".*$""")
-    lines = []
-    for line in text.split("\n"):
-        lines += (
-            KG_FORCEFIELD.read_text().split("\n") if include.match(line) else [line]
-        )
-    return "\n".join(lines)
+    return _with_forcefield(text, "wca", KG_FORCEFIELD)
+
+
+def with_model_forcefield(text: str, model: str) -> str:
+    """Return a LAMMPS text with its includes of `${model}/forcefield.in`
+    replaced by the lines of that file of the model named (models/<model>)."""
+    return _with_forcefield(text, "model", MELTS / "models" / model / "forcefield.in")
 
 
 # ----- stand-ins for LAMMPS -----
@@ -442,3 +456,85 @@ def signal_at_lammps_call(patch: pytest.MonkeyPatch, number: int) -> list[str]:
 
     patch.setattr(melt_driver, "_lammps", call)
     return made
+
+
+# ----- run sets as the melt driver leaves them, without running anything -----
+
+# What the model's write_files hands the driver (seeds.json: model.variables).
+MODEL_VARIABLES: dict[str, dict[str, object]] = {
+    "grest": {},
+    "hsu_kremer": {"hkpairpoints": 28001, "hkanglepoints": 19636, "hkbend": 1},
+}
+SET_BEADS = 6  # beads of the one chain in a made set's initial.data
+
+
+def dump_text(steps: Sequence[int]) -> str:
+    """Return a LAMMPS dump of one atom with a frame at each step."""
+    return "".join(f"ITEM: TIMESTEP\n{s}\nITEM: ATOMS id\n1\n" for s in steps)
+
+
+def _chain_data() -> str:
+    """Return a LAMMPS data file of one straight chain of SET_BEADS beads."""
+    lines = ["chain", "", f"{SET_BEADS} atoms", f"{SET_BEADS - 1} bonds"]
+    lines += ["1 atom types", "1 bond types", ""]
+    lines += [f"0 20.0 {a}lo {a}hi" for a in "xyz"]
+    lines += ["", "Masses", "", "1 1.0", "", "Atoms # angle", ""]
+    lines += [f"{k + 1} 1 1 {k + 0.5} 1.0 1.0" for k in range(SET_BEADS)]
+    lines += ["", "Bonds", ""]
+    lines += [f"{k + 1} 1 {k + 1} {k + 2}" for k in range(SET_BEADS - 1)]
+    return "\n".join(lines) + "\n"
+
+
+def make_run_set(
+    set_dir: Path,
+    *,
+    model: str = "kg",
+    replicas: Collection[int] = (0, 1, 2, 3),
+    temperatures: Sequence[float] = (0.5,),
+    finished: Collection[tuple[int, float]] | None = None,
+    timestep: float = 0.005,
+    damping: float | None = 2.0,
+    kappa: float = 1.5,
+    record: bool = True,
+    frames: Sequence[int] = (0, 500, 1000),
+) -> Path:
+    """Write the files of a run set that the response commands read.
+
+    A Kremer-Grest set (``model="kg"``) has its production in ``rep<NNN>/``,
+    at T = 1; ``record=False`` leaves out the provenance, the only place
+    such a set names its model, as in sets made before the models shared a
+    driver. Any other model has one stage per temperature, in the order
+    given, with its production in ``rep<NNN>/T<temperature>/``;
+    ``damping=None`` leaves out "damping_times" (replicas older than D-022).
+    ``finished`` lists the (replica number, temperature) pairs whose
+    production is finished (default: all; T = 1 for Kremer-Grest). Every
+    production directory gets traj.lammpstrj with ``frames``, every replica
+    initial.data (one chain of SET_BEADS beads).
+    """
+    switch_on = model != "kg"
+    temperatures = tuple(temperatures) if switch_on else (1.0,)
+    for number in replicas:
+        replica = set_dir / f"rep{number:03d}"
+        replica.mkdir(parents=True)
+        (replica / "initial.data").write_text(_chain_data())
+        seeds: dict[str, Any] = {"kappa": kappa}
+        if switch_on:
+            (replica / "tables").mkdir()
+            seeds["model"] = {"name": model, "variables": MODEL_VARIABLES[model]}
+            seeds["timestep"] = timestep
+            seeds["stages"] = {
+                f"T{t:g}": {"index": i, "t_stop": t, "timestep": timestep}
+                for i, t in enumerate(temperatures)
+            }
+            if damping is not None:
+                seeds["damping_times"] = {"thermostat": damping, "barostat": 10.0}
+        elif record:
+            seeds["provenance"] = {"model": "kg"}
+        (replica / "seeds.json").write_text(json.dumps(seeds))
+        for t in temperatures:
+            directory = replica / f"T{t:g}" if switch_on else replica
+            directory.mkdir(exist_ok=True)
+            (directory / "traj.lammpstrj").write_text(dump_text(frames))
+            if finished is None or (number, t) in finished:
+                (directory / "final.restart").write_bytes(b"")
+    return set_dir

@@ -12,6 +12,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from polyequil import _run
+from polyequil.errors import ValidationError
 
 REPO = Path(__file__).resolve().parents[1]
 PACKAGE = REPO / "src" / "polyequil"
@@ -100,3 +101,41 @@ def test_no_package_folder_has_a_name_the_repository_ignores():
         pytest.skip("not a git checkout")
     folders = {part for f in tracked.stdout.split("\n") for part in Path(f).parts[:-1]}
     assert not folders & ignored
+
+
+# ----- temperature_offset -----
+
+temperatures = st.floats(0.05, 5.0)
+
+
+def test_temperature_offset_is_the_relative_difference():
+    assert _run.temperature_offset(0.51, 0.5) == pytest.approx(0.02, abs=1e-15)
+    assert _run.temperature_offset(0.98, 1.0) == pytest.approx(-0.02, abs=1e-15)
+    assert _run.temperature_offset(0.7, 0.7) == 0.0
+
+
+@given(temperatures, temperatures, st.floats(0.1, 10.0))
+def test_temperature_offset_does_not_depend_on_the_unit(logged, target, scale):
+    """Invariance: both temperatures in another unit give the same offset; and
+    the offset gives the logged temperature back."""
+    offset = _run.temperature_offset(logged, target)
+    assert _run.temperature_offset(scale * logged, scale * target) == pytest.approx(
+        offset, abs=1e-12
+    )
+    assert target * (1.0 + offset) == pytest.approx(logged, rel=1e-12)
+    assert (offset > 0.0) == (logged > target)
+
+
+@pytest.mark.parametrize(
+    ("logged", "target"),
+    [
+        (float("nan"), 1.0),
+        (float("inf"), 1.0),
+        (1.0, 0.0),
+        (1.0, -0.5),
+        (1.0, float("nan")),
+    ],
+)
+def test_temperature_offset_refuses_what_is_not_a_temperature(logged, target):
+    with pytest.raises(ValidationError, match="temperature"):
+        _run.temperature_offset(logged, target)

@@ -397,3 +397,33 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a job script that tests the exit status took an incomplete set for a complete one. No trajectory or record is wrong.
 - **Regression test:** `test_regression_D037_a_replica_held_by_another_run_is_not_a_success` (the repro; seen failing with status 0); property test `test_the_exit_status_says_whether_every_replica_was_run` (any number of replicas, any of them held; the repro pinned), both in tests/test_melts_kg.py. They replace `test_a_locked_replica_is_skipped`, which asserted the status 0 and was wrong in that; what else it checked (the skip is printed, the held replica is not built) is asserted by the regression test.
 - **Fix:** `_replica` returns False for a held replica and names it on stderr ("NOT RUN: ... holds a .lock"). The other replicas of the set are still run in the same invocation. A second invocation started on purpose while the first is working therefore ends with status 1 too: its status says that it did not see the set completed, which is true.
+
+## D-038 — polyequil-kappa-t takes the seeds of a parent from its place among the finished replicas
+- **Found:** 2026-12-10, while making the response commands read Grest and Hsu-Kremer sets (WP7); polyequil-chi had the same defect as D-017
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_commands`: `langevin_seed(options["root_seed"], r, step, s)` with `r` from `enumerate(plan["parents"])`)
+- **Symptom:** the spawn key of a run's Langevin seed held the parent's index in the sorted list of replicas found with their files, not its number. A replica that was added, or finished later, between two invocations moved every replica after it to another index: the runs still to be made for those then took the seeds of their neighbours' runs, and one parent's runs at different strains or ages could be made under two numberings.
+- **Repro:** a set with rep000, rep002 and rep003 finished and rep001 not: the runs of rep002 have `langevin_seed(root, 1, step, strain)` (for the default root seed and step 0, strain index 0: 25689440; by number it is 369244620). After rep001 finishes they would be given the seeds by index 2.
+- **Impact:** reproducibility of the response runs of a set that was measured before all its replicas existed; with `--jobs` and a rerun, runs of one parent from two numberings in one fit. The seeds were always valid and distinct within one invocation, so no single result is wrong. A complete set (rep000 to repN, all present at the first invocation) is not affected and keeps its seeds.
+- **Regression test:** `test_regression_D038_seeds_follow_the_replica_number` (the repro, and the complete set as the nearby edge; seen failing with 25689440 against 369244620) and the property test `test_a_seed_depends_on_the_replica_s_number_and_stage_alone` (any replica numbers, each model; the repro pinned), both in tests/test_isothermal_compressibility.py.
+- **Fix:** the key is (replica number, step, strain index), the number being the NNN of rep<NNN> (`polyequil.melts.runset.Production.number`); for a production of a thermal history the stage's index is appended. Output directories made from an incomplete set before the fix hold runs whose seeds are not the ones the scheme now names; their logs remain valid runs.
+
+## D-039 — polyequil-kappa-t records its options only after every run, so a rerun with other options can mix runs
+- **Found:** 2026-12-10, while making the response commands read Grest and Hsu-Kremer sets (WP7); D-016 is the same defect in polyequil-chi, fixed there
+- **Status:** open
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_check_recorded` reads kappa_T.json, which `_report` writes after all runs of the set finished)
+- **Symptom:** the options that change the result (`RECORDED_OPTIONS`, and now the model and the temperature) are compared with kappa_T.json only. An invocation that failed or was stopped leaves finished runs and no kappa_T.json; a second invocation with another `--root-seed`, `--ktheta`, `--discard` or `--run-time` is then accepted, skips the runs that are finished (`_finished` looks for "Loop time of" alone) and fits them together with new runs made under the other options.
+- **Repro:** `polyequil-kappa-t SET --run-time 300`, interrupted after some runs; then `polyequil-kappa-t SET --run-time 300 --ktheta 3.0`: no refusal, and the runs of the first invocation (the set's stiffness) are analysed with those of the second. Not run here; read from the code.
+- **Impact:** a kappa_T from runs of two parameter sets, with nothing in kappa_T.json saying so. Only after an invocation that did not finish, and only if the options are then changed. `--strains` and `--ages` choose other run directories and are not affected; a shorter `--run-time` or `--discard` changes the number of steps of the new runs only.
+- **Regression test:** none yet
+- **Fix:** none yet. As for D-016: write the options before the first run (an options.json in the output directory) and compare with it.
+
+## D-040 — polyequil-kappa-t and polyequil-chi take no lock, so two invocations can run in the same directories
+- **Found:** 2026-12-10, while making the response commands read Grest and Hsu-Kremer sets (WP7)
+- **Status:** open
+- **Where:** src/polyequil/isothermal_compressibility/driver.py and src/polyequil/orientational_susceptibility/driver.py (`_commands`, `_run`)
+- **Symptom:** the melt driver holds a `.lock` in a replica while it works there; the response commands hold none. Two invocations on the same set and output directory at the same time (two batch jobs, say) both find a run unfinished and both start LAMMPS in its directory: the two processes write the same log.lammps, and `_finished` then reads a file with interleaved or truncated thermo rows. Nor do they look at the melt driver's `.lock`: a replica whose production is being continued is not yet finished (no final.restart), so it is left out rather than read half-written, but the set is then measured without it and without a message.
+- **Repro:** two `polyequil-kappa-t SET` (or `polyequil-chi SET`) started together. Not run here; read from the code.
+- **Impact:** corrupted logs of the runs both invocations made, which the analysis may read without an error (a log whose last block is whole passes `_finished`); wasted run time. A single invocation, the documented use, is not affected.
+- **Regression test:** none yet
+- **Fix:** none yet. A lock file in the output directory, taken before the first run and released at the end, as `_Session.lock` of the melt driver does for a replica.

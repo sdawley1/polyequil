@@ -405,6 +405,7 @@ from polyequil.melts.history import (
     time_steps,
 )
 from polyequil.melts.model import FORCEFIELD, Model
+from polyequil.melts.runset import TABLES, TDAMP, model_variables
 from polyequil.melts.volume import (
     box_edges,
     half_mean_drift,
@@ -431,7 +432,7 @@ LAMMPS_FILES: dict[bool, tuple[str, ...]] = {
 # The modules a model's replicas use besides those that build the cell.
 MODULES: dict[bool, tuple[str, ...]] = {
     False: ("driver.py", "model.py"),
-    True: ("driver.py", "model.py", "history.py", "volume.py"),
+    True: ("driver.py", "model.py", "history.py", "volume.py", "runset.py"),
 }
 # Protocols whose tables and numbers make_protocol writes first.
 TABLE_PROTOCOLS = ("gamers", "svaneborg2016", "auhl2003")
@@ -475,7 +476,8 @@ DT_NPT = 0.005  # default --timestep, tau: switch-on, stages and productions
 COMMAND = "polyequil-<model>"  # stands for the command's name in the guide
 # Damping times, tau: passed to every run, so that what seeds.json records
 # ("damping_times") is what was used and no file's default decides (D-022).
-TDAMP = 2.0  # Langevin thermostat: switch-on, stages and production
+# The thermostat's, TDAMP, is in polyequil.melts.runset, with TABLES: the
+# commands that read a set back share them.
 PDAMP = 10.0  # barostat (fix nph): switch-on and stages
 STAGE_SPAWN_KEY = 20261209  # marks the stage seeds among a root seed's streams
 STAGE_SEED_SCHEME = (
@@ -492,7 +494,6 @@ HISTORY_OPTIONS += ("step_time", "timestep")
 # Named in the messages of polyequil.melts.history by parameter: a
 # usage error names the flag that was typed as well.
 HISTORY_FLAGS = ("temperature", *HISTORY_OPTIONS[3:8])
-TABLES = "tables"  # in a replica: the model's tabulated potentials
 SWITCHED = ".switched"  # in a replica: the protocol and the switch-on are done
 STAGE_DONE = ".stage_done"  # in a stage directory: the stage is done
 STAGE_FILES = ("stage.restart", "volume.txt")  # what a stage leaves
@@ -1733,8 +1734,7 @@ def _variables(
         "press": run.session.a.pressure,
         "dtnpt": run.session.a.timestep,
     }
-    model_variables: dict[str, object] = seeds.get("model", {}).get("variables", {})
-    return variables | model_variables
+    return variables | model_variables(seeds)
 
 
 def _protocol_variables(seeds: dict[str, Any], a: argparse.Namespace

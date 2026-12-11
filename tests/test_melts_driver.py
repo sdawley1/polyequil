@@ -409,7 +409,7 @@ def test_records_of_a_set_and_its_replicas(tmp_path, toy, lmp):
     assert provenance["production_steps"] == 1000
     # every file by its path below melts/; the model's as models/<name>/<file>
     assert set(provenance["sha256"]) == {
-        "driver.py", "model.py", "../_run.py", "history.py", "volume.py",
+        "driver.py", "model.py", "../_run.py", "history.py", "volume.py", "runset.py",
         "cell/build_melt.py", "cell/_data.py", "protocols/fast_pushoff.in",
         "models/kg/forcefield.in",
         "stages/switch_on.in", "stages/stage.in", "stages/stage_resume.in",

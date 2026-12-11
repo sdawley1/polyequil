@@ -10,7 +10,9 @@ NVT production follows. The attractive models (`polyequil-grest`,
 preparation the driver switches the model's interactions on and takes every
 replica through a thermal history (history) to NVT production at the
 set-wide mean volume (volume). The LAMMPS files of the production, the
-switch-on and the stages are in stages/. polyequil._run holds what these
+switch-on and the stages are in stages/. runset reads a finished set back
+(its productions, with the model, temperature and timestep of each) for the
+commands that measure a response on it. polyequil._run holds what these
 commands and the response protocols share.
 
 Andrea Aude

@@ -1,5 +1,7 @@
 """Reusable Hypothesis strategies."""
 
+from typing import Any
+
 import numpy as np
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
@@ -100,3 +102,29 @@ def unreadable_checkpoints(
     count = draw(st.integers(1, max_checkpoints))
     steps = [200 * (index + 1) for index in range(count)]
     return steps, draw(st.sets(st.sampled_from(steps)))
+
+
+@st.composite
+def run_sets(draw: st.DrawFn) -> dict[str, Any]:
+    """Arguments of ``tests.conftest.make_run_set`` for any model and history.
+
+    One to five replicas with any numbers, one to three temperatures for a
+    model with a switch-on (T = 1 alone for Kremer-Grest), and any subset of
+    the productions finished.
+    """
+    model = draw(st.sampled_from(["kg", "grest", "hsu_kremer"]))
+    replicas = draw(st.lists(st.integers(0, 40), min_size=1, max_size=5, unique=True))
+    temperatures = [1.0]
+    if model != "kg":
+        choice = st.sampled_from([0.3, 0.45, 0.5, 0.8, 1.0, 1.2])
+        temperatures = draw(st.lists(choice, min_size=1, max_size=3, unique=True))
+    pairs = [(r, t) for r in replicas for t in temperatures]
+    return {
+        "model": model,
+        "replicas": replicas,
+        "temperatures": temperatures,
+        "finished": set(draw(st.lists(st.sampled_from(pairs), unique=True))),
+        "timestep": draw(st.sampled_from([0.002, 0.005, 0.01])),
+        "damping": draw(st.sampled_from([None, 0.5, 2.0])),
+        "record": draw(st.booleans()),
+    }

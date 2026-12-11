@@ -159,6 +159,14 @@ version and date.
   `Stage`, `time_steps`, `step_temperatures`) and
   `polyequil.attractive.volume` (`mean_volume`, `linear_strain`,
   `half_mean_drift`, `replica_spread`) are in the API reference.
+- `polyequil.melts.runset`: reads a finished run set back. `productions`
+  lists the finished NVT productions of a set (one per replica, at one of the
+  set's temperatures) with the model, temperature, timestep and thermostat
+  damping time each was run with, `temperatures` the temperatures of its
+  thermal history, and `forcefield_variables` the LAMMPS variables its
+  `forcefield.in` needs. A replica whose `seeds.json` names no model is a
+  Kremer-Grest one (T = 1, timestep 0.01, damping time 2), which covers the
+  sets made before the models shared a driver (WP7).
 
 ### Changed
 
@@ -215,6 +223,26 @@ version and date.
     and "in this directory", describes `later_provenance`, no longer ends
     with the author and date, and names the command `polyequil-kg` in its
     usage line however it is run.
+- `polyequil-kappa-t` measures sets of `polyequil-grest` and
+  `polyequil-hsu-kremer` as well as Kremer-Grest ones: `response.in` includes
+  the `forcefield.in` of the set's model and runs at the temperature,
+  timestep and thermostat damping time the set records, read through
+  `polyequil.melts.runset`. `--temperature` names which temperature of a set
+  with several (a stepwise history) is measured; without it such a set is
+  refused with the list. `--dt` defaults to the set's timestep (it was 0.01)
+  and another value is refused. Output goes to `<set>/kappa_T/T<temperature>/`
+  for those models and stays `<set>/kappa_T/` for Kremer-Grest, whose runs
+  are unchanged. `kappa_T.json` gains `model`, `temperature`, `timestep` and
+  a check of the runs' mean kinetic temperature against the production's
+  (2 %, `conventions.RESPONSE_TEMPERATURE_TOLERANCE`). A replica now counts
+  as a parent once its production is finished (`final.restart`). The relaxed
+  and glassy responses below the glass transition are not separated yet, and
+  the defaults of `--strains`, `--discard` and `--run-time` are still those
+  of the Kremer-Grest pilot (WP7).
+- The melt driver takes the names it shares with the reader of a set from
+  `polyequil.melts.runset` (`TABLES`, `TDAMP`, the model's recorded
+  variables), and the provenance of a replica of a model with a switch-on
+  hashes `runset.py` too (WP7).
 
 ### Fixed
 
@@ -245,6 +273,10 @@ version and date.
   stderr, when it skipped a replica held by another invocation (a `.lock`
   file); it ended with 0, as if the set were complete. `polyequil-grest` and
   `polyequil-hsu-kremer` already did (WP7, #30).
+- D-038: `polyequil-kappa-t` derives a run's Langevin seed from the parent's
+  replica number (and, for a thermal history, the stage's index), not from
+  its place among the replicas that happen to be finished; a complete set
+  keeps the seeds it had (WP7).
 
 ## [0.1.0] - 2026-11-25
 

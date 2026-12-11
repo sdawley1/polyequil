@@ -78,6 +78,8 @@ its user's guide; the text is the docstring of `polyequil.melts.driver` below.
 .. automodule:: polyequil.melts.history
 
 .. automodule:: polyequil.melts.volume
+
+.. automodule:: polyequil.melts.runset
 ```
 
 ### Attractive melts: `polyequil.melts.models.grest`
