@@ -1,0 +1,43 @@
+# Force field of the Kremer-Grest model with bending stiffness: K. Kremer and
+# G. S. Grest, "Dynamics of entangled linear polymer melts: A
+# molecular-dynamics simulation", J. Chem. Phys. 92, 5057 (1990), with the
+# cosine bending potential of the semiflexible model.
+#   bonds:  FENE, k = 30 eps/sigma^2, R0 = 1.5 sigma, with its own WCA;
+#   angles: U = k_theta (1 + cos theta), theta = 180 degrees for a straight
+#           chain (LAMMPS angle_style cosine), k_theta in eps;
+#   pairs:  WCA, the Lennard-Jones potential cut at 2^(1/6) sigma and shifted
+#           to zero there; bonded pairs are left out (special_bonds fene:
+#           weights 0, 1, 1), their WCA is in the FENE bond.
+# The neighbour list has skin 0.4 sigma and a rebuild check every step; the
+# ghost cutoff is 2.0 sigma because the list radius (1.52 sigma) is too close
+# to the longest FENE bond (1.5 sigma).
+#
+# This is the one place inside polyequil.melts where this force field is
+# written. Every preparation protocol of protocols/ includes it where it
+# reaches the full force field (the soft and capped potentials of the
+# push-off stages are the protocols' own), and so do handover.in and the
+# production (stages/production.in, when it continues from a checkpoint). The
+# attractive models are prepared with it too, whatever their own forcefield.in
+# says: it is switched off only at their switch-on.
+#
+# Contract, as for every model's forcefield.in: atoms and topology exist
+# (atom_style angle, one atom, bond and angle type). This file sets the
+# interactions and nothing else: no fix, no timestep, no run. It can be
+# included any number of times in one session, and must be included again
+# after read_restart or clear.
+#
+# Variables: ktheta (bending constant k_theta, eps; no default here, so that a
+# forgotten stiffness stops LAMMPS instead of running flexible chains).
+
+bond_style  fene
+bond_coeff  1 30.0 1.5 1.0 1.0
+angle_style cosine
+angle_coeff 1 ${ktheta}
+special_bonds fene
+pair_style  lj/cut 1.122462048309373
+pair_modify shift yes
+pair_coeff  * * 1.0 1.0 1.122462048309373
+
+neighbor    0.4 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 2.0

@@ -30,7 +30,7 @@
 # Required variables (pass with -var NAME VALUE):
 #   vseed   velocity seed           lseed   Langevin seed
 #   nprod   production steps
-#   kg      this directory (production.in is included from it)
+#   wca, nextfile  as in fast_pushoff.in
 # Optional (defaults below): ktheta, thermoevery, dumpevery, fastuntil,
 #   slowevery (as in fast_pushoff.in); minstyle, dmax, etol, ftol, maxiter,
 #   maxeval (the LAMMPS min_style, min_modify dmax and minimize arguments).
@@ -56,18 +56,7 @@ read_data   initial.data
 
 # The full Kremer-Grest force field from the start (as in fast_pushoff.in's
 # STAGE 2 and production).
-bond_style  fene
-bond_coeff  1 30.0 1.5 1.0 1.0
-angle_style cosine
-angle_coeff 1 ${ktheta}
-special_bonds fene
-pair_style  lj/cut 1.122462048309373
-pair_modify shift yes
-pair_coeff  * * 1.0 1.0 1.122462048309373
-
-neighbor    0.4 bin
-neigh_modify every 1 delay 0 check yes
-comm_modify cutoff 2.0
+include     "${wca}/forcefield.in"
 
 # ============================================================
 # STAGE 1: energy minimization (removes the overlaps)
@@ -87,4 +76,4 @@ minimize    ${etol} ${ftol} ${maxiter} ${maxeval}
 velocity    all create 1.0 ${vseed} dist gaussian mom yes rot yes
 fix         integrate all nve
 fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
-include     "${kg}/production.in"
+include     "${nextfile}"

@@ -48,20 +48,39 @@ package are documented in the module that defines them.
 .. automodule:: polyequil.io.atomistic
 
 .. automodule:: polyequil.plotting
+```
 
+## Melts: `polyequil.melts`
+
+One driver builds and runs ensembles of bead-spring melts with LAMMPS, for
+three models, each a folder with one `forcefield.in` and a `Model`:
+
+| Command | Model | What follows the preparation |
+|---|---|---|
+| `polyequil-kg` | Kremer-Grest (`polyequil.melts.models.kg`) | NVT production at $T = 1$, $\rho = 0.85$ |
+| `polyequil-grest` | Grest's attractive melts (`polyequil.melts.models.grest`) | switch-on, thermal history, NVT productions |
+| `polyequil-hsu-kremer` | Hsu-Kremer (`polyequil.melts.models.hsu_kremer`) | switch-on, thermal history, NVT productions |
+
+Every melt is prepared as a Kremer-Grest melt, with one of six protocols.
+`--help` of each command (or of `python -m polyequil.melts.models.<name>`) is
+its user's guide; the text is the docstring of `polyequil.melts.driver` below.
+
+```{eval-rst}
 .. automodule:: polyequil.melts
    :no-members:
 
 .. automodule:: polyequil.melts.driver
 
+.. automodule:: polyequil.melts.model
+
+.. automodule:: polyequil.melts.models.kg
+
 .. automodule:: polyequil.melts.history
 
 .. automodule:: polyequil.melts.volume
-
-.. automodule:: polyequil.melts.model
 ```
 
-## Attractive melts: `polyequil.melts.models.grest`
+### Attractive melts: `polyequil.melts.models.grest`
 
 The command `polyequil-grest` builds and runs ensembles of melts of Grest's
 attractive Kremer-Grest model (G. S. Grest, J. Chem. Phys. 145, 141101, 2016:
@@ -152,7 +171,7 @@ The paper built its melts following Auhl et al. (2003); add
 .. automodule:: polyequil.melts.models.grest.model
 ```
 
-## Attractive melts: `polyequil.melts.models.hsu_kremer`
+### Attractive melts: `polyequil.melts.models.hsu_kremer`
 
 The command `polyequil-hsu-kremer` (or `python -m polyequil.melts.models.hsu_kremer`)
 builds and runs ensembles of melts of the attractive bead-spring model of Hsu

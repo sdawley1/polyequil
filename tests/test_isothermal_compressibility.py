@@ -20,6 +20,7 @@ from polyequil import conventions
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate, density_index
 from polyequil.isothermal_compressibility import driver, estimate
+from tests.conftest import with_kg_forcefield
 
 HERE = Path(driver.__file__).resolve().parent
 STRAINS = np.array([-0.02, -0.01, 0.0, 0.01, 0.02])
@@ -278,16 +279,23 @@ def test_every_lammps_variable_is_passed_by_the_driver():
 
 
 def test_the_force_field_is_the_one_of_production():
-    """response.in must sample the ensemble the S(k) frames were drawn from."""
+    """response.in must sample the ensemble the S(k) frames were drawn from.
+
+    handover.in sets the force field by including forcefield.in of models/kg:
+    the comparison is with the lines of that file in its place.
+    """
     kg = HERE.parent / "melts" / "protocols" / "handover.in"
     keep = ("bond_", "angle_", "special_", "pair_", "neighbor", "neigh_", "comm_")
     keep += ("fix ",)
 
-    def settings(path):
-        lines = [" ".join(line.split()) for line in path.read_text().split("\n")]
+    def settings(text):
+        lines = [" ".join(line.split()) for line in text.split("\n")]
         return sorted({line for line in lines if line.startswith(keep)})
 
-    assert settings(HERE / "response.in") == settings(kg)
+    assert "forcefield.in" in kg.read_text()
+    production = settings(with_kg_forcefield(kg.read_text()))
+    assert len(production) == 13  # eleven of the force field and the two fixes
+    assert settings((HERE / "response.in").read_text()) == production
 
 
 def write_log(path, density, pressure, rows=40):
@@ -364,7 +372,7 @@ def test_protocol_runs_end_to_end_on_a_small_melt(tmp_path):
     command = [
         sys.executable,
         "-m",
-        "polyequil.melts._kg_driver",
+        "polyequil.melts.models.kg",
         "--runs",
         str(tmp_path),
     ]

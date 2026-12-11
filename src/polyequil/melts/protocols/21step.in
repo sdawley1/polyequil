@@ -101,7 +101,8 @@
 # - Box shape: the NPT steps use iso, not aniso: iso scales the three edges
 #   together, so it also keeps the aspect ratio of a box that is not cubic.
 #
-# Required variables: vseed, lseed, nprod, kg (as in fast_pushoff.in).
+# Required variables: vseed, lseed, nprod, wca, nextfile (as in
+#   fast_pushoff.in).
 # Optional (defaults below): ktheta, tmax, cmax, p0 (negative = measure it),
 #   ncal, stepsperps, the minimizer settings (as in bruteforce.in), and production's thermoevery,
 #   dumpevery, fastuntil, slowevery.
@@ -134,18 +135,7 @@ variable    rho0        equal $(atoms/vol:%.15g)
 if "$(abs(v_rho0-0.85) > 1.0e-6)" then &
   "print 'WARNING: the cell has density $(v_rho0), not 0.85: the pressure steps are calibrated at 0.85 only'"
 
-bond_style  fene
-bond_coeff  1 30.0 1.5 1.0 1.0
-angle_style cosine
-angle_coeff 1 ${ktheta}
-special_bonds fene
-pair_style  lj/cut 1.122462048309373
-pair_modify shift yes
-pair_coeff  * * 1.0 1.0 1.122462048309373
-
-neighbor    0.4 bin
-neigh_modify every 1 delay 0 check yes
-comm_modify cutoff 2.0
+include     "${wca}/forcefield.in"
 
 # ============================================================
 # STAGE 1: energy minimization (removes the overlaps)
@@ -228,4 +218,4 @@ variable    lznew equal v_scale*lz
 change_box  all x final 0.0 ${lxnew} y final 0.0 ${lynew} z final 0.0 ${lznew} remap units box
 fix         integrate all nve
 fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
-include     "${kg}/production.in"
+include     "${nextfile}"

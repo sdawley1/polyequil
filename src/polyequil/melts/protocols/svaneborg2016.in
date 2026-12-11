@@ -46,7 +46,8 @@
 #   field");
 # - pair_style table linear 1000 and the neighbour settings.
 #
-# Variables: vseed, lseed, ktheta, kg (this directory), plus production.in's.
+# Variables: vseed, lseed, ktheta, protocols (this directory), wca and
+# nextfile (as in fast_pushoff.in), plus those of the file that follows.
 # protocol_vars.in, written into the replica directory by make_protocol
 # and recorded in seeds.json, sets kappa_fc and mainsteps, and the numbers
 # given above: dt = 0.01, damp = 2.0, warmupsteps = 50000 and the quartic
@@ -99,13 +100,11 @@ angle_coeff 1 ${ktheta}
 minimize    1.0e-6 1.0e-8 10000 100000
 
 # 4. FENE + WCA: minimize
-bond_style  fene
-bond_coeff  1 30.0 1.5 1.0 1.0
-special_bonds fene
+include     "${wca}/forcefield.in"
 minimize    1.0e-6 1.0e-8 10000 100000
 
 # 5. full KG warm-up
 run         ${warmupsteps}
 
-include     "${kg}/handover.in"
-include     "${kg}/production.in"
+include     "${protocols}/handover.in"
+include     "${nextfile}"

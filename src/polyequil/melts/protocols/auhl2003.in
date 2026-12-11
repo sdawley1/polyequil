@@ -58,7 +58,8 @@
 #   make_protocol refuses cells where it is below 0.9 sigma (freely jointed
 #   walks; use build_melt --start-kuhn-length with fixed or cone angles).
 #
-# Variables: vseed, lseed, ktheta, kg (this directory), plus production.in's.
+# Variables: vseed, lseed, ktheta, protocols (this directory), wca and
+# nextfile (as in fast_pushoff.in), plus those of the file that follows.
 # nstages, stagesteps, dt and damp come from protocol_vars.in, written into
 # the replica directory by make_protocol and recorded in seeds.json.
 #
@@ -100,5 +101,5 @@ run         ${stagesteps}
 next        s
 jump        SELF stage
 
-include     "${kg}/handover.in"
-include     "${kg}/production.in"
+include     "${protocols}/handover.in"
+include     "${nextfile}"

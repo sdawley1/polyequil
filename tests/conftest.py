@@ -1,8 +1,11 @@
 """Shared fixtures and Hypothesis profiles."""
 
+import re
+import signal
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -12,6 +15,7 @@ from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.io.atomistic import AtomisticTopology
 from polyequil.io.hdf5 import TrajectoryWriter
+from polyequil.melts import driver as melt_driver
 from polyequil.topology import ChainTopology, linear_chains
 
 # ----- hypothesis profiles -----
@@ -381,3 +385,60 @@ def rod_order(a: float) -> tuple[float, float]:
     norm = np.trapezoid(weight, x)
     mean = float(np.trapezoid(p2 * weight, x) / norm)
     return mean, float(np.trapezoid(p2 * p2 * weight, x) / norm) - mean * mean
+
+
+# ----- LAMMPS input files -----
+
+MELTS = Path(__file__).resolve().parents[1] / "src/polyequil/melts"
+PROTOCOLS = MELTS / "protocols"  # the preparation protocols and handover.in
+STAGES = MELTS / "stages"  # production, switch-on, stages and their continuations
+KG_FORCEFIELD = MELTS / "models/kg/forcefield.in"  # the Kremer-Grest force field
+
+
+def with_kg_forcefield(text: str) -> str:
+    """Return a LAMMPS text with its includes of the Kremer-Grest force field
+    replaced by that file's lines.
+
+    The files of polyequil.melts include forcefield.in of models/kg as
+    `${wca}/forcefield.in`; a test that compares the commands of two files
+    reads them through this.
+    """
+    include = re.compile(r"""^\s*["']?include\s+"\$\{wca\}/forcefield\.in".*$""")
+    lines = []
+    for line in text.split("\n"):
+        lines += (
+            KG_FORCEFIELD.read_text().split("\n") if include.match(line) else [line]
+        )
+    return "\n".join(lines)
+
+
+# ----- stand-ins for LAMMPS -----
+
+
+def fake_lammps(path: Path, body: str) -> Path:
+    """Write an executable stand-in for LAMMPS that runs `body` (shell lines).
+
+    It answers `-h`, which the melt driver asks every LAMMPS first, with
+    status 0 and no output.
+    """
+    path.write_text(f'#!/bin/sh\n[ "$1" = "-h" ] && exit 0\n{body}')
+    path.chmod(0o755)
+    return path
+
+
+def signal_at_lammps_call(patch: pytest.MonkeyPatch, number: int) -> list[str]:
+    """Make LAMMPS call `number` of the melt driver receive SIGTERM instead.
+
+    The calls before it succeed without running anything and any after it
+    fail; the list returned fills with the names of the files they were for.
+    """
+    made: list[str] = []
+
+    def call(session: Any, directory: Path, script: Path, variables: Any) -> bool:
+        made.append(script.name)
+        if len(made) == number:
+            session.on_signal(signal.SIGTERM, None)
+        return len(made) < number
+
+    patch.setattr(melt_driver, "_lammps", call)
+    return made

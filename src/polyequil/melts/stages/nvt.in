@@ -12,10 +12,10 @@
 # average S(k) over replicas mode by mode. Then the
 # step counter is set to 0 and nprod steps run at temperature temp with fix nve
 # and the Langevin thermostat of kg's production (Gamma = 1/tdamp = 0.5,
-# zero yes), dumping and checkpointing exactly as kg's production.in does:
-# frames every dumpevery steps until step fastuntil, then every slowevery
-# steps; checkpoint.<step>.restart every checkpointevery steps. (One addition:
-# a fastuntil beyond nprod is cut back to nprod instead of stopping LAMMPS.)
+# zero yes), dumping and checkpointing exactly as production.in does: frames
+# every dumpevery steps until step fastuntil (cut back to nprod if it is
+# beyond it), then every slowevery steps; checkpoint.<step>.restart every
+# checkpointevery steps.
 #
 # With resume = 1 (set by resume.in, which includes this file) the run
 # continues from the restart file `checkpoint` instead: no rescaling (a

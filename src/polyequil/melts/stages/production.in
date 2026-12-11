@@ -1,80 +1,70 @@
-# Switch-on stage of an attractive bead-spring model: the end of every
-# Kremer-Grest preparation protocol when `kg` points at this directory.
+# NVT production of a Kremer-Grest melt, shared by every preparation protocol
+# of protocols/: standard Kremer-Grest NVT (T = 1, fix nve and fix langevin
+# with Gamma = 0.5, dt = 0.01), with t = 0 at the end of the protocol's last
+# stage.
 #
-# The protocols of polyequil.melts end with `include "${kg}/production.in"`. For
-# an attractive model that include reaches this file instead of kg's NVT
-# production: the model's interactions replace FENE + WCA, and the melt, which
-# was prepared at rho = 0.85, relaxes at constant pressure and T = 1 for
-# switchsteps steps. No production is run here: the stages that follow
-# (stage.in, then nvt.in) start from switchon.restart.
+# Included at the end of a protocol's LAMMPS session, as its `nextfile`. It
+# expects the state fast_pushoff.in leaves: FENE + WCA, cosine bending, fix nve
+# and fix langevin (Gamma = 0.5) defined; the other protocols restore exactly
+# that state with handover.in first.
 #
-# Expects the state kg's production.in expects (the one fast_pushoff.in and
-# kg's handover.in leave): atoms and topology, FENE + WCA, cosine bending,
-# `fix integrate` (nve) and `fix thermostat` (langevin 1.0 1.0 2.0) defined.
-# Leaves switchon.restart and log.switchon.lammps in the working directory,
-# with the step counter at switchsteps (it is set to 0 at the start).
+# With resume = 1 (set by resume.in, which includes this file) the run
+# continues from the restart file `checkpoint` instead: the checkpoint is
+# read, the Kremer-Grest force field and the two fixes are set again, exactly as
+# handover.in sets them (a restart file keeps neither the fixes nor the
+# neighbour settings), the step counter is kept, and the log and the
+# trajectory are appended to. lseed must then be a new seed: see resume.in.
 #
-# Constant pressure is fix nph (isotropic, Martyna-Tobias-Klein as LAMMPS
-# implements it) with a Langevin thermostat, as in stage.in; see there for the
-# choices (pdamp, ptemp, the temperature the pressure uses). Both fixes of the
-# protocol are replaced: fix nph integrates, so fix nve must go, and the
-# thermostat is defined again so that it has damping time switchtdamp, with
-# the seed switchseed. The driver passes one derived for the switch-on alone; by
-# default it is the protocol's lseed again, as in kg's handover.in (the random
-# stream the protocol started with is then replayed from its start).
-# No trajectory is dumped: the switch-on is a transient at T = 1 that no
-# analysis uses (our choice).
+# Frames are dumped every dumpevery steps until step fastuntil, then every
+# slowevery steps; a fastuntil beyond nprod is cut back to nprod, which
+# LAMMPS would otherwise refuse (DEFECTS.md D-021). Every checkpointevery
+# steps a restart file checkpoint.<step>.restart is written; the driver
+# continues an interrupted replica from one and deletes the checkpoints of a
+# finished one.
 #
-# Names. This file runs inside the LAMMPS session of a Kremer-Grest protocol,
-# and LAMMPS ignores `variable x index <default>` if x is defined already. So
-# no variable read here with a default may have a name that a protocol file,
-# kg's handover.in or make_protocol's protocol_vars.in defines: 21step.in
-# leaves tdamp = 1 and pdamp defined, and three protocols a thermoevery, which
-# would silently replace the defaults (DEFECTS.md D-022; a test holds the
-# rule). The damping times and the thermo interval of the switch-on therefore
-# have names of their own (switchtdamp, switchpdamp, switchthermo), and
-# tdamp, pdamp and thermoevery, which this file read before, are not read
-# here any more; stage.in and nvt.in, which are sessions of their own, keep
-# those names. press and dtnpt are defined by no Kremer-Grest file.
-#
-# Variables
-#   required: model (directory holding the model's forcefield.in), switchsteps
-#             (steps at constant pressure, >= 0), lseed (Langevin seed; every
-#             kg protocol requires it already), and whatever forcefield.in
-#             uses (ktheta, tables, the model's own)
-#   defaulted: press (0.0), dtnpt (0.005), switchpdamp (10.0: barostat
-#             damping time, tau), switchtdamp (2.0: thermostat damping time,
-#             tau), switchthermo (100: steps between thermo lines),
-#             switchseed (lseed: the Langevin seed of the switch-on), rhomin
-#             (0.3: the density floor of stage.in; below it the switch-on
-#             stops with an ERROR of fix densityfloor, because the model has
-#             no liquid at T = 1 and this pressure; 0 never stops)
+# Variables: nprod (production steps; required) and, with the defaults below,
+# thermoevery, dumpevery, fastuntil, slowevery, checkpointevery, and resume.
+# Required as well when resume = 1: checkpoint, lseed, wca (the directory of
+# the Kremer-Grest force field, models/kg: the one the protocol included, so
+# that a continued run has the interactions of the run it continues) and what
+# forcefield.in uses (ktheta).
 
-variable    press        index 0.0
-variable    dtnpt        index 0.005
-variable    switchpdamp  index 10.0
-variable    switchtdamp  index 2.0
-variable    switchthermo index 100
-variable    switchseed   index ${lseed}
-variable    rhomin       index 0.3
+variable    thermoevery     index 100
+variable    dumpevery       index 500
+variable    fastuntil       index 10000
+variable    slowevery       index 10000
+variable    checkpointevery index 200000
+variable    resume          index 0
 
-log         log.switchon.lammps
-reset_timestep 0
+if "${resume} == 1" then &
+  "log log.production.lammps append" &
+  "read_restart ${checkpoint}" &
+  'include "${wca}/forcefield.in"' &
+  "fix integrate all nve" &
+  "fix thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes" &
+else &
+  "log log.production.lammps" &
+  "reset_timestep 0"
+timestep    0.01
 
-include     "${model}/forcefield.in"
-
-unfix       integrate
-unfix       thermostat
-fix         thermostat all langevin 1.0 1.0 ${switchtdamp} ${switchseed} zero yes
-fix         barostat all nph iso ${press} ${press} ${switchpdamp} ptemp 1.0
-timestep    ${dtnpt}
-variable    switchrho equal atoms/vol
-fix         densityfloor all halt ${switchthermo} v_switchrho < ${rhomin} error hard
-
-thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond eangle density vol
+thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond eangle density
 thermo_modify norm yes flush yes
-thermo      ${switchthermo}
+thermo      ${thermoevery}
 
-run         ${switchsteps}
+# stride2 refuses a dense part that ends after the run does.
+variable    fastend equal ${fastuntil}*(${fastuntil}<${nprod})+${nprod}*(${fastuntil}>=${nprod})
+variable    dumpnext equal stride2(0,${nprod},${slowevery},0,${fastend},${dumpevery})
+dump        traj all custom 1 traj.lammpstrj id mol type x y z ix iy iz vx vy vz
+dump_modify traj sort id format float %.12g every v_dumpnext
+# A resumed run appends: the frame of its first step is already in the file.
+if "${resume} == 1" then &
+  "dump_modify traj append yes first no" &
+else &
+  "dump_modify traj first yes"
 
-write_restart switchon.restart
+restart     ${checkpointevery} checkpoint.*.restart
+run         ${nprod} upto
+restart     0
+
+write_data    final.data
+write_restart final.restart

@@ -23,14 +23,13 @@ import numpy as np
 import pytest
 
 from polyequil.io.lammps import convert_lammps, read_log
-from polyequil.melts import _kg_driver as kg_driver
-from polyequil.melts import driver as attractive_driver
+from polyequil.melts import driver
 from polyequil.melts.models.grest import model
 from polyequil.trajectory import Trajectory
+from tests.conftest import PROTOCOLS as PROTOCOLS_DIR
 
 pytestmark = pytest.mark.lammps
 
-KG = kg_driver.KG
 N_CHAINS, N_BEADS = 30, 12
 PRODUCTION_STEPS = 4000  # 20 tau of the default timestep, 0.005
 MIN_EDGE = 2 * (model.CUTOFF + model.SKIN)
@@ -178,8 +177,8 @@ def test_a_history_runs_to_set_complete(finished):
         assert seeds["model"]["record"]["cutoff"] == 2.5
         assert seeds["model"]["record"]["published_pressure"] == 0.02
         assert seeds["provenance"]["citation"] == model.CITATION
-        for name in ("grest/forcefield.in", "grest/model.py"):
-            source = model.DIRECTORY / name.split("/")[1]
+        for name in ("models/grest/forcefield.in", "models/grest/model.py"):
+            source = model.DIRECTORY / name.split("/")[2]
             digest = hashlib.sha256(source.read_bytes()).hexdigest()
             assert seeds["provenance"]["sha256"][name] == digest
 
@@ -310,7 +309,7 @@ def test_the_quench_trajectory_converts_with_its_changing_box(finished, tmp_path
     assert len(trajectory) == 5
     for index in range(5):
         frame = trajectory.frame(index)
-        assert frame.time == pytest.approx(steps[index] * attractive_driver.DT_NPT)
+        assert frame.time == pytest.approx(steps[index] * driver.DT_NPT)
         np.testing.assert_allclose(frame.box.lo, boxes[index, :, 0], rtol=1e-12)
         np.testing.assert_allclose(
             frame.box.lengths, boxes[index, :, 1] - boxes[index, :, 0], rtol=1e-12
@@ -326,7 +325,7 @@ def test_the_quench_trajectory_converts_with_its_changing_box(finished, tmp_path
 
 @pytest.mark.parametrize("protocol", list(PROTOCOLS))
 def test_every_kg_protocol_hands_over_to_the_switch_on(tmp_path, protocol):
-    """The unmodified protocol file of polyequil.melts ends in the switch-on, and
+    """The protocol file of polyequil.melts ends in the switch-on, and
     k_theta = 1.5 warns about the drift on cooling and still runs."""
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
@@ -346,18 +345,21 @@ def test_every_kg_protocol_hands_over_to_the_switch_on(tmp_path, protocol):
         f"grest_N12_k1.5_msid_matching_fixed{suffix}_isothermal_T0.8_P0"
     )
     check_shared_box(set_dir, "T0.8")
-    source = KG / f"{protocol}.in"
+    source = PROTOCOLS_DIR / f"{protocol}.in"
     for replica in sorted(set_dir.glob("rep*")):
         seeds = read(replica / "seeds.json")
         assert seeds["protocol"] == source.name and seeds["kappa"] == 1.5
         # the file LAMMPS ran is kg's own, as it is in the package
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        assert seeds["provenance"]["sha256"][source.name] == digest
+        assert seeds["provenance"]["sha256"][f"protocols/{source.name}"] == digest
         logs = "".join(p.read_text() for p in sorted(replica.glob("log*.lammps")))
         assert not re.search(r"^ERROR", logs, re.MULTILINE)
-        assert 'include     "${kg}/production.in"' in logs
+        # prepared with the Kremer-Grest force field, then the file named
+        assert 'include     "${wca}/forcefield.in"' in logs
+        assert "pair_style  lj/cut 1.122462048309373" in logs
+        assert 'include     "${nextfile}"' in logs
         table_protocol = protocol in ("gamers", "svaneborg2016", "auhl2003")
-        assert ('include     "${kgsrc}/handover.in"' in logs) == table_protocol
+        assert ('include     "${protocols}/handover.in"' in logs) == table_protocol
         # the switch-on took the place of kg's production
         switch_on = (replica / "log.switchon.lammps").read_text()
         assert "pair_style  lj/cut 2.5" in switch_on
@@ -392,7 +394,7 @@ def test_the_package_and_the_runs_may_be_in_directories_with_a_space(tmp_path):
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
     copy = tmp_path / "site packages"
-    shutil.copytree(KG.parents[1], copy / "polyequil")
+    shutil.copytree(PROTOCOLS_DIR.parents[1], copy / "polyequil")
     forcefield = copy / "polyequil/melts/models/grest/forcefield.in"
     forcefield.write_text("# the copy in use\n" + forcefield.read_text())
     runs = tmp_path / "my runs"

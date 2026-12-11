@@ -25,7 +25,9 @@
 # Required variables (pass with -var NAME VALUE):
 #   vseed   velocity seed           lseed   Langevin seed
 #   nprod   production steps
-#   kg      this directory (production.in is included from it)
+#   wca     directory of the Kremer-Grest force field (models/kg)
+#   nextfile  the file that follows the push-off, with its path:
+#           stages/production.in, or the switch-on of an attractive model
 # Optional (defaults below): ktheta (bending, flexible = 0), thermoevery, npush,
 #   dumpevery, fastuntil, slowevery, r0push (push-off harmonic bond length;
 #   0.97 matches build_melt's default freely jointed walks, polyequil-kg passes
@@ -80,12 +82,7 @@ unfix       push
 # ============================================================
 # STAGE 2: switch to FENE + WCA, displacement-limited relaxation
 # ============================================================
-bond_style  fene
-bond_coeff  1 30.0 1.5 1.0 1.0
-special_bonds fene
-pair_style  lj/cut 1.122462048309373
-pair_modify shift yes
-pair_coeff  * * 1.0 1.0 1.122462048309373
+include     "${wca}/forcefield.in"
 
 unfix       integrate
 fix         integrate all nve/limit 0.05
@@ -97,4 +94,4 @@ fix         integrate all nve
 # ============================================================
 # STAGE 3: production (t = 0 is the end of the push-off)
 # ============================================================
-include     "${kg}/production.in"
+include     "${nextfile}"

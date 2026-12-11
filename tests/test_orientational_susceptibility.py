@@ -43,11 +43,10 @@ from polyequil.orientational_susceptibility.field import (
     mean_p2,
     unit_direction,
 )
-from tests.conftest import chain_frame, rod_order
+from tests.conftest import STAGES, chain_frame, rod_order, with_kg_forcefield
 from tests.strategies import directions, frames
 
 HERE = Path(driver.__file__).resolve().parent
-KG = HERE.parent / "melts" / "protocols"
 BIG_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 20.0))
 strengths = st.floats(-2.0, 2.0, allow_nan=False)
 SERIES = (1 / 5, 1 / 35, -1 / 175)  # <P2> = a/5 + a^2/35 - a^3/175, design T8
@@ -602,23 +601,29 @@ def test_seeds_are_valid_and_distinct():
     assert driver.langevin_seed(1, 0, 0) != driver.langevin_seed(0, 0, 0)
 
 
-def lammps_lines(path):
-    """The commands of a LAMMPS file: no comments, single spaces."""
-    lines = [line.split("#")[0].split() for line in path.read_text().splitlines()]
+def lammps_lines(text):
+    """The commands of a LAMMPS text: no comments, single spaces."""
+    lines = [line.split("#")[0].split() for line in text.splitlines()]
     return [" ".join(words) for words in lines if words]
 
 
 def test_response_runs_use_the_model_of_production():
-    """response.in sets the force field and fixes exactly as kg's resume.in does."""
-    resume = lammps_lines(KG / "resume.in")
-    model = resume[
-        resume.index("bond_style fene") : resume.index('include "${kg}/production.in"')
+    """response.in sets the force field and fixes exactly as a continued
+    production does (production.in with resume = 1): the lines of the
+    Kremer-Grest forcefield.in it includes, then the two fixes."""
+    production = (STAGES / "production.in").read_text()
+    resumed = lammps_lines(with_kg_forcefield(production))
+    start = resumed.index("bond_style fene")
+    assert resumed[start - 1] == '"read_restart ${checkpoint}" &'
+    # the two fixes are commands of the same `if`: quoted, with a continuation
+    model = [line.removesuffix(" &").strip('"') for line in resumed[start : start + 13]]
+    assert model[11:] == [
+        "fix integrate all nve",
+        "fix thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes",
     ]
-    assert len(model) == 13
-    response = lammps_lines(HERE / "response.in")
+    response = lammps_lines((HERE / "response.in").read_text())
     start = response.index("bond_style fene")
     assert response[start : start + len(model)] == model
-    production = (KG / "production.in").read_text()
     assert f"timestep    {driver.PRODUCTION_DT}" in production
 
 
@@ -916,7 +921,7 @@ def test_T8_rods_in_lammps_respond_as_the_exact_result(tmp_path):
 def test_polyequil_chi_measures_a_small_melt(tmp_path):
     """polyequil-kg makes four short replicas; polyequil-chi gives a finite chi."""
     need_lammps("PYTHON")
-    make = [sys.executable, "-m", "polyequil.melts._kg_driver", "--runs", str(tmp_path)]
+    make = [sys.executable, "-m", "polyequil.melts.models.kg", "--runs", str(tmp_path)]
     make += ["--kappa", "0", "--replicas", "4", "--n-chains", "40", "--n-beads", "20"]
     subprocess.run(
         [*make, "--production-steps", "2000"], check=True, capture_output=True
@@ -939,7 +944,7 @@ def test_polyequil_chi_measures_a_small_melt(tmp_path):
 @pytest.mark.slow
 def test_polyequil_chi_runs_a_small_melt_with_two_bond_segments(tmp_path, plugin):
     """--segment-bonds 2 with the C++ fix, through response.in on a real melt."""
-    make = [sys.executable, "-m", "polyequil.melts._kg_driver", "--runs", str(tmp_path)]
+    make = [sys.executable, "-m", "polyequil.melts.models.kg", "--runs", str(tmp_path)]
     make += ["--kappa", "0", "--replicas", "4", "--n-chains", "40", "--n-beads", "20"]
     subprocess.run(
         [*make, "--production-steps", "2000"], check=True, capture_output=True

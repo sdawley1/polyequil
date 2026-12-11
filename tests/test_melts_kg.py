@@ -6,6 +6,7 @@ PATH.
 
 import argparse
 import hashlib
+import importlib.metadata
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -24,10 +26,12 @@ from hypothesis import strategies as st
 
 from polyequil import _run
 from polyequil.errors import FormatError, ValidationError
-from polyequil.melts import _kg_driver as driver
+from polyequil.melts import driver
 from polyequil.melts.cell import _data, build_melt, make_protocol, prepack
+from polyequil.melts.models import grest, kg
+from tests.conftest import PROTOCOLS, STAGES, fake_lammps, signal_at_lammps_call
+from tests.strategies import calls_among_replicas, unreadable_checkpoints
 
-KG = driver.KG
 TABLE_FILES = ("gamers.in", "svaneborg2016.in", "auhl2003.in")
 PROTOCOL_FILES = ("fast_pushoff.in", "bruteforce.in", "21step.in", *TABLE_FILES)
 kappas = st.floats(-1.0, 5.0)
@@ -1133,9 +1137,11 @@ def test_every_lammps_variable_is_defined(tmp_path, protocol):
     """Each ${name} a protocol uses comes from the driver, the files or
     protocol_vars.in."""
     replica = cell(tmp_path)
-    defined = {"kg", "vseed", "lseed", "ktheta", "nprod", "r0push", "checkpoint"}
-    texts = [(KG / protocol).read_text(), (KG / "production.in").read_text()]
-    texts += [(KG / "resume.in").read_text()]
+    defined = {"protocols", "wca", "nextfile", "vseed", "lseed", "ktheta"}
+    defined |= {"nprod", "r0push", "checkpoint"}
+    texts = [(PROTOCOLS / protocol).read_text(), (STAGES / "production.in").read_text()]
+    texts += [(STAGES / "resume.in").read_text()]
+    texts += [(kg.MODEL.directory / "forcefield.in").read_text()]
     if protocol in TABLE_FILES:
         command = [
             sys.executable,
@@ -1144,7 +1150,7 @@ def test_every_lammps_variable_is_defined(tmp_path, protocol):
             str(replica),
         ]
         subprocess.run([*command, protocol], check=True, capture_output=True)
-        texts += [(KG / "handover.in").read_text()]
+        texts += [(PROTOCOLS / "handover.in").read_text()]
         texts += [(replica / "protocol_vars.in").read_text()]
         seeds = json.loads((replica / "seeds.json").read_text())
         assert seeds["protocol"] == protocol
@@ -1160,8 +1166,145 @@ def test_every_lammps_variable_is_defined(tmp_path, protocol):
 # ----- driver -----
 
 
+def test_the_command_is_registered_and_is_the_driver_with_the_model():
+    (entry,) = importlib.metadata.entry_points(
+        group="console_scripts", name="polyequil-kg"
+    )
+    assert entry.value == "polyequil.melts.models.kg:main"
+    assert entry.load() is kg.main and kg.__all__ == ["CITATION", "MODEL", "main"]
+
+
+@pytest.mark.parametrize("name", ["kg", "grest", "hsu_kremer"])
+def test_every_model_runs_as_a_module(name):
+    command = [sys.executable, "-m", f"polyequil.melts.models.{name}", "--help"]
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 0 and done.stderr == ""
+    assert done.stdout.startswith(f"usage: polyequil-{name.replace('_', '-')}")
+    assert f"Model: {name} (" in done.stdout
+
+
+def test_the_help_is_the_guide_of_the_preparation_and_takes_no_history(capsys):
+    with pytest.raises(SystemExit) as stop:
+        kg.main(["--help"])
+    shown = capsys.readouterr().out
+    flat = " ".join(shown.split())
+    assert stop.value.code == 0 and "Model: kg (K. Kremer and G. S. Grest" in flat
+    # the guide of polyequil-kg, to its usage examples, and its options
+    assert "Build and run an ensemble of Kremer-Grest melts" in flat
+    assert (
+        "polyequil-kg --start-kuhn-length --protocol gamers --kappa 0.0 1.5 2.5" in flat
+    )
+    taken = ("--runs", "--kappa", "--protocol", "--prepack", "--stretch")
+    taken += ("--production-steps", "--checkpoint-steps", "--lammps", "--jobs")
+    for option in taken:
+        assert f" {option} " in flat or f" {option}," in flat, option
+    assert "bending stiffnesses, k_B T (default: 0.0 1.5)" in flat
+    assert "production steps, dt = 0.01 tau (default: 2000000 = 20000 tau)" in flat
+    # nothing of the models with a switch-on, nor the notes for developers
+    others = ("--history", "--temperature", "--pressure", "--switch-time")
+    others += ("--hold-time", "--timestep", "thermal history", "switch-on")
+    others += ("polyequil-<model>", "For developers", "Andrea Aude", "_parser")
+    for absent in others:
+        assert absent not in shown, absent
+    with pytest.raises(SystemExit) as stop:
+        kg.main(["--history", "isothermal"])
+    assert stop.value.code == 2 and "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_the_force_field_is_written_once_and_included_elsewhere():
+    """forcefield.in of models/kg is the one place with the Kremer-Grest force
+    field: the protocols, handover.in and production.in include it."""
+    melts = driver.HERE
+    inputs = sorted(melts.rglob("*.in"))
+    assert len(inputs) == 16  # 7 of protocols/, 6 of stages/, 3 models
+    texts = {str(path.relative_to(melts)): path.read_text() for path in inputs}
+    lines = ("bond_style  fene", "special_bonds fene")
+    lines += ("pair_coeff  * * 1.0 1.0 1.122462048309373",)
+    whole = {name for name, text in texts.items() if all(ln in text for ln in lines)}
+    assert whole == {"models/kg/forcefield.in"}
+    # FENE bonds and their special_bonds are set by a model's forcefield.in only
+    fene = {name for name, text in texts.items() if "special_bonds fene" in text}
+    models = ("kg", "grest", "hsu_kremer")
+    assert fene == {f"models/{name}/forcefield.in" for name in models}
+    include = 'include     "${wca}/forcefield.in"'
+    for name in (*PROTOCOL_FILES, "handover.in"):
+        text = (PROTOCOLS / name).read_text()
+        assert (include in text) == (name != "auhl2003.in"), name  # by handover.in
+    assert 'include "${wca}/forcefield.in"' in (STAGES / "production.in").read_text()
+    assert kg.MODEL.directory / "forcefield.in" == melts / "models/kg/forcefield.in"
+
+
+def test_a_run_set_has_the_name_layout_and_records_it_always_had(tmp_path):
+    """No model prefix, the replica's files in rep<NNN>/, set.json with the
+    options of the preparation and nothing of a thermal history."""
+    body = 'echo "$@" > called\ntouch traj.lammpstrj final.data final.restart\n'
+    fake = fake_lammps(tmp_path / "fake_lmp", body)
+    done = run_driver(tmp_path / "runs", "--kappa", "1.5", "--replicas", "1",
+                      lammps=str(fake))  # fmt: skip
+    assert done.returncode == 0 and "1 replicas in" in done.stdout
+    (set_dir,) = (tmp_path / "runs").iterdir()
+    assert set_dir.name == "N20_k1.5_fjc"
+    assert sorted(path.name for path in set_dir.iterdir()) == ["rep000", "set.json"]
+    recorded = json.loads((set_dir / "set.json").read_text())
+    assert list(recorded) == [*driver.SET_OPTIONS, "kappa"]
+    made = {path.name for path in (set_dir / "rep000").iterdir()}
+    assert made == {".prepared", "called", "initial.data", "seeds.json",
+                    "traj.lammpstrj", "final.data", "final.restart"}  # fmt: skip
+    seeds = json.loads((set_dir / "rep000/seeds.json").read_text())
+    assert not {"model", "stages", "timestep", "later_provenance"} & set(seeds)
+    words = (set_dir / "rep000/called").read_text().split()
+    passed = {words[i + 1]: words[i + 2] for i, w in enumerate(words) if w == "-var"}
+    assert words[words.index("-in") + 1] == str(PROTOCOLS / "fast_pushoff.in")
+    assert passed == {
+        "protocols": str(PROTOCOLS), "wca": str(kg.MODEL.directory),
+        "model": str(kg.MODEL.directory),
+        "nextfile": str(STAGES / "production.in"), "ktheta": "1.5",
+        "nprod": "2000000", "fastuntil": "10000", "checkpointevery": "200000",
+        "vseed": str(seeds["velocity_seed"]), "lseed": str(seeds["langevin_seed"]),
+    }  # fmt: skip
+
+
+def test_a_stiffness_given_twice_makes_one_set(tmp_path):
+    """Repeated --kappa values, 0 and -0.0 among them, are one set each: its
+    replicas are queued once, not built once and skipped as locked."""
+    arguments = ["--kappa", "0", "1.5", "-0.0", "1.5", "--replicas", "1"]
+    done = run_driver(tmp_path, *arguments, "--jobs", "1")
+    assert done.returncode == 1 and "2 replicas in" in done.stdout
+    assert "skip" not in done.stdout and done.stderr.count("FAILED") == 2
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "N20_k0.0_fjc",
+        "N20_k1.5_fjc",
+    ]
+
+
+def test_a_set_made_before_is_continued_and_keeps_its_first_provenance(tmp_path):
+    """A replica recorded with the file names of an earlier version (kg's
+    driver.py, fast_pushoff.in, ...) is continued; what is used now is added
+    under later_provenance, once."""
+    fake = fake_lammps(tmp_path / "fake_lmp", "exit 1\n")
+    arguments = ["--kappa", "1.5", "--replicas", "1", "--jobs", "1"]
+    assert run_driver(tmp_path, *arguments, lammps=str(fake)).returncode == 1
+    replica = tmp_path / "N20_k1.5_fjc/rep000"
+    seeds = json.loads((replica / "seeds.json").read_text())
+    first = seeds["provenance"]
+    assert "later_provenance" not in seeds or seeds["later_provenance"] == []
+    # as an earlier version recorded it: other names, no model
+    old = {key: first[key] for key in first if key not in ("model", "citation")}
+    old["sha256"] = {"driver.py": "0" * 64, "fast_pushoff.in": "1" * 64}
+    (replica / "seeds.json").write_text(json.dumps(seeds | {"provenance": old}))
+    set_file = tmp_path / "N20_k1.5_fjc/set.json"
+    for _ in range(2):
+        assert run_driver(tmp_path, *arguments, lammps=str(fake)).returncode == 1
+        seeds = json.loads((replica / "seeds.json").read_text())
+        assert seeds["provenance"] == old
+        (later,) = seeds["later_provenance"]
+        assert later["first_used_for"] == "protocol and production"
+        assert later["sha256"] == first["sha256"] and later["model"] == "kg"
+    assert list(json.loads(set_file.read_text())) == [*driver.SET_OPTIONS, "kappa"]
+
+
 def options(*arguments):
-    return driver._parser().parse_args(list(arguments))
+    return driver._parser(kg.MODEL).parse_args(list(arguments))
 
 
 def test_set_suffix_names_the_preparation():
@@ -1220,7 +1363,7 @@ def test_driver_rejects_bad_options(tmp_path, arguments):
     command = [
         sys.executable,
         "-m",
-        "polyequil.melts._kg_driver",
+        "polyequil.melts.models.kg",
         "--runs",
         str(tmp_path),
     ]
@@ -1231,7 +1374,7 @@ def test_driver_rejects_bad_options(tmp_path, arguments):
 
 def run_driver(runs, *arguments, lammps="false"):
     """Run driver.py on a tiny system with a stand-in for LAMMPS."""
-    command = [sys.executable, "-m", "polyequil.melts._kg_driver", "--runs", str(runs)]
+    command = [sys.executable, "-m", "polyequil.melts.models.kg", "--runs", str(runs)]
     command += ["--n-chains", "40", "--n-beads", "20", "--lammps", lammps]
     return subprocess.run([*command, *arguments], capture_output=True, text=True)
 
@@ -1251,7 +1394,12 @@ def test_driver_builds_and_reports_failure(tmp_path):
     assert all(s["protocol"] == "gamers.in" for s in seeds)
     provenance = seeds[0]["provenance"]
     assert provenance["production_steps"] == 2_000_000
-    assert set(provenance["sha256"]) >= {"gamers.in", "handover.in", "driver.py"}
+    assert set(provenance["sha256"]) == {
+        "driver.py", "model.py", "../_run.py", "cell/build_melt.py", "cell/_data.py",
+        "cell/make_protocol.py", "protocols/gamers.in", "protocols/handover.in",
+        "stages/production.in", "stages/resume.in", "models/kg/forcefield.in",
+    }  # fmt: skip
+    assert (provenance["model"], provenance["citation"]) == ("kg", kg.CITATION)
     assert (replicas[0] / "protocol_vars.in").exists()
     assert not list(tmp_path.rglob(".lock"))
     assert json.loads((set_dir / "set.json").read_text())["mainsteps"] == 100
@@ -1335,7 +1483,7 @@ def test_stretch_names_the_set_and_deforms_the_cell_before_the_protocol(tmp_path
     assert bonds - np.round(bonds) == pytest.approx(
         bonds_before - np.round(bonds_before), abs=1e-9
     )
-    assert "affine.py" in seeds["provenance"]["sha256"]
+    assert "cell/affine.py" in seeds["provenance"]["sha256"]
     # the same command with another stretch, or none, is another set
     run_driver(tmp_path, *kuhn, "--stretch", "0")
     run_driver(tmp_path, *kuhn)
@@ -1346,7 +1494,7 @@ def test_stretch_names_the_set_and_deforms_the_cell_before_the_protocol(tmp_path
     ).read_bytes()
     assert "affine" not in json.loads((plain / "seeds.json").read_text())
     assert (
-        "affine.py"
+        "cell/affine.py"
         not in json.loads((plain / "seeds.json").read_text())["provenance"]["sha256"]
     )
 
@@ -1432,15 +1580,11 @@ def test_an_unreadable_record_is_rebuilt(tmp_path):
 
 def test_sigterm_stops_lammps(tmp_path):
     """SIGTERM ends the running stand-in for LAMMPS and frees the lock."""
-    fake = tmp_path / "fake_lmp"
-    fake.write_text(
-        '#!/bin/sh\n[ "$1" = "-h" ] && exit 0\ntouch started\nexec sleep 60\n'
-    )
-    fake.chmod(0o755)
+    fake = fake_lammps(tmp_path / "fake_lmp", "touch started\nexec sleep 60\n")
     command = [
         sys.executable,
         "-m",
-        "polyequil.melts._kg_driver",
+        "polyequil.melts.models.kg",
         "--runs",
         str(tmp_path / "runs"),
     ]
@@ -1517,9 +1661,7 @@ def test_truncate_dump_validates_and_ignores_a_missing_file(tmp_path):
 
 def test_production_resumes_from_the_newest_checkpoint(tmp_path):
     """A prepared replica with checkpoints is continued with resume.in."""
-    fake = tmp_path / "fake_lmp"
-    fake.write_text('#!/bin/sh\n[ "$1" = "-h" ] && exit 0\necho "$@" > called\n')
-    fake.chmod(0o755)
+    fake = fake_lammps(tmp_path / "fake_lmp", 'echo "$@" > called\n')
     arguments = ["--kappa", "1.5", "--replicas", "1", "--jobs", "1"]
     assert run_driver(tmp_path / "runs", *arguments).returncode == 1  # built
     replica = tmp_path / "runs/N20_k1.5_fjc/rep000"
@@ -1541,6 +1683,178 @@ def test_production_resumes_from_the_newest_checkpoint(tmp_path):
     assert not list(replica.glob("checkpoint.*"))  # removed once finished
 
 
+def interrupted_set(runs, n_replicas):
+    """Return the replicas of a prepared set, each stopped after a checkpoint."""
+    arguments = ["--runs", str(runs), "--n-chains", "40", "--n-beads", "20"]
+    arguments += ["--kappa", "1.5", "--replicas", str(n_replicas), "--jobs", "1"]
+    replicas = [runs / f"N20_k1.5_fjc/rep{r:03d}" for r in range(n_replicas)]
+    for r, replica in enumerate(replicas):  # as _prepare leaves a replica
+        replica.mkdir(parents=True)
+        seeds = {"velocity_seed": 11 + r, "langevin_seed": 101 + r, "provenance": {}}
+        seeds |= {"protocol": "fast_pushoff.in", "n_chains": 40}
+        (replica / "seeds.json").write_text(json.dumps(seeds))
+        (replica / ".prepared").touch()
+        (replica / "checkpoint.200.restart").write_text("")
+        (replica / "traj.lammpstrj").write_text("".join(dump_text([0, 100, 200, 300])))
+    return arguments, replicas
+
+
+@settings(max_examples=10, deadline=None)
+@given(calls_among_replicas())
+@example((3, 1))  # the repro of D-030: the signal comes with the first continuation
+def test_a_signal_leaves_no_record_of_continuations_not_started(case):
+    """Generalizes D-030 and D-035: whichever continuation the signal comes
+    with, the replicas after it have no resume record and no new provenance,
+    and their trajectories are whole."""
+    n_replicas, number = case
+    with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch:
+        arguments, replicas = interrupted_set(Path(tmp).resolve() / "runs", n_replicas)
+        made = signal_at_lammps_call(patch, number)
+        with pytest.raises(SystemExit) as stop:
+            kg.main([*arguments, "--lammps", "true"])
+        assert stop.value.code == 128 + signal.SIGTERM
+        assert made == ["resume.in"] * number  # nothing was started after the signal
+        for r, replica in enumerate(replicas):
+            seeds = json.loads((replica / "seeds.json").read_text())
+            frames = (replica / "traj.lammpstrj").read_text()
+            assert len(seeds.get("resumes", [])) == (1 if r < number else 0)
+            assert ("\n300\n" in frames) == (r >= number)
+            # D-035: the files of this invocation are recorded where they ran
+            assert len(seeds.get("later_provenance", [])) == (1 if r < number else 0)
+        assert not list(Path(tmp).rglob(".lock"))
+
+
+def test_regression_D030_a_signal_leaves_no_record_of_resumes_not_started(
+    tmp_path, monkeypatch, capsys
+):
+    """D-030: stopping on a signal, polyequil-kg gave the replicas still queued
+    a resume record, a cut trajectory and a 'resuming' line, although LAMMPS
+    was never started for them."""
+    arguments, replicas = interrupted_set(tmp_path / "runs", 3)
+    made = signal_at_lammps_call(monkeypatch, 1)
+    with pytest.raises(SystemExit) as stop:
+        kg.main([*arguments, "--lammps", "true"])
+    assert stop.value.code == 128 + signal.SIGTERM and made == ["resume.in"]
+    out = capsys.readouterr().out
+    assert out.count("resuming") == 1 and "rep000" in out.split("resuming")[1]
+    whole = "".join(dump_text([0, 100, 200, 300]))
+    for replica in replicas[1:]:
+        assert "resumes" not in json.loads((replica / "seeds.json").read_text())
+        assert (replica / "traj.lammpstrj").read_text() == whole
+    # the first one's continuation was being started when the signal came
+    first = json.loads((replicas[0] / "seeds.json").read_text())
+    assert [resume["from_step"] for resume in first["resumes"]] == [200]
+    # a single replica, the nearest edge: its record is that of the one attempt
+    arguments, (alone,) = interrupted_set(tmp_path / "one", 1)
+    with pytest.raises(SystemExit):
+        kg.main([*arguments, "--lammps", "true"])
+    assert len(json.loads((alone / "seeds.json").read_text())["resumes"]) == 1
+
+
+def test_regression_D035_a_signal_adds_no_provenance_for_replicas_not_run(
+    tmp_path, monkeypatch
+):
+    """D-035: stopping on a signal, the driver added this invocation's files
+    to the provenance of replicas for which LAMMPS was never started."""
+    arguments, replicas = interrupted_set(tmp_path / "runs", 3)
+    signal_at_lammps_call(monkeypatch, 1)
+    with pytest.raises(SystemExit) as stop:
+        kg.main([*arguments, "--lammps", "true"])
+    assert stop.value.code == 128 + signal.SIGTERM
+    first, *queued = (json.loads((r / "seeds.json").read_text()) for r in replicas)
+    for seeds in queued:
+        assert seeds.get("later_provenance", []) == []
+    # the one that was started names what it was started with, and for what
+    (later,) = first["later_provenance"]
+    assert later["first_used_for"] == "continued production"
+    assert later["model"] == "kg" and "stages/resume.in" in later["sha256"]
+
+
+def continue_with_unreadable(runs, patch, steps, unreadable):
+    """Continue one interrupted replica whose checkpoints at `unreadable` fail.
+
+    Returns the replica and the LAMMPS calls: (file, checkpoint or None).
+    """
+    arguments, (replica,) = interrupted_set(runs, 1)
+    for step in steps:
+        (replica / f"checkpoint.{step}.restart").write_text("")
+    made = []
+
+    def call(session, directory, script, variables):
+        made.append((script.name, variables.get("checkpoint")))
+        return variables.get("checkpoint") not in {
+            f"checkpoint.{step}.restart" for step in unreadable
+        }
+
+    patch.setattr(driver, "_lammps", call)
+    try:
+        kg.main([*arguments, "--lammps", "true"])
+    except SystemExit as stop:
+        made.append(("exit", stop.code))
+    return replica, made
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "calls"),
+    [
+        # the repro of D-036: the two newest of three cannot be read
+        ({600, 400}, [("resume.in", 600), ("resume.in", 400), ("resume.in", 200)]),
+        # none can: the protocol is run again
+        (
+            {600, 400, 200},
+            [
+                ("resume.in", 600),
+                ("resume.in", 400),
+                ("resume.in", 200),
+                ("fast_pushoff.in", None),
+            ],
+        ),
+        ({600}, [("resume.in", 600), ("resume.in", 400)]),  # as it always was
+    ],
+)
+def test_regression_D036_every_older_checkpoint_is_tried_then_the_protocol(
+    tmp_path, monkeypatch, capsys, unreadable, calls
+):
+    """D-036: polyequil-kg gave up (FAILED, for every later invocation too)
+    once two checkpoints could not be continued. It goes on to each older one
+    and, if none can be continued, runs the replica's protocol again."""
+    replica, made = continue_with_unreadable(
+        tmp_path / "runs", monkeypatch, [200, 400, 600], unreadable
+    )
+    expected = [(n, s and f"checkpoint.{s}.restart") for n, s in calls]
+    assert made == expected  # no exit status: the replica is done
+    printed = capsys.readouterr()
+    assert "FAILED" not in printed.err and f"done: {replica}" in printed.out
+    seeds = json.loads((replica / "seeds.json").read_text())
+    tried = [step for name, step in calls if name == "resume.in"]
+    assert [resume["from_step"] for resume in seeds["resumes"]] == tried
+    assert len({resume["langevin_seed"] for resume in seeds["resumes"]}) == len(tried)
+    assert not list(replica.glob("checkpoint.*"))
+
+
+@settings(max_examples=25, deadline=None)
+@given(unreadable_checkpoints())
+@example(([200, 400, 600], {400, 600}))  # the repro of D-036
+@example(([200, 400, 600], {200, 400, 600}))
+def test_a_production_continues_from_the_newest_checkpoint_that_can_be_read(case):
+    """Generalizes D-036: whichever checkpoints fail, the newer ones are each
+    tried once, newest first, then the newest readable one; with none
+    readable the protocol runs. The replica finishes either way."""
+    steps, unreadable = case
+    with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch:
+        runs = Path(tmp).resolve() / "runs"
+        replica, made = continue_with_unreadable(runs, patch, steps, unreadable)
+        readable = [step for step in steps if step not in unreadable]
+        tried = [s for s in reversed(steps) if not readable or s >= max(readable)]
+        expected = [("resume.in", f"checkpoint.{step}.restart") for step in tried]
+        if not readable:
+            expected.append(("fast_pushoff.in", None))
+        assert made == expected
+        seeds = json.loads((replica / "seeds.json").read_text())
+        assert [resume["from_step"] for resume in seeds["resumes"]] == tried
+        assert not list(replica.glob("checkpoint.*"))
+
+
 @pytest.mark.lammps
 @pytest.mark.parametrize(
     "protocol", [name.removesuffix(".in") for name in PROTOCOL_FILES]
@@ -1551,7 +1865,7 @@ def test_protocols_run_end_to_end(tmp_path, protocol):
     command = [
         sys.executable,
         "-m",
-        "polyequil.melts._kg_driver",
+        "polyequil.melts.models.kg",
         "--runs",
         str(tmp_path),
     ]
@@ -1585,7 +1899,7 @@ def test_a_stretched_cell_runs_end_to_end(tmp_path, protocol):
     command = [
         sys.executable,
         "-m",
-        "polyequil.melts._kg_driver",
+        "polyequil.melts.models.kg",
         "--runs",
         str(tmp_path),
     ]
@@ -1617,8 +1931,9 @@ def test_21step_returns_to_the_density_and_shape_of_its_cell(tmp_path, density):
     seeds = json.loads((replica / "seeds.json").read_text())
     box = np.array(seeds["box_lengths"])
     assert box[2] > 1.5 * box[0]
-    command = ["lmp", "-in", str(KG / "21step.in"), "-nocite", "-screen", "none"]
-    variables = {"kg": KG, "ktheta": 1.5, "nprod": 100, "stepsperps": 1}
+    command = ["lmp", "-in", str(PROTOCOLS / "21step.in"), "-nocite", "-screen", "none"]
+    variables = {"wca": kg.MODEL.directory, "ktheta": 1.5, "nprod": 100}
+    variables |= {"nextfile": STAGES / "production.in", "stepsperps": 1}
     variables |= {"fastuntil": 100, "checkpointevery": 100}
     variables |= {"vseed": seeds["velocity_seed"], "lseed": seeds["langevin_seed"]}
     for name, value in variables.items():
@@ -1641,7 +1956,7 @@ def test_an_interrupted_production_continues(tmp_path):
     command = [
         sys.executable,
         "-m",
-        "polyequil.melts._kg_driver",
+        "polyequil.melts.models.kg",
         "--runs",
         str(tmp_path),
     ]
@@ -1671,10 +1986,10 @@ def test_the_package_works_from_a_directory_with_a_space(tmp_path):
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
     copy = tmp_path / "site packages"
-    shutil.copytree(KG.parents[1], copy / "polyequil")
+    shutil.copytree(PROTOCOLS.parents[1], copy / "polyequil")
     protocol = copy / "polyequil/melts/protocols/svaneborg2016.in"
     protocol.write_text("# the copy in use\n" + protocol.read_text())
-    command = [sys.executable, "-m", "polyequil.melts._kg_driver"]
+    command = [sys.executable, "-m", "polyequil.melts.models.kg"]
     command += ["--runs", str(tmp_path / "my runs")]
     command += ["--kappa", "1.5", "--replicas", "1", "--n-chains", "40"]
     command += ["--n-beads", "20", "--production-steps", "200", "--start-kuhn-length"]
@@ -1698,24 +2013,121 @@ def test_regression_D034_the_provenance_hashes_the_shared_run_helpers(tmp_path):
     assert done.returncode == 1  # the stand-in for LAMMPS fails; the cell is built
     (seeds,) = tmp_path.glob("*/rep000/seeds.json")
     hashed = json.loads(seeds.read_text())["provenance"]["sha256"]
-    assert hashed["_run.py"] == hashlib.sha256(RUN_HELPERS.read_bytes()).hexdigest()
+    digest = hashlib.sha256(RUN_HELPERS.read_bytes()).hexdigest()
+    assert hashed["../_run.py"] == digest
 
 
 @given(
+    model=st.sampled_from([kg.MODEL, grest.MODEL]),
     protocol=st.sampled_from(driver.PROTOCOLS),
     prepack=st.sampled_from([None, "auhl", "gamers_style"]),
     stretch=st.sampled_from([None, 0.0, 0.2]),
 )
-@example(protocol="fast_pushoff", prepack=None, stretch=None)  # D-034's repro
+@example(model=kg.MODEL, protocol="fast_pushoff", prepack=None, stretch=None)  # D-034
 def test_the_provenance_names_the_helpers_its_modules_import(
-    protocol, prepack, stretch
+    model, protocol, prepack, stretch
 ):
-    """Whatever the options, a hashed module that imports polyequil._run comes
-    with _run.py, and its hash is the file's."""
+    """Whatever the model and the options, a hashed module that imports
+    polyequil._run comes with _run.py, under the path that leads to it."""
     a = argparse.Namespace(protocol=protocol, prepack=prepack, stretch=stretch)
-    a.production_steps, a.lammps_command, a.lammps_version = 1000, ["lmp"], "x"
-    hashed = driver._provenance(a)["sha256"]
-    modules = [driver._source(name) for name in hashed if name.endswith(".py")]
-    importers = [m for m in modules if "polyequil._run" in m.read_text()]
-    assert importers and RUN_HELPERS in modules
-    assert hashed["_run.py"] == hashlib.sha256(RUN_HELPERS.read_bytes()).hexdigest()
+    run = argparse.Namespace(session=argparse.Namespace(a=a), model=model)
+    files = driver._hashed_files(run)
+    modules = [path for name, path in files.items() if name.endswith(".py")]
+    assert [m for m in modules if "polyequil._run" in m.read_text()]
+    assert files["../_run.py"].resolve() == RUN_HELPERS.resolve()
+
+
+@pytest.mark.lammps
+@pytest.mark.parametrize(
+    ("nprod", "fastuntil", "steps"),
+    [
+        (5000, None, list(range(0, 5001, 500))),  # the repro logged in D-021
+        (300, None, [0]),  # shorter than one dump interval
+        (1200, None, [0, 500, 1000]),
+        (1000, 1000, [0, 500, 1000]),  # the edge that always ran
+        (800, 5000, [0, 500]),  # a fastuntil given by hand beyond nprod
+    ],
+)
+def test_regression_D021_a_dense_part_beyond_the_run_is_cut_back(
+    tmp_path, nprod, fastuntil, steps
+):
+    """D-021: production.in stopped with 'Invalid math function' when fastuntil
+    (default 10000) was beyond nprod. It now runs, and gives the trajectory of
+    the same run with fastuntil = nprod passed, which always ran."""
+    if shutil.which("lmp") is None:
+        pytest.skip("no lmp on PATH")
+    variables = {"wca": kg.MODEL.directory, "nextfile": STAGES / "production.in"}
+    variables |= {"vseed": 11, "lseed": 12, "ktheta": 0.0, "npush": 200}
+    variables |= {"nprod": nprod}
+    trajectories = []
+    for name, dense in (("default", fastuntil), ("reference", nprod)):
+        replica = cell(tmp_path / name, kuhn=False, kappa=0.0)
+        command = ["lmp", "-in", str(PROTOCOLS / "fast_pushoff.in"), "-nocite"]
+        command += ["-screen", "none"]
+        for variable, value in (variables | {"fastuntil": dense}).items():
+            if value is not None:
+                command += ["-var", variable, str(value)]
+        done = subprocess.run(command, cwd=replica, capture_output=True, text=True)
+        log = (replica / "log.production.lammps").read_text()
+        assert done.returncode == 0 and "ERROR" not in log, log[-400:]
+        assert (replica / "final.data").exists()
+        trajectories.append((replica / "traj.lammpstrj").read_text())
+    found = re.findall(r"ITEM: TIMESTEP\n(\d+)", trajectories[0])
+    assert [int(step) for step in found] == steps
+    assert trajectories[0] == trajectories[1]
+
+
+DUMP_GRIDS = [("production.in", "nprod"), ("nvt.in", "nprod"), ("stage.in", "nstage")]
+
+
+def dump_grid_lines(name):
+    """The lines of a stage file that define the dump grid, in the file's order."""
+    text = (STAGES / name).read_text()
+    return re.findall(r"^variable\s+(?:fastend|dumpnext)\s+equal\s+\S+$", text, re.M)
+
+
+@pytest.mark.lammps
+@pytest.mark.parametrize(("name", "length"), DUMP_GRIDS)
+@settings(max_examples=20, deadline=None)
+@given(fastuntil=st.integers(0, 10**6), steps=st.integers(1, 10**6))
+@example(fastuntil=10_000, steps=5000)  # D-021's repro: the default beyond nprod
+@example(fastuntil=1000, steps=1000)  # the edge, which always ran
+def test_lammps_accepts_the_dump_grid_whatever_the_dense_part(
+    name, length, fastuntil, steps
+):
+    """Generalizes D-021: LAMMPS evaluates the dump grid of a file, as the file
+    defines it, for any fastuntil and run length, and the dense part it is
+    given ends at the smaller of the two."""
+    if shutil.which("lmp") is None:
+        pytest.skip("no lmp on PATH")
+    lines = [*dump_grid_lines(name), 'print "FASTEND ${fastend} NEXT ${dumpnext}"']
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "grid.in").write_text("\n".join(lines) + "\n")
+        command = ["lmp", "-in", "grid.in", "-nocite", "-screen", "none"]
+        values = {"fastuntil": fastuntil, length: steps}
+        for variable, value in (
+            values | {"slowevery": 10000, "dumpevery": 500}
+        ).items():
+            command += ["-var", variable, str(value)]
+        done = subprocess.run(command, cwd=tmp, capture_output=True, text=True)
+        log = (Path(tmp) / "log.lammps").read_text()
+    assert done.returncode == 0 and "ERROR" not in log, log[-300:]
+    # NEXT is the step of the next frame, or LAMMPS's largest integer for none
+    (end,) = re.findall(r"^FASTEND (\d+) NEXT \S+$", log, re.M)
+    assert int(end) == min(fastuntil, steps)
+
+
+@pytest.mark.parametrize(("name", "length"), DUMP_GRIDS)
+@given(fastuntil=st.integers(0, 10**9), steps=st.integers(1, 10**9))
+@example(fastuntil=10_000, steps=5000)  # D-021's repro
+def test_the_dump_grid_is_written_with_the_clamped_end(name, length, fastuntil, steps):
+    """The text of the fix of D-021, without LAMMPS: a file defines fastend as
+    a*(a<b)+b*(a>=b) with a = fastuntil and b = the run length, which is their
+    minimum (a comparison is 0 or 1 in LAMMPS as here), and hands stride2
+    that and not fastuntil. What LAMMPS makes of the lines is the test above."""
+    fastend, grid = (line.split()[-1] for line in dump_grid_lines(name))
+    a, b = "${fastuntil}", f"${{{length}}}"
+    assert fastend == f"{a}*({a}<{b})+{b}*({a}>={b})"
+    assert grid == f"stride2(0,{b},${{slowevery}},0,${{fastend}},${{dumpevery}})"
+    clamp = fastuntil * (fastuntil < steps) + steps * (fastuntil >= steps)
+    assert clamp == min(fastuntil, steps)

@@ -1,13 +1,15 @@
-# Continue the NVT production of nvt.in from a checkpoint.
+# Continue an NVT production from a checkpoint.
 #
-# nvt.in writes checkpoint.<step>.restart files. This file sets resume = 1 and
-# includes nvt.in, which then reads the checkpoint instead of rescaling a
-# stage's end state, sets the model and the production fixes again (a restart
-# file keeps neither the fixes nor the neighbour settings nor tabulated
-# potentials), and runs up to step nprod, appending to log.production.lammps
-# and traj.lammpstrj. The caller must first cut traj.lammpstrj back to the
-# frames up to the checkpoint's step (polyequil.melts._kg_driver.truncate_dump), or
-# the frames written after the checkpoint appear twice.
+# production.in (Kremer-Grest melts) and nvt.in (the models with a switch-on)
+# write checkpoint.<step>.restart files. This file sets resume = 1 and
+# includes the production file, nextfile, which then reads the checkpoint
+# instead of starting, sets the force field and the production fixes again (a
+# restart file keeps neither the fixes nor the neighbour settings nor
+# tabulated potentials), and runs up to step nprod, appending to
+# log.production.lammps and traj.lammpstrj. The caller must first cut
+# traj.lammpstrj back to the frames up to the checkpoint's step
+# (polyequil.melts.driver.truncate_dump), or the frames written after the
+# checkpoint appear twice.
 #
 # A restart file does not keep the state of the Langevin random numbers, so a
 # resumed run is not the step-for-step continuation of the interrupted one:
@@ -16,15 +18,19 @@
 # segment is replayed.
 #
 # Variables
-#   required: checkpoint (the restart file), lseed (a new Langevin seed), kg
-#             (this directory), and nvt.in's model, temp, nprod and whatever
-#             forcefield.in uses; restartin and volume are not needed
-#   defaulted: nvt.in's (tdamp, dt, thermoevery, dumpevery, fastuntil,
-#             slowevery, checkpointevery), which must be the values of the
-#             interrupted run
+#   required: nextfile (the file of the production that is continued:
+#             production.in or nvt.in of this directory, with its path),
+#             checkpoint (the restart file), lseed (a new Langevin seed), and
+#             that file's own: nprod, the directory of its force field
+#             (production.in: wca; nvt.in: model) and whatever
+#             forcefield.in uses (and nvt.in's temp); nvt.in's restartin
+#             and volume are not needed
+#   defaulted: that file's (thermoevery, dumpevery, fastuntil, slowevery,
+#             checkpointevery; nvt.in's tdamp and dt), which must be the
+#             values of the interrupted run
 #
 # Run from inside the directory holding the production.
 
 variable    resume index 1
 
-include     "${kg}/nvt.in"
+include     "${nextfile}"

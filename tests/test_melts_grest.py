@@ -20,13 +20,13 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil.errors import ValidationError
-from polyequil.melts import _kg_driver as driver
+from polyequil.melts import driver
 from polyequil.melts.cell import make_protocol
 from polyequil.melts.model import Model
 from polyequil.melts.models import grest
 from polyequil.melts.models.grest import model
+from tests.conftest import PROTOCOLS
 
-KG = driver.KG
 FORCEFIELD = model.DIRECTORY / "forcefield.in"
 WCA_CUTOFF = 2 ** (1 / 6)
 # Variables forcefield.in may use without defining them: the driver passes them.
@@ -582,10 +582,11 @@ def melt(tmp_path_factory):
         "3",
     ]
     subprocess.run(command, check=True, capture_output=True)
-    command = ["lmp", "-in", str(KG / "fast_pushoff.in"), "-log", "none"]
-    command += ["-var", "kg", str(KG), "-var", "vseed", "11", "-var", "lseed", "12"]
-    command += ["-var", "nprod", "5000", "-var", "ktheta", "0.0"]
-    # production.in needs fastuntil <= nprod (D-021); kg's driver passes it too
+    command = ["lmp", "-in", str(PROTOCOLS / "fast_pushoff.in"), "-log", "none"]
+    command += ["-var", "wca", str(driver.WCA), "-var", "vseed", "11"]
+    command += ["-var", "nextfile", str(driver.STAGES / "production.in")]
+    command += ["-var", "lseed", "12", "-var", "nprod", "5000", "-var", "ktheta", "0.0"]
+    # the dense frames end with the run: passed as the driver passes it
     command += ["-var", "fastuntil", "5000"]
     done = subprocess.run(command, cwd=replica, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout[-2000:]

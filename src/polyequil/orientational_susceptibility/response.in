@@ -8,10 +8,12 @@
 #
 # A restart file keeps neither the fixes nor the neighbour settings, so the
 # force field, the neighbour settings, the integrator and the thermostat are
-# set again exactly as melts/protocols/resume.in sets them (FENE + WCA, cosine
-# bending, fix nve + fix langevin with Gamma = 0.5), and dt must be
+# set again exactly as a continued production sets them (production.in of
+# melts/stages with resume = 1, which includes forcefield.in of
+# melts/models/kg: FENE + WCA, cosine bending; then fix nve + fix langevin
+# with Gamma = 0.5), and dt must be
 # production's: the response has to be measured in the ensemble S_Q(0) was
-# sampled from. A test compares these lines with resume.in. The restart does
+# sampled from. A test compares these lines with those. The restart does
 # not keep the state of the Langevin random numbers either, so lseed must be
 # a seed not used before.
 #

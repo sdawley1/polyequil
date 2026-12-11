@@ -1,7 +1,7 @@
 """
 Helpers shared by the commands that run LAMMPS.
 
-The melt drivers (polyequil.melts) and the response protocols
+The melt driver (polyequil.melts) and the response protocols
 (polyequil.isothermal_compressibility, polyequil.orientational_susceptibility)
 draw LAMMPS seeds, ask how many cores they may use, question a LAMMPS
 executable, and read and write the JSON records of a run set. Each piece is
