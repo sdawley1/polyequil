@@ -175,6 +175,7 @@ version and date.
   differ and one is added (`_run.py`, the shared helpers), and two texts of
   the Hsu-Kremer model name the package differently (the header comment of
   its pair table and one entry of `our_choices`).
+<<<<<<< HEAD
   Older entries below name the modules as they were (WP7).
 - One driver, `polyequil.melts.driver.main(model)`, runs every model:
   Kremer-Grest is the model `polyequil.melts.models.kg` (no switch-on, no
@@ -183,7 +184,7 @@ version and date.
   `polyequil-hsu-kremer` are with theirs; as a module it is
   `python -m polyequil.melts.models.kg` (it was `polyequil.kg.driver`). Run
   sets keep their names and layout and the trajectories are unchanged byte
-  for byte. What changes for a user (WP7):
+  for byte. What changes for a user (WP7, #29):
   - The Kremer-Grest force field is written once, in
     `models/kg/forcefield.in`. Five protocols, `handover.in` and a continued
     production include it; `auhl2003.in` reaches it through `handover.in`.
@@ -215,6 +216,9 @@ version and date.
     and "in this directory", describes `later_provenance`, no longer ends
     with the author and date, and names the command `polyequil-kg` in its
     usage line however it is run.
+=======
+  Older entries below name the modules as they were (WP7, #28).
+>>>>>>> wp7-melts-move
 
 ### Fixed
 
@@ -233,14 +237,14 @@ version and date.
   fluctuations across the box in place (WP7, #21).
 - D-021: `production.in` cuts a `fastuntil` beyond `nprod` back to `nprod`;
   by hand, a production shorter than the default 10000 dense steps stopped
-  with "Invalid math function" (WP7).
+  with "Invalid math function" (WP7, #29).
 - D-030: `polyequil-kg` stopping on a signal no longer records a resume, cuts
   the trajectory and prints "resuming" for replicas whose continuation never
-  starts (WP7).
+  starts (WP7, #29).
 - D-035: a command stopping on a signal no longer adds its files to the
-  provenance of replicas for which LAMMPS was never started (WP7).
+  provenance of replicas for which LAMMPS was never started (WP7, #29).
 - D-036: `polyequil-kg` no longer reports a production FAILED once two
-  checkpoints cannot be continued; see "Changed" (WP7).
+  checkpoints cannot be continued; see "Changed" (WP7, #29).
 
 ## [0.1.0] - 2026-11-25
 
