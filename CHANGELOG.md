@@ -175,12 +175,12 @@ version and date.
   replica directories with one number, a `seeds.json` that exists and is not
   a JSON object, a stage whose temperature or timestep is not positive and
   finite, model variables that are not a mapping or that carry a name of
-  the command's own (WP7).
+  the command's own (WP7, #31).
 - `polyequil._run`: `response_seed` (the Langevin seed of a response run,
   with the stage's index appended to the key for a thermal history),
   `temperature_check` and `temperature_warning` (the runs' mean kinetic
   temperature against the production's, one record and one message for both
-  response commands) and `temperature_offset` (WP7).
+  response commands) and `temperature_offset` (WP7, #31).
 
 ### Changed
 
@@ -284,11 +284,11 @@ version and date.
     set's, `polyequil.melts.runset`); `langevin_seed` takes the replica
     number and an optional `stage`; `driver.AGES_SINCE` and
     `driver.RECORDED_STATE` are added.
-  (WP7).
+  (WP7, #31).
 - The melt driver takes the names it shares with the reader of a set from
   `polyequil.melts.runset` (`MODELS`, `KG`, `TABLES`, `TDAMP`, the model's
   recorded variables), and the provenance of a replica of a model with a
-  switch-on hashes `runset.py` too (WP7).
+  switch-on hashes `runset.py` too (WP7, #31).
 
 ### Fixed
 
@@ -322,11 +322,11 @@ version and date.
 - D-038: `polyequil-kappa-t` derives a run's Langevin seed from the parent's
   replica number (and, for a thermal history, the stage's index), not from
   its place among the replicas that happen to be finished; a complete set
-  keeps the seeds it had (WP7).
+  keeps the seeds it had (WP7, #31).
 - D-050, D-052: `polyequil-kappa-t` names a `kappa_T.json` it cannot read
   instead of ending with a traceback, and reads one made before the model
   and temperature were recorded as a Kremer-Grest file at T = 1, so that it
-  is refused for a set of another model reached with `--out` (WP7).
+  is refused for a set of another model reached with `--out` (WP7, #31).
 
 ## [0.1.0] - 2026-11-25
 
