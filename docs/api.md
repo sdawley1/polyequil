@@ -33,6 +33,8 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.observables.chain
 
+.. automodule:: polyequil.observables.number_density
+
 .. automodule:: polyequil.observables.pair
 
 .. automodule:: polyequil.observables.structure

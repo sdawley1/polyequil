@@ -21,9 +21,14 @@ from numpy.typing import NDArray
 
 # ----- local -----
 from polyequil.configuration import ChainConfiguration
-from polyequil.conventions import MSID_AVERAGE, UNIT_SYSTEMS
+from polyequil.conventions import (
+    BOND_ANGLE_DISTRIBUTION,
+    BOND_ANGLES,
+    MSID_AVERAGE,
+    UNIT_SYSTEMS,
+)
 from polyequil.errors import ValidationError
-from polyequil.observables._validation import check_threads
+from polyequil.observables._validation import check_bin_count, check_threads
 from polyequil.results import ObservableResult, SeparableAxes
 
 # ============================================================
@@ -166,6 +171,114 @@ def msid(
     )
 
 
+def bond_angle_distribution(
+    configuration: ChainConfiguration,
+    *,
+    n_bins: int,
+    angle: str = "bond",
+    variable: str = "cos",
+    threads: int = 1,
+) -> ObservableResult:
+    """Return the distribution of the bond angles of the topology in one frame.
+
+    Parameters
+    ----------
+    configuration : ChainConfiguration
+        One frame; chains are unwrapped with the stored image flags, and
+        every angle (i, j, k) of its topology is counted once.
+    n_bins : int
+        Number of equal bins of cos on [-1, 1] or of the angle on [0, pi].
+    angle : {"bond", "vertex"}
+        ``"bond"`` (default): the angle between consecutive bond vectors, 0
+        for a straight chain, as in C_inf = (1 + <cos>) / (1 - <cos>).
+        ``"vertex"``: the angle at the middle bead, pi for a straight chain,
+        as LAMMPS measures it (``conventions.BOND_ANGLES``).
+    variable : {"cos", "angle"}
+        Bin the cosine (default; dimensionless) or the angle (radians).
+    threads : int
+        Reserved by the execution layer; this observable is single-threaded.
+
+    Returns
+    -------
+    ObservableResult
+        A probability density, values (n_bins,), integrating to 1
+        (``conventions.BOND_ANGLE_DISTRIBUTION``), on axis ``cos_theta`` or
+        ``theta`` (bin centres, with edges); ``auxiliary`` holds ``counts``
+        per bin, ``n_angles`` and ``mean_cos``, the mean cosine of the
+        chosen angle from the unbinned values.
+
+    Raises
+    ------
+    ValidationError
+        If ``threads`` or ``n_bins`` is not a positive int, ``angle`` or
+        ``variable`` is not one of its values, the topology has no angles,
+        or a bond of an angle has zero length (its cosine is undefined; the
+        message names the angle).
+
+    Examples
+    --------
+    A straight four-bead rod: both bond angles have cosine 1, so their
+    vertex angles are pi:
+
+    >>> import numpy as np
+    >>> from polyequil.box import Box
+    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil.observables import bond_angle_distribution
+    >>> from polyequil.topology import linear_chains
+    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    >>> positions = np.array([[1.0, 5, 5], [2, 5, 5], [3, 5, 5], [4, 5, 5]])
+    >>> images = np.zeros((4, 3), dtype=np.int32)
+    >>> config = ChainConfiguration(box, positions, images, linear_chains([4]), 0, 0.0)
+    >>> result = bond_angle_distribution(config, n_bins=4)
+    >>> result.values.tolist(), float(result.auxiliary["mean_cos"])
+    ([0.0, 0.0, 0.0, 2.0], 1.0)
+    >>> vertex = bond_angle_distribution(
+    ...     config, n_bins=4, angle="vertex", variable="angle"
+    ... )
+    >>> vertex.auxiliary["counts"].tolist()
+    [0, 0, 0, 2]
+    """
+    check_threads(threads)
+    check_bin_count(n_bins)
+    if angle not in BOND_ANGLES:
+        raise ValidationError(
+            f"angle must be one of {sorted(BOND_ANGLES)}, got {angle!r}"
+        )
+    if variable not in ("cos", "angle"):
+        raise ValidationError(f"variable must be 'cos' or 'angle', got {variable!r}")
+    triples = configuration.topology.angles
+    if triples.shape[0] == 0:
+        raise ValidationError(
+            "the topology has no angles: chains of three beads or more"
+        )
+    cosines = _bond_cosines(configuration.unwrapped(), triples)
+    if angle == "vertex":
+        cosines = -cosines
+    if variable == "cos":
+        values, span, name, units = cosines, (-1.0, 1.0), "cos_theta", "1"
+    else:
+        values, span, name, units = np.arccos(cosines), (0.0, np.pi), "theta", "rad^-1"
+    counts, edges = np.histogram(values, bins=int(n_bins), range=span)
+    total = cosines.size
+    return ObservableResult(
+        values=counts / (total * np.diff(edges)),
+        coordinates=SeparableAxes(
+            ((name, 0.5 * (edges[:-1] + edges[1:])),), edges=((name, edges),)
+        ),
+        convention={
+            "quantity": "bond-angle distribution",
+            "units": units,
+            "angle": BOND_ANGLES[angle],
+            "normalization": BOND_ANGLE_DISTRIBUTION,
+        },
+        auxiliary={
+            "counts": counts,
+            "n_angles": np.asarray(total),
+            "mean_cos": np.asarray(cosines.mean()),
+        },
+    )
+
+
 def per_chain_rg2(
     positions: NDArray[np.float64], chain_id: NDArray[np.int64]
 ) -> NDArray[np.float64]:
@@ -212,6 +325,25 @@ def _checked_separations(separations: Sequence[int], shortest: int) -> list[int]
     if len(set(ns)) != len(ns):
         raise ValidationError(f"separations must be distinct, got {ns}")
     return ns
+
+
+def _bond_cosines(
+    x: NDArray[np.float64], triples: NDArray[np.int64]
+) -> NDArray[np.float64]:
+    """Return the cosine between the two bonds of each angle, clipped to [-1, 1]."""
+    first = x[triples[:, 1]] - x[triples[:, 0]]
+    second = x[triples[:, 2]] - x[triples[:, 1]]
+    norms = np.linalg.norm(first, axis=1) * np.linalg.norm(second, axis=1)
+    if np.any(norms == 0.0):
+        bad = tuple(triples[int(np.argmax(norms == 0.0))].tolist())
+        raise ValidationError(
+            f"a bond of zero length in angle {bad}: its cosine is undefined"
+        )
+    # round-off can take a straight angle just past +-1, outside arccos
+    cosines: NDArray[np.float64] = np.clip(
+        np.einsum("ij,ij->i", first, second) / norms, -1.0, 1.0
+    )
+    return cosines
 
 
 def _same_chain(chain_id: NDArray[np.int64], n: int) -> NDArray[np.bool_]:

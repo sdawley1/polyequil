@@ -25,7 +25,7 @@ from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import PAIR_CORRELATION_NORMALIZATION, UNIT_SYSTEMS
 from polyequil.errors import ValidationError
-from polyequil.observables._validation import check_threads
+from polyequil.observables._validation import check_bin_count, check_threads
 from polyequil.results import ObservableResult, SeparableAxes
 
 # ============================================================
@@ -141,12 +141,7 @@ def pair_correlation(
 
 def _checked_edges(r_max: float, n_bins: int, box: Box) -> NDArray[np.float64]:
     """Return the bin edges after checking ``r_max`` and ``n_bins`` against ``box``."""
-    if isinstance(n_bins, (bool, np.bool_)) or not isinstance(
-        n_bins, (int, np.integer)
-    ):
-        raise ValidationError(f"n_bins must be an int, got {n_bins!r}")
-    if n_bins < 1:
-        raise ValidationError(f"n_bins must be >= 1, got {n_bins}")
+    check_bin_count(n_bins)
     if isinstance(r_max, (bool, np.bool_)) or not isinstance(
         r_max, (int, float, np.integer, np.floating)
     ):

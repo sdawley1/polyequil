@@ -147,7 +147,7 @@ Parallelism: one task per (replica, frame) or (replica, window), executed in sli
 
 Pure functions with the heteromorph contract, returning `ObservableResult` with a `convention` that records normalization and estimator.
 
-- Frame: `density`, `pair_correlation` (implemented, `observables/pair.py`), `structure_factor`, `orientational_structure_factor`, `order_tensor` (implemented, `observables/structure.py`), `msid`, `radius_of_gyration` (implemented, `observables/chain.py`), `bond_angle_distribution`.
+- Frame: `density` (implemented, `observables/number_density.py`; scalar, or a profile along one axis), `pair_correlation` (implemented, `observables/pair.py`), `structure_factor`, `orientational_structure_factor`, `order_tensor` (implemented, `observables/structure.py`), `msid`, `radius_of_gyration`, `bond_angle_distribution` (implemented, `observables/chain.py`; the angle between bonds or at the vertex, binned in cos or in the angle).
 - Frame or window: `small_k_limit` (implemented; S0 + a k² fit per replica, weights = shell mode counts, so the across-replica s.e. is honest), `window_mean` (implemented; time average within one replica), `block_average`, `msd` (stretch).
 - Derived (act on results, not frames): `density_index`, `orientational_index`, `estimate_from` (implemented, `indices.py`; κ_T and χ are inputs), `normalized_msid`, `wlc_normalized_msid` (implemented, `indices.py`; the normalized MSID and worm-like-chain reference of Metcalfe et al. 2026, Figs. 8–10), `kappa_T_from_response` (implemented, `isothermal_compressibility/estimate.py`), `chi_from_response` (implemented, `orientational_susceptibility/estimate.py`), `detection_threshold`.
 

@@ -1,9 +1,18 @@
 import pytest
 
 import polyequil.observables as observables
-from polyequil.observables import chain, extrapolation, pair, structure, window
+from polyequil.observables import (
+    chain,
+    extrapolation,
+    number_density,
+    pair,
+    structure,
+    window,
+)
 
 EXPORTED = {
+    "bond_angle_distribution": chain,
+    "density": number_density,
     "msid": chain,
     "pair_correlation": pair,
     "radius_of_gyration": chain,

@@ -84,6 +84,29 @@ WLC_NORMALIZED_MSID: str = (
     "y = 1 - (1 - exp(-2x)) / (2x): worm-like chain with persistence length l_K / 2"
 )
 
+BOND_ANGLES: dict[str, str] = {
+    "bond": (
+        "angle between consecutive bond vectors b1 = r_j - r_i, b2 = r_k - r_j of "
+        "each angle (i, j, k) of the topology; 0 for a straight chain"
+    ),
+    "vertex": (
+        "angle at the middle bead j between r_i - r_j and r_k - r_j, as LAMMPS "
+        "measures it; pi for a straight chain, so cos = -cos of the bond angle"
+    ),
+}
+BOND_ANGLE_DISTRIBUTION: str = (
+    "probability density counts / (n_angles * bin width) over equal bins of cos "
+    "on [-1, 1] or of the angle on [0, pi] (radians), cosines clipped to [-1, 1], "
+    "each angle of the frame's topology counted once, from unwrapped positions"
+)
+
+# ----- density -----
+DENSITY: str = (
+    "number of beads (monomers) over the box volume; a profile along an axis "
+    "counts the wrapped positions in equal slabs of [lo, lo + L) and divides by "
+    "the slab volume V / n_bins"
+)
+
 # ----- pair correlation -----
 PAIR_CORRELATION_NORMALIZATION: str = (
     "g(r) = 2 n(r) V / (N (N - 1) v_shell): n(r) unordered pairs of distinct "
