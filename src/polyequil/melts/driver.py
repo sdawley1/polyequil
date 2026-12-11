@@ -490,19 +490,6 @@ HISTORY_OPTIONS += ("step_time", "timestep")
 # Named in the messages of polyequil.melts.history by parameter: a
 # usage error names the flag that was typed as well.
 HISTORY_FLAGS = ("temperature", *HISTORY_OPTIONS[3:8])
-# Help of the options of every model, where it says something that is not
-# true of a model with a switch-on (by the parser's dest).
-OPTION_HELP = {
-    "runs": "directory for the run sets (default: kg_runs in the current "
-    "directory, the default of polyequil-kg; the names of the sets start with "
-    "the model)",
-    "kappa": "bending stiffnesses k_theta, epsilon (default: 0.0 1.5)",
-    "replicas": "replicas per kappa (default: 4)",
-    "production_steps": "NVT production steps of --timestep after each stage "
-    "(default: 2000000 = 10000 tau at the default timestep)",
-    "checkpoint_steps": "steps between checkpoints of a stage and of a "
-    "production (default: 200000 = 1000 tau at the default timestep)",
-}
 TABLES = "tables"  # in a replica: the model's tabulated potentials
 SWITCHED = ".switched"  # in a replica: the protocol and the switch-on are done
 STAGE_DONE = ".stage_done"  # in a stage directory: the stage is done
@@ -913,17 +900,25 @@ def _add_preparation_arguments(ap: argparse.ArgumentParser) -> None:
     g.add_argument("--gamma", type=float, help="auhl2003: Langevin friction")
 
 
-def _add_running_arguments(ap: argparse.ArgumentParser) -> None:
-    """Add the options that say how long and with what the melts are run."""
+def _add_running_arguments(ap: argparse.ArgumentParser, switch_on: bool) -> None:
+    """Add the options that say how long and with what the melts are run.
+
+    Two of them mean something else for a model with a switch-on, and say so.
+    """
     g = ap.add_argument_group("running")
-    g.add_argument(
-        "--production-steps", type=int, default=2_000_000,
-        help="production steps, dt = 0.01 tau (default: 2000000 = 20000 tau)",
-    )  # fmt: skip
-    g.add_argument(
-        "--checkpoint-steps", type=int, default=200_000,
-        help="production steps between checkpoints (default: 200000)",
-    )  # fmt: skip
+    steps = "production steps, dt = 0.01 tau (default: 2000000 = 20000 tau)"
+    checkpoints = "production steps between checkpoints (default: 200000)"
+    if switch_on:
+        steps = (
+            "NVT production steps of --timestep after each stage "
+            "(default: 2000000 = 10000 tau at the default timestep)"
+        )
+        checkpoints = (
+            "steps between checkpoints of a stage and of a "
+            "production (default: 200000 = 1000 tau at the default timestep)"
+        )
+    g.add_argument("--production-steps", type=int, default=2_000_000, help=steps)
+    g.add_argument("--checkpoint-steps", type=int, default=200_000, help=checkpoints)
     g.add_argument(
         "--lammps", default="lmp",
         help="LAMMPS command; may include a launcher, e.g. 'mpirun -np 4 lmp'",
@@ -977,30 +972,28 @@ def _add_history_arguments(ap: argparse.ArgumentParser) -> None:
     )  # fmt: skip
 
 
-def _parser(model: Model) -> argparse.ArgumentParser:
-    """Return the command-line parser of a model's command.
+def _add_ensemble_arguments(ap: argparse.ArgumentParser, switch_on: bool) -> None:
+    """Add the options that say which melts are made, and where.
 
-    A model with a switch-on has the options of the thermal history as well.
+    Three of them are described otherwise for a model with a switch-on.
     """
-    program = "polyequil-" + model.name.replace("_", "-")
-    ap = argparse.ArgumentParser(
-        prog=program,
-        description=_description(model, program),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    # ----- ensemble -----
     g = ap.add_argument_group("ensemble")
+    runs = "directory for the run sets (default: kg_runs in the current directory)"
+    kappa = "bending stiffnesses, k_B T (default: 0.0 1.5)"
+    replicas = "replicas per kappa"
+    if switch_on:
+        runs = (
+            "directory for the run sets (default: kg_runs in the current "
+            "directory, the default of polyequil-kg; the names of the sets start "
+            "with the model)"
+        )
+        kappa = "bending stiffnesses k_theta, epsilon (default: 0.0 1.5)"
+        replicas = "replicas per kappa (default: 4)"
+    g.add_argument("--runs", type=Path, default=Path("kg_runs"), help=runs)
     g.add_argument(
-        "--runs",
-        type=Path,
-        default=Path("kg_runs"),
-        help="directory for the run sets (default: kg_runs in the current directory)",
+        "--kappa", type=_kappa, nargs="+", default=[0.0, 1.5], metavar="K", help=kappa
     )
-    g.add_argument(
-        "--kappa", type=_kappa, nargs="+", default=[0.0, 1.5], metavar="K",
-        help="bending stiffnesses, k_B T (default: 0.0 1.5)",
-    )  # fmt: skip
-    g.add_argument("--replicas", type=int, default=4, help="replicas per kappa")
+    g.add_argument("--replicas", type=int, default=4, help=replicas)
     g.add_argument(
         "--n-beads", type=int, default=50, help="beads per chain, at least 3"
     )
@@ -1016,11 +1009,23 @@ def _parser(model: Model) -> argparse.ArgumentParser:
         "--root-seed", type=int, default=20261202,
         help="base seed, from which every replica's own seed is derived",
     )  # fmt: skip
+
+
+def _parser(model: Model) -> argparse.ArgumentParser:
+    """Return the command-line parser of a model's command.
+
+    A model with a switch-on has the options of the thermal history as well.
+    """
+    program = "polyequil-" + model.name.replace("_", "-")
+    ap = argparse.ArgumentParser(
+        prog=program,
+        description=_description(model, program),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_ensemble_arguments(ap, model.switch_on)
     _add_preparation_arguments(ap)
-    _add_running_arguments(ap)
+    _add_running_arguments(ap, model.switch_on)
     if model.switch_on:
-        for action in ap._actions:  # where it is not true of these models
-            action.help = OPTION_HELP.get(action.dest, action.help)
         _add_history_arguments(ap)
     return ap
 
