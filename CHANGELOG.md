@@ -244,7 +244,7 @@ version and date.
 - D-037: `polyequil-kg` ends with exit status 1, and says which replica on
   stderr, when it skipped a replica held by another invocation (a `.lock`
   file); it ended with 0, as if the set were complete. `polyequil-grest` and
-  `polyequil-hsu-kremer` already did (WP7).
+  `polyequil-hsu-kremer` already did (WP7, #30).
 
 ## [0.1.0] - 2026-11-25
 
