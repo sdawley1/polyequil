@@ -29,6 +29,7 @@ from polyequil.errors import FormatError, ValidationError
 from polyequil.melts import driver
 from polyequil.melts.cell import _data, build_melt, make_protocol, prepack
 from polyequil.melts.models import grest, kg
+from tests.strategies import calls_among_replicas, unreadable_checkpoints
 
 KG = driver.PROTOCOLS_DIR
 STAGES = driver.STAGES
@@ -1712,7 +1713,7 @@ def signal_at_lammps_call(patch, number):
 
 
 @settings(max_examples=10, deadline=None)
-@given(st.integers(1, 4).flatmap(lambda n: st.tuples(st.just(n), st.integers(1, n))))
+@given(calls_among_replicas())
 @example((3, 1))  # the repro of D-030: the signal comes with the first continuation
 def test_a_signal_leaves_no_record_of_continuations_not_started(case):
     """Generalizes D-030 and D-035: whichever continuation the signal comes
@@ -1780,6 +1781,91 @@ def test_regression_D035_a_signal_adds_no_provenance_for_replicas_not_run(
     (later,) = first["later_provenance"]
     assert later["first_used_for"] == "continued production"
     assert later["model"] == "kg" and "stages/resume.in" in later["sha256"]
+
+
+def continue_with_unreadable(runs, patch, steps, unreadable):
+    """Continue one interrupted replica whose checkpoints at `unreadable` fail.
+
+    Returns the replica and the LAMMPS calls: (file, checkpoint or None).
+    """
+    arguments, (replica,) = interrupted_set(runs, 1)
+    for step in steps:
+        (replica / f"checkpoint.{step}.restart").write_text("")
+    made = []
+
+    def call(session, directory, script, variables):
+        made.append((script.name, variables.get("checkpoint")))
+        return variables.get("checkpoint") not in {
+            f"checkpoint.{step}.restart" for step in unreadable
+        }
+
+    patch.setattr(driver, "_lammps", call)
+    try:
+        kg.main([*arguments, "--lammps", "true"])
+    except SystemExit as stop:
+        made.append(("exit", stop.code))
+    return replica, made
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "calls"),
+    [
+        # the repro of D-036: the two newest of three cannot be read
+        ({600, 400}, [("resume.in", 600), ("resume.in", 400), ("resume.in", 200)]),
+        # none can: the protocol is run again
+        (
+            {600, 400, 200},
+            [
+                ("resume.in", 600),
+                ("resume.in", 400),
+                ("resume.in", 200),
+                ("fast_pushoff.in", None),
+            ],
+        ),
+        ({600}, [("resume.in", 600), ("resume.in", 400)]),  # as it always was
+    ],
+)
+def test_regression_D036_every_older_checkpoint_is_tried_then_the_protocol(
+    tmp_path, monkeypatch, capsys, unreadable, calls
+):
+    """D-036: polyequil-kg gave up (FAILED, for every later invocation too)
+    once two checkpoints could not be continued. It goes on to each older one
+    and, if none can be continued, runs the replica's protocol again."""
+    replica, made = continue_with_unreadable(
+        tmp_path / "runs", monkeypatch, [200, 400, 600], unreadable
+    )
+    expected = [(n, s and f"checkpoint.{s}.restart") for n, s in calls]
+    assert made == expected  # no exit status: the replica is done
+    printed = capsys.readouterr()
+    assert "FAILED" not in printed.err and f"done: {replica}" in printed.out
+    seeds = json.loads((replica / "seeds.json").read_text())
+    tried = [step for name, step in calls if name == "resume.in"]
+    assert [resume["from_step"] for resume in seeds["resumes"]] == tried
+    assert len({resume["langevin_seed"] for resume in seeds["resumes"]}) == len(tried)
+    assert not list(replica.glob("checkpoint.*"))
+
+
+@settings(max_examples=25, deadline=None)
+@given(unreadable_checkpoints())
+@example(([200, 400, 600], {400, 600}))  # the repro of D-036
+@example(([200, 400, 600], {200, 400, 600}))
+def test_a_production_continues_from_the_newest_checkpoint_that_can_be_read(case):
+    """Generalizes D-036: whichever checkpoints fail, the newer ones are each
+    tried once, newest first, then the newest readable one; with none
+    readable the protocol runs. The replica finishes either way."""
+    steps, unreadable = case
+    with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch:
+        runs = Path(tmp).resolve() / "runs"
+        replica, made = continue_with_unreadable(runs, patch, steps, unreadable)
+        readable = [step for step in steps if step not in unreadable]
+        tried = [s for s in reversed(steps) if not readable or s >= max(readable)]
+        expected = [("resume.in", f"checkpoint.{step}.restart") for step in tried]
+        if not readable:
+            expected.append(("fast_pushoff.in", None))
+        assert made == expected
+        seeds = json.loads((replica / "seeds.json").read_text())
+        assert [resume["from_step"] for resume in seeds["resumes"]] == tried
+        assert not list(replica.glob("checkpoint.*"))
 
 
 @pytest.mark.lammps

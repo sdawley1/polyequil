@@ -76,3 +76,20 @@ def directions(draw: st.DrawFn) -> np.ndarray:
     sine = np.sqrt(1.0 - cosine * cosine)
     unit = np.array([sine * np.cos(azimuth), sine * np.sin(azimuth), cosine])
     return length * unit
+
+
+@st.composite
+def calls_among_replicas(draw: st.DrawFn, max_replicas: int = 4) -> tuple[int, int]:
+    """A number of replicas and the number (from 1) of one of their LAMMPS calls."""
+    n_replicas = draw(st.integers(1, max_replicas))
+    return n_replicas, draw(st.integers(1, n_replicas))
+
+
+@st.composite
+def unreadable_checkpoints(
+    draw: st.DrawFn, max_checkpoints: int = 4
+) -> tuple[list[int], set[int]]:
+    """Checkpoint steps of an interrupted run, oldest first, and those that fail."""
+    count = draw(st.integers(1, max_checkpoints))
+    steps = [200 * (index + 1) for index in range(count)]
+    return steps, draw(st.sets(st.sampled_from(steps)))
