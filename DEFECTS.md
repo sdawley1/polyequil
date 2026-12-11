@@ -569,3 +569,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a rerun that names the default strengths was refused, and the recorded strengths and the `h` passed to LAMMPS were not the numbers the documentation states. chi is not affected beyond the 1e-16 relative difference in h.
 - **Regression test:** `test_regression_D054_a_default_strength_equals_the_same_number_typed` and the property test `test_a_strength_survives_being_written_and_typed` (repro pinned), tests/test_orientational_susceptibility.py
 - **Fix:** `conventions.CHI_STRENGTH_DIGITS` (12 significant digits) and `driver.round_strength`: defaults, typed strengths and the strengths read from options.json all go through it. Kremer-Grest strengths (T = 1) are unchanged.
+
+## D-055 — linear_strain returns a positive strain for a box that shrinks by one ulp
+- **Found:** 2026-12-11, while working on WP11 (README rewrite); unrelated to it
+- **Status:** open
+- **Where:** src/polyequil/melts/volume.py (`linear_strain`), seen in tests/test_melts_volume.py (`test_linear_strain_takes_the_volume_to_the_target`)
+- **Symptom:** the docstring says the strain is positive only if the box grows, and the property test asserts that sign. `(target / volume)^(1/3) - 1` rounds up when target and volume differ in the last bit.
+- **Repro:** `linear_strain(1.0000000000000002, 1.0)` returns `2.220446049250313e-16`; expected a value <= 0. Hypothesis finds it in the default `dev` profile on main 4bec367 and replays it from the local database.
+- **Impact:** a strain of order 1e-16 with the wrong sign; no physical effect on any box. The full local `uv run pytest` fails on this test once Hypothesis has found the example.
+- **Regression test:** none yet.
+- **Fix:** — (options: return 0 when the two volumes agree to rounding, or relax the sign check in the test to a tolerance)

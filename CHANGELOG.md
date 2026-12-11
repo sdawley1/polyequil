@@ -198,6 +198,12 @@ version and date.
 
 ### Changed
 
+- README rewritten for users: what the package diagnoses, install (uv or pip), a
+  doctested quick start, examples, own trajectories, a section on running
+  simulations with LAMMPS (the five commands and `build_melt --dry-run`),
+  testing/CI, contributing, team and license. The density-index snippet
+  takes kappa_T from `polyequil-kappa-t`'s `kappa_T.json` instead of a
+  placeholder value (WP11).
 - The melt-building code is one package, `polyequil.melts`, in place of
   `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and
   `polyequil.hsu_kremer`: `cell/` (`build_melt`, `prepack`, `affine`,
