@@ -128,12 +128,32 @@ KAPPA_T_POOLING: str = (
 ALIGNING_FIELD: str = (
     "U = -h sum_s P2(u_s.n) over the segments of SEGMENT_DEFINITION, of n_s bonds "
     "(n_s = 1 unless stated), each taken by minimum image; "
-    "chi = d<p>/dh at h = 0, p = sum_s P2(u_s.n) / N_seg"
+    "chi = d<p>/dh at h = 0, p = sum_s P2(u_s.n) / N_seg, at the production's "
+    "temperature"
+)
+# The response depends on the field through a = h / T (for independent
+# segments <P2> = a/5 + a^2/35 - ...), so the strengths are chosen as h / T:
+# the defaults keep the bias of the quadratic fit, about a^2/35, at 0.1 %
+# whatever the temperature, and no strength may exceed the cap, far beyond
+# any linear response. h itself is in epsilon.
+CHI_DEFAULT_FIELD_OVER_T: tuple[float, ...] = (0.05, 0.1, 0.2)
+CHI_MAX_FIELD_OVER_T: float = 1.0
+# A field strength is kept to this many significant digits, so that a
+# default (a ratio times the temperature, 0.05 x 0.7 = 0.034999999999999996)
+# equals the same strength typed or read back (0.035) (DEFECTS.md D-054).
+CHI_STRENGTH_DIGITS: int = 12
+CHI_FIELD_STRENGTHS: str = (
+    "default field strengths h = ("
+    + ", ".join(f"{ratio:g}" for ratio in CHI_DEFAULT_FIELD_OVER_T)
+    + ") T, each with both signs, and h = 0; a strength is at most "
+    f"{CHI_MAX_FIELD_OVER_T:g} T (h in epsilon, T the production's temperature, "
+    f"k_B = 1), kept to {CHI_STRENGTH_DIGITS} significant digits"
 )
 CHI_RESPONSE: str = (
     "slope at h = 0 of p0 + chi h + c2 h^2 fitted, with equal weights, to one "
-    "replica's time-averaged p at fields of both signs; mean and standard error "
-    "across the independent replicas of one field direction"
+    "replica's time-averaged p at fields of both signs, the runs being at the "
+    "production's temperature; mean and standard error across the independent "
+    "replicas of one field direction"
 )
 # In a cubic periodic box the five components of Q fall into two classes that
 # need not be equal at finite size: a field along a box axis probes the two

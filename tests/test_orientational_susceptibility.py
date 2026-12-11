@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -19,12 +20,21 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
-from polyequil._run import lammps_info
+from polyequil._run import MAX_SEED, SEED_STAGE, lammps_info
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
-from polyequil.conventions import CHI_DIRECTIONS, CHI_WEIGHTS
+from polyequil.conventions import (
+    CHI_DEFAULT_FIELD_OVER_T,
+    CHI_DIRECTIONS,
+    CHI_FIELD_STRENGTHS,
+    CHI_MAX_FIELD_OVER_T,
+    CHI_STRENGTH_DIGITS,
+    CHI_WEIGHTS,
+    RESPONSE_TEMPERATURE_TOLERANCE,
+)
 from polyequil.errors import ValidationError
 from polyequil.io.lammps import read_data, read_log
+from polyequil.melts import runset
 from polyequil.observables.structure import order_tensor, q_components, segments
 from polyequil.orientational_susceptibility import driver
 from polyequil.orientational_susceptibility.estimate import (
@@ -43,14 +53,27 @@ from polyequil.orientational_susceptibility.field import (
     mean_p2,
     unit_direction,
 )
-from tests.conftest import STAGES, chain_frame, rod_order, with_kg_forcefield
-from tests.strategies import directions, frames
+from tests.conftest import (
+    MELT_MODELS,
+    MODEL_VARIABLES,
+    STAGES,
+    chain_frame,
+    lammps_settings,
+    lammps_variables,
+    make_run_set,
+    make_set,
+    passed_variables,
+    rod_order,
+    with_kg_forcefield,
+    with_model_forcefield,
+)
+from tests.strategies import directions, frames, temperatures
 
 HERE = Path(driver.__file__).resolve().parent
 BIG_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 20.0))
 strengths = st.floats(-2.0, 2.0, allow_nan=False)
 SERIES = (1 / 5, 1 / 35, -1 / 175)  # <P2> = a/5 + a^2/35 - a^3/175, design T8
-STANDARD_FIELDS = np.array(driver.field_strengths(driver.DEFAULT_STRENGTHS))
+STANDARD_FIELDS = np.array(driver.field_strengths(driver.default_strengths(1.0)))
 
 
 def field_of(frame, h, n):
@@ -379,40 +402,40 @@ def test_estimator_refuses_bad_input():
 # ============================================================
 
 # Stands in for LAMMPS: writes the log a melt with chi = 0.2 (axis) or 0.3
-# (diagonal) and c2 = 0.05 would give, without noise.
+# (diagonal) and c2 = 0.05 would give, without noise, at the thermostat's
+# temperature times $FAKE_TEMPERATURE_FACTOR.
 FAKE_LAMMPS = """#!{python}
-import sys
+import os, sys
 start = sys.argv.index("-var")
 v = dict(zip(sys.argv[start + 1::3], sys.argv[start + 2::3]))
 h, n = float(v["h"]), [float(v[k]) for k in ("nx", "ny", "nz")]
+temp = float(v["temp"]) * float(os.environ.get("FAKE_TEMPERATURE_FACTOR", "1"))
 norm = sum(c * c for c in n)
 p = (0.2 if n[0] == 0 else 0.3) * h + 0.05 * h * h
 pairs = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 q = " ".join(repr(p * (n[i] * n[j] / norm - (i == j) / 3)) for i, j in pairs)
 rows = ["Step Time Temp v_qxx v_qyy v_qzz v_qxy v_qxz v_qyz"]
 for k in range(0, int(v["nsteps"]) + 1, 10):
-    rows.append(f"{{k}} {{k * float(v['dt'])}} 1.0 {{q}}")
+    rows.append(f"{{k}} {{k * float(v['dt'])}} {{temp}} {{q}}")
 rows += ["Loop time of 1", "Total wall time: 0:00:00", ""]
 open("log.lammps", "w").write("\\n".join(rows))
 open("variables.txt", "w").write(repr(v))
 """
 
 
-def fake_set(tmp_path, replicas=4):
-    """A run set of finished replicas (empty restart files) and a fake LAMMPS."""
-    set_dir = tmp_path / "N20_k1.5_fjc"
-    for r in range(replicas):
-        replica = set_dir / f"rep{r:03d}"
-        replica.mkdir(parents=True)
-        (replica / "final.restart").write_bytes(b"")
-        (replica / "seeds.json").write_text(json.dumps({"kappa": 1.5}))
+def fake_set(tmp_path, replicas=4, **options):
+    """A run set of finished replicas (tests.conftest.make_run_set: Kremer-Grest
+    unless ``options`` say otherwise) and a fake LAMMPS."""
+    set_dir = make_run_set(
+        tmp_path / "N20_k1.5_fjc", replicas=range(replicas), **options
+    )
     fake = tmp_path / "fake_lammps"
     fake.write_text(FAKE_LAMMPS.format(python=sys.executable))
     fake.chmod(0o755)
     return set_dir, fake
 
 
-def run_chi(set_dir, fake, *arguments):
+def run_chi(set_dir, fake, *arguments, env=None):
     command = [sys.executable, "-m", "polyequil.orientational_susceptibility.driver"]
     command += [
         str(set_dir),
@@ -423,7 +446,9 @@ def run_chi(set_dir, fake, *arguments):
         "--run-time",
         "2",
     ]
-    return subprocess.run([*command, *arguments], capture_output=True, text=True)
+    return subprocess.run(
+        [*command, *arguments], capture_output=True, text=True, env=env
+    )
 
 
 def test_command_runs_every_field_and_combines_the_directions(tmp_path):
@@ -440,6 +465,24 @@ def test_command_runs_every_field_and_combines_the_directions(tmp_path):
     assert report["axis"]["curvature"]["value"] == pytest.approx(0.05, abs=1e-9)
     assert np.allclose(report["diagonal"]["undriven_order"]["value"], 0.0, atol=1e-12)
     assert report["options"]["ktheta"] == 1.5
+    options = report["options"]
+    assert (options["model"], options["temperature"]) == ("kg", 1.0)
+    assert "timestep" not in options  # one key for it: dt
+    assert options["dt"] == 0.01 and options["strengths"] == [0.05, 0.1, 0.2]
+    assert report["temperature"] == {
+        "mean": 1.0, "min": 1.0, "max": 1.0, "production": 1.0, "offset": 0.0,
+        "tolerance": RESPONSE_TEMPERATURE_TOLERANCE, "within_tolerance": True,
+    }  # fmt: skip
+    assert report["conventions"]["strengths"] == CHI_FIELD_STRENGTHS
+    v = passed_variables(set_dir / "chi")["rep001/h+0.1000"]
+    assert (v["temp"], v["tdamp"], v["dt"], v["ktheta"]) == (
+        "1.0",
+        "2.0",
+        "0.01",
+        "1.5",
+    )
+    assert v["restart"] == str(set_dir.resolve() / "rep001" / "final.restart")
+    assert Path(v["model"]) == runset.MODELS / "kg" and "tables" not in v
     logs = sorted(p.parent.name for p in (set_dir / "chi/rep001").glob("*/log.lammps"))
     assert logs == sorted(f"h{h:+.4f}" for h in STANDARD_FIELDS)
     # a second call runs nothing and agrees; other options are refused
@@ -489,9 +532,20 @@ def test_regression_D016_options_are_recorded_before_the_first_run(tmp_path):
     assert run_chi(set_dir, fake).returncode == 1
     assert not (set_dir / "chi" / "chi.json").exists()
     fake.write_text(good)
-    for other in (["--root-seed", "5"], ["--ktheta", "3.0"], ["--strengths", "0.3"]):
+    for other in (["--root-seed", "5"], ["--strengths", "0.3"]):
         refused = run_chi(set_dir, fake, *other)
         assert refused.returncode == 1 and "other options" in refused.stderr
+    # another stiffness than the set records is refused before that (D-047) ...
+    refused = run_chi(set_dir, fake, "--ktheta", "3.0")
+    assert refused.returncode == 1 and "not the bending stiffness" in refused.stderr
+    # ... and where none is recorded, by the options of the first invocation
+    bare = make_run_set(tmp_path / "bare")
+    for path in bare.glob("rep*/seeds.json"):
+        path.unlink()
+    assert run_chi(bare, fake, "--ktheta", "1.5").returncode == 0
+    refused = run_chi(bare, fake, "--ktheta", "3.0")
+    assert refused.returncode == 1 and "other options" in refused.stderr
+    assert "'ktheta': (1.5, 3.0)" in refused.stderr
     (set_dir / "chi" / "options.json").write_text("{")  # unreadable: refused by name
     broken = run_chi(set_dir, fake)
     assert broken.returncode == 1 and "options.json" in broken.stderr
@@ -521,12 +575,14 @@ def test_regression_D017_direction_follows_the_replica_number(tmp_path):
 @given(st.lists(st.integers(0, 999), min_size=1, max_size=12, unique=True))
 def test_direction_and_seed_depend_only_on_the_replica_number(numbers):
     """Generalizes D-017: whichever replicas are present, each keeps its own."""
-    for number in numbers:
-        name = f"rep{number:03d}"
-        assert driver.replica_number(name) == number
+    with tempfile.TemporaryDirectory() as tmp:
+        set_dir = make_run_set(Path(tmp) / "set", replicas=numbers)
+        found = runset.productions(set_dir)
+    assert [p.number for p in found] == sorted(numbers)
+    for production in found:
+        number = int(production.replica.name.removeprefix("rep"))
+        assert production.number == number
         assert driver.direction_name(number) == ("axis", "diagonal")[number % 2]
-    with pytest.raises(ValidationError, match="rep"):
-        driver.replica_number("replica7")
 
 
 def test_regression_D018_a_response_off_the_field_axis_is_reported(tmp_path):
@@ -557,7 +613,8 @@ def test_command_needs_two_parents_per_direction(tmp_path):
     "arguments",
     [
         ["--strengths", "0"],
-        ["--strengths", "1.5"],
+        ["--strengths", "nan"],
+        ["--ktheta", "nan"],
         ["--run-time", "0"],
         ["--jobs", "0"],
         ["--segment-bonds", "0"],
@@ -597,8 +654,132 @@ def test_a_set_made_before_segment_bonds_existed_used_one_bond(tmp_path):
 
 def test_seeds_are_valid_and_distinct():
     seeds = {driver.langevin_seed(0, r, k) for r in range(8) for k in range(7)}
-    assert len(seeds) == 56 and all(1 <= s <= 900_000_000 for s in seeds)
+    assert len(seeds) == 56 and all(1 <= s <= MAX_SEED for s in seeds)
     assert driver.langevin_seed(1, 0, 0) != driver.langevin_seed(0, 0, 0)
+    assert driver.langevin_seed(0, 3, 2) == 361673563  # the scheme, pinned
+    assert driver.SEED_SCHEME.endswith(SEED_STAGE)
+    with pytest.raises(ValidationError, match="seed"):
+        driver.langevin_seed(0, 3, -1)
+    # a production of a thermal history has seeds of its own, stage by stage
+    assert len({driver.langevin_seed(0, 0, 0, stage) for stage in (None, 0, 1)}) == 3
+
+
+@given(
+    st.integers(0, 2**32 - 1),
+    st.integers(0, 999),
+    st.integers(0, 12),
+    st.one_of(st.none(), st.integers(0, 20)),
+)
+def test_a_seed_is_the_numpy_stream_of_its_key(root, replica, field, stage):
+    """Oracle: SEED_SCHEME written out with NumPy, and LAMMPS's bounds."""
+    key = (replica, field) if stage is None else (replica, field, stage)
+    word = np.random.SeedSequence(root, spawn_key=key).generate_state(1)[0]
+    seed = driver.langevin_seed(root, replica, field, stage)
+    assert seed == int(word) % MAX_SEED + 1
+    assert 1 <= seed <= MAX_SEED
+
+
+@given(
+    st.lists(st.integers(0, 60), min_size=4, max_size=8, unique=True),
+    st.sampled_from(MELT_MODELS),
+)
+def test_the_seeds_of_a_set_follow_number_field_and_stage(numbers, model):
+    """Whichever replicas are finished, each run has the seed of its replica
+    number and field; for a thermal history the stage's index is in the key."""
+    with tempfile.TemporaryDirectory() as tmp:
+        set_dir = make_run_set(
+            Path(tmp) / "set", model=model, replicas=numbers, temperatures=[0.8, 0.6]
+        )
+        found = runset.productions(set_dir, None if model == "kg" else 0.6)
+    fields = driver.field_strengths(driver.default_strengths(found[0].temperature))
+    plan = {
+        "out": Path("out"), "productions": found, "forcefield": [{}] * len(found),
+        "restarts": [p.directory / runset.RESTART for p in found],
+        "fields": fields, "nsteps": 10,
+        "options": {"root_seed": 7, "dt": 0.01, "segment_bonds": 1},
+    }  # fmt: skip
+    a = driver._parser().parse_args(["set", "--lammps", "lmp"])
+    todo = driver._commands(a, plan)
+    assert len(todo) == len(numbers) * len(fields)
+    stage = None if model == "kg" else 1
+    for run, command in todo:
+        values = lammps_variables(command)
+        number = int(run.parts[-2].removeprefix("rep"))
+        k = fields.index(float(values["h"]))
+        assert int(values["lseed"]) == driver.langevin_seed(7, number, k, stage)
+
+
+# ----- the default strengths -----
+
+
+def test_default_strengths_are_fixed_ratios_to_the_temperature():
+    assert driver.default_strengths(1.0) == [0.05, 0.1, 0.2]  # as before, exactly
+    assert driver.default_strengths(0.5) == [0.025, 0.05, 0.1]
+    assert CHI_DEFAULT_FIELD_OVER_T == (0.05, 0.1, 0.2) and CHI_MAX_FIELD_OVER_T == 1.0
+    # the text recorded with a result is made of these numbers
+    assert "h = (0.05, 0.1, 0.2) T" in CHI_FIELD_STRENGTHS
+    assert "at most 1 T" in CHI_FIELD_STRENGTHS
+    assert f"{CHI_STRENGTH_DIGITS} significant digits" in CHI_FIELD_STRENGTHS
+    # T8: at these h / T the quadratic fit of independent rods is biased by
+    # a^2 / 35 at most, 0.12 %, whatever the temperature
+    assert max(CHI_DEFAULT_FIELD_OVER_T) ** 2 / 35 < 0.0012
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValidationError, match="temperature"):
+            driver.default_strengths(bad)
+
+
+@given(temperatures)
+def test_default_strengths_keep_h_over_t(temperature):
+    """The response depends on h / T: the same ratios at every temperature,
+    ascending and inside the cap."""
+    strengths = driver.default_strengths(temperature)
+    # a strength is kept to CHI_STRENGTH_DIGITS digits: half a unit of the last
+    np.testing.assert_allclose(
+        np.array(strengths) / temperature,
+        CHI_DEFAULT_FIELD_OVER_T,
+        rtol=10.0 ** (1 - CHI_STRENGTH_DIGITS),
+    )
+    assert strengths == sorted(strengths) and strengths[0] > 0.0
+    assert strengths[-1] <= CHI_MAX_FIELD_OVER_T * temperature
+
+
+def test_regression_D054_a_default_strength_equals_the_same_number_typed(tmp_path):
+    """D-054: at T = 0.7 the defaults were 0.034999999999999996, ..., and a
+    rerun with --strengths 0.035 0.07 0.14 was refused as other options.
+
+    The nearby edges: an options.json that still holds the unrounded
+    numbers, and a strength that does differ.
+    """
+    assert driver.default_strengths(0.7) == [0.035, 0.07, 0.14]
+    assert driver.round_strength(0.05 * 0.7) == 0.035
+    set_dir, fake = fake_set(tmp_path, model="grest", temperatures=[0.7])
+    assert run_chi(set_dir, fake).returncode == 0
+    path = set_dir / "chi" / "T0.7" / "options.json"
+    assert json.loads(path.read_text())["strengths"] == [0.035, 0.07, 0.14]
+    typed = run_chi(set_dir, fake, "--strengths", "0.035", "0.07", "0.14")
+    assert typed.returncode == 0 and "0 runs to do" in typed.stdout, typed.stderr
+    options = json.loads(path.read_text())
+    options["strengths"] = [ratio * 0.7 for ratio in CHI_DEFAULT_FIELD_OVER_T]
+    assert options["strengths"][0] == 0.034999999999999996
+    path.write_text(json.dumps(options))
+    assert "0 runs to do" in run_chi(set_dir, fake).stdout
+    other = run_chi(set_dir, fake, "--strengths", "0.036", "0.07", "0.14")
+    assert other.returncode == 1 and "other options" in other.stderr
+
+
+@example(0.7, 0.05)
+@given(temperatures, st.sampled_from(CHI_DEFAULT_FIELD_OVER_T))
+def test_a_strength_survives_being_written_and_typed(temperature, ratio):
+    """Generalizes D-054: a rounded strength is a fixed point of the rounding,
+    of its decimal text read back, and within 1e-11 of the product."""
+    strength = driver.round_strength(ratio * temperature)
+    assert driver.round_strength(strength) == strength
+    assert driver.round_strength(float(repr(strength))) == strength
+    assert driver.round_strength(float(f"{strength:.12g}")) == strength
+    assert strength == pytest.approx(ratio * temperature, rel=1e-11)
+    for bad in (float("nan"), float("inf"), "0.1", None, True):
+        with pytest.raises(ValidationError, match="strength"):
+            driver.round_strength(bad)
 
 
 def lammps_lines(text):
@@ -610,7 +791,8 @@ def lammps_lines(text):
 def test_response_runs_use_the_model_of_production():
     """response.in sets the force field and fixes exactly as a continued
     production does (production.in with resume = 1): the lines of the
-    Kremer-Grest forcefield.in it includes, then the two fixes."""
+    Kremer-Grest forcefield.in it includes, then the two fixes, with the
+    temperature and damping time a Kremer-Grest set is read with."""
     production = (STAGES / "production.in").read_text()
     resumed = lammps_lines(with_kg_forcefield(production))
     start = resumed.index("bond_style fene")
@@ -621,16 +803,160 @@ def test_response_runs_use_the_model_of_production():
         "fix integrate all nve",
         "fix thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes",
     ]
-    response = lammps_lines((HERE / "response.in").read_text())
+    text = with_model_forcefield((HERE / "response.in").read_text(), "kg")
+    text = text.replace("${temp}", repr(runset.KG_TEMPERATURE))
+    text = text.replace("${tdamp}", repr(runset.KG_DAMPING))
+    response = lammps_lines(text)
     start = response.index("bond_style fene")
+    assert response[start - 1] == "read_restart ${restart}"
     assert response[start : start + len(model)] == model
-    assert f"timestep    {driver.PRODUCTION_DT}" in production
+    assert f"timestep    {runset.KG_TIMESTEP}" in production
 
 
-def test_every_lammps_variable_is_passed():
-    text = (HERE / "response.in").read_text() + (HERE / "field.in").read_text()
-    used = {word.split("}")[0] for word in text.split("${")[1:]}
-    assert used == set(driver.LAMMPS_VARIABLES)
+@pytest.mark.parametrize("model", ["grest", "hsu_kremer"])
+def test_response_runs_use_the_model_of_a_switch_on_production(model):
+    """For a model with a switch-on the production is stages/nvt.in: the same
+    forcefield.in after read_restart, fix nve and the Langevin thermostat at
+    temp with tdamp."""
+    production = with_model_forcefield((STAGES / "nvt.in").read_text(), model)
+    response = with_model_forcefield((HERE / "response.in").read_text(), model)
+    assert lammps_settings(response) == lammps_settings(production)
+    assert "fix thermostat all langevin ${temp} ${temp} ${tdamp} ${lseed} zero yes" in (
+        lammps_settings(response)
+    )
+    # the ghost cutoff of longer segments comes after the model's own
+    lines = lammps_lines(response)
+    own = max(i for i, line in enumerate(lines) if line.startswith("comm_modify"))
+    assert own < next(i for i, line in enumerate(lines) if "v_nseg" in line)
+
+
+@pytest.mark.parametrize("model", MELT_MODELS)
+def test_every_lammps_variable_is_passed(tmp_path, model):
+    """response.in and field.in, with the model's forcefield.in in its place."""
+    text = with_model_forcefield((HERE / "response.in").read_text(), model)
+    text += (HERE / "field.in").read_text()
+    code = "\n".join(line.split("#")[0] for line in text.split("\n"))
+    used = {word.split("}")[0] for word in code.split("${")[1:]}
+    production = runset.productions(make_run_set(tmp_path / "set", model=model))[0]
+    forcefield = set(
+        runset.forcefield_variables(production, 1.5, driver.LAMMPS_VARIABLES)
+    )
+    assert set(driver.LAMMPS_VARIABLES) <= used
+    assert used <= set(driver.LAMMPS_VARIABLES) | forcefield, used
+    assert not set(driver.LAMMPS_VARIABLES) & forcefield
+
+
+# ----- sets of the other models -----
+
+
+def test_a_grest_set_runs_at_its_temperature_with_scaled_fields(tmp_path):
+    set_dir, fake = fake_set(tmp_path, model="grest", temperatures=[0.5])
+    done = run_chi(set_dir, fake)
+    assert done.returncode == 0, done.stderr
+    out = set_dir / "chi" / "T0.5"
+    report = json.loads((out / "chi.json").read_text())
+    options = report["options"]
+    assert (options["model"], options["temperature"]) == ("grest", 0.5)
+    assert options["dt"] == 0.005
+    assert options["strengths"] == [0.025, 0.05, 0.1]  # (0.05, 0.1, 0.2) x T
+    assert report["fields"] == [-0.1, -0.05, -0.025, 0.0, 0.025, 0.05, 0.1]
+    assert report["chi"]["value"] == pytest.approx(0.26, abs=1e-9)
+    assert report["temperature"]["mean"] == pytest.approx(0.5, abs=1e-12)
+    assert report["temperature"]["within_tolerance"] is True
+    assert json.loads((out / "options.json").read_text()) == options
+    passed = passed_variables(out)
+    assert len(passed) == 4 * 7
+    replica = set_dir.resolve() / "rep003"
+    v = passed["rep003/h-0.0250"]
+    assert (v["temp"], v["tdamp"], v["dt"]) == ("0.5", "2.0", "0.005")
+    assert v["restart"] == str(replica / "T0.5" / "final.restart")
+    assert Path(v["model"]) == runset.MODELS / "grest"
+    assert v["tables"] == str(replica / "tables")
+    assert v["nsteps"] == "600"  # 1 + 2 tau of 0.005
+    assert "0 runs to do" in run_chi(set_dir, fake, "--dt", "0.005").stdout
+    refused = run_chi(set_dir, fake, "--out", str(tmp_path / "other"), "--dt", "0.01")
+    assert refused.returncode == 1 and "0.005" in refused.stderr
+    assert not (tmp_path / "other").exists()
+
+
+def test_a_stepwise_set_is_measured_at_the_temperature_named(tmp_path):
+    set_dir, fake = fake_set(
+        tmp_path, model="hsu_kremer", temperatures=[0.8, 0.6], timestep=0.004
+    )
+    refused = run_chi(set_dir, fake)
+    assert refused.returncode == 1
+    assert "--temperature" in refused.stderr and "0.8, 0.6" in refused.stderr
+    assert not (set_dir / "chi").exists()
+    unknown = run_chi(set_dir, fake, "--temperature", "0.7")
+    assert unknown.returncode == 1 and "0.8, 0.6" in unknown.stderr
+    for temperature in ("0.6", "0.8"):
+        done = run_chi(set_dir, fake, "--temperature", temperature)
+        assert done.returncode == 0, done.stderr
+        out = set_dir / "chi" / f"T{temperature}"
+        options = json.loads((out / "chi.json").read_text())["options"]
+        assert options["temperature"] == float(temperature)
+        np.testing.assert_allclose(
+            options["strengths"], np.array([0.05, 0.1, 0.2]) * float(temperature)
+        )
+        for v in passed_variables(out).values():
+            assert (v["temp"], v["dt"]) == (temperature, "0.004")
+            assert v["restart"].endswith(f"/T{temperature}/final.restart")
+            assert {name: v[name] for name in MODEL_VARIABLES["hsu_kremer"]} == {
+                name: str(value)
+                for name, value in MODEL_VARIABLES["hsu_kremer"].items()
+            }
+    # one output directory serves one temperature
+    out = set_dir / "chi" / "T0.6"
+    mixed = run_chi(set_dir, fake, "--temperature", "0.8", "--out", str(out))
+    assert mixed.returncode == 1 and "other options" in mixed.stderr
+
+
+def test_the_cap_on_the_strengths_is_on_h_over_t(tmp_path):
+    """A field of 0.6 is inside the cap at T = 1 and beyond it at T = 0.5."""
+    set_dir, fake = fake_set(tmp_path, model="grest", temperatures=[0.5])
+    refused = run_chi(set_dir, fake, "--strengths", "0.6")
+    assert refused.returncode == 1 and "at most 0.5" in refused.stderr
+    assert not (set_dir / "chi").exists()
+    assert run_chi(set_dir, fake, "--strengths", "0.5").returncode == 0
+    kg = make_run_set(tmp_path / "kg")
+    assert run_chi(kg, fake, "--strengths", "0.6").returncode == 0
+    # for Kremer-Grest the cap is 1, as it always was
+    beyond = run_chi(kg, fake, "--out", str(tmp_path / "o"), "--strengths", "1.5")
+    assert beyond.returncode == 1 and "at most 1 " in beyond.stderr
+    assert not (tmp_path / "o").exists()
+
+
+def test_a_chi_folder_made_before_the_other_models_is_kremer_grest(tmp_path):
+    """options.json of then has no model or temperature; one of another
+    model's set is not taken for it."""
+    set_dir, fake = fake_set(tmp_path)
+    assert run_chi(set_dir, fake).returncode == 0
+    path = set_dir / "chi" / "options.json"
+    options = json.loads(path.read_text())
+    assert [options.pop(name) for name in ("model", "temperature")] == ["kg", 1.0]
+    path.write_text(json.dumps(options))
+    again = run_chi(set_dir, fake)
+    assert again.returncode == 0 and "0 runs to do" in again.stdout
+    grest = make_run_set(tmp_path / "grest", model="grest", temperatures=[1.0])
+    refused = run_chi(grest, fake, "--out", str(set_dir / "chi"), "--dt", "0.005")
+    assert refused.returncode == 1 and "'model': ('kg', 'grest')" in refused.stderr
+
+
+def test_a_temperature_off_the_sets_is_reported_and_changes_nothing(tmp_path):
+    set_dir, fake = fake_set(tmp_path, model="grest", temperatures=[0.5])
+    good = run_chi(set_dir, fake, "--out", str(tmp_path / "good"))
+    assert good.returncode == 0 and "WARNING" not in good.stdout
+    env = os.environ | {"FAKE_TEMPERATURE_FACTOR": "1.05"}
+    done = run_chi(set_dir, fake, "--out", str(tmp_path / "hot"), env=env)
+    assert done.returncode == 0, done.stderr
+    assert "WARNING: the mean kinetic temperature" in done.stdout
+    hot = json.loads((tmp_path / "hot" / "chi.json").read_text())
+    reference = json.loads((tmp_path / "good" / "chi.json").read_text())
+    assert hot["temperature"]["within_tolerance"] is False
+    assert hot["temperature"]["tolerance"] == RESPONSE_TEMPERATURE_TOLERANCE
+    assert hot["temperature"]["offset"] == pytest.approx(0.05, abs=1e-12)
+    assert hot["temperature"]["production"] == 0.5
+    assert hot["chi"] == reference["chi"] and hot["axis"] == reference["axis"]
 
 
 # ============================================================
@@ -975,3 +1301,156 @@ def test_polyequil_chi_runs_a_small_melt_with_two_bond_segments(tmp_path, plugin
         one = order_tensor(frame, segment_bonds=1).values[TENSOR_ROWS, TENSOR_COLUMNS]
         np.testing.assert_allclose(logged, two, atol=1e-8)
         assert np.abs(two - one).max() > 1e-4
+
+
+SMALL = ["--replicas", "4", "--production-steps", "2000"]
+CHI_COMMAND = [sys.executable, "-m", "polyequil.orientational_susceptibility.driver"]
+# one strength, h / T = 0.4, with both signs and h = 0; 10 + 40 tau
+SHORT = ["--discard", "10", "--run-time", "40"]
+
+
+@pytest.mark.lammps
+@pytest.mark.slow
+def test_polyequil_chi_measures_a_small_grest_melt(tmp_path):
+    """polyequil-grest makes four short replicas at T = 0.7; polyequil-chi
+    continues them at that temperature with the model's force field."""
+    need_lammps("PYTHON")
+    history = ["--history", "isothermal", "--temperature", "0.7", "--hold-time", "20"]
+    set_dir = make_set("grest", tmp_path, *SMALL, "--kappa", "0", *history)
+    command = [*CHI_COMMAND, str(set_dir), "--strengths", "0.28", *SHORT]
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    out = set_dir / "chi" / "T0.7"
+    report = json.loads((out / "chi.json").read_text())
+    options = report["options"]
+    assert (options["model"], options["temperature"], options["dt"]) == (
+        "grest", 0.7, 0.005,
+    )  # fmt: skip
+    # far too short for a measurement: only that every part works and is sane
+    assert np.isfinite(report["chi"]["value"]) and report["chi"]["value"] > 0.0
+    assert report["chi"]["error"] > 0.0
+    assert report["temperature"]["mean"] == pytest.approx(
+        0.7, rel=RESPONSE_TEMPERATURE_TOLERANCE
+    )
+    assert report["temperature"]["within_tolerance"] is True
+    logs = list(out.glob("rep*/h*/log.lammps"))
+    assert len(logs) == 4 * 3
+    text = logs[0].read_text()
+    assert "pair_style  lj/cut 2.5" in text and "langevin 0.7 0.7 2.0" in text
+    assert all("ERROR" not in log.read_text() for log in logs)
+
+
+@pytest.mark.lammps
+@pytest.mark.slow
+def test_polyequil_chi_measures_one_step_of_a_hsu_kremer_stepwise_set(tmp_path):
+    """polyequil-hsu-kremer cools four replicas to 0.8 and 0.6; chi at 0.6."""
+    need_lammps("PYTHON")
+    history = ["--history", "stepwise", "--temperature", "0.6"]
+    history += ["--temperature-step", "0.2", "--step-time", "20"]
+    set_dir = make_set("hsu_kremer", tmp_path, *SMALL, "--kappa", "1.5", *history)
+    command = [*CHI_COMMAND, str(set_dir), "--strengths", "0.24", *SHORT]
+    refused = subprocess.run(command, capture_output=True, text=True)
+    assert refused.returncode == 1
+    assert "--temperature: 0.8, 0.6" in refused.stderr
+    done = subprocess.run(
+        [*command, "--temperature", "0.6"], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    out = set_dir / "chi" / "T0.6"
+    report = json.loads((out / "chi.json").read_text())
+    assert report["options"]["model"] == "hsu_kremer"
+    assert report["options"]["temperature"] == 0.6
+    assert np.isfinite(report["chi"]["value"]) and report["chi"]["value"] > 0.0
+    assert report["chi"]["error"] > 0.0
+    assert report["temperature"]["mean"] == pytest.approx(
+        0.6, rel=RESPONSE_TEMPERATURE_TOLERANCE
+    )
+    assert report["temperature"]["within_tolerance"] is True
+    logs = list(out.glob("rep*/h*/log.lammps"))
+    assert len(logs) == 4 * 3
+    text = logs[0].read_text()
+    assert "pair_style  table linear 28001" in text and "langevin 0.6 0.6 2.0" in text
+    assert all("ERROR" not in log.read_text() for log in logs)
+    assert not (set_dir / "chi" / "T0.8").exists()
+
+
+# ----- what the reader refuses or reports, through the command -----
+
+
+def test_regression_D047_a_stiffness_other_than_the_sets_is_refused(tmp_path):
+    """D-047: --ktheta 0 on a set made at kappa 1.5 ran, and was recorded.
+
+    The nearby edges: the set's own value is accepted, and nothing is
+    recorded for the refused invocation.
+    """
+    set_dir, fake = fake_set(tmp_path, model="hsu_kremer", kappa=1.5)
+    refused = run_chi(set_dir, fake, "--ktheta", "0")
+    assert refused.returncode == 1
+    assert "--ktheta 0 is not the bending stiffness" in refused.stderr
+    assert not (set_dir / "chi").exists()
+    assert run_chi(set_dir, fake, "--ktheta", "1.5").returncode == 0
+    options = json.loads((set_dir / "chi/T0.5/options.json").read_text())
+    assert options["ktheta"] == 1.5
+
+
+def test_regression_D048_a_model_variable_may_not_replace_the_commands(tmp_path):
+    """D-048: a recorded model variable named h or temp reached LAMMPS in
+    place of the command's; the nearby edge is a name that clashes with none."""
+    set_dir, fake = fake_set(tmp_path, model="grest")
+    for variables, clash in (({"temp": 9.9, "h": 1.0}, True), ({"cut": 2.5}, False)):
+        for path in set_dir.glob("rep*/seeds.json"):
+            seeds = json.loads(path.read_text())
+            seeds["model"]["variables"] = variables
+            path.write_text(json.dumps(seeds))
+        done = run_chi(set_dir, fake)
+        assert (done.returncode == 1) is clash, done.stderr
+        assert ("['h', 'temp']" in done.stderr) is clash
+        assert (set_dir / "chi").exists() is not clash
+    passed = passed_variables(set_dir / "chi" / "T0.5")
+    assert {(v["temp"], v["cut"]) for v in passed.values()} == {("0.5", "2.5")}
+    assert {float(v["h"]) for v in passed.values()} == set(
+        driver.field_strengths(driver.default_strengths(0.5))
+    )
+
+
+def test_regression_D049_a_path_with_a_space_is_refused_before_lammps(tmp_path):
+    """D-049: read_restart ${restart} splits at a space; a set under such a
+    path is refused before a run or an options.json is made.
+
+    The nearby edge: --out may be under such a path, the runs name nothing
+    in it.
+    """
+    plain, fake = fake_set(tmp_path / "plain", model="grest")
+    for model in MELT_MODELS:
+        set_dir = make_run_set(tmp_path / "with space" / model, model=model)
+        refused = run_chi(set_dir, fake)
+        assert refused.returncode == 1, model
+        assert "white space" in refused.stderr and "final.restart" in refused.stderr
+        assert not (set_dir / "chi").exists()
+    out = tmp_path / "with space" / "out"
+    assert run_chi(plain, fake, "--out", str(out)).returncode == 0
+
+
+def test_regression_D051_unfinished_replicas_are_named(tmp_path):
+    """D-051: 4 of 6 replicas finished gave "4 parents" and nothing else.
+
+    The nearby edge: a complete set prints no such line.
+    """
+    finished = {(number, 1.0) for number in (0, 1, 2, 3)}
+    set_dir, fake = fake_set(tmp_path, replicas=6, finished=finished)
+    done = run_chi(set_dir, fake)
+    assert done.returncode == 0, done.stderr
+    assert "not measured" in done.stdout and "rep004, rep005" in done.stdout
+    whole = make_run_set(tmp_path / "whole")
+    done = run_chi(whole, fake)
+    assert done.returncode == 0 and "not measured" not in done.stdout
+
+
+def test_regression_D044_a_directory_that_is_not_rep_digits_is_refused(tmp_path):
+    """D-044, through the command: a copy rep000.bak in the set is named, as
+    polyequil-chi did before it read its sets through the reader."""
+    set_dir, fake = fake_set(tmp_path)
+    (set_dir / "rep000.bak").mkdir()
+    refused = run_chi(set_dir, fake)
+    assert refused.returncode == 1 and "rep000.bak" in refused.stderr
+    assert not (set_dir / "chi").exists()

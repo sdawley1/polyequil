@@ -1,6 +1,6 @@
 # Response run for the orientational susceptibility: one field, one parent.
 #
-# Continues a finished Kremer-Grest replica (the parent) from its
+# Continues a finished production of a bead-spring melt (the parent) from its
 # final.restart with the aligning field U = -h sum_b P2(u_b . n) switched on
 # (field.in), and logs the mean order tensor of the segments. polyequil-chi
 # (driver.py in this directory) runs this file once per parent and field
@@ -8,24 +8,28 @@
 #
 # A restart file keeps neither the fixes nor the neighbour settings, so the
 # force field, the neighbour settings, the integrator and the thermostat are
-# set again exactly as a continued production sets them (production.in of
-# melts/stages with resume = 1, which includes forcefield.in of
-# melts/models/kg: FENE + WCA, cosine bending; then fix nve + fix langevin
-# with Gamma = 0.5), and dt must be
-# production's: the response has to be measured in the ensemble S_Q(0) was
-# sampled from. A test compares these lines with those. The restart does
-# not keep the state of the Langevin random numbers either, so lseed must be
-# a seed not used before.
+# set again exactly as a continued production sets them: the model's
+# forcefield.in (melts/models/<model>, the one file the production
+# included), then fix nve + fix langevin at temperature temp with damping
+# time tdamp. For Kremer-Grest that is production.in of melts/stages with
+# resume = 1, where the two numbers are 1.0 and 2.0; for the other models
+# nvt.in. dt must be the production's: the response has to be measured in
+# the ensemble S_Q(0) was sampled from. Tests compare these lines with
+# those. The restart does not keep the state of the Langevin random numbers
+# either, so lseed must be a seed not used before.
 #
 # The field is switched on at once at t = 0; the driver discards the start of
 # the log, which must cover the slowest orientational relaxation of the
 # chains. Nothing is dumped.
 #
 # Required variables (pass with -var NAME VALUE):
-#   parent   replica directory holding final.restart
+#   restart  the production's final.restart
 #   h        field strength, epsilon; either sign, 0 for the reference
 #   nx ny nz field direction      here    this directory (field.in, field.py)
-#   ktheta   bending stiffness    lseed   Langevin seed
+#   model    directory holding the model's forcefield.in, and what that file
+#            uses: ktheta (bending stiffness), tables and the model's own
+#   temp     temperature of the thermostat      tdamp   its damping time, tau
+#   lseed    Langevin seed
 #   nsteps   steps to run         dt      timestep, tau
 #   thermoevery   steps between thermo lines
 #   nseg     bonds per segment of the field (1: the bonds)
@@ -33,25 +37,15 @@
 #
 # Run from inside the directory that is to hold log.lammps.
 
-read_restart ${parent}/final.restart
+read_restart ${restart}
 
-bond_style  fene
-bond_coeff  1 30.0 1.5 1.0 1.0
-angle_style cosine
-angle_coeff 1 ${ktheta}
-special_bonds fene
-pair_style  lj/cut 1.122462048309373
-pair_modify shift yes
-pair_coeff  * * 1.0 1.0 1.122462048309373
-
-neighbor    0.4 bin
-neigh_modify every 1 delay 0 check yes
-comm_modify cutoff 2.0
+include     "${model}/forcefield.in"
 
 fix         integrate all nve
-fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
-# A segment of nseg FENE bonds is at most 1.5 nseg long; on several processes
-# its two ends must see each other as ghosts.
+fix         thermostat all langevin ${temp} ${temp} ${tdamp} ${lseed} zero yes
+# A segment of nseg FENE bonds is at most 1.5 nseg long (R0 = 1.5 in every
+# model); on several processes its two ends must see each other as ghosts.
+# Set after the force field, whose own comm_modify would undo it.
 if "${nseg} > 1" then "comm_modify cutoff $(1.5*v_nseg+0.5)"
 include     "${here}/field.in"
 

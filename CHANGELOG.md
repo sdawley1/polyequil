@@ -285,6 +285,57 @@ version and date.
     number and an optional `stage`; `driver.AGES_SINCE` and
     `driver.RECORDED_STATE` are added.
   (WP7, #31).
+- `polyequil-chi` measures sets of `polyequil-grest` and
+  `polyequil-hsu-kremer` as well as Kremer-Grest ones: `response.in` includes
+  the `forcefield.in` of the set's model and continues each finished
+  production at the temperature, timestep and thermostat damping time the
+  set records (`polyequil.melts.runset`). `--temperature` names which
+  temperature of a set with several is measured; without it such a set is
+  not measured and its temperatures are listed. The default strengths are
+  `(0.05, 0.1, 0.2) x T` in epsilon, and the cap on `--strengths` is on
+  `h / T` (`conventions.CHI_DEFAULT_FIELD_OVER_T`, `CHI_MAX_FIELD_OVER_T`);
+  a strength is kept to 12 significant digits
+  (`conventions.CHI_STRENGTH_DIGITS`, `driver.round_strength`). Output goes
+  to `<set>/chi/T<temperature>/` for those models and stays `<set>/chi/` for
+  Kremer-Grest. The default `--discard` is still that of Kremer-Grest chains
+  of N = 50 at T = 1. For Kremer-Grest sets the runs are unchanged (the same
+  LAMMPS commands, seeds and thermo output), but the command and its files
+  are not:
+  - `--dt` defaults to the set's timestep and another value is refused;
+    `--ktheta` must be the `kappa` the set's `seeds.json` records and is
+    needed only where none is recorded (any value was accepted, D-047); a
+    `--ktheta` that is not finite is a usage error.
+  - A `--strengths` beyond the cap is refused per set, with exit status 1
+    and no usage text (it was a usage error, status 2, before any set was
+    read), because the cap now depends on the set's temperature.
+  - A set is refused if a `seeds.json` cannot be read or if the path of a
+    `final.restart` contains white space, which fails inside LAMMPS (D-049);
+    a directory named `rep...` that is not `rep<digits>` is refused by the
+    reader whether or not it holds a `final.restart` (it was refused only
+    if it did). Replicas that are not finished are named in
+    a "not measured" line (D-051).
+  - `options.json` and `chi.json` options gain `model` and `temperature`
+    (an output made before is read as Kremer-Grest at 1.0); the timestep is
+    `dt`, as before. `chi.json` `temperature` gains `production`, `offset`,
+    `tolerance` and `within_tolerance` (the same record as
+    `temperature_check` of `kappa_T.json`), and `conventions` gains
+    `strengths`; the `conventions` strings `field`, `chi` and `seed_scheme`
+    are reworded (the production's temperature; the stage's index in the
+    seed key of a thermal history). The numbers that were there are the
+    same; the files are not identical.
+  - A line starting with `WARNING` is printed if the mean kinetic
+    temperature is off by more than 2 %; no number is changed.
+  - `response.in`, for those who run it by hand: the variable `parent` is
+    replaced by `restart` (the production's `final.restart`), and `model`
+    (the folder of the model's `forcefield.in`), `temp` and `tdamp` are
+    required.
+  - Python names removed from `driver`: `DEFAULT_STRENGTHS` (now
+    `default_strengths(temperature)`), `MAX_STRENGTH` (now
+    `conventions.CHI_MAX_FIELD_OVER_T` times the temperature),
+    `PRODUCTION_DT` (the set's timestep) and `replica_number` (the number
+    is `polyequil.melts.runset.Production.number`); `langevin_seed` takes
+    an optional `stage`; `round_strength` is added.
+  (WP7, #32).
 - The melt driver takes the names it shares with the reader of a set from
   `polyequil.melts.runset` (`MODELS`, `KG`, `TABLES`, `TDAMP`, the model's
   recorded variables), and the provenance of a replica of a model with a
