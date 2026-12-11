@@ -5,7 +5,8 @@ Three steps, each a pure function: the mean of a logged quantity over a run
 after its transient (:func:`run_average`), the bulk modulus K = dP/dln(rho)
 of one parent from a polynomial fit of P against ln(rho / rho0)
 (:func:`bulk_modulus`; kappa_T = 1 / K), and the reduction over parents and
-ages (:func:`pool_ages`). The definitions are
+ages (:func:`pool_ages`); :func:`kappa_T_from_response` does the last two in
+one call, from the run means of every parent and age. The definitions are
 ``conventions.KAPPA_T_RESPONSE`` and ``conventions.KAPPA_T_POOLING``.
 
 Error bars come from independent parents only (AGENTS.md rule 2): the runs
@@ -55,7 +56,7 @@ ROUNDING_FLOOR: float = 1e-12
 FloatArray = NDArray[np.float64]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class PooledCompressibility:
     """kappa_T at each age and pooled over the ages, across parents.
 
@@ -78,6 +79,8 @@ class PooledCompressibility:
         different values: use ``per_age``.
     parent_count : int
         Number of independent parents, M.
+    per_parent : FloatArray
+        kappa_T of each parent at each age, shape (M, A), read-only.
 
     Examples
     --------
@@ -92,6 +95,7 @@ class PooledCompressibility:
     age_t: tuple[float, ...]
     consistent: bool
     parent_count: int
+    per_parent: FloatArray
 
 
 # ============================================================
@@ -269,13 +273,106 @@ def pool_ages(kappa_t: ArrayLike) -> PooledCompressibility:
         ROUNDING_FLOOR * float(np.max(kappa)),
     )
     critical = float(student_t.ppf(1.0 - AGE_SIGNIFICANCE / 2.0, parents - 1))
+    per_parent = kappa.copy()
+    per_parent.setflags(write=False)
     return PooledCompressibility(
         per_age=per_age,
         pooled=pooled,
         age_t=tuple(float(value) for value in age_t),
         consistent=bool(np.all(np.abs(age_t) < critical)),
         parent_count=parents,
+        per_parent=per_parent,
     )
+
+
+def kappa_T_from_response(  # noqa: N802 (kappa_T is the quantity's name)
+    strains: ArrayLike,
+    density: ArrayLike,
+    pressure: ArrayLike,
+    *,
+    degree: int = FIT_DEGREE,
+) -> PooledCompressibility:
+    """Return kappa_T of M parents at A ages from the run means of their responses.
+
+    Each parent and age is fitted by :func:`bulk_modulus` at the density of
+    its strain-0 run (``conventions.KAPPA_T_RESPONSE``), and the M x A values
+    1 / K are reduced by :func:`pool_ages` (``conventions.KAPPA_T_POOLING``).
+
+    Parameters
+    ----------
+    strains : ArrayLike
+        (S,) density strains of the runs; distinct, 0 (the reference) included.
+    density : ArrayLike
+        (M, A, S) density of each run, sigma^-3, oldest age last; M >= 2.
+    pressure : ArrayLike
+        (M, A, S) mean pressure of each run after its transient,
+        epsilon / sigma^3.
+    degree : int, optional
+        Degree of the fit of P against ln(rho / rho0) (default ``FIT_DEGREE``).
+
+    Returns
+    -------
+    PooledCompressibility
+        kappa_T per parent and age, per age, and pooled over the ages.
+
+    Raises
+    ------
+    ValidationError
+        If the strains repeat or lack 0, the arrays are not of shape
+        (M, A, S) with M >= 2 and A >= 1, a value is not finite,
+        :func:`bulk_modulus` refuses a run's values, or a bulk modulus is
+        not positive (the message names the parent and age).
+
+    Examples
+    --------
+    Two parents of an ideal gas at T = 1 (P = rho), so K = rho0 and
+    kappa_T = 1 / rho0 (to the cubic term the quadratic leaves out):
+
+    >>> import numpy as np
+    >>> from polyequil.isothermal_compressibility.estimate import (
+    ...     kappa_T_from_response,
+    ... )
+    >>> strains = np.array([-0.02, -0.01, 0.0, 0.01, 0.02])
+    >>> density = np.broadcast_to(0.85 * (1.0 + strains), (2, 1, 5))
+    >>> result = kappa_T_from_response(strains, density, density)
+    >>> round(1.0 / float(result.pooled.value), 4), result.parent_count
+    (0.85, 2)
+    """
+    eps = _real(strains, "strains")
+    rho, p = _real(density, "density"), _real(pressure, "pressure")
+    if eps.ndim != 1 or rho.ndim != 3 or rho.shape[2] != eps.size:
+        raise ValidationError(
+            f"density {rho.shape} must have shape (parents, ages, {eps.size}) "
+            f"for strains {eps.shape}"
+        )
+    if p.shape != rho.shape:
+        raise ValidationError(
+            f"pressure {p.shape} must have the shape of density {rho.shape}"
+        )
+    if rho.shape[0] < 2 or rho.shape[1] < 1:
+        raise ValidationError(
+            f"need at least two parents and one age, got {rho.shape[:2]}"
+        )
+    if np.unique(eps).size != eps.size:
+        raise ValidationError(f"strains repeat: {eps.tolist()}")
+    if not np.any(eps == 0.0):
+        raise ValidationError(f"strains must include 0, the reference: {eps.tolist()}")
+    reference = int(np.flatnonzero(eps == 0.0)[0])
+    kappa = np.empty(rho.shape[:2])
+    for m in range(rho.shape[0]):
+        for a in range(rho.shape[1]):
+            modulus = bulk_modulus(
+                rho[m, a],
+                p[m, a],
+                reference_density=rho[m, a, reference],
+                degree=degree,
+            )
+            if not modulus > 0.0:
+                raise ValidationError(
+                    f"parent {m}, age {a}: bulk modulus {modulus} is not positive"
+                )
+            kappa[m, a] = 1.0 / modulus
+    return pool_ages(kappa)
 
 
 # ============================================================
