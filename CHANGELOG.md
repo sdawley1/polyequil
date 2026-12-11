@@ -186,7 +186,7 @@ version and date.
   strain, fitted per parent and age and pooled across parents, the
   counterpart of `chi_from_response`. `polyequil-kappa-t` now goes through
   it, and `PooledCompressibility.per_parent` holds the value of each parent
-  at each age (WP7, #<PR>).
+  at each age (WP7, #33).
 
 ### Changed
 
