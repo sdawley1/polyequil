@@ -205,7 +205,7 @@ version and date.
   errors of independent replicas against the spread of their means (chi2),
   which catches a slow mode one trajectory cannot show. The rules are in
   `conventions.py`, chosen by a sweep over AR(1) and two-time-scale series;
-  check T7 is a test (WP5, #<PR>).
+  check T7 is a test (WP5, #36).
 
 ### Changed
 
