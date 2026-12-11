@@ -172,8 +172,9 @@ version and date.
   import paths are gone; the commands `polyequil-kg`, `polyequil-grest` and
   `polyequil-hsu-kremer`, their options, the run sets they write and the
   physics are unchanged. In the records, the file hashes of `seeds.json`
-  differ, and two texts of the Hsu-Kremer model name the package differently
-  (the header comment of its pair table and one entry of `our_choices`).
+  differ and one is added (`_run.py`, the shared helpers), and two texts of
+  the Hsu-Kremer model name the package differently (the header comment of
+  its pair table and one entry of `our_choices`).
   Older entries below name the modules as they were (WP7).
 
 ### Fixed

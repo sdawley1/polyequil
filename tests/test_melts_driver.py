@@ -6,6 +6,7 @@ is a stand-in defined here.
 """
 
 import dataclasses
+import hashlib
 import json
 import re
 import shutil
@@ -1657,6 +1658,17 @@ def test_the_provenance_hashes_only_files_that_are_run(tmp_path, toy, lmp):
     assert "production.in" not in hashed and "resume.in" not in hashed
     assert {"attractive/production.in", "attractive/resume.in", "fast_pushoff.in",
             "build_melt.py", "driver.py", "_data.py"} <= set(hashed)  # fmt: skip
+
+
+def test_regression_D034_a_model_s_provenance_hashes_the_shared_run_helpers(
+    tmp_path, toy, lmp
+):
+    """D-034, for the attractive models: polyequil/_run.py is in the record."""
+    runs = tmp_path / "runs"
+    assert run(toy[0], runs, lmp, *ISOTHERMAL, replicas=1) == 0
+    hashed = read(runs / SET / "rep000/seeds.json")["provenance"]["sha256"]
+    helpers = Path(driver.__file__).parents[1] / "_run.py"
+    assert hashed["_run.py"] == hashlib.sha256(helpers.read_bytes()).hexdigest()
 
 
 def test_the_names_taken_from_kg_s_driver_exist():

@@ -357,3 +357,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** the test itself, which now compares to a relative tolerance of 1e-12; CI on Linux is where it is seen.
 - **Fix:** `pytest.approx(..., rel=1e-12)` for the energies and the forces in that test.
 
+
+## D-034 — the provenance of a replica does not hash polyequil/_run.py
+- **Found:** 2026-12-10, in the review of the step that made one driver of the two (WP7); introduced by the move to `polyequil.melts`, never merged
+- **Status:** fixed
+- **Where:** src/polyequil/melts/_kg_driver.py (`_provenance`, `_source`); the driver of the attractive models takes its provenance from there
+- **Symptom:** `write_json`, `MAX_SEED`, `lammps_info`, `default_jobs` and `read_json` were code of the drivers and of `_data.py`, files whose sha256 is in `seeds.json["provenance"]`. The move put them in src/polyequil/_run.py, which no record names: a change to how seeds are bounded or records are written no longer showed in the provenance of the replicas made with it.
+- **Repro:** `polyequil-kg --runs R --kappa 1.5 --replicas 1 --n-chains 40 --n-beads 20 --lammps false`, then `seeds.json["provenance"]["sha256"]` of `rep000`: no key for `_run.py` (expected: one, with the file's hash).
+- **Impact:** a gap in the record only; no result changes. A later invocation with another `_run.py` was not seen as a new provenance (`later_provenance` of the attractive models).
+- **Regression test:** `test_regression_D034_the_provenance_hashes_the_shared_run_helpers` (tests/test_melts_kg.py) and `test_regression_D034_a_model_s_provenance_hashes_the_shared_run_helpers` (tests/test_melts_driver.py), both seen failing with `KeyError: '_run.py'` before the fix; property test `test_the_provenance_names_the_helpers_its_modules_import` (tests/test_melts_kg.py: for any protocol, prepack and stretch, a hashed module that imports `polyequil._run` comes with `_run.py` and the file's hash), with the repro pinned.
+- **Fix:** `_provenance` lists `_run.py` always (the driver itself imports it), and `_source` maps the name to src/polyequil/_run.py. Other modules of the package that the hashed ones import (`polyequil.errors`, `polyequil.io.lammps`, `polyequil.box`, `polyequil.reciprocal`) are not hashed, as before the move.

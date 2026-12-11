@@ -5,6 +5,7 @@ PATH.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -14,12 +15,14 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from polyequil import _run
 from polyequil.errors import FormatError, ValidationError
 from polyequil.melts import _kg_driver as driver
 from polyequil.melts.cell import _data, build_melt, make_protocol, prepack
@@ -1681,3 +1684,38 @@ def test_the_package_works_from_a_directory_with_a_space(tmp_path):
     (seeds,) = (tmp_path / "my runs").glob("*/rep000/seeds.json")
     assert (seeds.parent / "final.data").exists()
     assert "# the copy in use" in (seeds.parent / "log.lammps").read_text()
+
+
+# ----- the provenance covers the shared helpers (D-034) -----
+
+RUN_HELPERS = Path(_run.__file__)
+
+
+def test_regression_D034_the_provenance_hashes_the_shared_run_helpers(tmp_path):
+    """D-034: write_json, MAX_SEED and lammps_info moved out of the hashed
+    files into polyequil/_run.py, which no record named."""
+    done = run_driver(tmp_path, "--kappa", "1.5", "--replicas", "1")
+    assert done.returncode == 1  # the stand-in for LAMMPS fails; the cell is built
+    (seeds,) = tmp_path.glob("*/rep000/seeds.json")
+    hashed = json.loads(seeds.read_text())["provenance"]["sha256"]
+    assert hashed["_run.py"] == hashlib.sha256(RUN_HELPERS.read_bytes()).hexdigest()
+
+
+@given(
+    protocol=st.sampled_from(driver.PROTOCOLS),
+    prepack=st.sampled_from([None, "auhl", "gamers_style"]),
+    stretch=st.sampled_from([None, 0.0, 0.2]),
+)
+@example(protocol="fast_pushoff", prepack=None, stretch=None)  # D-034's repro
+def test_the_provenance_names_the_helpers_its_modules_import(
+    protocol, prepack, stretch
+):
+    """Whatever the options, a hashed module that imports polyequil._run comes
+    with _run.py, and its hash is the file's."""
+    a = argparse.Namespace(protocol=protocol, prepack=prepack, stretch=stretch)
+    a.production_steps, a.lammps_command, a.lammps_version = 1000, ["lmp"], "x"
+    hashed = driver._provenance(a)["sha256"]
+    modules = [driver._source(name) for name in hashed if name.endswith(".py")]
+    importers = [m for m in modules if "polyequil._run" in m.read_text()]
+    assert importers and RUN_HELPERS in modules
+    assert hashed["_run.py"] == hashlib.sha256(RUN_HELPERS.read_bytes()).hexdigest()

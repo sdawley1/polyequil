@@ -503,17 +503,20 @@ def _source(name: str) -> Path:
 
     The names are those of the records made before the files moved: the
     modules of cell/ and the files of protocols/ by file name, and "driver.py"
-    for this module.
+    for this module. "_run.py" is polyequil/_run.py, the helpers this module
+    and those of cell/ import.
     """
     if name == "driver.py":
         return Path(__file__).resolve()
+    if name == "_run.py":
+        return HERE.parent / name
     return (KG if name.endswith(".in") else CELL) / name
 
 
 def _provenance(a: argparse.Namespace) -> dict[str, Any]:
     """Return what produced a replica besides its seeds.json parameters."""
     files = ["driver.py", "build_melt.py", "_data.py", "production.in", "resume.in"]
-    files.append(f"{a.protocol}.in")
+    files += ["_run.py", f"{a.protocol}.in"]
     if a.prepack:
         files.append("prepack.py")
     if a.stretch is not None:
