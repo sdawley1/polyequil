@@ -194,7 +194,7 @@ version and date.
   for a straight chain) or at the vertex as LAMMPS measures it
   (`angle="vertex"`), binned in cos or in the angle (`variable`), with the
   mean cosine for C_inf. Both conventions are defined in `conventions.py`
-  (WP4, #<PR>).
+  (WP4, #34).
 
 ### Changed
 
