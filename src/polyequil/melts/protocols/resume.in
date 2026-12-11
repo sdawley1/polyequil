@@ -40,4 +40,4 @@ comm_modify cutoff 2.0
 fix         integrate all nve
 fix         thermostat all langevin 1.0 1.0 2.0 ${lseed} zero yes
 
-include     "${kg}/production.in"
+include     "${kg}/../stages/production.in"

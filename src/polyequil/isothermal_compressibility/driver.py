@@ -103,7 +103,7 @@ DEFAULT_STRAINS: tuple[float, ...] = (0.01, 0.02)
 DISCARD: float = 50.0  # tau dropped after the density step
 BEAD_TIME: float = 1.0e7  # bead tau per run after the discard
 MIN_RUN_TIME: float = 200.0  # tau
-PRODUCTION_DT: float = 0.01  # the timestep of melts/protocols/production.in
+PRODUCTION_DT: float = 0.01  # the timestep of melts/stages/production.in
 THERMO_EVERY: int = 10  # steps between logged pressures
 MAX_STRAIN: float = 0.1
 # The -var names the driver passes to response.in.

@@ -172,7 +172,7 @@ def test_defaults_are_the_contract_s(name, defaults):
 
 def test_output_formats_are_kg_s_with_the_volume_added():
     """Thermo columns are kg's production's plus vol; the dump is kg's."""
-    kg = (KG / "production.in").read_text()
+    kg = (KG.parent / "stages/production.in").read_text()
     (thermo,) = re.findall(r"^thermo_style .*$", kg, re.MULTILINE)
     (columns,) = re.findall(r"^dump +traj all custom 1 \S+ (.*)$", kg, re.MULTILINE)
     (modify,) = re.findall(r"^dump_modify traj (sort .*) every", kg, re.MULTILINE)

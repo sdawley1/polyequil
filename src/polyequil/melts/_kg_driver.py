@@ -144,7 +144,7 @@ from polyequil.errors import ValidationError
 # ============================================================
 
 HERE = Path(__file__).resolve().parent
-KG = HERE / "protocols"  # the preparation protocols and the production stage
+KG = HERE / "protocols"  # the preparation protocols and resume.in
 CELL = HERE / "cell"  # the modules that build a cell and its protocol files
 # Protocols whose tables and numbers make_protocol writes first.
 TABLE_PROTOCOLS = ("gamers", "svaneborg2016", "auhl2003")
@@ -503,13 +503,15 @@ def _source(name: str) -> Path:
 
     The names are those of the records made before the files moved: the
     modules of cell/ and the files of protocols/ by file name, and "driver.py"
-    for this module. "_run.py" is polyequil/_run.py, the helpers this module
-    and those of cell/ import.
+    for this module; production.in is in stages/. "_run.py" is
+    polyequil/_run.py, the helpers this module and those of cell/ import.
     """
     if name == "driver.py":
         return Path(__file__).resolve()
     if name == "_run.py":
         return HERE.parent / name
+    if name == "production.in":
+        return HERE / "stages" / name
     return (KG if name.endswith(".in") else CELL) / name
 
 
@@ -660,7 +662,7 @@ def _simulate(session: _Session, kappa: float, replica: Path) -> bool:
     seeds = json.loads((replica / "seeds.json").read_text())
     variables: dict[str, object] = {
         "kg": KG,
-        "nextfile": KG / "production.in",
+        "nextfile": HERE / "stages" / "production.in",
         "ktheta": kappa,
         "nprod": a.production_steps,
         "fastuntil": min(FAST_UNTIL, a.production_steps),

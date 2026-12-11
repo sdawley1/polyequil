@@ -612,13 +612,15 @@ def test_response_runs_use_the_model_of_production():
     """response.in sets the force field and fixes exactly as kg's resume.in does."""
     resume = lammps_lines(KG / "resume.in")
     model = resume[
-        resume.index("bond_style fene") : resume.index('include "${kg}/production.in"')
+        resume.index("bond_style fene") : resume.index(
+            'include "${kg}/../stages/production.in"'
+        )
     ]
     assert len(model) == 13
     response = lammps_lines(HERE / "response.in")
     start = response.index("bond_style fene")
     assert response[start : start + len(model)] == model
-    production = (KG / "production.in").read_text()
+    production = (KG.parent / "stages/production.in").read_text()
     assert f"timestep    {driver.PRODUCTION_DT}" in production
 
 
