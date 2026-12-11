@@ -50,7 +50,11 @@ class Model:
         the end of its command's name (polyequil-hsu-kremer), and by default
         the prefix of its run sets (`set_prefix`).
     directory : Path
-        Folder holding forcefield.in.
+        Folder holding forcefield.in. The commands that read a finished set
+        back (polyequil.melts.runset) find the force field of a model by its
+        name, as ``polyequil/melts/models/<name>/forcefield.in``: a model
+        whose sets are to be measured by them must have its folder there
+        (those of polyequil do; a test compares).
     files : tuple[str, ...]
         Files of `directory` whose SHA-256 goes into every replica's
         provenance; forcefield.in is always hashed and need not be listed.

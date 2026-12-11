@@ -4,7 +4,6 @@ The test marked ``lammps`` runs the protocol end to end and needs ``lmp`` on
 PATH.
 """
 
-import ast
 import json
 import os
 import re
@@ -19,7 +18,8 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from polyequil import conventions
+from polyequil import _run, conventions
+from polyequil._run import MAX_SEED
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate, density_index
 from polyequil.io.lammps import read_log
@@ -27,12 +27,17 @@ from polyequil.isothermal_compressibility import driver, estimate
 from polyequil.melts import runset
 from polyequil.melts.volume import read_volume, read_volume_halves
 from tests.conftest import (
+    MELT_MODELS,
     MODEL_VARIABLES,
     PROTOCOLS,
     SET_BEADS,
     STAGES,
     dump_text,
+    lammps_settings,
+    lammps_variables,
     make_run_set,
+    make_set,
+    passed_variables,
     with_kg_forcefield,
     with_model_forcefield,
 )
@@ -273,11 +278,14 @@ def test_seeds_differ_between_runs_and_fit_lammps():
         for strain in range(5)
     }
     assert len(seeds) == 40
-    assert all(0 < seed <= driver.MAX_SEED for seed in seeds)
+    assert all(0 < seed <= MAX_SEED for seed in seeds)
     # a production of a thermal history has seeds of its own, stage by stage
     staged = {driver.langevin_seed(1, 0, 0, 0, stage) for stage in (None, 0, 1)}
     assert len(staged) == 3
     assert driver.langevin_seed(1, 2, 500, 3) == 347471017  # the scheme, pinned
+    assert driver.SEED_SCHEME.endswith(_run.SEED_STAGE)
+    with pytest.raises(ValidationError, match="seed"):
+        driver.langevin_seed(1, -2, 500, 3)
 
 
 @given(
@@ -292,8 +300,8 @@ def test_a_seed_is_the_numpy_stream_of_its_key(root, replica, step, strain, stag
     key = (replica, step, strain) if stage is None else (replica, step, strain, stage)
     word = np.random.SeedSequence(root, spawn_key=key).generate_state(1)[0]
     seed = driver.langevin_seed(root, replica, step, strain, stage)
-    assert seed == int(word) % 900_000_000 + 1
-    assert 1 <= seed <= driver.MAX_SEED
+    assert seed == int(word) % MAX_SEED + 1
+    assert 1 <= seed <= MAX_SEED
 
 
 # ============================================================
@@ -301,10 +309,7 @@ def test_a_seed_is_the_numpy_stream_of_its_key(root, replica, step, strain, stag
 # ============================================================
 
 
-MODELS = ("kg", "grest", "hsu_kremer")
-
-
-@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("model", MELT_MODELS)
 def test_every_lammps_variable_is_passed_by_the_driver(tmp_path, model):
     """response.in with the model's forcefield.in in place of its include."""
     text = with_model_forcefield((HERE / "response.in").read_text(), model)
@@ -313,17 +318,10 @@ def test_every_lammps_variable_is_passed_by_the_driver(tmp_path, model):
     defined = set(re.findall(r"^\s*variable\s+(\w+)\s", code, re.MULTILINE))
     used = set(re.findall(r"\$\{(\w+)\}", code))
     production = runset.productions(make_run_set(tmp_path / "set", model=model))[0]
-    passed = {*driver.LAMMPS_VARIABLES, *runset.forcefield_variables(production)}
-    assert used <= defined | passed, used
+    forcefield = runset.forcefield_variables(production, 1.5, driver.LAMMPS_VARIABLES)
+    assert not set(forcefield) & set(driver.LAMMPS_VARIABLES)
+    assert used <= defined | {*driver.LAMMPS_VARIABLES, *forcefield}, used
     assert set(driver.LAMMPS_VARIABLES) <= used
-
-
-def settings(text):
-    """The commands of a LAMMPS text that set interactions, lists and fixes."""
-    keep = ("bond_", "angle_", "special_", "pair_", "neighbor", "neigh_", "comm_")
-    keep += ("fix ",)
-    lines = [" ".join(line.split()) for line in text.split("\n")]
-    return sorted({line for line in lines if line.startswith(keep)})
 
 
 def test_the_force_field_is_the_one_of_production():
@@ -335,25 +333,27 @@ def test_the_force_field_is_the_one_of_production():
     """
     kg = PROTOCOLS / "handover.in"
     assert "forcefield.in" in kg.read_text()
-    production = settings(with_kg_forcefield(kg.read_text()))
+    production = lammps_settings(with_kg_forcefield(kg.read_text()))
     assert len(production) == 13  # eleven of the force field and the two fixes
     response = with_model_forcefield((HERE / "response.in").read_text(), "kg")
     response = response.replace("${temp}", repr(runset.KG_TEMPERATURE))
     response = response.replace("${tdamp}", repr(runset.KG_DAMPING))
-    assert settings(response) == production
+    assert lammps_settings(response) == production
 
 
 @pytest.mark.parametrize("model", ["grest", "hsu_kremer"])
 def test_the_force_field_is_the_one_of_a_switch_on_production(model):
     """For a model with a switch-on the production is stages/nvt.in: the same
     forcefield.in, fix nve and a Langevin thermostat at temp with tdamp."""
-    production = settings(with_model_forcefield((STAGES / "nvt.in").read_text(), model))
+    production = lammps_settings(
+        with_model_forcefield((STAGES / "nvt.in").read_text(), model)
+    )
     assert "fix thermostat all langevin ${temp} ${temp} ${tdamp} ${lseed} zero yes" in (
         production
     )
     assert len(production) > 6
     response = with_model_forcefield((HERE / "response.in").read_text(), model)
-    assert settings(response) == production
+    assert lammps_settings(response) == production
 
 
 def test_the_frames_of_a_switch_on_production_hold_what_a_run_starts_from():
@@ -424,19 +424,21 @@ def test_conventions_name_the_estimator():
 COMMAND = [sys.executable, "-m", "polyequil.isothermal_compressibility.driver"]
 
 
-def test_the_command_refuses_a_set_with_one_replica(tmp_path):
-    replica = tmp_path / "rep000"
-    replica.mkdir()
-    (replica / "initial.data").write_text("")
-    (replica / "traj.lammpstrj").write_text(dump_text([0, 500]))
+@pytest.mark.parametrize("finished", [1, 0])
+def test_the_command_refuses_a_set_with_one_replica(tmp_path, finished):
+    """Exactly one finished replica, alone or beside an unfinished one."""
+    set_dir = make_run_set(
+        tmp_path / "set", replicas=[0, 1][: finished + 1], finished={(0, 1.0)}
+    )
     done = subprocess.run(
-        [*COMMAND, str(tmp_path), "--lammps", "true", "--ktheta", "0"],
+        [*COMMAND, str(set_dir), "--lammps", "true"],
         capture_output=True,
         text=True,
         check=False,
     )
     assert done.returncode != 0
-    assert "at least 2" in done.stderr
+    assert "1 finished replica(s)" in done.stderr and "at least 2" in done.stderr
+    assert "final.restart" in done.stderr
 
 
 # ============================================================
@@ -477,28 +479,24 @@ def run_kappa(set_dir, fake, *arguments, env=None):
     return subprocess.run(command, capture_output=True, text=True, env=env)
 
 
-def passed_variables(out):
-    """The variables of every run under an output directory, by run directory."""
-    return {
-        path.parent.relative_to(out).as_posix(): ast.literal_eval(path.read_text())
-        for path in out.rglob("variables.txt")
-    }
-
-
 def test_a_kremer_grest_set_runs_as_its_production_did(tmp_path, fake):
     set_dir = make_run_set(tmp_path / "N20_k1.5_fjc")
     done = run_kappa(set_dir, fake)
     assert done.returncode == 0, done.stderr
     out = set_dir / "kappa_T"
     record = json.loads((out / "kappa_T.json").read_text())
-    assert (record["model"], record["temperature"], record["timestep"]) == (
-        "kg", 1.0, 0.01,
-    )  # fmt: skip
+    assert (record["model"], record["temperature"]) == ("kg", 1.0)
+    assert "timestep" not in record  # one key for it: options.dt
     assert record["options"]["dt"] == 0.01 and record["options"]["ktheta"] == 1.5
     assert record["ages_tau"] == [0.0, 5.0, 10.0]  # steps 0, 500, 1000 of 0.01
+    assert record["ages_since"] == "the end of the preparation"
     assert record["n_beads"] == SET_BEADS
     np.testing.assert_allclose(record["pooled"]["kappa_t"], 1 / 20, rtol=1e-3)
-    assert record["temperature_within_tolerance"] is True
+    assert record["temperature_check"] == {
+        "mean": 1.0, "min": 1.0, "max": 1.0, "production": 1.0, "offset": 0.0,
+        "tolerance": conventions.RESPONSE_TEMPERATURE_TOLERANCE,
+        "within_tolerance": True,
+    }  # fmt: skip
     assert record["checks"][0]["temperature_offset"] == [0.0] * 5
     passed = passed_variables(out)
     assert len(passed) == 4 * 3 * 5
@@ -516,27 +514,153 @@ def test_a_kremer_grest_set_runs_as_its_production_did(tmp_path, fake):
     assert "tables" not in v
     assert "0 to run" in run_kappa(set_dir, fake).stdout
     assert "0 to run" in run_kappa(set_dir, fake, "--dt", "0.01").stdout
+    assert "0 to run" in run_kappa(set_dir, fake, "--ktheta", "1.5").stdout
 
 
-def test_a_set_made_before_the_models_shared_a_driver_is_kremer_grest(tmp_path, fake):
-    set_dir = make_run_set(tmp_path / "old", record=False)
-    assert run_kappa(set_dir, fake).returncode == 0
+def old_result(out):
+    """Rewrite kappa_T.json as it was before the model and temperature were
+    recorded; return the path."""
+    path = out / "kappa_T.json"
+    record = json.loads(path.read_text())
+    del record["model"], record["temperature"]
+    path.write_text(json.dumps(record))
+    return path
+
+
+def test_a_result_made_before_the_model_was_recorded_is_still_the_sets(tmp_path, fake):
+    """A set without any seeds.json is Kremer-Grest, given its stiffness; so
+    is a result file without the keys added since."""
+    set_dir = make_run_set(tmp_path / "old")
+    for path in set_dir.glob("rep*/seeds.json"):
+        path.unlink()
+    refused = run_kappa(set_dir, fake)
+    assert refused.returncode == 2 and "--ktheta" in refused.stderr
+    assert run_kappa(set_dir, fake, "--ktheta", "1.5").returncode == 0
     record = json.loads((set_dir / "kappa_T" / "kappa_T.json").read_text())
-    assert (record["model"], record["temperature"], record["timestep"]) == (
-        "kg", 1.0, 0.01,
-    )  # fmt: skip
+    assert (record["model"], record["temperature"]) == ("kg", 1.0)
+    assert record["options"]["dt"] == 0.01
     assert {v["tdamp"] for v in passed_variables(set_dir / "kappa_T").values()} == {
         "2.0"
     }
-    # a result file of then, without the keys added since, is still the set's
-    path = set_dir / "kappa_T" / "kappa_T.json"
-    old = {
-        key: value
-        for key, value in record.items()
-        if key not in ("model", "temperature")
+    old_result(set_dir / "kappa_T")
+    assert "0 to run" in run_kappa(set_dir, fake, "--ktheta", "1.5").stdout
+
+
+def test_regression_D052_an_old_result_file_is_a_kremer_grest_one(tmp_path, fake):
+    """D-052: a kappa_T.json without model and temperature was accepted for a
+    set of any model reached with --out.
+
+    The nearby edge: a Grest set at T = 1 differs in the model alone.
+    """
+    kg = make_run_set(tmp_path / "kg")
+    assert run_kappa(kg, fake).returncode == 0
+    old_result(kg / "kappa_T")
+    for temperature in (0.5, 1.0):
+        other = make_run_set(
+            tmp_path / f"grest{temperature}", model="grest",
+            temperatures=[temperature], timestep=0.01,
+        )  # fmt: skip
+        refused = run_kappa(other, fake, "--out", str(kg / "kappa_T"))
+        assert refused.returncode == 2, refused.stdout
+        assert "other options" in refused.stderr and "'model': ('kg', 'grest')" in (
+            refused.stderr
+        )
+    assert "0 to run" in run_kappa(kg, fake).stdout
+
+
+def test_regression_D050_a_result_file_that_cannot_be_read_is_named(tmp_path, fake):
+    """D-050: a truncated kappa_T.json gave a JSONDecodeError traceback.
+
+    The nearby edge: a file that holds a JSON list.
+    """
+    set_dir = make_run_set(tmp_path / "set")
+    assert run_kappa(set_dir, fake).returncode == 0
+    for text in ("{oops", "[1, 2]"):
+        (set_dir / "kappa_T" / "kappa_T.json").write_text(text)
+        refused = run_kappa(set_dir, fake)
+        assert refused.returncode == 2
+        assert "Traceback" not in refused.stderr
+        assert "kappa_T.json" in refused.stderr and "JSON object" in refused.stderr
+
+
+def test_regression_D043_a_stiffness_that_is_not_finite_is_a_usage_error(
+    tmp_path, fake
+):
+    """D-043: --ktheta nan was passed to LAMMPS and recorded; inf is the edge."""
+    set_dir = make_run_set(tmp_path / "set")
+    for value in ("nan", "inf"):
+        refused = run_kappa(set_dir, fake, "--ktheta", value)
+        assert refused.returncode == 2 and "--ktheta" in refused.stderr
+    assert not (set_dir / "kappa_T").exists()
+
+
+def test_regression_D047_a_stiffness_other_than_the_sets_is_refused(tmp_path, fake):
+    """D-047: --ktheta 0 on a set made at kappa 1.5 ran, and was recorded.
+
+    The nearby edges: the set's own value is accepted, and for Hsu-Kremer,
+    whose forcefield.in takes no ktheta, the recorded option is the set's.
+    """
+    for model in ("grest", "hsu_kremer"):
+        set_dir = make_run_set(tmp_path / model, model=model, kappa=1.5)
+        refused = run_kappa(set_dir, fake, "--ktheta", "0")
+        assert refused.returncode == 2
+        assert "--ktheta 0 is not the bending stiffness" in refused.stderr
+        assert not (set_dir / "kappa_T").exists()
+        assert run_kappa(set_dir, fake, "--ktheta", "1.5").returncode == 0
+        record = json.loads((set_dir / "kappa_T/T0.5/kappa_T.json").read_text())
+        assert record["options"]["ktheta"] == 1.5
+
+
+def test_regression_D048_a_model_variable_may_not_replace_the_commands(tmp_path, fake):
+    """D-048: a recorded model variable named temp or dt reached LAMMPS in
+    place of the command's; the nearby edge is a name that clashes with none."""
+    set_dir = make_run_set(tmp_path / "grest", model="grest")
+    for variables, clash in (({"temp": 9.9, "dt": 1.0}, True), ({"cut": 2.5}, False)):
+        for path in set_dir.glob("rep*/seeds.json"):
+            seeds = json.loads(path.read_text())
+            seeds["model"]["variables"] = variables
+            path.write_text(json.dumps(seeds))
+        done = run_kappa(set_dir, fake)
+        assert (done.returncode == 2) is clash, done.stderr
+        assert ("['dt', 'temp']" in done.stderr) is clash
+    passed = passed_variables(set_dir / "kappa_T" / "T0.5")
+    assert {(v["temp"], v["dt"], v["cut"]) for v in passed.values()} == {
+        ("0.5", "0.005", "2.5")
     }
-    path.write_text(json.dumps(old))
-    assert "0 to run" in run_kappa(set_dir, fake).stdout
+
+
+def test_regression_D049_a_path_with_a_space_is_refused_before_lammps(tmp_path, fake):
+    """D-049: a Kremer-Grest set under "with space/" failed inside LAMMPS, and
+    a Grest set, which reads no table, was refused for its empty tables/.
+
+    The nearby edge: a Hsu-Kremer set there is refused whether or not its
+    tables are written, for its data file.
+    """
+    for model in ("kg", "grest", "hsu_kremer"):
+        set_dir = make_run_set(tmp_path / "with space" / model, model=model)
+        refused = run_kappa(set_dir, fake)
+        assert refused.returncode == 2, model
+        assert "white space" in refused.stderr and "initial.data" in refused.stderr
+        assert not (set_dir / "kappa_T").exists()
+    # --out may be anywhere: the runs are made in it, and name no path under it
+    out = tmp_path / "with space" / "out"
+    set_dir = make_run_set(tmp_path / "plain", model="grest")
+    assert run_kappa(set_dir, fake, "--out", str(out)).returncode == 0
+
+
+def test_regression_D051_unfinished_replicas_are_named(tmp_path, fake):
+    """D-051: 2 of 4 replicas finished gave "2 parents" and nothing else.
+
+    The nearby edge: a complete set prints no such line.
+    """
+    set_dir = make_run_set(tmp_path / "set", finished={(0, 1.0), (1, 1.0)})
+    done = run_kappa(set_dir, fake)
+    assert done.returncode == 0, done.stderr
+    assert "not measured" in done.stdout and "rep002, rep003" in done.stdout
+    record = json.loads((set_dir / "kappa_T" / "kappa_T.json").read_text())
+    assert record["parents"] == ["rep000", "rep001"]
+    whole = run_kappa(make_run_set(tmp_path / "whole"), fake)
+    assert whole.returncode == 0 and "not measured" not in whole.stdout
 
 
 def test_a_grest_set_runs_at_its_temperature_and_timestep(tmp_path, fake):
@@ -545,11 +669,11 @@ def test_a_grest_set_runs_at_its_temperature_and_timestep(tmp_path, fake):
     assert done.returncode == 0, done.stderr
     out = set_dir / "kappa_T" / "T0.5"
     record = json.loads((out / "kappa_T.json").read_text())
-    assert (record["model"], record["temperature"], record["timestep"]) == (
-        "grest", 0.5, 0.005,
-    )  # fmt: skip
+    assert (record["model"], record["temperature"]) == ("grest", 0.5)
+    assert record["options"]["dt"] == 0.005
     assert record["ages_tau"] == [0.0, 2.5, 5.0]  # steps 0, 500, 1000 of 0.005
-    assert record["temperature_within_tolerance"] is True
+    assert record["ages_since"] == "the start of the production at this temperature"
+    assert record["temperature_check"]["within_tolerance"] is True
     passed = passed_variables(out)
     replica = (set_dir / "rep001").resolve()
     v = passed["rep001/age0/eps+0.02"]
@@ -612,9 +736,11 @@ def test_a_temperature_off_the_sets_is_reported_and_changes_nothing(tmp_path, fa
     assert "WARNING: the mean kinetic temperature" in done.stdout
     hot = json.loads((tmp_path / "hot" / "kappa_T.json").read_text())
     reference = json.loads((tmp_path / "good" / "kappa_T.json").read_text())
-    assert hot["temperature_within_tolerance"] is False
-    assert hot["temperature_tolerance"] == conventions.RESPONSE_TEMPERATURE_TOLERANCE
-    assert hot["mean_temperature_offset"] == pytest.approx(0.05, abs=1e-12)
+    check = hot["temperature_check"]
+    assert check["within_tolerance"] is False and check["production"] == 0.5
+    assert check["tolerance"] == conventions.RESPONSE_TEMPERATURE_TOLERANCE
+    assert check["offset"] == pytest.approx(0.05, abs=1e-12)
+    assert [check[key] for key in ("mean", "min", "max")] == pytest.approx([0.525] * 3)
     np.testing.assert_allclose(hot["checks"][0]["temperature_offset"], 0.05, atol=1e-12)
     assert hot["temperature"] == 0.5
     assert hot["kappa_t_by_parent_and_age"] == reference["kappa_t_by_parent_and_age"]
@@ -627,7 +753,7 @@ def planned_seeds(set_dir, *arguments):
     strains = plan["options"]["strains"]
     seeds = {}
     for run, command in driver._commands(a, plan):
-        values = dict(zip(command[9::3], command[10::3], strict=True))
+        values = lammps_variables(command)
         key = (run.parts[-3], int(values["step"]), strains.index(float(values["eps"])))
         seeds[key] = int(values["lseed"])
     return seeds
@@ -660,7 +786,7 @@ def test_regression_D038_seeds_follow_the_replica_number(tmp_path):
 @example([0, 2, 3], "kg")
 @given(
     st.lists(st.integers(0, 60), min_size=2, max_size=5, unique=True),
-    st.sampled_from(MODELS),
+    st.sampled_from(MELT_MODELS),
 )
 def test_a_seed_depends_on_the_replica_s_number_and_stage_alone(numbers, model):
     """Generalizes D-038: whichever replicas are finished, each keeps its seeds;
@@ -713,29 +839,18 @@ def test_protocol_runs_end_to_end_on_a_small_melt(tmp_path):
 # the other models, in LAMMPS
 # ============================================================
 
-SMALL = ["--replicas", "2", "--n-chains", "40", "--n-beads", "20"]
-SMALL += ["--switch-time", "20", "--production-steps", "10000"]
+SMALL = ["--replicas", "4", "--production-steps", "10000"]
 SHORT = ["--ages", "last", "--run-time", "60", "--discard", "20"]
-# The volume fluctuations of two short constant-pressure stages give kappa_T
-# to some 15 %; the response and the fluctuation value must agree within this
-# factor (measured: response / fluctuation = 0.88 for the Grest set of the
-# test below and 1.03 for the Hsu-Kremer one).
-FLUCTUATION_FACTOR = 1.5
-
-
-def make_set(module, runs, *arguments):
-    """Run a model's command on a small system; return its one run set."""
-    if shutil.which("lmp") is None:
-        pytest.skip("no lmp on PATH")
-    command = [sys.executable, "-m", f"polyequil.melts.models.{module}"]
-    command += ["--runs", str(runs), *SMALL, *arguments]
-    subprocess.run(command, check=True, capture_output=True)
-    (set_dir,) = runs.iterdir()
-    return set_dir
+# How many combined standard errors the response and the fluctuation values
+# of kappa_T may differ by (docs/dev/testing.md section 3: a tolerance from
+# standard errors). Both errors are from the scatter of four replicas, so
+# they are themselves uncertain by some 40 %.
+STANDARD_ERRORS = 5.0
 
 
 def fluctuation_kappa_t(set_dir, stage, temperature):
-    """<dV^2> / (<V> T) of the constant-pressure stage, averaged over replicas.
+    """<dV^2> / (<V> T) of the constant-pressure stage: mean and standard
+    error over the replicas.
 
     The independent reference of design section 3, item 3: read from the
     volume.txt files stage.in wrote, not from anything the command computes.
@@ -744,36 +859,56 @@ def fluctuation_kappa_t(set_dir, stage, temperature):
     for path in sorted(set_dir.glob(f"rep*/{stage}/volume.txt")):
         variance = read_volume_halves(path)[2]
         values.append(variance / (read_volume(path)[0] * temperature))
-    assert len(values) == 2
-    return float(np.mean(values))
+    assert len(values) == 4
+    return float(np.mean(values)), float(np.std(values, ddof=1) / np.sqrt(4))
+
+
+def assert_consistent_with_fluctuations(record, set_dir, stage, temperature):
+    """The pooled response kappa_T against the fluctuation value, within
+    STANDARD_ERRORS standard errors of their difference.
+
+    This is a consistency check of two estimates of one melt, each from four
+    replicas. It is not sensitive to the errors a response run could make:
+    in review, runs of the Grest set with the WCA force field gave 0.69 of
+    the right kappa_T and runs at T = 1.0 instead of 0.7 gave 0.79, which
+    the scatter of the fluctuation value (some 10 to 20 % of it, and biased
+    low by the short averaging window) cannot tell apart. The force field
+    and the temperature are guarded by the assertions on the log lines and
+    on the logged temperature in the tests themselves.
+    """
+    kappa, error = record["pooled"]["kappa_t"], record["pooled"]["standard_error"]
+    assert record["parent_count"] == 4
+    assert np.isfinite(kappa) and kappa > 0.0 and error > 0.0
+    reference, reference_error = fluctuation_kappa_t(set_dir, stage, temperature)
+    tolerance = STANDARD_ERRORS * float(np.hypot(error, reference_error))
+    assert abs(kappa - reference) < tolerance, (kappa, reference, tolerance)
 
 
 @pytest.mark.lammps
 @pytest.mark.slow
 def test_kappa_t_of_a_small_grest_melt_matches_its_volume_fluctuations(tmp_path):
-    """polyequil-grest makes two replicas at T = 0.7; kappa_T by response
-    against the volume fluctuations of their constant-pressure stage."""
+    """polyequil-grest makes four replicas at T = 0.7; the runs have the
+    model's force field and the set's temperature (log lines, logged
+    temperature), and kappa_T by response is consistent with the volume
+    fluctuations of the constant-pressure stage
+    (assert_consistent_with_fluctuations says what that does not show)."""
     history = ["--history", "isothermal", "--temperature", "0.7", "--hold-time", "200"]
-    set_dir = make_set("grest", tmp_path, "--kappa", "0.0", *history)
+    set_dir = make_set("grest", tmp_path, *SMALL, "--kappa", "0.0", *history)
     done = subprocess.run(
         [*COMMAND, str(set_dir), *SHORT], capture_output=True, text=True
     )
     assert done.returncode == 0, done.stderr
     out = set_dir / "kappa_T" / "T0.7"
     record = json.loads((out / "kappa_T.json").read_text())
-    assert (record["model"], record["temperature"], record["timestep"]) == (
-        "grest", 0.7, 0.005,
-    )  # fmt: skip
+    assert (record["model"], record["temperature"]) == ("grest", 0.7)
+    assert record["options"]["dt"] == 0.005
     assert record["ages_tau"] == [50.0]  # step 10000 of 0.005
     logged = np.array([check["temperature"] for check in record["checks"]])
-    assert logged.shape == (2, 5)
+    assert logged.shape == (4, 5)
     tolerance = conventions.RESPONSE_TEMPERATURE_TOLERANCE
     assert logged.mean() == pytest.approx(0.7, rel=tolerance)
-    assert record["temperature_within_tolerance"] is True
-    kappa = record["pooled"]["kappa_t"]
-    assert np.isfinite(kappa) and kappa > 0.0
-    reference = fluctuation_kappa_t(set_dir, "T0.7", 0.7)
-    assert reference / FLUCTUATION_FACTOR < kappa < reference * FLUCTUATION_FACTOR
+    assert record["temperature_check"]["within_tolerance"] is True
+    assert_consistent_with_fluctuations(record, set_dir, "T0.7", 0.7)
     log = (out / "rep000" / "age10000" / "eps+0" / "log.lammps").read_text()
     assert "pair_style  lj/cut 2.5" in log  # the model's force field, not WCA
     assert "langevin 0.7 0.7 2.0" in log and "ERROR" not in log
@@ -784,10 +919,11 @@ def test_kappa_t_of_a_small_grest_melt_matches_its_volume_fluctuations(tmp_path)
 def test_kappa_t_of_a_small_hsu_kremer_melt_at_one_step_of_a_stepwise_history(
     tmp_path,
 ):
-    """polyequil-hsu-kremer cools two replicas to 0.8 and 0.6; kappa_T at 0.6."""
+    """polyequil-hsu-kremer cools four replicas to 0.8 and 0.6; kappa_T at
+    0.6, with the model's tables and that temperature in the runs' logs."""
     history = ["--history", "stepwise", "--temperature", "0.6"]
     history += ["--temperature-step", "0.2", "--step-time", "100"]
-    set_dir = make_set("hsu_kremer", tmp_path, "--kappa", "1.5", *history)
+    set_dir = make_set("hsu_kremer", tmp_path, *SMALL, "--kappa", "1.5", *history)
     command = [*COMMAND, str(set_dir), *SHORT]
     refused = subprocess.run(command, capture_output=True, text=True)
     assert refused.returncode == 2 and "--temperature: 0.8, 0.6" in refused.stderr
@@ -801,11 +937,8 @@ def test_kappa_t_of_a_small_hsu_kremer_melt_at_one_step_of_a_stepwise_history(
     logged = np.array([check["temperature"] for check in record["checks"]])
     tolerance = conventions.RESPONSE_TEMPERATURE_TOLERANCE
     assert logged.mean() == pytest.approx(0.6, rel=tolerance)
-    assert record["temperature_within_tolerance"] is True
-    kappa = record["pooled"]["kappa_t"]
-    assert np.isfinite(kappa) and kappa > 0.0
-    reference = fluctuation_kappa_t(set_dir, "T0.6", 0.6)
-    assert reference / FLUCTUATION_FACTOR < kappa < reference * FLUCTUATION_FACTOR
+    assert record["temperature_check"]["within_tolerance"] is True
+    assert_consistent_with_fluctuations(record, set_dir, "T0.6", 0.6)
     log = (out / "rep001" / "age10000" / "eps-0.02" / "log.lammps").read_text()
     assert "pair_style  table linear 28001" in log and "ERROR" not in log
     assert "langevin 0.6 0.6 2.0" in log

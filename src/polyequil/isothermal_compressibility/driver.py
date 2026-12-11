@@ -25,7 +25,12 @@ set of another model at the temperature and --timestep of its thermal
 history. A set with several temperatures (a stepwise history has one
 production per step) is measured at one of them per invocation: --temperature
 names it, and without it the command lists the temperatures and stops. --dt
-need not be given; a value other than the set's timestep is refused. The
+and --ktheta need not be given; a value other than the set's timestep or
+recorded stiffness is refused (--ktheta is needed only for replicas whose
+seeds.json records no kappa). A set is refused if a directory in it is named
+rep<anything but digits>, and if the path of a file the runs read contains
+white space, which LAMMPS cannot take. Replicas whose production is not
+finished are not measured; the command prints which. The
 mean kinetic temperature of the runs is compared with the production's: a
 difference of more than 2 % (conventions.RESPONSE_TEMPERATURE_TOLERANCE) is
 printed and recorded, and no number is changed for it. What is measured is
@@ -36,8 +41,14 @@ compressibility of docs/design.md section 3, item 3.
 Ages. A melt that is still relaxing is measured in the state S(k) is taken
 from, as Hopkins, Stillinger and Torquato (Phys. Rev. E 86, 021505, 2012)
 and Marcotte, Stillinger and Torquato (J. Chem. Phys. 138, 12A508, 2013) do:
-the response runs branch off the trajectory at the age t since preparation.
---ages takes times in tau (the nearest dumped frame is used and reported)
+the response runs branch off the trajectory at the age t. For a
+Kremer-Grest set t is the time since the end of the preparation, where its
+production starts. For a set with a thermal history t is the time since the
+start of the production at the temperature measured, which follows the
+switch-on and the constant-pressure stages and begins with the rescaling to
+the set's mean volume: not the time since the melt was prepared (AGES_SINCE,
+recorded as ages_since). --ages takes times in tau (the nearest dumped frame
+is used and reported)
 and the words first, mid and last; the default is all three, where mid is
 the frame nearest the geometric mean of the first positive frame time and
 the last (the middle of the trajectory on a logarithmic time axis; our
@@ -62,14 +73,18 @@ of one parent to 0.2 %.
 Output, in OUT (default <set>/kappa_T for a Kremer-Grest set and
 <set>/kappa_T/T<temperature> for the others): one LAMMPS log per run in
 OUT/rep<NNN>/age<step>/eps<strain>/, and OUT/kappa_T.json with the model,
-the temperature and the timestep, kappa_T per parent and age, per age,
-pooled, the consistency test, and per parent and age the checks: densities,
-mean pressures and kinetic temperatures with their offsets from the
+the temperature, the options (the timestep is options.dt), kappa_T per
+parent and age, per age, pooled, the consistency test, the comparison of the
+runs' mean kinetic temperature with the production's (temperature_check),
+and per parent and age the checks: densities, mean pressures and kinetic
+temperatures with their offsets from the
 production's temperature, the pressure drift (second half minus first half
 of the kept rows) and the two-point kappa_T at each strain, which must agree
 with the fit. Re-running skips finished runs and repeats the analysis; a
 set keeps the options of its first invocation (recorded in the JSON file),
-and other options, another model or another temperature are refused.
+and other options, another model or another temperature are refused; a
+file made before the model and temperature were recorded is a
+Kremer-Grest one at T = 1.
 
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
 number, the frame's step and the strain (SEED_SCHEME), and for a production
@@ -95,7 +110,6 @@ Andrea Aude
 
 # ----- standard library -----
 import argparse
-import json
 import math
 import shlex
 import subprocess
@@ -110,12 +124,17 @@ import numpy as np
 from numpy.typing import NDArray
 
 # ----- local -----
-from polyequil._run import MAX_SEED, default_jobs, temperature_offset, write_json
-from polyequil.conventions import (
-    KAPPA_T_POOLING,
-    KAPPA_T_RESPONSE,
-    RESPONSE_TEMPERATURE_TOLERANCE,
+from polyequil._run import (
+    SEED_STAGE,
+    default_jobs,
+    read_json,
+    response_seed,
+    temperature_check,
+    temperature_offset,
+    temperature_warning,
+    write_json,
 )
+from polyequil.conventions import KAPPA_T_POOLING, KAPPA_T_RESPONSE
 from polyequil.errors import FormatError, ValidationError
 from polyequil.io.lammps import read_data, read_log
 from polyequil.isothermal_compressibility.estimate import (
@@ -149,13 +168,22 @@ LAMMPS_VARIABLES: tuple[str, ...] = (
 RECORDED_OPTIONS: tuple[str, ...] = (
     "ages", "strains", "run_time", "discard", "dt", "ktheta", "root_seed",
 )  # fmt: skip
-# What the set must agree on for an output directory to be used again.
-RECORDED_STATE: tuple[str, ...] = ("model", "temperature")
+# What the set must agree on for an output directory to be used again, with
+# what a kappa_T.json made before these were recorded stands for: every set
+# was then Kremer-Grest at T = 1 (DEFECTS.md D-052).
+RECORDED_STATE: dict[str, object] = {
+    "model": runset.KG,
+    "temperature": runset.KG_TEMPERATURE,
+}
 SEED_SCHEME = (
     "numpy SeedSequence(root_seed, spawn_key=(replica number, step, strain "
-    "index)), with the index of the stage in the thermal history appended for "
-    "a model with a switch-on; first uint32 mod MAX_SEED, plus 1"
+    "index))" + SEED_STAGE
 )
+# What the ages (ages_tau) are counted from: without and with a thermal history.
+AGES_SINCE: dict[bool, str] = {
+    False: "the end of the preparation",
+    True: "the start of the production at this temperature",
+}
 
 # ============================================================
 # PUBLIC API
@@ -316,21 +344,23 @@ def langevin_seed(
     Returns
     -------
     int
-        A seed LAMMPS accepts, in [1, MAX_SEED].
+        A seed LAMMPS accepts, in [1, MAX_SEED]
+        (:func:`polyequil._run.response_seed`).
+
+    Raises
+    ------
+    ValidationError
+        If an argument is not an integer of at least 0.
 
     Examples
     --------
     >>> from polyequil.isothermal_compressibility.driver import langevin_seed
-    >>> 1 <= langevin_seed(20261209, 3, 2000, 2) <= 900_000_000
-    True
+    >>> langevin_seed(1, 2, 500, 3)
+    347471017
     >>> langevin_seed(1, 3, 2000, 2) != langevin_seed(1, 3, 2000, 2, stage=0)
     True
     """
-    key: tuple[int, ...] = (replica, step, strain_index)
-    if stage is not None:
-        key += (stage,)
-    state = np.random.SeedSequence(root_seed, spawn_key=key).generate_state(1)
-    return int(state[0]) % MAX_SEED + 1
+    return response_seed(root_seed, (replica, step, strain_index), stage)
 
 
 def run_directory(out: Path, replica: str, step: int, strain: float) -> Path:
@@ -485,8 +515,9 @@ def _parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     ap.add_argument(
         "--ages", nargs="+", default=list(DEFAULT_AGES), metavar="AGE",
-        help="ages to branch from: times since preparation in tau (nearest "
-        "frame), or first, mid, last (default: first mid last)",
+        help="ages to branch from: times in tau since the start of the "
+        "production measured (for Kremer-Grest the end of the preparation; "
+        "nearest frame), or first, mid, last (default: first mid last)",
     )  # fmt: skip
     ap.add_argument(
         "--strains", nargs="+", type=float, default=list(DEFAULT_STRAINS),
@@ -507,13 +538,15 @@ def _parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     ap.add_argument(
         "--ktheta", type=float,
-        help="bending stiffness (default: kappa in seeds.json)",
+        help="bending stiffness; must be the set's (default: kappa in "
+        "seeds.json; needed only for replicas that record none)",
     )  # fmt: skip
     ap.add_argument("--root-seed", type=int, default=20261209)
     # ----- how it is run -----
     ap.add_argument(
         "--out", type=Path,
-        help="output directory (default: <set>/kappa_T; one set only)",
+        help="output directory; one set only (default: <set>/kappa_T, and "
+        "<set>/kappa_T/T<temperature> for a set with a thermal history)",
     )  # fmt: skip
     ap.add_argument(
         "--lammps", default="lmp",
@@ -538,6 +571,8 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         ap.error(f"--run-time must be positive and finite, got {a.run_time}")
     if a.dt is not None and not (math.isfinite(a.dt) and a.dt > 0.0):
         ap.error(f"--dt must be positive and finite, got {a.dt}")
+    if a.ktheta is not None and not math.isfinite(a.ktheta):
+        ap.error(f"--ktheta must be finite, got {a.ktheta}")
     if a.jobs is not None and a.jobs < 1:
         ap.error(f"--jobs must be at least 1, got {a.jobs}")
     if a.out is not None and len(a.sets) > 1:
@@ -547,60 +582,40 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
 def _productions(a: argparse.Namespace, set_dir: Path) -> list[runset.Production]:
     """Return the set's finished productions with the files a run starts from.
 
-    Raises ValidationError unless there are two or more, or if --dt is not
-    the set's timestep.
+    Raises ValidationError unless there are two or more, or if a start file
+    is missing or LAMMPS cannot take its path.
     """
     found = runset.productions(set_dir, a.temperature)
     if len(found) < 2:
         raise ValidationError(
-            f"{set_dir}: {len(found)} finished replica(s) (final.restart in the "
+            f"{set_dir}: {len(found)} finished replica(s) ({runset.RESTART} in the "
             "production's directory); error bars need at least 2"
         )
     for production in found:
         for path in _start_files(production):
             if not path.exists():
                 raise ValidationError(f"{path} is missing")
-    timestep = found[0].timestep
-    if a.dt is not None and not math.isclose(a.dt, timestep, rel_tol=1e-12):
-        raise ValidationError(
-            f"{set_dir}: --dt {a.dt:g} is not the timestep of the production, "
-            f"{timestep:g}; leave --dt out"
-        )
     return found
 
 
 def _start_files(production: runset.Production) -> tuple[Path, Path]:
-    """Return the data file (topology) and the dump (frames) of a production."""
+    """Return the data file (topology) and the dump (frames) of a production.
+
+    Absolute paths; raises ValidationError if LAMMPS cannot take one.
+    """
     return (
-        production.replica / "initial.data",
-        production.directory / "traj.lammpstrj",
+        runset.lammps_path(production.replica / "initial.data"),
+        runset.lammps_path(production.directory / "traj.lammpstrj"),
     )
-
-
-def _ktheta(a: argparse.Namespace, parents: Sequence[Path]) -> float:
-    """Return the bending stiffness: --ktheta, or kappa of every seeds.json."""
-    if a.ktheta is not None:
-        return float(a.ktheta)
-    values = set()
-    for parent in parents:
-        try:
-            values.add(float(json.loads((parent / "seeds.json").read_text())["kappa"]))
-        except (OSError, ValueError, KeyError, TypeError):
-            raise ValidationError(
-                f"{parent}/seeds.json gives no kappa; pass --ktheta"
-            ) from None
-    if len(values) != 1:
-        raise ValidationError(f"the replicas differ in kappa: {sorted(values)}")
-    return values.pop()
 
 
 def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     """Return what to run for one set: parents, frame steps, strains, run length."""
     found = _productions(a, set_dir)
     first = found[0]
+    timestep = runset.timestep(found, a.dt)
     chosen = [
-        select_steps(dump_steps(_start_files(p)[1]), first.timestep, a.ages)
-        for p in found
+        select_steps(dump_steps(_start_files(p)[1]), timestep, a.ages) for p in found
     ]
     if any(steps != chosen[0] for steps in chosen):
         raise ValidationError(
@@ -610,25 +625,27 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     n_beads = read_data(_start_files(first)[0]).topology.n_beads
     run_time = a.run_time if a.run_time is not None else default_run_time(n_beads)
     strains = sorted({0.0, *a.strains, *(-s for s in a.strains)})
-    ktheta = _ktheta(a, [p.replica for p in found])
+    ktheta = runset.kappa(found, a.ktheta)
     options = {
         "ages": list(a.ages), "strains": strains, "run_time": run_time,
-        "discard": a.discard, "dt": first.timestep, "ktheta": ktheta,
+        "discard": a.discard, "dt": timestep, "ktheta": ktheta,
         "root_seed": a.root_seed,
     }  # fmt: skip
-    out = set_dir / "kappa_T"
-    if first.stage is not None:  # one output directory per temperature
-        out /= first.directory.name
+    out = runset.output_directory(set_dir / "kappa_T", first)
     return {
         "out": (a.out or out).resolve(),
         "productions": found,
+        "unfinished": runset.unfinished_note(set_dir, a.temperature),
         # read here, so that a set whose force field cannot be run is refused
-        "forcefield": [runset.forcefield_variables(p, ktheta) for p in found],
+        "forcefield": [
+            runset.forcefield_variables(p, ktheta, LAMMPS_VARIABLES) for p in found
+        ],
         "model": first.model,
         "temperature": first.temperature,
+        "ages_since": AGES_SINCE[first.stage is not None],
         "steps": chosen[0],
         "n_beads": n_beads,
-        "nsteps": round((a.discard + run_time) / first.timestep),
+        "nsteps": round((a.discard + run_time) / timestep),
         "options": options,
     }
 
@@ -638,18 +655,23 @@ def _check_recorded(plan: dict[str, Any]) -> None:
     path = plan["out"] / "kappa_T.json"
     if not path.exists():
         return
-    record = json.loads(path.read_text())
-    recorded = record.get("options", {})
+    record = read_json(path)
+    if record is None or not isinstance(record.get("options"), dict):
+        raise ValidationError(
+            f"{path}: not a readable JSON object with the options of the runs; "
+            "use another --out, or remove the file if the runs beside it were "
+            "made with the present options"
+        )
+    recorded = record["options"]
     changed = {
         name: (recorded[name], plan["options"][name])
         for name in RECORDED_OPTIONS
         if name in recorded and recorded[name] != plan["options"][name]
     }
-    # absent from the files made when every set was Kremer-Grest at T = 1
     changed |= {
-        name: (record[name], plan[name])
-        for name in RECORDED_STATE
-        if name in record and record[name] != plan[name]
+        name: (record.get(name, default), plan[name])
+        for name, default in RECORDED_STATE.items()
+        if record.get(name, default) != plan[name]
     }
     if changed:
         raise ValidationError(
@@ -667,6 +689,7 @@ def _commands(
     pairs = zip(plan["productions"], plan["forcefield"], strict=True)
     for production, forcefield in pairs:
         datafile, dumpfile = _start_files(production)
+        assert not set(forcefield) & set(LAMMPS_VARIABLES), "refused in _plan"
         for step in plan["steps"]:
             for s, strain in enumerate(options["strains"]):
                 parent = production.replica.name
@@ -674,7 +697,7 @@ def _commands(
                 if _finished(run):
                     continue
                 values = {
-                    "datafile": datafile.resolve(), "dumpfile": dumpfile.resolve(),
+                    "datafile": datafile, "dumpfile": dumpfile,
                     "step": step, "eps": repr(strain),
                     "lseed": langevin_seed(
                         options["root_seed"], production.number, step, s,
@@ -716,19 +739,18 @@ def _report(plan: dict[str, Any]) -> None:
     )  # fmt: skip
     result = pool_ages(kappa)
     ages = [step * options["dt"] for step in plan["steps"]]
-    offset = _check_temperatures(checks, plan["temperature"])
     record = {
         "quantity": KAPPA_T_RESPONSE,
         "pooling": KAPPA_T_POOLING,
         "model": plan["model"],
         "temperature": plan["temperature"],
-        "timestep": options["dt"],
         "options": options,
         "seed_scheme": SEED_SCHEME,
         "n_beads": plan["n_beads"],
         "parents": names,
         "parent_count": result.parent_count,
         "ages_tau": ages,
+        "ages_since": plan["ages_since"],
         "steps": plan["steps"],
         "kappa_t_by_parent_and_age": kappa.tolist(),
         "per_age": {
@@ -742,20 +764,21 @@ def _report(plan: dict[str, Any]) -> None:
         },
         "ages_consistent": result.consistent,
         "age_significance": AGE_SIGNIFICANCE,
-        "temperature_tolerance": RESPONSE_TEMPERATURE_TOLERANCE,
-        "mean_temperature_offset": offset,
-        "temperature_within_tolerance": abs(offset) <= RESPONSE_TEMPERATURE_TOLERANCE,
+        "temperature_check": _check_temperatures(checks, plan["temperature"]),
         "checks": checks,
     }
     write_json(plan["out"] / "kappa_T.json", record)
     _print_report(record, result)
 
 
-def _check_temperatures(checks: list[dict[str, Any]], temperature: float) -> float:
-    """Add each run's temperature offset to the checks; return that of their mean.
+def _check_temperatures(
+    checks: list[dict[str, Any]], temperature: float
+) -> dict[str, Any]:
+    """Add each run's temperature offset to the checks; return the set's check.
 
     ``temperature_offset`` of a parent and age is (logged mean kinetic
-    temperature - the production's) / the production's, per strain. Nothing
+    temperature - the production's) / the production's, per strain; the
+    set's check is polyequil._run.temperature_check over all runs. Nothing
     else is changed: an offset beyond the tolerance is reported, not
     corrected.
     """
@@ -765,7 +788,7 @@ def _check_temperatures(checks: list[dict[str, Any]], temperature: float) -> flo
         check["temperature_offset"] = [
             temperature_offset(value, temperature) for value in check["temperature"]
         ]
-    return temperature_offset(float(np.mean(logged)), temperature)
+    return temperature_check(logged, temperature)
 
 
 def _print_report(record: dict[str, Any], result: PooledCompressibility) -> None:
@@ -789,15 +812,9 @@ def _print_report(record: dict[str, Any], result: PooledCompressibility) -> None
             f"{AGE_SIGNIFICANCE}); use the per-age values, not the pooled one",
             flush=True,
         )
-    if not record["temperature_within_tolerance"]:
-        print(
-            "  WARNING: the mean kinetic temperature of the runs is "
-            f"{record['mean_temperature_offset']:+.1%} off the production's, T = "
-            f"{record['temperature']:g} (tolerance "
-            f"{RESPONSE_TEMPERATURE_TOLERANCE:.0%}); see temperature_offset "
-            "under checks",
-            flush=True,
-        )
+    warning = temperature_warning(record["temperature_check"])
+    if warning:
+        print(f"  {warning}; see temperature_offset under checks", flush=True)
 
 
 # ============================================================
@@ -819,6 +836,8 @@ def main() -> None:
         except (ValidationError, FormatError, OSError) as exc:
             ap.error(str(exc))
         todo = _commands(a, plan)
+        if plan["unfinished"]:
+            print(plan["unfinished"], flush=True)
         total = len(plan["productions"]) * len(plan["steps"])
         total *= len(plan["options"]["strains"])
         print(

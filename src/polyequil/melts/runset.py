@@ -21,11 +21,22 @@ one place that knows where a set keeps them:
   ``seeds.json["stages"]``, and the damping time
   ``seeds.json["damping_times"]["thermostat"]`` (TDAMP for replicas made
   before that was recorded, DEFECTS.md D-022).
-- A production is finished when its directory holds final.restart.
+- A production is finished when its directory holds final.restart (RESTART),
+  the file the production writes last.
 
-The names the driver and this reader share (TABLES, TDAMP, model_variables)
-are defined here and imported by the driver. Temperatures are in epsilon /
-k_B, times in tau.
+The reader refuses what it cannot read rather than guess: a set that is not
+a directory, a directory named rep<anything but digits>, a seeds.json that
+exists and is not a JSON object (only a missing one is an empty record), a
+stage whose numbers are not positive and finite.
+
+The rules the two response commands share are here too, each once: the
+bending stiffness of a set and when one given on the command line is
+accepted (kappa), the timestep (timestep), the folder of a production's
+output (output_directory), the paths LAMMPS can take unquoted (lammps_path),
+the variables of the production's force field (forcefield_variables) and the
+replicas that are left out (unfinished_note). The names the driver and this
+reader share (MODELS, KG, TABLES, TDAMP, model_variables) are defined here
+and imported by the driver. Temperatures are in epsilon / k_B, times in tau.
 
 Andrea Aude
 12/2026
@@ -38,6 +49,7 @@ Andrea Aude
 # ----- standard library -----
 import math
 import re
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,7 +74,12 @@ TABLES = "tables"  # in a replica: the model's tabulated potentials
 # production of a model with a switch-on. The driver passes it to every run
 # and records it ("damping_times"), so no file's default decides (D-022).
 TDAMP = 2.0
-FINISHED = "final.restart"  # in a production directory: the production is done
+# In a production directory: the restart file the production writes last, so
+# a production that has it is finished; polyequil-chi starts from it.
+RESTART = "final.restart"
+# A timestep given on a command line is the set's if it differs by no more
+# than this, relatively (a decimal text read back as a float).
+TIMESTEP_TOLERANCE = 1e-12
 
 # ============================================================
 # TYPES
@@ -71,14 +88,14 @@ FINISHED = "final.restart"  # in a production directory: the production is done
 
 @dataclass(frozen=True, slots=True)
 class Production:
-    """One finished NVT production of a run set, and how it was run.
+    """One NVT production of a run set, and how it was run.
 
     Parameters
     ----------
     replica : Path
         The replica directory rep<NNN>/ (seeds.json, initial.data, tables/).
     number : int
-        The replica's number, the NNN of its directory name.
+        The replica's number, the NNN of its directory name; at least 0.
     directory : Path
         Where the production is (traj.lammpstrj, final.restart): the replica
         directory for Kremer-Grest, rep<NNN>/T<temperature>/ otherwise.
@@ -92,13 +109,16 @@ class Production:
     damping : float
         Damping time of the Langevin thermostat, tau.
     stage : int or None
-        Index of the production's stage in the thermal history; None for
-        Kremer-Grest, which has no history.
+        Index of the production's stage in the thermal history, at least 0;
+        None for Kremer-Grest, which has no history. ``stage is None`` is
+        how this module tells a production without a switch-on.
 
     Raises
     ------
     ValidationError
-        If temperature, timestep or damping is not positive and finite.
+        If number or stage is not an integer of at least 0, model is not a
+        non-empty string, or temperature, timestep or damping is not a real
+        number that is positive and finite.
 
     Examples
     --------
@@ -118,11 +138,23 @@ class Production:
     stage: int | None
 
     def __post_init__(self) -> None:
+        where = f"{self.directory}: "
+        if not _is_count(self.number):
+            raise ValidationError(
+                f"{where}number must be an integer of at least 0, got {self.number!r}"
+            )
+        if self.stage is not None and not _is_count(self.stage):
+            raise ValidationError(
+                f"{where}stage must be None or an integer of at least 0, "
+                f"got {self.stage!r}"
+            )
+        if not isinstance(self.model, str) or not self.model:
+            raise ValidationError(f"{where}model must be a name, got {self.model!r}")
         for name in ("temperature", "timestep", "damping"):
             value = getattr(self, name)
-            if not (math.isfinite(value) and value > 0.0):
+            if not _is_positive(value):
                 raise ValidationError(
-                    f"{self.directory}: {name} must be positive and finite, got {value}"
+                    f"{where}{name} must be a positive, finite number, got {value!r}"
                 )
 
 
@@ -150,9 +182,9 @@ def temperatures(set_dir: Path) -> list[float]:
     Raises
     ------
     ValidationError
-        If the replicas differ in model or in the temperatures of their
-        stages, or a seeds.json of a model with a switch-on lacks a readable
-        record of its stages.
+        If ``set_dir`` is not a directory or cannot be read as a set (see
+        :func:`productions`), or the replicas differ in model or in the
+        temperatures of their stages.
 
     Examples
     --------
@@ -166,7 +198,7 @@ def temperatures(set_dir: Path) -> list[float]:
     replicas = _replicas(set_dir)
     if not replicas:
         return []
-    if _model(set_dir, replicas) == KG:
+    if not _switch_on(_model(set_dir, replicas)):
         return [KG_TEMPERATURE]
     found = {
         tuple(record["t_stop"] for _, record in _stages(replica, seeds))
@@ -196,15 +228,20 @@ def productions(set_dir: Path, temperature: float | None = None) -> list[Product
     list[Production]
         One entry per replica whose production at that temperature is
         finished (its directory holds final.restart), by replica number.
-        Empty if none is, or the directory holds no replica.
+        Empty if none is, or the directory holds no replica;
+        :func:`unfinished_note` names the replicas left out.
 
     Raises
     ------
     ValidationError
-        If the set has several temperatures and none is named (the message
-        lists them), it has no production at ``temperature``, the replicas
-        differ in model, stages, timestep or damping time, or a seeds.json
-        of a model with a switch-on lacks a readable record of its stages.
+        If ``set_dir`` is not a directory; it holds a directory named
+        ``rep...`` that is not ``rep<digits>``, or two with the same number;
+        a seeds.json exists and is not a JSON object; the set has several
+        temperatures and none is named (the message lists them) or it has
+        no production at ``temperature``; the replicas differ in model,
+        stages, timestep or damping time; or a seeds.json of a model with a
+        switch-on lacks a record of its stages with an index of at least 0
+        and a positive, finite ``t_stop`` and ``timestep``.
 
     Examples
     --------
@@ -220,31 +257,237 @@ def productions(set_dir: Path, temperature: float | None = None) -> list[Product
     >>> [(p.number, p.model, p.temperature, p.timestep) for p in found]
     [(0, 'kg', 1.0, 0.01)]
     """
-    replicas = _replicas(set_dir)
-    if not replicas:
-        return []
-    model = _model(set_dir, replicas)
-    chosen = _choose(set_dir, temperatures(set_dir), temperature)
-    found = []
-    for number, replica, seeds in replicas:
-        production = _production(number, replica, seeds, model, chosen)
-        if (production.directory / FINISHED).exists():
-            found.append(production)
-    for name in ("timestep", "damping"):
-        values = {getattr(production, name) for production in found}
-        if len(values) > 1:
+    return [p for p in _all(set_dir, temperature) if (p.directory / RESTART).exists()]
+
+
+def unfinished_note(set_dir: Path, temperature: float | None = None) -> str:
+    """Return a sentence naming the replicas :func:`productions` leaves out.
+
+    Parameters
+    ----------
+    set_dir : Path
+        Run-set directory.
+    temperature : float, optional
+        As for :func:`productions`.
+
+    Returns
+    -------
+    str
+        The set, the reason (no final.restart where the production is) and
+        the replicas whose production is not finished; empty if all are.
+
+    Raises
+    ------
+    ValidationError
+        As :func:`productions`.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> from polyequil.melts.runset import unfinished_note
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     for name in ("rep000", "rep001"):
+    ...         (Path(tmp) / name).mkdir()
+    ...     _ = (Path(tmp) / "rep000" / "final.restart").write_bytes(b"")
+    ...     note = unfinished_note(Path(tmp))
+    >>> note.split(": ", 1)[1]
+    'not measured, their production is not finished (no final.restart): rep001'
+    """
+    left = [
+        p for p in _all(set_dir, temperature) if not (p.directory / RESTART).exists()
+    ]
+    if not left:
+        return ""
+    restart = left[0].directory.relative_to(left[0].replica) / RESTART
+    names = ", ".join(production.replica.name for production in left)
+    return (
+        f"{set_dir}: not measured, their production is not finished "
+        f"(no {restart}): {names}"
+    )
+
+
+def kappa(productions: Sequence[Production], ktheta: float | None = None) -> float:
+    """Return the bending stiffness a set's productions ran with, epsilon.
+
+    This is the one rule for the stiffness of a response run: it is the
+    ``kappa`` the replicas' seeds.json records, and a value given by the
+    user can confirm it or stand in where none is recorded, never replace
+    it (DEFECTS.md D-047).
+
+    Parameters
+    ----------
+    productions : Sequence[Production]
+        Productions of one set (:func:`productions`), at least one.
+    ktheta : float, optional
+        The stiffness the user gave (--ktheta), finite.
+
+    Returns
+    -------
+    float
+        ``kappa`` of the replicas' seeds.json; ``ktheta`` if none of them
+        records one.
+
+    Raises
+    ------
+    ValidationError
+        If there is no production; ``ktheta`` is not a finite number; a
+        seeds.json is not a JSON object or its ``kappa`` not a finite
+        number; the replicas differ in ``kappa``; one records none and
+        ``ktheta`` is not given; or ``ktheta`` is not the recorded value.
+
+    Examples
+    --------
+    >>> import json, tempfile
+    >>> from polyequil.melts.runset import kappa, productions
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     replica = Path(tmp) / "rep000"
+    ...     replica.mkdir()
+    ...     _ = (replica / "final.restart").write_bytes(b"")
+    ...     _ = (replica / "seeds.json").write_text(json.dumps({"kappa": 1.5}))
+    ...     kappa(productions(Path(tmp))), kappa(productions(Path(tmp)), 1.5)
+    (1.5, 1.5)
+    """
+    if not productions:
+        raise ValidationError("need at least one production to read kappa from")
+    if ktheta is not None and not _is_finite(ktheta):
+        raise ValidationError(f"ktheta must be a finite number, got {ktheta!r}")
+    recorded = set()
+    missing = []
+    for production in productions:
+        path = production.replica / "seeds.json"
+        seeds = _seeds(production.replica)
+        if "kappa" not in seeds:
+            missing.append(path)
+        elif not _is_finite(seeds["kappa"]):
             raise ValidationError(
-                f"{set_dir}: the replicas differ in {name}: {sorted(values)}"
+                f"{path}: kappa must be a finite number, got {seeds['kappa']!r}"
             )
-    return found
+        else:
+            recorded.add(float(seeds["kappa"]))
+    if len(recorded) > 1:
+        raise ValidationError(f"the replicas differ in kappa: {sorted(recorded)}")
+    if ktheta is None:
+        if missing:
+            raise ValidationError(f"{missing[0]} gives no kappa; pass --ktheta")
+        return recorded.pop()
+    if recorded and ktheta not in recorded:
+        raise ValidationError(
+            f"--ktheta {ktheta:g} is not the bending stiffness of the set, kappa "
+            f"= {recorded.pop():g} in {productions[0].replica.parent}/rep*/"
+            "seeds.json; leave --ktheta out"
+        )
+    return float(ktheta)
+
+
+def timestep(productions: Sequence[Production], dt: float | None = None) -> float:
+    """Return the timestep of a set's productions, tau; refuse another one.
+
+    Parameters
+    ----------
+    productions : Sequence[Production]
+        Productions of one set (:func:`productions`), at least one.
+    dt : float, optional
+        The timestep the user gave (--dt).
+
+    Returns
+    -------
+    float
+        The productions' timestep.
+
+    Raises
+    ------
+    ValidationError
+        If there is no production, or ``dt`` differs from their timestep
+        by more than TIMESTEP_TOLERANCE, relatively.
+
+    Examples
+    --------
+    >>> replica = Path("runs/N50_k1.5_fjc/rep003")
+    >>> production = Production(replica, 3, replica, "kg", 1.0, 0.01, 2.0, None)
+    >>> timestep([production]), timestep([production], 0.01)
+    (0.01, 0.01)
+    """
+    if not productions:
+        raise ValidationError("need at least one production to read the timestep from")
+    value = productions[0].timestep
+    if dt is not None and not math.isclose(dt, value, rel_tol=TIMESTEP_TOLERANCE):
+        raise ValidationError(
+            f"{productions[0].replica.parent}: --dt {dt:g} is not the timestep of "
+            f"the production, {value:g}; leave --dt out"
+        )
+    return value
+
+
+def output_directory(out: Path, production: Production) -> Path:
+    """Return where under ``out`` the results for a production's temperature go.
+
+    ``out`` itself for Kremer-Grest and ``out/T<temperature>`` for a
+    production of a thermal history: the production's place in its replica.
+
+    Examples
+    --------
+    >>> replica = Path("runs/grest_N50/rep003")
+    >>> cold = Production(replica, 3, replica / "T0.6", "grest", 0.6, 0.005, 2.0, 1)
+    >>> output_directory(Path("runs/grest_N50/chi"), cold).as_posix()
+    'runs/grest_N50/chi/T0.6'
+    """
+    return out / production.directory.relative_to(production.replica)
+
+
+def lammps_path(path: Path) -> Path:
+    """Return a path as a LAMMPS file can take it from a variable, unquoted.
+
+    Parameters
+    ----------
+    path : Path
+        A file or folder a response run reads (``read_data ${datafile}``).
+
+    Returns
+    -------
+    Path
+        The absolute path: a run is made in another directory.
+
+    Raises
+    ------
+    ValidationError
+        If the absolute path contains white space: LAMMPS splits a
+        substituted variable there (DEFECTS.md D-049).
+
+    Examples
+    --------
+    >>> from polyequil.melts.runset import lammps_path
+    >>> lammps_path(Path("/runs/N50_k1.5_fjc/rep003/initial.data")).name
+    'initial.data'
+    """
+    absolute = path.resolve()
+    if any(character.isspace() for character in str(absolute)):
+        raise ValidationError(
+            f"LAMMPS cannot take a path with white space: {str(absolute)!r}; "
+            "move or link the set to a path without one"
+        )
+    return absolute
 
 
 def model_variables(seeds: dict[str, Any]) -> dict[str, object]:
     """Return the LAMMPS variables a replica's model recorded for its forcefield.in.
 
-    ``seeds`` is the content of the replica's seeds.json; the variables are
-    what the model's write_files returned when the replica was prepared
-    (none for a replica without a model record).
+    Parameters
+    ----------
+    seeds : dict[str, Any]
+        Content of the replica's seeds.json.
+
+    Returns
+    -------
+    dict[str, object]
+        What the model's write_files returned when the replica was prepared
+        (``seeds["model"]["variables"]``); empty for a replica without a
+        model record.
+
+    Raises
+    ------
+    ValidationError
+        If the model record or its variables is not a mapping, or a variable
+        is not a string or a finite number under a name that is a string.
 
     Examples
     --------
@@ -254,12 +497,26 @@ def model_variables(seeds: dict[str, Any]) -> dict[str, object]:
     >>> model_variables({"kappa": 1.5})
     {}
     """
-    variables: dict[str, object] = seeds.get("model", {}).get("variables", {})
-    return variables
+    record = seeds.get("model", {})
+    variables = record.get("variables", {}) if isinstance(record, dict) else None
+    if not isinstance(variables, dict):
+        raise ValidationError(
+            "the model record of seeds.json must be a mapping that holds its "
+            f"LAMMPS variables as a mapping, got {record!r}"
+        )
+    for name, value in variables.items():
+        if not isinstance(name, str) or not (
+            isinstance(value, str) or _is_finite(value)
+        ):
+            raise ValidationError(
+                f"the model record of seeds.json holds the LAMMPS variable {name!r} "
+                f"= {value!r}; need a string or a finite number"
+            )
+    return dict(variables)
 
 
 def forcefield_variables(
-    production: Production, ktheta: float | None = None
+    production: Production, ktheta: float, reserved: Collection[str] = ()
 ) -> dict[str, object]:
     """Return the LAMMPS variables the force field of a production needs.
 
@@ -267,9 +524,11 @@ def forcefield_variables(
     ----------
     production : Production
         One production of a set (:func:`productions`).
-    ktheta : float, optional
-        Bending stiffness, epsilon. Default: ``kappa`` of the replica's
-        seeds.json.
+    ktheta : float
+        Bending stiffness, epsilon: :func:`kappa` of the set.
+    reserved : Collection[str], optional
+        Names of the caller's own LAMMPS variables, which the model's may
+        not replace.
 
     Returns
     -------
@@ -282,22 +541,22 @@ def forcefield_variables(
     Raises
     ------
     ValidationError
-        If polyequil has no folder with a forcefield.in for the model,
-        ``ktheta`` is not given and seeds.json holds no ``kappa``, or the
-        path of tables/ contains white space: LAMMPS splits ``${tables}``
-        there (models/hsu_kremer/forcefield.in), and a run made in another
-        directory cannot name the tables by a relative path.
+        If polyequil has no folder with a forcefield.in for the model;
+        ``ktheta`` is not a finite number; the replica's seeds.json or its
+        model record cannot be read (:func:`model_variables`); a variable
+        of the model is named ``model``, ``ktheta``, ``tables`` or one of
+        ``reserved`` (DEFECTS.md D-048); or tables/ holds a file and its
+        path contains white space (:func:`lammps_path`).
 
     Examples
     --------
-    >>> import json, tempfile
+    >>> import tempfile
     >>> from polyequil.melts.runset import forcefield_variables, productions
     >>> with tempfile.TemporaryDirectory() as tmp:
     ...     replica = Path(tmp) / "rep000"
     ...     replica.mkdir()
     ...     _ = (replica / "final.restart").write_bytes(b"")
-    ...     _ = (replica / "seeds.json").write_text(json.dumps({"kappa": 1.5}))
-    ...     variables = forcefield_variables(productions(Path(tmp))[0])
+    ...     variables = forcefield_variables(productions(Path(tmp))[0], 1.5)
     >>> variables["ktheta"], Path(str(variables["model"])).name
     (1.5, 'kg')
     """
@@ -307,25 +566,23 @@ def forcefield_variables(
             f"{production.replica}: no force field for the model "
             f"{production.model!r} ({folder / FORCEFIELD} is missing)"
         )
-    seeds = read_json(production.replica / "seeds.json") or {}
-    if ktheta is None:
-        try:
-            ktheta = float(seeds["kappa"])
-        except (KeyError, TypeError, ValueError):
-            raise ValidationError(
-                f"{production.replica}/seeds.json gives no kappa; pass --ktheta"
-            ) from None
+    if not _is_finite(ktheta):
+        raise ValidationError(f"ktheta must be a finite number, got {ktheta!r}")
     variables: dict[str, object] = {"model": folder, "ktheta": float(ktheta)}
-    if production.model == KG:
+    if production.stage is None:
         return variables
     tables = production.replica.resolve() / TABLES
-    if any(character.isspace() for character in str(tables)):
+    if tables.is_dir() and any(tables.iterdir()):  # else no file reads ${tables}
+        tables = lammps_path(tables)
+    variables["tables"] = tables
+    own = model_variables(_seeds(production.replica))
+    clash = sorted(set(own) & (set(variables) | set(reserved)))
+    if clash:
         raise ValidationError(
-            f"the path of the model's tables contains a space, which LAMMPS "
-            f"cannot take: {str(tables)!r}; move or link the set to a path "
-            "without one"
+            f"{production.replica / 'seeds.json'}: the model's LAMMPS variable(s) "
+            f"{clash} would replace the command's own"
         )
-    return variables | {"tables": tables} | model_variables(seeds)
+    return variables | own
 
 
 # ============================================================
@@ -333,18 +590,69 @@ def forcefield_variables(
 # ============================================================
 
 
+def _is_count(value: object) -> bool:
+    """Return whether value is an integer of at least 0 (and not a bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_finite(value: object) -> bool:
+    """Return whether value is a real number (not a bool) that is finite."""
+    real = isinstance(value, int | float) and not isinstance(value, bool)
+    return real and math.isfinite(value)  # type: ignore[arg-type]
+
+
+def _is_positive(value: object) -> bool:
+    """Return whether value is a real number that is finite and above 0."""
+    return _is_finite(value) and value > 0.0  # type: ignore[operator]
+
+
+def _switch_on(model: str) -> bool:
+    """Return whether a model's productions follow a switch-on and a history.
+
+    Every model but Kremer-Grest; a production built for one has a stage.
+    """
+    return model != KG
+
+
+def _seeds(replica: Path) -> dict[str, Any]:
+    """Return a replica's seeds.json; a missing file is an empty record.
+
+    Raises ValidationError for a file that exists and is not a JSON object.
+    """
+    path = replica / "seeds.json"
+    if not path.exists():
+        return {}
+    seeds = read_json(path)
+    if seeds is None:
+        raise ValidationError(f"{path}: not a readable JSON object")
+    return seeds
+
+
 def _replicas(set_dir: Path) -> list[tuple[int, Path, dict[str, Any]]]:
     """Return (number, directory, seeds.json) of every replica, by number.
 
-    A seeds.json that is missing or unreadable counts as an empty record.
+    Raises ValidationError unless set_dir is a directory whose rep*
+    directories are all named rep<digits>, each number once.
     """
-    found = []
-    for path in set_dir.glob("rep[0-9]*"):
+    if not set_dir.is_dir():
+        raise ValidationError(f"{set_dir} is not a directory")
+    found: dict[int, Path] = {}
+    for path in sorted(set_dir.glob("rep*")):
+        if not path.is_dir():
+            continue
         match = re.fullmatch(r"rep(\d+)", path.name)
-        if match is not None and path.is_dir():
-            seeds = read_json(path / "seeds.json") or {}
-            found.append((int(match.group(1)), path, seeds))
-    return sorted(found, key=lambda entry: entry[0])
+        if match is None:
+            raise ValidationError(
+                f"{path}: not a replica directory name (rep<digits>); move it "
+                "out of the set"
+            )
+        number = int(match.group(1))
+        if number in found:
+            raise ValidationError(
+                f"{set_dir}: {found[number].name} and {path.name} have the same number"
+            )
+        found[number] = path
+    return [(number, found[number], _seeds(found[number])) for number in sorted(found)]
 
 
 def _model(set_dir: Path, replicas: list[tuple[int, Path, dict[str, Any]]]) -> str:
@@ -368,23 +676,24 @@ def _model(set_dir: Path, replicas: list[tuple[int, Path, dict[str, Any]]]) -> s
 def _stages(replica: Path, seeds: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     """Return (directory name, record) of a replica's stages, first stage first.
 
-    Each record is checked to hold an integer ``index`` and real numbers
-    ``t_stop`` and ``timestep``.
+    Each record is checked to hold an ``index`` of at least 0 and a
+    positive, finite ``t_stop`` and ``timestep`` (DEFECTS.md D-041).
     """
     path = replica / "seeds.json"
     stages = seeds.get("stages")
     if not isinstance(stages, dict) or not stages:
         raise ValidationError(f"{path}: no record of the stages of the history")
     for name, record in stages.items():
-        keys = ("index", "t_stop", "timestep")
-        numbers = [record.get(key) for key in keys] if isinstance(record, dict) else []
-        real = len(numbers) == len(keys) and all(
-            isinstance(value, int | float) and not isinstance(value, bool)
-            for value in numbers
+        good = (
+            isinstance(record, dict)
+            and _is_count(record.get("index"))
+            and _is_positive(record.get("t_stop"))
+            and _is_positive(record.get("timestep"))
         )
-        if not real or not isinstance(numbers[0], int):
+        if not good:
             raise ValidationError(
-                f"{path}: stage {name!r} lacks index, t_stop or timestep"
+                f"{path}: stage {name!r} needs an index of at least 0 and a "
+                f"positive, finite t_stop and timestep, got {record!r}"
             )
     return sorted(stages.items(), key=lambda item: int(item[1]["index"]))
 
@@ -408,30 +717,54 @@ def _choose(set_dir: Path, available: list[float], temperature: float | None) ->
     )
 
 
+def _all(set_dir: Path, temperature: float | None) -> list[Production]:
+    """Return every replica's production at one temperature, finished or not.
+
+    Raises ValidationError as :func:`productions` does.
+    """
+    replicas = _replicas(set_dir)
+    if not replicas:
+        return []
+    model = _model(set_dir, replicas)
+    chosen = _choose(set_dir, temperatures(set_dir), temperature)
+    found = [
+        _production(number, replica, seeds, model, chosen)
+        for number, replica, seeds in replicas
+    ]
+    for name in ("timestep", "damping"):
+        values = {getattr(production, name) for production in found}
+        if len(values) > 1:
+            raise ValidationError(
+                f"{set_dir}: the replicas differ in {name}: {sorted(values)}"
+            )
+    return found
+
+
 def _production(
     number: int, replica: Path, seeds: dict[str, Any], model: str, temperature: float
 ) -> Production:
     """Return a replica's production at one of the set's temperatures."""
-    if model == KG:
+    if not _switch_on(model):
         return Production(
             replica, number, replica, KG, KG_TEMPERATURE, KG_TIMESTEP, KG_DAMPING, None
         )
-    name, record = next(
+    path = replica / "seeds.json"
+    at = [
         (name, record)
         for name, record in _stages(replica, seeds)
         if record["t_stop"] == temperature
-    )
-    try:
-        damping = float(seeds.get("damping_times", {}).get("thermostat", TDAMP))
-        return Production(
-            replica,
-            number,
-            replica / name,
-            model,
-            float(record["t_stop"]),
-            float(record["timestep"]),
-            damping,
-            int(record["index"]),
+    ]
+    if len(at) != 1:
+        raise ValidationError(
+            f"{path}: {len(at)} stages end at T = {temperature:g}; need one"
         )
-    except (AttributeError, TypeError, ValueError) as exc:
-        raise ValidationError(f"{replica / 'seeds.json'}: {exc}") from exc
+    name, record = at[0]
+    times = seeds.get("damping_times", {})
+    damping = times.get("thermostat", TDAMP) if isinstance(times, dict) else times
+    try:
+        return Production(
+            replica, number, replica / name, model, float(record["t_stop"]),
+            float(record["timestep"]), damping, record["index"],
+        )  # fmt: skip
+    except ValidationError as exc:
+        raise ValidationError(f"{path}: {exc}") from exc

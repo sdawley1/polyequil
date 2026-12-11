@@ -111,6 +111,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Symptom:** the test requires equal `pair_counts` after permuting the box axes. Permuting the axes changes the order in which the squared components are summed, so a distance can differ in its last bit. The test frames have bonds of exactly 0.97 and the `binnings` strategy can draw `r_max = 0.97`, which puts every bonded pair on the last bin edge: one pair then falls inside for one axis order and outside for another.
 - **Repro:** Hypothesis found it in the default `dev` profile: 7 beads in chains of 2, 2 and 3, `binning=(0.97, 1)`, `axes=[0, 2, 1]`, `image_shift=0` gives `pair_counts` `[3]` against `[2]`. Once found, the example is replayed from the local `.hypothesis` database on every run.
 - **Also seen (2026-12-08):** the same knife edge in a second test of that file, `test_histogram_matches_a_brute_force_double_loop` (and, in later runs the same day, in `test_counts_do_not_depend_on_the_block_size` and `test_invariant_under_translation_and_lattice_shifts`, again with `r_max = 0.97`): with `binning=(0.97, 1)` (9 beads in chains of 2, 5 and 2) the histogram and the test's double loop disagree by one bonded pair that sits on the bin edge, because the two compute the distance in a different order of operations. Found by Hypothesis during a full-suite run and replayed from the local database since.
+- **Also seen (2026-12-11):** `test_invariant_under_translation_and_lattice_shifts` again in a full-suite run of the `dev` profile, with `binning=(0.97, 1)`, two beads in one chain, box lo = (-1, 0, 2), lengths (6, 7, 8), `shift=[0, 0, 0]`, `seed=0`: g(r) 87.889 against 0 (the one bonded pair inside for one frame and outside for the translated one).
 - **Impact:** a test that fails intermittently (and then persistently on that machine). `pair_correlation` itself counts each pair consistently within one call; only the cross-orientation comparison at a knife-edge distance is affected.
 - **Regression test:** none yet.
 - **Fix:** — (options: keep `r_max` and the bin edges off the bond length in the strategy, or compare counts only away from bin edges; changes a WP4 test, so not done here)
@@ -412,8 +413,8 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Found:** 2026-12-10, while making the response commands read Grest and Hsu-Kremer sets (WP7); D-016 is the same defect in polyequil-chi, fixed there
 - **Status:** open
 - **Where:** src/polyequil/isothermal_compressibility/driver.py (`_check_recorded` reads kappa_T.json, which `_report` writes after all runs of the set finished)
-- **Symptom:** the options that change the result (`RECORDED_OPTIONS`, and now the model and the temperature) are compared with kappa_T.json only. An invocation that failed or was stopped leaves finished runs and no kappa_T.json; a second invocation with another `--root-seed`, `--ktheta`, `--discard` or `--run-time` is then accepted, skips the runs that are finished (`_finished` looks for "Loop time of" alone) and fits them together with new runs made under the other options.
-- **Repro:** `polyequil-kappa-t SET --run-time 300`, interrupted after some runs; then `polyequil-kappa-t SET --run-time 300 --ktheta 3.0`: no refusal, and the runs of the first invocation (the set's stiffness) are analysed with those of the second. Not run here; read from the code.
+- **Symptom:** the options that change the result (`RECORDED_OPTIONS`, and now the model and the temperature) are compared with kappa_T.json only. An invocation that failed or was stopped leaves finished runs and no kappa_T.json; a second invocation with another `--root-seed`, `--ktheta`, `--discard` or `--run-time` is then accepted, skips the runs that are finished (`_finished` looks for "Loop time of" alone) and fits them together with new runs made under the other options. The options then written to kappa_T.json are those of the last invocation, which can be false for every run in the directory, even when no new run was made.
+- **Repro:** with a stand-in for LAMMPS that writes its variables next to each log: `polyequil-kappa-t SET --discard 1 --run-time 2` on a Kremer-Grest set with kappa 1.5 (60 runs, status 0); delete `SET/kappa_T/kappa_T.json`, which is what an interrupted invocation leaves (runs, no record); then the same command with `--root-seed 99`. Actual: status 0, 0 of 60 runs remade, and kappa_T.json records `"root_seed": 99` although every run was made with the seeds of root 20261209 (rep000/age0/eps+0 ran with 860739078; root 99 gives 638971722); a third invocation with the original options is then refused ("was made with other options"). Expected: the second invocation is refused. In review the second invocation also gave `--ktheta 3.0`, and the file then recorded `"ktheta": 3.0` for runs made at 1.5; since D-047 a stiffness other than the set's is refused, so that option can no longer be recorded falsely for a set whose seeds.json holds kappa, while `--root-seed`, `--discard` and `--run-time` still can.
 - **Impact:** a kappa_T from runs of two parameter sets, with nothing in kappa_T.json saying so. Only after an invocation that did not finish, and only if the options are then changed. `--strains` and `--ages` choose other run directories and are not affected; a shorter `--run-time` or `--discard` changes the number of steps of the new runs only.
 - **Regression test:** none yet
 - **Fix:** none yet. As for D-016: write the options before the first run (an options.json in the output directory) and compare with it.
@@ -422,8 +423,138 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Found:** 2026-12-10, while making the response commands read Grest and Hsu-Kremer sets (WP7)
 - **Status:** open
 - **Where:** src/polyequil/isothermal_compressibility/driver.py and src/polyequil/orientational_susceptibility/driver.py (`_commands`, `_run`)
-- **Symptom:** the melt driver holds a `.lock` in a replica while it works there; the response commands hold none. Two invocations on the same set and output directory at the same time (two batch jobs, say) both find a run unfinished and both start LAMMPS in its directory: the two processes write the same log.lammps, and `_finished` then reads a file with interleaved or truncated thermo rows. Nor do they look at the melt driver's `.lock`: a replica whose production is being continued is not yet finished (no final.restart), so it is left out rather than read half-written, but the set is then measured without it and without a message.
-- **Repro:** two `polyequil-kappa-t SET` (or `polyequil-chi SET`) started together. Not run here; read from the code.
+- **Symptom:** the melt driver holds a `.lock` in a replica while it works there; the response commands hold none. Two invocations on the same set and output directory at the same time (two batch jobs, say) both find a run unfinished and both start LAMMPS in its directory: the two processes write the same log.lammps, and `_finished` then reads a file with interleaved or truncated thermo rows. Nor do they look at the melt driver's `.lock`: a replica whose production is being continued is not yet finished (no final.restart), so it is left out rather than read half-written (that this happened without a message is D-051).
+- **Repro:** with a stand-in for LAMMPS that appends its process ID to `starts.txt` in the run directory and sleeps 0.3 s: two `polyequil-kappa-t SET --discard 1 --run-time 2 --jobs 4` started together on a Kremer-Grest set of four replicas. Actual: both exit 0 and all 60 run directories hold two process IDs (each run was started twice); the same with `polyequil-chi SET`, 28 of 28. Expected: the second invocation stops with a message that the output directory is in use.
 - **Impact:** corrupted logs of the runs both invocations made, which the analysis may read without an error (a log whose last block is whole passes `_finished`); wasted run time. A single invocation, the documented use, is not affected.
 - **Regression test:** none yet
 - **Fix:** none yet. A lock file in the output directory, taken before the first run and released at the end, as `_Session.lock` of the melt driver does for a replica.
+
+## D-041 — the run-set reader does not check the temperature and timestep of a stage, and leaks StopIteration
+- **Found:** 2026-12-11, in review of the run-set reader (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/melts/runset.py (`_stages`, `_production`)
+- **Symptom:** `_stages` checked that a stage's `t_stop` and `timestep` are numbers, not that they are positive and finite. Python's json reads `NaN` and `Infinity`, so a seeds.json with `"t_stop": NaN` made `temperatures` return `[nan]`, and `productions` then raised the builtin `StopIteration` from a `next(...)` without a default (NaN equals no stage's temperature). Both response commands catch `ValidationError`, `FormatError` and `OSError` only, and ended with a traceback and status 1.
+- **Repro:** a Grest set whose seeds.json holds `"stages": {"T0.5": {"index": 0, "t_stop": NaN, "timestep": 0.005}}`: `runset.temperatures(set)` returned `[nan]` (also `[inf]`, `[-0.5]`, `[0]` for those values) and `runset.productions(set)` raised `StopIteration`; expected a `ValidationError` naming the seeds.json and the value.
+- **Impact:** a damaged or hand-edited record gave a traceback instead of a message, or (for a negative or infinite temperature named with --temperature) a refusal by `Production` that did not name the file. No result was computed from such a record.
+- **Regression test:** `test_regression_D041_a_stage_needs_a_positive_finite_temperature_and_timestep` and the property test `test_a_stage_record_with_a_bad_number_is_refused` (repro pinned), tests/test_melts_runset.py
+- **Fix:** `_stages` requires an index of at least 0 and a positive, finite `t_stop` and `timestep`, and names the file and the record; `_production` has no `next` without a default.
+
+## D-042 — the run-set reader reads an unreadable seeds.json as a Kremer-Grest record
+- **Found:** 2026-12-11, in review of the run-set reader (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/melts/runset.py (`_replicas`, `forcefield_variables`: `read_json(...) or {}`)
+- **Symptom:** a seeds.json that exists and is not a JSON object (truncated, or a list) was treated like a missing one, which legitimately means "a Kremer-Grest replica made before the model was recorded".
+- **Repro:** a Grest set of four finished replicas with every seeds.json replaced by `{oops`: `temperatures` returned `[1.0]` and `productions` `[]`, so the commands said "0 finished replica(s)". With one of the four damaged: "the replicas differ in model: grest, kg". A Kremer-Grest set with one damaged record was accepted. Expected each time: a `ValidationError` naming the file.
+- **Impact:** a wrong statement of the cause, and for a set of a model with a switch-on whose records are all damaged, a reading as Kremer-Grest at T = 1 (it then finds no final.restart in the replica directories, so nothing was run with the wrong force field).
+- **Regression test:** `test_regression_D042_an_unreadable_record_is_not_a_kremer_grest_record` and the property test `test_a_seeds_file_that_is_no_json_object_is_refused` (repro pinned), tests/test_melts_runset.py
+- **Fix:** only a missing seeds.json is an empty record (`_seeds`); one that exists and does not parse to an object raises `ValidationError` with its path.
+
+## D-043 — model_variables and forcefield_variables of the run-set reader do not validate
+- **Found:** 2026-12-11, in review of the run-set reader (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/melts/runset.py (`model_variables`, `forcefield_variables`)
+- **Symptom:** `model_variables({"model": "x"})` raised `AttributeError`; a `variables` that is not a mapping was returned as it was and raised `TypeError` in `forcefield_variables`; `forcefield_variables(production, ktheta=float("nan"))` returned NaN as the stiffness and `ktheta="x"` raised a builtin `ValueError`; a non-numeric or non-finite `kappa` in seeds.json was read with `float()`.
+- **Repro:** the four calls above; expected `ValidationError` each time. Through the commands: `polyequil-kappa-t SET --ktheta nan` ran LAMMPS with `-var ktheta nan` and recorded it (status 0).
+- **Impact:** builtin exceptions outside the documented ones, and a NaN stiffness passed to LAMMPS. The `--ktheta nan` case predates the reader.
+- **Regression test:** `test_regression_D043_the_variables_of_a_force_field_are_validated` and the property test `test_a_model_record_without_a_mapping_of_variables_is_refused` (repro pinned), tests/test_melts_runset.py; `test_regression_D043_a_stiffness_that_is_not_finite_is_a_usage_error`, tests/test_isothermal_compressibility.py
+- **Fix:** `model_variables` requires a mapping of names to strings or finite numbers; `forcefield_variables` and `kappa` require finite numbers; all raise `ValidationError`, listed under Raises. `polyequil-kappa-t` refuses a `--ktheta` that is not finite as a usage error; `polyequil-chi` does when it reads its sets through the reader.
+
+## D-044 — a directory named like a replica but not rep<digits> is left out of a set without a message
+- **Found:** 2026-12-11, in review of the run-set reader (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/melts/runset.py (`_replicas`)
+- **Symptom:** the reader listed the directories named exactly `rep<digits>` and ignored any other `rep*` directory. Before the reader, `polyequil-chi` refused such a set ("not a replica directory name (repNNN): 'rep000.bak'") and `polyequil-kappa-t` counted the directory as one more independent parent.
+- **Repro:** a Kremer-Grest set with a copy `rep000.bak/` next to `rep000/` ... `rep003/`: `runset.productions(set)` returned four productions and no message; expected a `ValidationError` naming `rep000.bak`. Nearby: `rep1/` next to `rep001/` gave two productions with the number 1, hence the same seeds.
+- **Impact:** a copy or backup inside a set was silently skipped (it was double-counted as a parent by kappa_T before, which broke the independence of the parents); two directories with one number would have shared their Langevin seeds.
+- **Regression test:** `test_regression_D044_a_directory_that_is_not_rep_digits_is_refused` and the property test `test_any_rep_directory_without_a_number_is_refused` (repro pinned), tests/test_melts_runset.py
+- **Fix:** `_replicas` raises `ValidationError` for a directory whose name starts with `rep` and is not `rep<digits>`, and for two directories with the same number.
+
+## D-045 — the run-set reader returns no production for a directory that does not exist
+- **Found:** 2026-12-11, in review of the run-set reader (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/melts/runset.py (`temperatures`, `productions`)
+- **Symptom:** `productions(Path("nope"))` and `temperatures(Path("nope"))` returned `[]`, as for a directory without replicas: a placeholder for an undefined result (AGENTS.md section 3.5).
+- **Repro:** the two calls; expected a `ValidationError` naming the path. Through the commands a mistyped set gave "0 finished replica(s) ... error bars need at least 2".
+- **Impact:** a misleading message for a mistyped path; no result.
+- **Regression test:** `test_regression_D045_a_set_that_does_not_exist_is_refused`, tests/test_melts_runset.py
+- **Fix:** `_replicas` raises `ValidationError` unless the set is a directory. A directory that holds no replica still gives `[]`, which is documented.
+
+## D-046 — runset.Production does not validate its number, stage, model or the types of its numbers
+- **Found:** 2026-12-11, in review of the run-set reader (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/melts/runset.py (`Production.__post_init__`)
+- **Symptom:** `Production(replica, -3, replica, "", 1.0, 0.01, 2.0, stage=-1)` was accepted, and `temperature="1"` raised the builtin `TypeError` from `math.isfinite`.
+- **Repro:** the two calls; expected `ValidationError` naming the field and the value.
+- **Impact:** none through the reader, which builds productions from checked records; a caller constructing one by hand got a negative number into the seed key (NumPy then raised `ValueError`).
+- **Regression test:** `test_regression_D046_a_production_validates_every_field` and the property test `test_a_production_refuses_what_is_not_a_positive_number` (repro pinned), tests/test_melts_runset.py
+- **Fix:** `__post_init__` requires a replica number and stage index of at least 0 (integers, not bool), a non-empty model name, and real, positive, finite temperature, timestep and damping time.
+
+## D-047 — polyequil-kappa-t and polyequil-chi accept a --ktheta other than the stiffness the set was produced with
+- **Found:** 2026-12-11, in the physics review of the response commands on Grest and Hsu-Kremer sets (WP7); the option has behaved so since the commands were added
+- **Status:** fixed in polyequil-kappa-t; open in polyequil-chi
+- **Where:** src/polyequil/isothermal_compressibility/driver.py and src/polyequil/orientational_susceptibility/driver.py (`_ktheta`)
+- **Symptom:** `--ktheta` replaced `kappa` of seeds.json without a check, so the response runs could have another bending stiffness than the production they continue, against the stated protocol ("the force field of production"). For Hsu-Kremer, whose forcefield.in takes its bending from a table and never reads `${ktheta}`, the option changed nothing and was still recorded as `options.ktheta`.
+- **Repro:** on a Grest set with `kappa` 1.5: `polyequil-kappa-t SET --temperature 0.7 --ktheta 0 --ages last` planned and ran 20 runs at k_theta = 0 with no refusal; expected a refusal, as for a `--dt` other than the set's. On a Hsu-Kremer set the same command recorded `"ktheta": 0.0` for runs made with the kappa = 1.5 tables.
+- **Impact:** a kappa_T or chi of another model than the set's, labelled as the set's, when the option was given a differing value; for Hsu-Kremer a record that is false. The default (no `--ktheta`) was always right.
+- **Regression test:** `test_regression_D047_a_stiffness_other_than_the_sets_is_refused` (the reader and the command) and the property test `test_the_stiffness_of_a_set_is_its_recorded_kappa` (repro pinned), tests/test_melts_runset.py and tests/test_isothermal_compressibility.py
+- **Fix:** `runset.kappa(productions, ktheta)` is the one rule: the set's recorded `kappa` (the replicas must agree); a `ktheta` that differs from it is refused; `ktheta` is used only for replicas whose seeds.json records no kappa. `polyequil-kappa-t` uses it and its own `_ktheta` is gone.
+
+## D-048 — a model's recorded LAMMPS variables can replace those of a response command
+- **Found:** 2026-12-11, in review of the response commands (WP7)
+- **Status:** fixed in polyequil-kappa-t; open in polyequil-chi
+- **Where:** src/polyequil/melts/runset.py (`forcefield_variables`), src/polyequil/isothermal_compressibility/driver.py and src/polyequil/orientational_susceptibility/driver.py (`_commands`: `values | forcefield`)
+- **Symptom:** the variables a model recorded in seeds.json (`model.variables`) were merged over the command's own without a check. The melt driver refuses a model variable that shadows one of its own names, but its list does not hold the response files' names (`step`, `eps`, `h`, `datafile`, ...).
+- **Repro:** a Grest set whose seeds.json holds `"model": {"name": "grest", "variables": {"temp": 9.9, "dt": 1.0}}`: `polyequil-kappa-t SET` passed `-var temp 9.9 -var dt 1.0` to LAMMPS with no message; expected a refusal naming the variables.
+- **Impact:** none for the models that exist (`hkpairpoints`, `hkanglepoints`, `hkbend` clash with nothing); a future model, or an edited record, could silently replace the temperature, the timestep, the frame or the field strength of a response run.
+- **Regression test:** `test_regression_D048_a_model_variable_may_not_replace_the_commands` and the property test `test_any_reserved_name_among_the_model_variables_is_refused` (repro pinned), tests/test_melts_runset.py; the command in tests/test_isothermal_compressibility.py
+- **Fix:** `forcefield_variables(production, ktheta, reserved)` raises `ValidationError` if a model variable is named `model`, `ktheta`, `tables` or one of `reserved`; `polyequil-kappa-t` passes its `LAMMPS_VARIABLES`.
+
+## D-049 — a response run of a set under a path with a space fails inside LAMMPS
+- **Found:** 2026-12-11, in review of the response commands (WP7); present since the commands were added
+- **Status:** fixed in polyequil-kappa-t; open in polyequil-chi
+- **Where:** src/polyequil/isothermal_compressibility/response.in (`read_data ${datafile}`, `read_dump ${dumpfile}`), src/polyequil/orientational_susceptibility/response.in (`read_restart ${restart}`), src/polyequil/melts/runset.py (`forcefield_variables`)
+- **Symptom:** LAMMPS splits a substituted variable at spaces, so a set under a directory with a space in its name was accepted and every run failed. The reader checked one such path only, `tables`, and that for every model with a switch-on: a Grest set, whose forcefield.in never reads `${tables}`, was refused needlessly.
+- **Repro:** `polyequil-kappa-t "with space/kg/N20_k0.0_fjc" --ages last --run-time 20 --discard 5` (LAMMPS 22 Jul 2025): "20 run(s) FAILED", each log ending `ERROR: Unknown read_data keyword space/kg/N20_k0.0_fjc/rep001/initial.data (src/read_data.cpp:340)`. Expected: a refusal before any run, naming the path.
+- **Impact:** wasted starts and an error message from inside LAMMPS; no wrong result.
+- **Regression test:** `test_regression_D049_a_path_with_a_space_is_refused_before_lammps` and the property test `test_a_path_with_white_space_is_no_lammps_path` (repro pinned), tests/test_melts_runset.py and tests/test_isothermal_compressibility.py
+- **Fix:** `runset.lammps_path` is the one check; `polyequil-kappa-t` passes its data file and dump through it, and `forcefield_variables` the tables folder only when it holds a file.
+
+## D-050 — a kappa_T.json that cannot be read gives a traceback
+- **Found:** 2026-12-11, in review of the response commands (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_check_recorded`: `json.loads(path.read_text())`)
+- **Symptom:** a truncated kappa_T.json in the output directory raised `json.decoder.JSONDecodeError`, which `main` does not catch.
+- **Repro:** a finished `polyequil-kappa-t SET`, then `SET/kappa_T/kappa_T.json` overwritten with `{oops`, then the command again: a traceback and status 1; expected a usage error naming the file, as `polyequil-chi` gives for its options.json.
+- **Impact:** a traceback instead of a message.
+- **Regression test:** `test_regression_D050_a_result_file_that_cannot_be_read_is_named`, tests/test_isothermal_compressibility.py
+- **Fix:** `_check_recorded` reads with `read_json` and raises `ValidationError` naming the file.
+
+## D-051 — the response commands leave unfinished replicas out of a set without saying so
+- **Found:** 2026-12-11, in review of the response commands (WP7); first noted under D-040
+- **Status:** fixed in polyequil-kappa-t; open in polyequil-chi
+- **Where:** src/polyequil/isothermal_compressibility/driver.py and src/polyequil/orientational_susceptibility/driver.py (`_productions`, `main`)
+- **Symptom:** a replica whose production is not finished (no final.restart, for example while polyequil-kg continues it) is not measured, and nothing printed says which replicas were left out or why.
+- **Repro:** a Kremer-Grest set with rep000 and rep001 finished and rep002, rep003 not: `polyequil-kappa-t SET` exits 0 and its only trace is "2 parents" in the planning line; expected a line naming rep002 and rep003 and the reason.
+- **Impact:** a result from fewer parents than the user believes the set has (the error bar is still that of the parents measured; `parents` in the JSON lists them).
+- **Regression test:** `test_regression_D051_unfinished_replicas_are_named`, tests/test_melts_runset.py and tests/test_isothermal_compressibility.py
+- **Fix:** `runset.unfinished_note` gives the sentence; `polyequil-kappa-t` prints it.
+
+## D-052 — polyequil-kappa-t accepts a result file without a model and temperature for a set of any model
+- **Found:** 2026-12-11, in review of the response commands (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_check_recorded`: `if name in record`)
+- **Symptom:** the model and temperature of a reused output directory were compared only if kappa_T.json held them. A file made before they were recorded (when every set was Kremer-Grest at T = 1) was therefore accepted for a Grest or Hsu-Kremer set pointed at it with `--out`, whereas `polyequil-chi` reads such a file as Kremer-Grest at T = 1 and refuses.
+- **Repro:** a kappa_T.json without `model` and `temperature` in OUT, then `polyequil-kappa-t GREST_SET --out OUT` with the same options: accepted, finished runs of the Kremer-Grest set would be analysed as the Grest set's; expected "was made with other options".
+- **Impact:** runs of two sets in one analysis, only with `--out` pointed at an old directory of another set.
+- **Regression test:** `test_regression_D052_an_old_result_file_is_a_kremer_grest_one`, tests/test_isothermal_compressibility.py
+- **Fix:** absent keys are read as `runset.KG` and `runset.KG_TEMPERATURE` (`RECORDED_STATE`).
+
+## D-053 — the cross-check of kappa_T against volume fluctuations uses a hand-set factor
+- **Found:** 2026-12-11, in the standards and physics reviews of the response commands (WP7)
+- **Status:** fixed
+- **Where:** tests/test_isothermal_compressibility.py (`FLUCTUATION_FACTOR = 1.5`, the two `lammps` + `slow` tests of the Grest and Hsu-Kremer sets)
+- **Symptom:** the tests accepted a response kappa_T within a factor 1.5 of the fluctuation value of two replicas, a hand-tuned constant where docs/dev/testing.md section 3 asks for a tolerance from standard errors; the comment claimed the fluctuation value is good "to some 15 %".
+- **Repro:** the reviewer's four-replica sets (40 x 20 beads): fluctuation kappa_T per replica 0.036, 0.036, 0.068, 0.035 for Hsu-Kremer at T = 0.8, and a ratio response / fluctuation of 1.60 for the replica pair (0, 1): outside the factor on another realisation. Runs with the wrong force field (WCA on the Grest set: ratio 0.69) or temperature (T = 1.0 on the 0.7 set: 0.79) are inside it.
+- **Impact:** tests only: a band that can fail by chance on another platform and that does not detect the errors the comment suggested it guards against.
+- **Regression test:** not applicable (a defect of the tests); the tests now state what they show.
+- **Fix:** four replicas, and a tolerance of `STANDARD_ERRORS` combined standard errors computed from the replica scatter of both estimates; the docstring says the comparison is a consistency check and that the log-line and temperature assertions guard the force field and the temperature.

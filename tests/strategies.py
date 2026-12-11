@@ -27,6 +27,13 @@ not_real_numbers = st.one_of(
     st.complex_numbers(allow_nan=False, allow_infinity=False),
     st.lists(st.floats(0.1, 10.0), min_size=2, max_size=3),
 )
+# Temperatures of a melt, epsilon / k_B: from deep in the glass to a hot melt.
+temperatures = st.floats(0.05, 5.0)
+# What a positive, finite number read from a record must not be.
+not_positive_finite = st.one_of(
+    st.floats(max_value=0.0, allow_nan=False),
+    st.sampled_from([float("nan"), float("inf"), "0.5", None, True]),
+)
 
 
 @st.composite
@@ -126,5 +133,4 @@ def run_sets(draw: st.DrawFn) -> dict[str, Any]:
         "finished": set(draw(st.lists(st.sampled_from(pairs), unique=True))),
         "timestep": draw(st.sampled_from([0.002, 0.005, 0.01])),
         "damping": draw(st.sampled_from([None, 0.5, 2.0])),
-        "record": draw(st.booleans()),
     }

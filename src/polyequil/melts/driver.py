@@ -405,7 +405,7 @@ from polyequil.melts.history import (
     time_steps,
 )
 from polyequil.melts.model import FORCEFIELD, Model
-from polyequil.melts.runset import TABLES, TDAMP, model_variables
+from polyequil.melts.runset import KG, MODELS, TABLES, TDAMP, model_variables
 from polyequil.melts.volume import (
     box_edges,
     half_mean_drift,
@@ -423,7 +423,7 @@ from polyequil.melts.volume import (
 HERE = Path(__file__).resolve().parent
 PROTOCOLS_DIR = HERE / "protocols"  # the preparation protocols and handover.in
 STAGES = HERE / "stages"  # production, switch-on, stages and their continuations
-WCA = HERE / "models" / "kg"  # the model every melt is prepared with
+WCA = MODELS / KG  # the folder of the model every melt is prepared with
 # The files of STAGES a model's replicas run, by Model.switch_on.
 LAMMPS_FILES: dict[bool, tuple[str, ...]] = {
     False: ("production.in", "resume.in"),
