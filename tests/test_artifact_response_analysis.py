@@ -1,4 +1,6 @@
+import json
 import math
+import shutil
 
 import numpy as np
 import pytest
@@ -7,11 +9,31 @@ from hypothesis import strategies as st
 from scipy.stats import t as student_t
 from scipy.stats import ttest_rel
 
-from polyequil.artifact_response.analysis import paired_detection
+from polyequil.artifact_response.analysis import (
+    _diagnostic_report,
+    _mean_order_squared,
+    analyse,
+    main_analyse,
+    paired_detection,
+)
 from polyequil.conventions import DETECTION_Z
 from polyequil.errors import ValidationError
-from tests.conftest import planted_branches, shared_chi_indices
-from tests.strategies import d060_branch_set, paired_branch_sets
+from polyequil.indices import paired_estimate
+from polyequil.observables import (
+    msid,
+    order_tensor,
+    radius_of_gyration,
+    small_k_limit,
+    structure_factor,
+)
+from polyequil.trajectory import Trajectory
+from tests.conftest import (
+    planted_branches,
+    shared_chi_indices,
+    write_artifact_set,
+    write_trajectory,
+)
+from tests.strategies import d060_branch_set, order_samples, paired_branch_sets
 
 NOMINAL = math.erfc(DETECTION_Z / math.sqrt(2.0))  # 0.27 %
 
@@ -166,3 +188,323 @@ def test_paired_detection_refuses_a_level_identical_to_the_reference_branch():
     control = base + np.array([0.1, -0.1, 0.3])
     with pytest.raises(ValidationError, match="combined standard error"):
         paired_detection((base + 1.0)[None], base, control, [0.1])
+
+
+# ============================================================
+# analyse: branched runs on disk
+# ============================================================
+
+WINDOWS = [(0.1, 0.2), (0.3, 0.4)]
+K_FIT = 1.5  # two or more shells of every (aligned) 6 x 7 x 8 box lie below it
+DIAGNOSTICS = ("s0", "centred_s_q0", "msid_short", "msid_long", "rg2", "pressure")
+
+
+def _strict(text):
+    """Parse JSON as a strict parser would: NaN and Infinity are refused."""
+
+    def refuse(token):
+        raise ValueError(f"non-standard JSON token {token}")
+
+    return json.loads(text, parse_constant=refuse)
+
+
+def _window_mean(trajectory, observable, window, **parameters):
+    """One replica's mean of a frame observable over a window, frame by frame."""
+    t0, t1 = window
+    inside = [i for i, t in enumerate(trajectory.times) if t0 - 1e-9 <= t <= t1 + 1e-9]
+    return np.mean(
+        [observable(trajectory.frame(i), **parameters).values for i in inside], axis=0
+    )
+
+
+@pytest.fixture
+def artifact_set(tmp_path):
+    out = tmp_path / "artifacts"
+    return out, write_artifact_set(out)
+
+
+def test_analyse_writes_every_diagnostic_as_strict_json(artifact_set):
+    out, manifest = artifact_set
+    report = analyse(out, windows=WINDOWS, k_fit=K_FIT)
+    written = _strict((out / "detection.json").read_text())
+    assert written == _strict(json.dumps(report))
+    assert written["parents"] == manifest["parents"]
+    assert written["windows"] == [list(w) for w in WINDOWS]
+    assert written["retained"] == manifest["retained"]
+    align = written["operators"]["align"]
+    assert align["branches"] == ["zero1", "align+0.0500", "align+0.1000"]
+    assert set(align["diagnostics"]) == set(DIAGNOSTICS)
+    for entry in align["diagnostics"].values():
+        assert entry["amplitudes"] == [0.0, 0.05, 0.1]
+        assert np.shape(entry["difference"]["value"]) == (3, 2)
+        assert np.shape(entry["score"]) == np.shape(entry["detected"]) == (3, 2)
+        assert len(entry["zero_spread"]) == 2
+        assert entry["control"]["windows"] == 2
+        assert entry["control"]["fired"] == sum(entry["detected"][0])
+        for star in entry["lambda_star"]:
+            status = star["status"]
+            assert status in ("detected", "undetected", "control_fired")
+            assert (star["value"] is None) == (status != "detected")
+    assert written["aliases"] == {"X_rho": "s0", "X_Q": "centred_s_q0"}
+    assert written["not_scored"]["density"] == "not scored: constant by construction"
+    assert "deferred" in written["not_scored"]["g(r)"]
+    assert set(written["reported"]["mean_order_squared"]) == {
+        b["name"] for b in manifest["branches"]
+    }
+
+
+def test_analyse_matches_frame_by_frame_references(artifact_set):
+    """R_g^2, MSID(N - 1), S0, centred S_Q(0) and pressure, from the files."""
+    out, manifest = artifact_set
+    report = analyse(out, windows=WINDOWS, k_fit=K_FIT)
+    diagnostics = report["operators"]["align"]["diagnostics"]
+    names = ["zero0", "zero1", "align+0.0500", "align+0.1000"]
+    files = {
+        n: [Trajectory(out / p) for p in manifest["trajectories"][n]] for n in names
+    }
+    rg2 = {
+        n: np.array(
+            [
+                [_window_mean(t, radius_of_gyration, w) for t in files[n]]
+                for w in WINDOWS
+            ]
+        )
+        for n in names
+    }
+    msid_long = {
+        n: np.array(
+            [
+                [_window_mean(t, msid, w, separations=[5])[0] for t in files[n]]
+                for w in WINDOWS
+            ]
+        )
+        for n in names
+    }
+    s0 = {
+        n: np.array(
+            [
+                [
+                    small_k_limit(
+                        t.window(*w).load(),
+                        frame_observable=structure_factor,
+                        k_fit=K_FIT,
+                    ).values[0]
+                    for t in files[n]
+                ]
+                for w in WINDOWS
+            ]
+        )
+        for n in names
+    }
+    sq0 = {n: _centred_by_loop(files[n]) for n in names}
+    times = manifest["log_times"]
+    pressure = {}
+    for n in names:
+        rows = [(times >= a - 1e-9) & (times <= b + 1e-9) for a, b in WINDOWS]
+        pressure[n] = np.array(
+            [manifest["pressure"][n][:, r].mean(axis=1) for r in rows]
+        )
+    references = {
+        "rg2": rg2,
+        "msid_long": msid_long,
+        "s0": s0,
+        "centred_s_q0": sq0,
+        "pressure": pressure,
+    }
+    for key, samples in references.items():
+        for row, name in enumerate(names[1:]):
+            expected = paired_estimate(samples[name], samples["zero0"])
+            got = diagnostics[key]["difference"]
+            np.testing.assert_allclose(got["value"][row], expected.value, rtol=1e-9)
+            np.testing.assert_allclose(got["error"][row], expected.error, rtol=1e-9)
+        spread = samples["zero0"].std(axis=1, ddof=1)
+        np.testing.assert_allclose(diagnostics[key]["zero_spread"], spread, rtol=1e-9)
+
+
+def _centred_by_loop(trajectories):
+    """Window means of each replica's centred S_Q(0) contribution, by loops."""
+    m, n_seg = len(trajectories), 15  # three chains of five bonds
+    out = np.empty((len(WINDOWS), m))
+    for w, (t0, t1) in enumerate(WINDOWS):
+        frames = [
+            i
+            for i, t in enumerate(trajectories[0].times)
+            if t0 - 1e-9 <= t <= t1 + 1e-9
+        ]
+        total = np.zeros(m)
+        for i in frames:
+            q = [order_tensor(t.frame(i)).values for t in trajectories]
+            mean = sum(q) / m
+            for r in range(m):
+                total[r] += 0.3 * n_seg * m / (m - 1) * np.sum((q[r] - mean) ** 2)
+        out[w] = total / len(frames)
+    return out
+
+
+def test_analyse_without_logs_reports_pressure_as_not_available(tmp_path):
+    out = tmp_path / "artifacts"
+    write_artifact_set(out, logs=False, levels=(("align", 0.05),))
+    report = analyse(out, windows=WINDOWS, k_fit=K_FIT)
+    assert "pressure" not in report["operators"]["align"]["diagnostics"]
+    assert report["not_scored"]["pressure"].startswith("not available")
+
+
+def test_analyse_scores_each_operator_on_its_own(tmp_path):
+    out = tmp_path / "artifacts"
+    write_artifact_set(out, logs=False, levels=(("align", 0.05), ("stiffen", 0.1)))
+    report = analyse(out, windows=WINDOWS[:1], k_fit=K_FIT)
+    assert set(report["operators"]) == {"align", "stiffen"}
+    stiffen = report["operators"]["stiffen"]["diagnostics"]["rg2"]
+    assert stiffen["amplitudes"] == [0.0, 0.1]
+
+
+@pytest.mark.parametrize(
+    ("windows", "match"),
+    [
+        ([(0.0, 0.2)], "t = 0"),
+        ([(-0.1, 0.0)], "t = 0"),
+        ([(0.1, 0.2), (0.2, 0.3)], "share"),
+        ([(0.1, 0.3), (0.2, 0.2)], "share"),
+        ([(0.2, 0.1)], "t_start <= t_stop"),
+        ([], "at least one window"),
+        ([(0.11, 0.19)], "no frame"),
+        ([(0.1, np.inf)], "finite"),
+    ],
+)
+def test_analyse_refuses_windows_with_t0_or_shared_frames(artifact_set, windows, match):
+    out, _ = artifact_set
+    with pytest.raises(ValidationError, match=match):
+        analyse(out, windows=windows, k_fit=K_FIT)
+    assert not (out / "detection.json").exists()
+
+
+def _rewrite(out, change):
+    """Apply ``change`` to the manifest on disk."""
+    path = out / "artifacts.json"
+    manifest = json.loads(path.read_text())
+    change(manifest)
+    path.write_text(json.dumps(manifest))
+
+
+def _swap_parents(manifest):
+    paths = manifest["trajectories"]["align+0.0500"]
+    paths[0], paths[1] = paths[1], paths[0]
+
+
+def _swap_directories(manifest):
+    manifest["parents"][0], manifest["parents"][1] = "rep001", "rep000"
+
+
+def _drop_control(manifest):
+    manifest["branches"] = [b for b in manifest["branches"] if b["role"] != "control"]
+
+
+def _bad_name(manifest):
+    manifest["branches"][2]["name"] = "align+0.05"
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (lambda m: m.update(schema=2), "schema"),
+        (lambda m: m.pop("parents"), "parents"),
+        (lambda m: m.update(parents=["rep000"]), "at least 2 parents"),
+        (_swap_parents, "parent"),
+        (_swap_directories, "parent"),
+        (_drop_control, "one control"),
+        (lambda m: m["branches"].append(dict(m["branches"][0])), "one reference"),
+        (_bad_name, "align\\+0.0500"),
+        (lambda m: m["trajectories"].pop("zero1"), "zero1"),
+        (lambda m: m["trajectories"]["zero1"].pop(), "4 parents"),
+        (lambda m: m["logs"].pop("zero1"), "logs"),
+        (
+            lambda m: m["retained"]["align+0.0500"]["chain"].update(t0=[np.nan, 0.1]),
+            "finite",
+        ),
+        (lambda m: m["branches"][2].update(amplitude=-0.05), "amplitude"),
+        (lambda m: m["branches"][2].update(role="other"), "role"),
+    ],
+)
+def test_analyse_refuses_an_inconsistent_manifest(artifact_set, change, match):
+    out, _ = artifact_set
+    _rewrite(out, change)
+    with pytest.raises(ValidationError, match=match):
+        analyse(out, windows=WINDOWS, k_fit=K_FIT)
+
+
+def test_analyse_refuses_branches_on_different_time_grids(artifact_set, tmp_path):
+    out, manifest = artifact_set
+    odd = write_trajectory(
+        tmp_path / "odd.h5",
+        chain_lengths=(6, 6, 6),
+        n_frames=5,
+        stride=20,
+        root_seed=1000,
+    )
+    shutil.copy(odd, out / manifest["trajectories"]["zero1"][0])
+    with pytest.raises(ValidationError, match="time grid"):
+        analyse(out, windows=WINDOWS, k_fit=K_FIT)
+
+
+def test_analyse_refuses_a_missing_manifest(tmp_path):
+    with pytest.raises(ValidationError, match=r"artifacts\.json"):
+        analyse(tmp_path, windows=WINDOWS, k_fit=K_FIT)
+
+
+def test_main_analyse_writes_detection_and_exits_one_on_error(artifact_set, capsys):
+    out, _ = artifact_set
+    main_analyse([str(out), "--window", "0.1", "0.2", "--k-fit", str(K_FIT)])
+    assert (out / "detection.json").exists()
+    assert "align" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as stop:
+        main_analyse([str(out), "--window", "0.0", "0.2", "--k-fit", str(K_FIT)])
+    assert stop.value.code == 1
+    assert "t = 0" in capsys.readouterr().err
+
+
+# ----- the reported mean order -----
+
+
+@given(order_samples())
+def test_mean_order_squared_matches_a_loop_and_is_exact_without_spread(q):
+    got = _mean_order_squared(q)
+    t, m = q.shape[:2]
+    for w in range(t):
+        mean = sum(q[w, i] for i in range(m)) / m
+        covariance = sum(np.sum((q[w, i] - mean) ** 2) for i in range(m)) / (m - 1)
+        expected = np.sum(mean**2) - covariance / m
+        np.testing.assert_allclose(got[w], expected, rtol=1e-9, atol=1e-12)
+    same = np.repeat(q[:, :1], m, axis=1)
+    np.testing.assert_allclose(
+        _mean_order_squared(same), np.sum(q[:, 0] ** 2, axis=(1, 2)), atol=1e-15
+    )
+
+
+def test_mean_order_squared_is_unbiased_for_isotropic_noise():
+    """Zero-mean tensors: the plug-in |q_bar|^2 is tr Cov / M high; this is 0."""
+    rng = np.random.default_rng(81)
+    q = rng.normal(0.0, 0.1, (20_000, 4, 3, 3))
+    values = np.array(_mean_order_squared(q))
+    error = values.std(ddof=1) / math.sqrt(values.size)
+    assert abs(values.mean()) < 4.0 * error
+    assert np.mean(np.sum(q.mean(axis=1) ** 2, axis=(1, 2))) > 10.0 * error
+
+
+def test_lambda_star_is_reported_as_a_number_or_null_with_its_status():
+    # three windows: the control fires; the level is detected; nothing departs
+    base = np.array([[0.0, 1.0, -1.0, 2.0]] * 3)
+    jitter = np.array([0.1, -0.1, 0.2, -0.2])
+    control = base + jitter
+    control[0] += 10.0
+    level = base - jitter
+    level[1] += 10.0
+    detection = paired_detection(level[None], base, control, [0.5])
+    estimates = [paired_estimate(control, base), paired_estimate(level, base)]
+    report = _diagnostic_report(detection, estimates, base)
+    assert report["lambda_star"] == [
+        {"value": None, "status": "control_fired"},
+        {"value": 0.5, "status": "detected"},
+        {"value": None, "status": "undetected"},
+    ]
+    assert report["control"] == {"fired": 1, "windows": 3}
+    _strict(json.dumps(report))

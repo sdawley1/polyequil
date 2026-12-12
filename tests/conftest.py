@@ -468,6 +468,122 @@ def shared_chi_indices(
     return x[2][None], x[0], x[1]
 
 
+ARTIFACT_FRAMES = 5  # frames of every branch, at t = 0, 0.1, ..., 0.4
+ARTIFACT_THERMO_EVERY = 5  # steps between log rows; frames are 10 steps apart
+
+
+def branch_name(operator: str, amplitude: float) -> str:
+    """Return the directory of a branch, as the WP8 contract names it."""
+    return f"{operator}{amplitude:+.4f}"
+
+
+def write_artifact_set(
+    out: Path,
+    *,
+    parents: int = 4,
+    levels: Sequence[tuple[str, float]] = (("align", 0.05), ("align", 0.1)),
+    logs: bool = True,
+) -> dict[str, Any]:
+    """Write a branched artifact set (no LAMMPS) and its artifacts.json.
+
+    The parents are :func:`write_trajectory` files (three chains of six
+    beads, one ``root_seed`` each). Every branch of a parent keeps its root
+    seed and frame grid; the lambda = 0 branches are the parent's frames and
+    a level is ``align`` of them, each with its own Gaussian jitter (sd 0.03)
+    so that no two branches are identical. With ``logs``, each run also has a
+    log.lammps of random pressures every ARTIFACT_THERMO_EVERY steps. Returns
+    the manifest, plus ``pressure[branch]`` of shape (parents, rows) and
+    ``log_times`` (not part of the manifest).
+    """
+    from polyequil.artifacts import align
+    from polyequil.trajectory import Trajectory
+
+    rng = np.random.default_rng(80)
+    names = [f"rep{i:03d}" for i in range(parents)]
+    (out / "parents").mkdir(parents=True)
+    sources = [
+        Trajectory(
+            write_trajectory(
+                out / "parents" / f"{name}.h5",
+                chain_lengths=(6, 6, 6),
+                n_frames=ARTIFACT_FRAMES,
+                seed=i,
+                root_seed=1000 + i,
+            )
+        )
+        for i, name in enumerate(names)
+    ]
+    branches: list[dict[str, Any]] = [
+        {"name": "zero0", "operator": "none", "amplitude": 0.0, "role": "reference"},
+        {"name": "zero1", "operator": "none", "amplitude": 0.0, "role": "control"},
+    ] + [
+        {"name": branch_name(op, a), "operator": op, "amplitude": a, "role": "level"}
+        for op, a in levels
+    ]
+    steps = np.arange(0, 10 * (ARTIFACT_FRAMES - 1) + 1, ARTIFACT_THERMO_EVERY)
+    manifest: dict[str, Any] = {
+        "schema": 1,
+        "set": str(out.parent),
+        "model": "kg",
+        "temperature": 1.0,
+        "timestep": 0.01,
+        "parents": names,
+        "chain_length": 6,
+        "n_chains": 3,
+        "segment_bonds": 1,
+        "branches": branches,
+        "trajectories": {},
+        "retained": {
+            branch_name(op, a): {
+                "chain": {"t0": [a, 0.001], "final": [0.5 * a, 0.002]},
+                "bond": {"t0": [0.1 * a, 0.001], "final": [0.0, 0.001]},
+            }
+            for op, a in levels
+        },
+        "relaxation": {b["name"]: {"peak_temperature": 1.2} for b in branches},
+    }
+    pressure: dict[str, np.ndarray] = {}
+    for branch in branches:
+        name = branch["name"]
+        manifest["trajectories"][name] = []
+        for source, replica in zip(sources, names, strict=True):
+            run = out / name / replica
+            run.mkdir(parents=True)
+            attrs = {"dt": 0.01, "root_seed": source.attrs["root_seed"]}
+            with TrajectoryWriter(run / "traj.h5", source.topology, attrs) as writer:
+                for index in range(len(source)):
+                    frame = source.frame(index)
+                    if branch["amplitude"] > 0.0:
+                        frame = align(frame, branch["amplitude"])
+                    moved = frame.unwrapped() + rng.normal(0.0, 0.03, (18, 3))
+                    writer.append(
+                        frame_from_unwrapped(
+                            moved, frame.topology, frame.box, step=frame.step
+                        )
+                    )
+            manifest["trajectories"][name].append(f"{name}/{replica}/traj.h5")
+        pressure[name] = rng.normal(5.0, 0.3, (parents, steps.size))
+        if logs:
+            manifest.setdefault("logs", {})[name] = [
+                f"{name}/{replica}/log.lammps" for replica in names
+            ]
+            for replica, row in zip(names, pressure[name], strict=True):
+                _write_log(out / name / replica / "log.lammps", steps, row)
+    (out / "artifacts.json").write_text(json.dumps(manifest, indent=2))
+    return manifest | {"pressure": pressure, "log_times": 0.01 * steps}
+
+
+def _write_log(path: Path, steps: np.ndarray, pressure: np.ndarray) -> None:
+    """Write a LAMMPS log: a relaxation block, then the production block."""
+    head = "Step Time Temp Press Pxx Pyy Pzz\n"
+    relax = head + "0 0 1.4 9.0 9 9 9\n100 1.0 1.0 6.0 6 6 6\nLoop time of 1\n"
+    rows = "".join(
+        f"{s} {0.01 * s:.2f} 1.0 {float(p)!r} {float(p)!r} {float(p)!r} {float(p)!r}\n"
+        for s, p in zip(steps, pressure, strict=True)
+    )
+    path.write_text("LAMMPS (fake)\n" + relax + head + rows + "Loop time of 2\n")
+
+
 # ----- LAMMPS input files -----
 
 MELTS = Path(__file__).resolve().parents[1] / "src/polyequil/melts"

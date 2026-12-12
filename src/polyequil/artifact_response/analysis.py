@@ -12,6 +12,16 @@ statistic with M - 1 degrees of freedom, and a factor or offset that every
 branch of a parent shares, such as a response measured once (kappa_T, chi),
 cancels from it (DEFECTS.md D-060). lambda* is in nominal lambda.
 
+:func:`analyse` reads the manifest ``artifacts.json`` that the run driver
+writes and scores, per operator and per time window, S0, the centred
+S_Q(0), the MSID at a short separation and at N - 1, R_g^2 and, where the
+manifest lists logs, the pressure, into ``detection.json``. X_rho and X_Q
+are not scored separately: the paired score is unchanged when every branch
+is divided by one positive response, so they are aliases of S0 and the
+centred S_Q(0). The density is constant by construction in NVT (the
+operators keep the volume), and g(r) waits for a rule for vector
+diagnostics.
+
 Andrea Aude
 12/2026
 """
@@ -20,14 +30,66 @@ Andrea Aude
 # IMPORTS
 # ============================================================
 
+# ----- standard library -----
+import argparse
+import itertools
+import json
+import math
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
 # ----- third party -----
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
-from polyequil.conventions import DETECTION_Z
-from polyequil.errors import ValidationError
-from polyequil.indices import Detection, Estimate, detection_threshold, paired_estimate
+from polyequil._run import read_json, write_json
+from polyequil.conventions import (
+    ARTIFACT_CONTROL,
+    DETECTION_PAIRED_SCORE,
+    DETECTION_THRESHOLD,
+    DETECTION_Z,
+    PAIRED_ESTIMATE,
+    S_Q_CENTRED,
+)
+from polyequil.ensemble import TrajectoryEnsemble
+from polyequil.errors import FormatError, ValidationError
+from polyequil.execution import ExecutionPolicy
+from polyequil.indices import (
+    Detection,
+    Estimate,
+    centred_orientational_fluctuation,
+    detection_threshold,
+    paired_estimate,
+)
+from polyequil.io.lammps import read_log
+from polyequil.observables import (
+    msid,
+    order_tensor,
+    radius_of_gyration,
+    small_k_limit,
+    structure_factor,
+    window_mean,
+)
+from polyequil.trajectory import TIME_TOLERANCE_IN_STEPS, Trajectory
+
+# ============================================================
+# CONSTANTS
+# ============================================================
+
+MANIFEST = "artifacts.json"  # written by the run driver
+DETECTION = "detection.json"  # written by analyse
+MANIFEST_SCHEMA = 1
+ROLES = ("reference", "control", "level")
+SHORT_SEPARATION = 2  # [PILOT] bonds of the short-n MSID
+ALIASES = {"X_rho": "s0", "X_Q": "centred_s_q0"}
+NOT_SCORED = {
+    "density": "not scored: constant by construction",
+    "g(r)": "deferred: a vector diagnostic needs a rule for combining its bins",
+}
+NO_PRESSURE = "not available: the manifest lists no logs"
 
 # ============================================================
 # TYPES
@@ -114,6 +176,176 @@ def paired_detection(
     )
 
 
+def analyse(
+    out: str | Path,
+    *,
+    windows: Sequence[tuple[float, float]],
+    k_fit: float,
+    short_separation: int = SHORT_SEPARATION,
+    z: float = DETECTION_Z,
+    execution: ExecutionPolicy | None = None,
+) -> dict[str, Any]:
+    """Score every diagnostic of a branched artifact set and write detection.json.
+
+    Before computing anything, the manifest is checked: one reference
+    (``zero0``) and one control (``zero1``) branch, the levels named
+    ``f"{operator}{amplitude:+.4f}"``, every list of files in ``parents``
+    order (the run directory and the HDF5 ``root_seed`` of file ``i`` are
+    parent ``i``'s in every branch), one frame grid starting at t = 0 in
+    every file, and finite numbers only. Each diagnostic is then averaged
+    over each window within each parent, never across parents, and scored by
+    :func:`paired_detection`, one operator at a time.
+
+    Parameters
+    ----------
+    out : str | Path
+        The output directory of the run driver, holding ``artifacts.json``;
+        paths in the manifest are relative to it.
+    windows : Sequence[tuple[float, float]]
+        ``(t_start, t_stop)`` in the time unit of the files, both ends
+        inclusive (as :meth:`~polyequil.trajectory.Trajectory.window`). No
+        window may contain the frame at t = 0, the end of the relaxation, and
+        no two may share a frame.
+    k_fit : float
+        The largest k of the S0 fit (``small_k_limit``), in each cell's own
+        reciprocal lattice (an aligned cell has its own).
+    short_separation : int, optional
+        Bonds n of the short-n MSID, ``1 <= n < N - 1`` (default
+        ``SHORT_SEPARATION``, [PILOT]); the long one is N - 1.
+    z : float, optional
+        As in :func:`~polyequil.indices.detection_threshold`.
+    execution : ExecutionPolicy or None, optional
+        Passed to the ensemble evaluations.
+
+    Returns
+    -------
+    dict[str, Any]
+        The content of ``detection.json``: per operator and diagnostic, the
+        amplitudes, windows, paired difference and error of the control and
+        each level, scores, critical values, detections, lambda* per window
+        (a number, or null with the status ``undetected`` or
+        ``control_fired``), the control's count of detections, and the
+        across-parent standard deviation of ``zero0`` (the lambda = 0
+        spread). Also the aliases, what is not scored, the debiased squared
+        mean order tensor of every branch (reported, not scored), and
+        ``retained`` copied from the manifest.
+
+    Raises
+    ------
+    ValidationError
+        If the manifest is missing or inconsistent as above, a window is
+        invalid as above, ``k_fit``, ``short_separation`` or ``z`` is out of
+        range, a log has no thermo row in a window, or a branch's paired
+        differences have no spread.
+    FormatError
+        If a log has no thermo block or no ``time`` or ``press`` column.
+
+    Examples
+    --------
+    ``tests/test_artifact_response_analysis.py`` builds a set. Without one:
+
+    >>> import tempfile
+    >>> from polyequil.artifact_response.analysis import analyse
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     analyse(tmp, windows=[(1.0, 2.0)], k_fit=1.5)
+    Traceback (most recent call last):
+    ...
+    polyequil.errors.ValidationError: ...artifacts.json is missing or not a JSON object
+    """
+    root = Path(out)
+    axis = _windows(windows)
+    _check_options(k_fit, short_separation, z)
+    manifest = _read_manifest(root)
+    reference, control, levels = _roles(manifest["branches"])
+    ensembles = _ensembles(root, manifest)
+    frames = _window_frames(ensembles[reference].trajectories[0], axis)
+    options = {
+        "k_fit": float(k_fit),
+        "short_separation": int(short_separation),
+        "long_separation": int(manifest["chain_length"]) - 1,
+        "segment_bonds": int(manifest["segment_bonds"]),
+        "z": float(z),
+    }
+    samples, order = {}, {}
+    for name, ensemble in ensembles.items():
+        samples[name], order[name] = _branch_samples(
+            ensemble, axis, frames, options, execution
+        )
+        if "logs" in manifest:
+            samples[name]["pressure"] = _pressure(
+                root, manifest["logs"][name], axis, float(manifest["timestep"])
+            )
+    report = _report(manifest, root, axis, options)
+    report["operators"] = {
+        operator: _operator_report(entries, samples, reference, control, z)
+        for operator, entries in levels.items()
+    }
+    report["reported"] = {"mean_order_squared": order}
+    if "logs" not in manifest:
+        report["not_scored"]["pressure"] = NO_PRESSURE
+    _write_strict(root / DETECTION, report)
+    return report
+
+
+def main_analyse(argv: Sequence[str] | None = None) -> None:
+    """Analyse one branched artifact set from the command line.
+
+    Parameters
+    ----------
+    argv : Sequence[str] or None, optional
+        ``OUT --window T0 T1 [--window ...] --k-fit K [--short-separation N]
+        [--z Z]``; None reads ``sys.argv``.
+
+    Raises
+    ------
+    SystemExit
+        With code 1 if :func:`analyse` refuses the set; the reason is printed
+        to stderr.
+
+    Examples
+    --------
+    >>> from polyequil.artifact_response.analysis import main_analyse
+    >>> main_analyse(["/nonexistent", "--window", "1", "2", "--k-fit", "1.5"])
+    Traceback (most recent call last):
+    ...
+    SystemExit: 1
+    """
+    ap = argparse.ArgumentParser(
+        prog="polyequil-artifacts-analyse",
+        description="Score the branched artifact runs of WP8 (detection.json).",
+    )
+    ap.add_argument("out", type=Path, help="output directory with artifacts.json")
+    ap.add_argument(
+        "--window",
+        dest="windows",
+        nargs=2,
+        type=float,
+        action="append",
+        required=True,
+        metavar=("T0", "T1"),
+        help="a window, both ends inclusive and after t = 0; repeat for more",
+    )
+    ap.add_argument("--k-fit", type=float, required=True, help="largest k of S0")
+    ap.add_argument("--short-separation", type=int, default=SHORT_SEPARATION)
+    ap.add_argument("--z", type=float, default=DETECTION_Z)
+    a = ap.parse_args(argv)
+    try:
+        report = analyse(
+            a.out,
+            windows=[tuple(w) for w in a.windows],
+            k_fit=a.k_fit,
+            short_separation=a.short_separation,
+            z=a.z,
+        )
+    except (ValidationError, FormatError) as exc:
+        print(f"{a.out}: {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from exc
+    for operator, entry in report["operators"].items():
+        for name, diagnostic in entry["diagnostics"].items():
+            stars = ", ".join(_star_text(s) for s in diagnostic["lambda_star"])
+            print(f"{operator} {name}: lambda* = {stars}", flush=True)
+
+
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
@@ -163,3 +395,383 @@ def _real(values: ArrayLike, name: str, *, finite: bool = True) -> FloatArray:
     if finite and not np.all(np.isfinite(array)):
         raise ValidationError(f"{name} must be finite")
     return np.asarray(array, dtype=np.float64)
+
+
+def _check_options(k_fit: float, short_separation: int, z: float) -> None:
+    """Raise unless ``k_fit`` and ``z`` are positive and finite and n an int >= 1."""
+    for name, value in (("k_fit", k_fit), ("z", z)):
+        number = isinstance(value, int | float) and not isinstance(value, bool)
+        if not number or not math.isfinite(value) or value <= 0.0:
+            raise ValidationError(f"{name} must be positive and finite, got {value!r}")
+    if (
+        isinstance(short_separation, bool)
+        or not isinstance(short_separation, int)
+        or short_separation < 1
+    ):
+        raise ValidationError(
+            f"short_separation must be a positive int, got {short_separation!r}"
+        )
+
+
+def _windows(windows: Sequence[tuple[float, float]]) -> FloatArray:
+    """Return the windows as a (W, 2) array; raise unless finite, ordered pairs."""
+    try:
+        axis = np.array(windows, dtype=np.float64).reshape(-1, 2)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(
+            f"windows must be (t_start, t_stop) pairs: {exc}"
+        ) from exc
+    if axis.shape[0] == 0:
+        raise ValidationError("give at least one window")
+    if not np.all(np.isfinite(axis)):
+        raise ValidationError(f"window ends must be finite, got {axis.tolist()}")
+    if np.any(axis[:, 1] < axis[:, 0]):
+        raise ValidationError(f"every window needs t_start <= t_stop: {axis.tolist()}")
+    return axis
+
+
+def _read_manifest(root: Path) -> dict[str, Any]:
+    """Return the manifest; raise unless schema 1 with the fields analyse needs."""
+    path = root / MANIFEST
+    manifest = read_json(path)
+    if manifest is None:
+        raise ValidationError(f"{path} is missing or not a JSON object")
+    if manifest.get("schema") != MANIFEST_SCHEMA:
+        raise ValidationError(
+            f"{path}: schema {manifest.get('schema')!r}, this reads {MANIFEST_SCHEMA}"
+        )
+    required = ("parents", "branches", "trajectories", "retained")
+    for key in (*required, "chain_length", "segment_bonds", "timestep"):
+        if key not in manifest:
+            raise ValidationError(f"{path} has no {key!r}")
+    _check_finite(manifest)
+    parents = manifest["parents"]
+    if not isinstance(parents, list) or len(parents) < 2:
+        raise ValidationError(f"{path}: a paired score needs at least 2 parents")
+    _roles(manifest["branches"])
+    names = [branch.get("name") for branch in manifest["branches"]]
+    files = ["trajectories", *(["logs"] if "logs" in manifest else [])]
+    for kind in files:
+        for name in names:
+            listed = manifest[kind].get(name)
+            if listed is None:
+                raise ValidationError(f"{path} lists no {kind} for branch {name!r}")
+            if len(listed) != len(parents):
+                raise ValidationError(
+                    f"{path}: {len(listed)} {kind} for branch {name!r}, but "
+                    f"{len(parents)} parents"
+                )
+    return manifest
+
+
+def _check_finite(manifest: Mapping[str, Any]) -> None:
+    """Raise if a number in the manifest is not finite (D-070); no recursion."""
+    stack: list[tuple[str, Any]] = [("", manifest)]
+    while stack:  # bounded: each node of the parsed JSON is visited once
+        where, node = stack.pop()
+        if isinstance(node, Mapping):
+            stack.extend((f"{where}/{key}", value) for key, value in node.items())
+        elif isinstance(node, list):
+            stack.extend((f"{where}/{k}", value) for k, value in enumerate(node))
+        elif isinstance(node, float) and not math.isfinite(node):
+            raise ValidationError(
+                f"the manifest holds {node} at {where}; every number must be "
+                "finite (a non-finite value is null with a status)"
+            )
+
+
+def _roles(
+    branches: Sequence[Mapping[str, Any]],
+) -> tuple[str, str, dict[str, list[tuple[float, str]]]]:
+    """Return the reference, the control, and each operator's (amplitude, name)."""
+    found: dict[str, list[str]] = {role: [] for role in ROLES}
+    levels: dict[str, list[tuple[float, str]]] = {}
+    for branch in branches:
+        name, role = branch.get("name"), branch.get("role")
+        if role not in ROLES:
+            raise ValidationError(f"branch {name!r} has an unknown role {role!r}")
+        found[role].append(str(name))
+        if role != "level":
+            continue
+        operator, amplitude = str(branch.get("operator")), _amplitude(branch)
+        expected = f"{operator}{amplitude:+.4f}"
+        if name != expected:
+            raise ValidationError(f"branch {name!r} should be named {expected!r}")
+        levels.setdefault(operator, []).append((float(amplitude), expected))
+    for role in ("reference", "control"):
+        if len(found[role]) != 1:
+            raise ValidationError(
+                f"the manifest needs exactly one {role} branch, found {found[role]}"
+            )
+    if not levels:
+        raise ValidationError("the manifest has no artifact level")
+    return (
+        found["reference"][0],
+        found["control"][0],
+        {operator: sorted(entries) for operator, entries in levels.items()},
+    )
+
+
+def _amplitude(branch: Mapping[str, Any]) -> float:
+    """Return a level's amplitude; raise unless a positive, finite number."""
+    amplitude = branch.get("amplitude")
+    if (
+        isinstance(amplitude, bool)
+        or not isinstance(amplitude, int | float)
+        or not 0.0 < amplitude < math.inf
+    ):
+        raise ValidationError(
+            f"branch {branch.get('name')!r}: amplitude must be positive, got "
+            f"{amplitude!r}"
+        )
+    return float(amplitude)
+
+
+def _ensembles(
+    root: Path, manifest: Mapping[str, Any]
+) -> dict[str, TrajectoryEnsemble]:
+    """Return each branch's ensemble; raise unless paired by parent, on one grid."""
+    parents = manifest["parents"]
+    first: list[Trajectory] = []
+    ensembles = {}
+    for branch in manifest["branches"]:
+        name = branch["name"]
+        files = [Trajectory(root / p) for p in manifest["trajectories"][name]]
+        for i, (trajectory, path) in enumerate(
+            zip(files, manifest["trajectories"][name], strict=True)
+        ):
+            if Path(path).parent.name != parents[i]:
+                raise ValidationError(
+                    f"branch {name!r}: file {i} is {path}, not parent {parents[i]!r}"
+                )
+            if first and trajectory.attrs.get("root_seed") != first[i].attrs.get(
+                "root_seed"
+            ):
+                raise ValidationError(
+                    f"{path} has another root_seed than parent {parents[i]!r} in "
+                    f"branch {manifest['branches'][0]['name']!r}"
+                )
+            _check_grid(trajectory, first[0] if first else trajectory)
+        first = first or files
+        ensembles[name] = TrajectoryEnsemble(files)
+    return ensembles
+
+
+def _check_grid(trajectory: Trajectory, reference: Trajectory) -> None:
+    """Raise unless ``trajectory`` has the frame grid of ``reference``, from t = 0."""
+    same = np.array_equal(trajectory.steps, reference.steps) and np.allclose(
+        trajectory.times, reference.times, rtol=0.0, atol=1e-9
+    )
+    if not same:
+        raise ValidationError(
+            f"{trajectory.path} has another time grid than {reference.path}"
+        )
+    if trajectory.times.size == 0 or abs(float(trajectory.times[0])) > 1e-9:
+        raise ValidationError(
+            f"{trajectory.path}: the time grid must start at t = 0, the end of "
+            "the relaxation"
+        )
+
+
+def _window_frames(trajectory: Trajectory, axis: FloatArray) -> list[tuple[int, int]]:
+    """Return each window's frames ``start:stop``; refuse t = 0 and shared frames."""
+    frames = []
+    for t0, t1 in axis:
+        window = trajectory.window(float(t0), float(t1))
+        if window.start == 0:
+            raise ValidationError(
+                f"window [{t0:g}, {t1:g}] contains t = 0, the end of the "
+                "relaxation, which is never scored"
+            )
+        frames.append((window.start, window.stop))
+    ordered = sorted(range(len(frames)), key=lambda w: frames[w])
+    for left, right in itertools.pairwise(ordered):
+        if frames[right][0] < frames[left][1]:
+            raise ValidationError(
+                f"windows {axis[left].tolist()} and {axis[right].tolist()} share "
+                "frames (both ends are inclusive)"
+            )
+    return frames
+
+
+def _branch_samples(
+    ensemble: TrajectoryEnsemble,
+    axis: FloatArray,
+    frames: Sequence[tuple[int, int]],
+    options: Mapping[str, Any],
+    execution: ExecutionPolicy | None,
+) -> tuple[dict[str, FloatArray], list[float]]:
+    """Return each diagnostic per window and parent, (W, M), and the mean order."""
+    run: dict[str, Any] = {
+        "windows": axis.tolist(),
+        "execution": execution,
+        "retain_samples": True,
+    }
+    s0 = ensemble.evaluate_windows(
+        small_k_limit,
+        frame_observable=structure_factor,
+        k_fit=options["k_fit"],
+        **run,
+    )
+    separations = [options["short_separation"], options["long_separation"]]
+    chain = ensemble.evaluate_windows(
+        window_mean, frame_observable=msid, separations=separations, **run
+    )
+    rg2 = ensemble.evaluate_windows(
+        window_mean, frame_observable=radius_of_gyration, **run
+    )
+    times = ensemble.trajectories[0].times
+    picked = np.concatenate([np.arange(a, b) for a, b in frames])
+    order = ensemble.evaluate(
+        order_tensor,
+        times=times[picked].tolist(),
+        execution=execution,
+        retain_samples=True,
+        segment_bonds=options["segment_bonds"],
+    )
+    n_segments = ensemble.topology.pairs_at_separation(options["segment_bonds"])[0]
+    centred = centred_orientational_fluctuation(order, n_segments=n_segments.size)
+    rows = np.cumsum([0, *(b - a for a, b in frames)])
+    samples = {
+        "s0": _samples(s0)[..., 0],
+        "centred_s_q0": _per_window(_samples(centred), rows),
+        "msid_short": _samples(chain)[..., 0],
+        "msid_long": _samples(chain)[..., 1],
+        "rg2": _samples(rg2),
+    }
+    return samples, _mean_order_squared(_per_window(_samples(order), rows))
+
+
+def _samples(result: Any) -> FloatArray:
+    """Return a result's retained per-replica samples as floats, (T, M, ...)."""
+    assert result.samples is not None, "evaluated with retain_samples=True"
+    return np.asarray(result.samples, dtype=np.float64)
+
+
+def _per_window(values: FloatArray, rows: NDArray[np.int64]) -> FloatArray:
+    """Average frame rows ``rows[w]:rows[w + 1]`` within each parent, (W, M, ...)."""
+    return np.stack([values[a:b].mean(axis=0) for a, b in itertools.pairwise(rows)])
+
+
+def _mean_order_squared(q: FloatArray) -> list[float]:
+    """Return |<q>|^2 debiased as |q_bar|^2 - tr Cov / M per window; q (W, M, 3, 3)."""
+    m = q.shape[1]
+    mean = q.mean(axis=1)
+    spread = q.var(axis=1, ddof=1).sum(axis=(1, 2))
+    debiased: FloatArray = np.sum(mean**2, axis=(1, 2)) - spread / m
+    return [float(value) for value in debiased]
+
+
+def _pressure(
+    root: Path, logs: Sequence[str], axis: FloatArray, timestep: float
+) -> FloatArray:
+    """Return each parent's mean production pressure in each window, (W, M)."""
+    tolerance = TIME_TOLERANCE_IN_STEPS * timestep
+    out = np.empty((axis.shape[0], len(logs)))
+    for i, log in enumerate(logs):
+        thermo = read_log(root / log)  # the last block: the production
+        missing = [c for c in ("time", "press") if c not in thermo]
+        if missing:
+            raise FormatError(f"{log}: no thermo column {', '.join(missing)}")
+        time = thermo["time"]
+        for w, (t0, t1) in enumerate(axis):
+            inside = (time >= t0 - tolerance) & (time <= t1 + tolerance)
+            if not np.any(inside):
+                raise ValidationError(f"{log} has no thermo row in [{t0:g}, {t1:g}]")
+            out[w, i] = thermo["press"][inside].mean()
+    return out
+
+
+def _report(
+    manifest: Mapping[str, Any],
+    root: Path,
+    axis: FloatArray,
+    options: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return the parts of detection.json that do not depend on the scores."""
+    return {
+        "schema": MANIFEST_SCHEMA,
+        "manifest": str(root / MANIFEST),
+        "set": manifest.get("set"),
+        "model": manifest.get("model"),
+        "temperature": manifest.get("temperature"),
+        "parents": list(manifest["parents"]),
+        "windows": axis.tolist(),
+        "options": dict(options),
+        "conventions": {
+            "score": DETECTION_PAIRED_SCORE,
+            "paired_estimate": PAIRED_ESTIMATE,
+            "threshold": DETECTION_THRESHOLD,
+            "control": ARTIFACT_CONTROL,
+            "centred_s_q0": S_Q_CENTRED,
+            "mean_order_squared": "|q_bar|^2 - tr Cov(q) / M of window-mean q",
+        },
+        "aliases": dict(ALIASES),
+        "not_scored": dict(NOT_SCORED),
+        "retained": manifest["retained"],
+    }
+
+
+def _operator_report(
+    entries: Sequence[tuple[float, str]],
+    samples: Mapping[str, Mapping[str, FloatArray]],
+    reference: str,
+    control: str,
+    z: float,
+) -> dict[str, Any]:
+    """Return one operator's levels and the detection of every diagnostic."""
+    amplitudes = [amplitude for amplitude, _ in entries]
+    names = [name for _, name in entries]
+    diagnostics = {}
+    for key, base in samples[reference].items():
+        levels = np.stack([samples[name][key] for name in names])
+        spare = samples[control][key]
+        detection = paired_detection(levels, base, spare, amplitudes, z=z)
+        estimates = _paired_estimates(levels, base, spare)
+        diagnostics[key] = _diagnostic_report(detection, estimates, base)
+    return {"branches": [control, *names], "diagnostics": diagnostics}
+
+
+def _diagnostic_report(
+    detection: Detection, estimates: Sequence[Estimate], base: FloatArray
+) -> dict[str, Any]:
+    """Return one diagnostic's detection as JSON values, every number finite."""
+    stars = []
+    for star in detection.lambda_star.tolist():
+        if math.isnan(star):
+            stars.append({"value": None, "status": "control_fired"})
+        elif math.isinf(star):
+            stars.append({"value": None, "status": "undetected"})
+        else:
+            stars.append({"value": star, "status": "detected"})
+    return {
+        "amplitudes": detection.amplitudes.tolist(),
+        "difference": {
+            "value": [e.value.tolist() for e in estimates],
+            "error": [e.error.tolist() for e in estimates],
+        },
+        "score": detection.score.tolist(),
+        "critical": detection.critical.tolist(),
+        "detected": detection.detected.tolist(),
+        "alpha": detection.alpha,
+        "lambda_star": stars,
+        "control": {
+            "fired": int(detection.false_positive.sum()),
+            "windows": int(detection.false_positive.size),
+        },
+        "zero_spread": base.std(axis=1, ddof=1).tolist(),
+    }
+
+
+def _write_strict(path: Path, report: Mapping[str, Any]) -> None:
+    """Write the report with write_json once it is known to be standard JSON."""
+    try:
+        json.dumps(report, allow_nan=False)
+    except ValueError as exc:  # write_json would write NaN (D-070)
+        raise ValidationError(f"{path} would hold a non-finite number") from exc
+    write_json(path, dict(report))
+
+
+def _star_text(star: Mapping[str, Any]) -> str:
+    """Return one window's lambda* for printing."""
+    return f"{star['value']:g}" if star["value"] is not None else star["status"]
