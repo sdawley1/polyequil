@@ -220,7 +220,7 @@ def _centres(frame):
 
 
 def _straight_angle_frame():
-    """One chain with an exactly straight bond angle (the D-062 repro)."""
+    """One chain with an exactly straight bond angle (the D-063 repro)."""
     steps = [[1, 0, 0], [0.3, 0.95, 0.1], [0.3, 0.95, 0.1], [0.2, -0.5, 0.8]]
     steps += [[0.9, 0.1, -0.3]]
     x = np.cumsum(np.vstack([[0.0, 0.0, 0.0], steps]), axis=0)
@@ -283,7 +283,7 @@ def test_stiffen_places_each_chain_closest_to_where_it_was(frame, amplitude, see
 
 
 @given(equal_chain_frames(), amplitudes)
-@example(frame=_straight_angle_frame(), amplitude=0.3)  # D-062 repro
+@example(frame=_straight_angle_frame(), amplitude=0.3)  # D-063 repro
 @example(frame=_straight_angle_frame(), amplitude=-0.5)
 def test_stiffen_and_its_inverse_return_the_frame(frame, amplitude):
     back = stiffen(stiffen(frame, amplitude), -amplitude)
@@ -313,8 +313,8 @@ def test_stiffened_freely_rotating_chains_follow_the_closed_form():
         assert abs(msid.mean() - frc_msid(n, c_new)) < 4.0 * error + 1e-12
 
 
-def test_regression_D061_the_fit_moves_long_chains_less():
-    """D-061: restoring the end-to-end direction moved N = 500 beads 5.1 sigma rms."""
+def test_regression_D062_the_fit_moves_long_chains_less():
+    """D-062: restoring the end-to-end direction moved N = 500 beads 5.1 sigma rms."""
     frame = freely_rotating_frame(
         (500,) * 100, 0.3, seed=11, bond=0.965, box_length=200.0
     )
@@ -322,8 +322,8 @@ def test_regression_D061_the_fit_moves_long_chains_less():
     assert math.sqrt(np.mean(np.sum(moved**2, axis=1))) < 4.0
 
 
-def test_regression_D062_a_straight_angle_round_trips():
-    """D-062: next to a straight angle the round trip was off by 3.4e-3 sigma."""
+def test_regression_D063_a_straight_angle_round_trips():
+    """D-063: next to a straight angle the round trip was off by 3.4e-3 sigma."""
     frame = _straight_angle_frame()
     back = stiffen(stiffen(frame, 0.3), -0.3)
     np.testing.assert_allclose(back.unwrapped(), frame.unwrapped(), atol=1e-10)
@@ -338,8 +338,8 @@ def test_regression_D062_a_straight_angle_round_trips():
         ([[1, 0, 0], [-1, 0, 0], [0, 1, 0]], 0.1, "folded"),
     ],
 )
-def test_regression_D063_bad_cells_raise_validation_errors(steps, amplitude, match):
-    """D-063: ZeroDivisionError, OverflowError and a NaN message before."""
+def test_regression_D064_bad_cells_raise_validation_errors(steps, amplitude, match):
+    """D-064: ZeroDivisionError, OverflowError and a NaN message before."""
     x = np.cumsum(np.vstack([[0.0, 0.0, 0.0], steps]), axis=0)
     box = Box(lo=[-50.0] * 3, lengths=[100.0] * 3)
     frame = frame_from_unwrapped(x, linear_chains([len(x)]), box)
@@ -347,8 +347,8 @@ def test_regression_D063_bad_cells_raise_validation_errors(steps, amplitude, mat
         stiffen(frame, amplitude)
 
 
-def test_regression_D064_positions_stay_below_the_upper_face():
-    """D-064: an unwrapped -1e-17 was stored as lo + L with image -1."""
+def test_regression_D065_positions_stay_below_the_upper_face():
+    """D-065: an unwrapped -1e-17 was stored as lo + L with image -1."""
     box = Box(lo=[0.0] * 3, lengths=[3.0] * 3)
     frame = frame_from_unwrapped(
         np.array([[0.5, 0.0, 0.0], [1.47, 0.0, 0.0]]), linear_chains([2]), box
@@ -363,8 +363,8 @@ def test_regression_D064_positions_stay_below_the_upper_face():
     st.integers(3, 12),
     st.integers(0, 2**32 - 1),
 )
-@example(kind="straight", n_beads=4, seed=0)  # D-063 repro: ZeroDivisionError
-@example(kind="amplitude", n_beads=4, seed=0)  # D-063 repro: OverflowError
+@example(kind="straight", n_beads=4, seed=0)  # D-064 repro: ZeroDivisionError
+@example(kind="amplitude", n_beads=4, seed=0)  # D-064 repro: OverflowError
 def test_stiffen_refuses_degenerate_cells_by_name(kind, n_beads, seed):
     rng = np.random.default_rng(seed)
     steps = rng.normal(size=(n_beads - 1, 3))
@@ -397,7 +397,7 @@ def test_stiffen_refuses_degenerate_cells_by_name(kind, n_beads, seed):
         Box(lo=np.zeros(3), lengths=np.full(3, 3.0)),
     ),
     nudge=-1e-17,
-)  # D-064 repro
+)  # D-065 repro
 def test_stored_positions_stay_inside_the_box_at_its_faces(frame, nudge):
     """Beads put a hair off a face are stored in [lo, hi), unwrapped within an ulp."""
     chains = _chains(frame).copy()
@@ -420,7 +420,7 @@ def test_stored_positions_stay_inside_the_box_at_its_faces(frame, nudge):
         Box(lo=np.zeros(3), lengths=np.full(3, 100.0)),
     ),
     units="real",
-)  # D-065 repro
+)  # D-066 repro
 def test_align_needs_a_bond_limit_outside_lj_units(frame, units):
     other = ChainConfiguration(
         frame.box,
@@ -436,8 +436,8 @@ def test_align_needs_a_bond_limit_outside_lj_units(frame, units):
     assert align(other, 0.01, max_bond=1e6).units == units
 
 
-def test_regression_D065_other_units_need_an_explicit_bond_limit():
-    """D-065: real-units frames were held to the Kremer-Grest 1.5 sigma."""
+def test_regression_D066_other_units_need_an_explicit_bond_limit():
+    """D-066: real-units frames were held to the Kremer-Grest 1.5 sigma."""
     box = Box(lo=[0.0] * 3, lengths=[100.0] * 3)
     x = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.6], [0.0, 1.5, 2.2]])
     frame = frame_from_unwrapped(x, linear_chains([3]), box, units="real")

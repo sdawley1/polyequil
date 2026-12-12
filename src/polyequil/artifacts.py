@@ -30,7 +30,7 @@ centre of mass stays, and its beads move as little as a rigid motion can
 make them. They still move: a stiffness mismatch that outlasts the
 relaxation has to change the chain's large-scale shape, so the displacement
 grows with the chain (rms 0.4 sigma at lambda = 0.1 and 1.5 sigma at 0.4 for
-Kremer-Grest chains of 50 beads; D-061). Stiffening blocks of a few bonds
+Kremer-Grest chains of 50 beads; D-062). Stiffening blocks of a few bonds
 instead, each fitted back, changes only the bend angles, and a pilot on
 those melts saw that relax within 0.2 tau, faster than any diagnostic is
 sampled.
@@ -287,7 +287,7 @@ def _with_positions(
     Positions are stored in ``[lo, hi)``. Rounding in ``x - n L`` can land a
     coordinate a hair below ``lo`` on ``hi`` itself, which no image fixes; it
     is then stored as the largest float below ``hi``, an error of one ulp
-    (D-064).
+    (D-065).
     """
     unwrapped = chains.reshape(-1, 3)
     images = box.image_flags(unwrapped)
@@ -367,7 +367,7 @@ def _internal(u: FloatArray) -> tuple[FloatArray, FloatArray, FloatArray]:
     along the chain by the smallest rotations between bonds
     (rotation-minimising), which is defined at straight angles too; the
     torsion of three bonds is the difference of two azimuths, so keeping the
-    azimuths keeps the torsions (D-062).
+    azimuths keeps the torsions (D-063).
     """
     previous, current = u[:, :-1], u[:, 1:]
     cosine = np.sum(previous * current, axis=2)

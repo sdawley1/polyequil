@@ -10,6 +10,13 @@ version and date.
 
 ### Added
 
+- `polyequil.indices.detection_threshold` and `Detection`: the sensitivity
+  lambda*, the smallest tested artifact amplitude from which every larger
+  one departs from the equilibrium reference, per time slice. Each score is
+  compared with the two-sided Welch t quantile at the normal tail beyond
+  z = `conventions.DETECTION_Z`, with degrees of freedom from the replica
+  counts, so the false-positive rate is nominal at M = 16; the lambda = 0
+  control's false positives are reported and lambda* is NaN there (WP8, #37).
 - `polyequil.artifacts`: the artifact operators of WP8, pure functions from one
   frame to another. `align` is the volume-preserving uniaxial stretch of
   `melts.cell.affine` applied to a frame about its box corner; `stiffen` maps
@@ -61,6 +68,9 @@ version and date.
   (no bending potential, our choice) and the published 0.5, 1.0, 1.5, 2.0
   only; `--help` and the package docstring say which settings are the papers'
   and which are ours, with one example command per history (WP7, #26).
+- `examples/check_equilibration.py` adds a g(r) panel (first versus last frame,
+  showing that local packing has relaxed before chain conformations) and
+  draws the figure in the `polyequil.plotting` house style (WP11).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
@@ -216,6 +226,12 @@ version and date.
 
 ### Changed
 
+- README rewritten for users: what the package diagnoses, install (uv or pip), a
+  doctested quick start, examples, own trajectories, a section on running
+  simulations with LAMMPS (the five commands and `build_melt --dry-run`),
+  testing/CI, contributing, team and license. The density-index snippet
+  takes kappa_T from `polyequil-kappa-t`'s `kappa_T.json` instead of a
+  placeholder value (WP11).
 - The melt-building code is one package, `polyequil.melts`, in place of
   `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and
   `polyequil.hsu_kremer`: `cell/` (`build_melt`, `prepack`, `affine`,
