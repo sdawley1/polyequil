@@ -17,8 +17,13 @@ another window, the module models the diagnostic as an exponentially
 correlated (Ornstein-Uhlenbeck) variable with tau = tau_int from
 :func:`polyequil.observables.autocorrelation_time`: the variance of a window
 mean (:func:`window_variance`) and the paired s.d. of two branches that start
-from the same parent frame (:func:`paired_window_sd`). Those are exact for a
-Markov observable only.
+from the same parent frame (:func:`paired_window_sd`)
+(``conventions.WINDOW_VARIANCE``). Those are exact for a Markov observable
+only. For a sum of modes (R_g^2 and MSID are sums of Rouse modes) in a window
+shorter than tau_int, sigma_d of the single-tau model is a lower bound (by up
+to a factor 3 for modes of 10 and 1000 tau in a window of 10 tau), so the
+power it implies is an upper bound: there, use the measured zero1 - zero0
+sigma_d.
 
 The functions are pure: numbers in, numbers out.
 
@@ -32,6 +37,7 @@ Andrea Aude
 
 # ----- standard library -----
 import math
+import warnings
 
 # ----- third party -----
 import numpy as np
@@ -40,7 +46,7 @@ from scipy.stats import nct
 from scipy.stats import t as student_t
 
 # ----- local -----
-from polyequil.conventions import DETECTION_Z
+from polyequil.conventions import DETECTION_POWER, DETECTION_Z
 from polyequil.errors import ValidationError
 
 # ============================================================
@@ -54,6 +60,10 @@ SERIES_BELOW: float = 1.0
 SERIES_TERMS: int = 40
 # Doublings of the bracket of the noncentrality; nu reaches 2^60 t_c.
 BRACKET_DOUBLINGS: int = 60
+# Beyond nu = NU_SATURATION t_c the power is 1 to rounding for every dof >= 1
+# (the miss needs chi_dof / sqrt(dof) > ~1e6); scipy's nct returns NaN from
+# nu ~ 1e10 (D-117), so the power is set to 1 there.
+NU_SATURATION: float = 1e6
 
 # ============================================================
 # PUBLIC API
@@ -117,13 +127,15 @@ def detection_power(
     Returns
     -------
     float
-        The power, in [alpha, 1); alpha at zero effect.
+        The power, in [alpha, 1]; alpha at zero effect, exactly 1 beyond
+        nu = ``NU_SATURATION`` t_c.
 
     Raises
     ------
     ValidationError
         If ``effect`` is negative or not finite, ``paired_sd`` is not positive
-        and finite, or as :func:`critical_value` raises.
+        and finite, as :func:`critical_value` raises, or if scipy's noncentral
+        t does not converge at this t_c (a large z for few replicas).
 
     Examples
     --------
@@ -142,7 +154,7 @@ def detectable_effect(
     replicas: int,
     *,
     z: float = DETECTION_Z,
-    power: float = 0.5,
+    power: float = DETECTION_POWER,
 ) -> float:
     """Return the smallest effect the paired test detects with a given power.
 
@@ -161,7 +173,7 @@ def detectable_effect(
     z : float, optional
         Default ``conventions.DETECTION_Z``.
     power : float, optional
-        Required power, in (alpha, 1). Default 0.5.
+        Required power, in (alpha, 1). Default ``conventions.DETECTION_POWER``.
 
     Returns
     -------
@@ -172,7 +184,8 @@ def detectable_effect(
     ------
     ValidationError
         If ``paired_sd`` is not positive and finite, ``power`` is not in
-        (alpha, 1), or as :func:`critical_value` raises.
+        (alpha, 1), as :func:`critical_value` raises, or if scipy's noncentral
+        t does not converge at this t_c (e.g. z = 5 with M = 2).
 
     Examples
     --------
@@ -193,7 +206,7 @@ def required_replicas(
     paired_sd: float,
     *,
     z: float = DETECTION_Z,
-    power: float = 0.5,
+    power: float = DETECTION_POWER,
     max_replicas: int = 1024,
 ) -> int:
     """Return the fewest parents M whose paired test detects an effect.
@@ -210,7 +223,7 @@ def required_replicas(
     z : float, optional
         Default ``conventions.DETECTION_Z``.
     power : float, optional
-        Default 0.5.
+        Default ``conventions.DETECTION_POWER``.
     max_replicas : int, optional
         Largest M considered, at least 2. Default 1024.
 
@@ -260,9 +273,12 @@ def window_variance(sd: float, tau: float, window: float) -> float:
     ``sigma^2 (2 / x^2)(x - 1 + exp(-x))`` with x = window / tau, i.e.
     ``sigma^2 (2 tau / T)(1 - (tau / T)(1 - exp(-T / tau)))``: sigma^2 for a
     window much shorter than tau, ``2 tau sigma^2 / T`` for a long one
-    (``conventions.POWER_ANALYSIS``). Exact for an Ornstein-Uhlenbeck
+    (``conventions.WINDOW_VARIANCE``). Exact for an Ornstein-Uhlenbeck
     variable averaged continuously over the window; for frames every dt it
-    holds to O(dt / tau).
+    holds to O(dt / tau) when the window holds T / dt frames (+0.7 % at dt =
+    0.1 tau); counting both end frames (T / dt + 1) makes it a few per cent
+    high for a short window. For a sum of modes it is not exact; with tau =
+    tau_int it is exact only for a window much longer than every mode.
 
     Parameters
     ----------
@@ -281,7 +297,8 @@ def window_variance(sd: float, tau: float, window: float) -> float:
     Raises
     ------
     ValidationError
-        If any argument is not positive and finite.
+        If any argument is not positive and finite, or window / tau or the
+        result is out of floating-point range.
 
     Examples
     --------
@@ -290,8 +307,8 @@ def window_variance(sd: float, tau: float, window: float) -> float:
     0.001998
     """
     sigma = _number(sd, "sd")
-    x = _number(window, "window") / _number(tau, "tau")
-    return sigma**2 * 2.0 * _excess(x, 2) / x**2
+    x = _ratio(_number(window, "window"), _number(tau, "tau"), "window / tau")
+    return _in_range(sigma * sigma * _window_ratio(x), "the window variance")
 
 
 def paired_window_sd(sd: float, tau: float, start: float, stop: float) -> float:
@@ -302,10 +319,13 @@ def paired_window_sd(sd: float, tau: float, start: float, stop: float) -> float:
     ``Cov(x^A(t), x^B(s)) = sigma^2 rho(t) rho(s)``, so their window means over
     [start, stop] differ with variance ``2 (sigma_W^2 - sigma^2 rhobar^2)``,
     ``rhobar = (tau / T)(exp(-start / tau) - exp(-stop / tau))``
-    (``conventions.POWER_ANALYSIS``). Long after the branch it is
+    (``conventions.WINDOW_VARIANCE``). Long after the branch it is
     ``2 sigma_W^2``; for tau much longer than stop it is
     ``2 sigma^2 (2 start + 2 T / 3) / tau``: the branches diffuse apart, so a
-    slow diagnostic is best compared early and briefly.
+    slow diagnostic is best compared early and briefly. That is also where
+    the single-tau model is optimistic: for an observable with several modes
+    (R_g^2, MSID) and a window shorter than tau_int the result is a lower
+    bound on sigma_d, so use the measured zero1 - zero0 sigma_d there.
 
     Parameters
     ----------
@@ -325,7 +345,8 @@ def paired_window_sd(sd: float, tau: float, start: float, stop: float) -> float:
     ------
     ValidationError
         If ``sd`` or ``tau`` is not positive and finite, ``start`` is negative
-        or not finite, or ``stop`` is not finite and above ``start``.
+        or not finite, ``stop`` is not finite and above ``start``, or a ratio
+        to tau or the result is out of floating-point range.
 
     Examples
     --------
@@ -343,12 +364,13 @@ def paired_window_sd(sd: float, tau: float, start: float, stop: float) -> float:
     t1 = _number(stop, "stop", minimum=0.0)
     if not t1 > t0:
         raise ValidationError(f"stop {stop} must be above start {start}")
-    x, a = (t1 - t0) / scale, t0 / scale
-    # sigma_d^2 x^2 / (4 sigma^2) = [x - E - E^2 / 2] + (1 - exp(-2a)) E^2 / 2,
+    x = _ratio(t1 - t0, scale, "(stop - start) / tau")
+    a = _ratio(t0, scale, "start / tau") if t0 > 0.0 else 0.0
+    # sigma_d^2 / (4 sigma^2) = [x - E - E^2 / 2] / x^2 + (1 - exp(-2a)) (E/x)^2 / 2,
     # E = 1 - exp(-x): two non-negative terms, the first by series for small x.
-    e = -math.expm1(-x)
-    inner = _excess(x, 3) - math.expm1(-2.0 * a) * e * e / 2.0
-    return math.sqrt(4.0 * sigma**2 * inner) / x
+    e_over_x = 1.0 if x == 0.0 else -math.expm1(-x) / x
+    inner = _paired_ratio(x) - math.expm1(-2.0 * a) * e_over_x * e_over_x / 2.0
+    return _in_range(2.0 * sigma * math.sqrt(inner), "the paired s.d.")
 
 
 def required_window(
@@ -358,15 +380,19 @@ def required_window(
     replicas: int,
     *,
     z: float = DETECTION_Z,
-    power: float = 0.5,
+    power: float = DETECTION_POWER,
 ) -> float:
     """Return the shortest window whose paired test of M parents detects an effect.
 
     Solves ``detectable_effect(sqrt(2 window_variance(sd, tau, T)), M) =
     effect`` for T: two windows that share no noise, as long after the branch
     (start >> tau) or between unpaired replicas. Long windows approach
-    ``T = 4 tau (nu* sigma / delta)^2 / M`` (``conventions.POWER_ANALYSIS``).
-    For a window close to the branch use :func:`paired_window_sd`.
+    ``T = 4 tau (nu* sigma / delta)^2 / M`` (``conventions.POWER_ANALYSIS``,
+    ``conventions.WINDOW_VARIANCE``). For a window close to the branch use
+    :func:`paired_window_sd`. For an observable with several modes the
+    single-tau window variance is a lower bound when the window is shorter
+    than tau_int, so the window returned there is too short; use a measured
+    sigma_d.
 
     Parameters
     ----------
@@ -381,7 +407,7 @@ def required_window(
     z : float, optional
         Default ``conventions.DETECTION_Z``.
     power : float, optional
-        Default 0.5.
+        Default ``conventions.DETECTION_POWER``.
 
     Returns
     -------
@@ -392,8 +418,8 @@ def required_window(
     Raises
     ------
     ValidationError
-        If an argument is not positive and finite, or as
-        :func:`detectable_effect` raises.
+        If an argument is not positive and finite, the window is out of
+        floating-point range, or as :func:`detectable_effect` raises.
 
     Examples
     --------
@@ -406,20 +432,22 @@ def required_window(
     scale = _number(tau, "tau")
     m = _replicas(replicas, "replicas")
     nu = _noncentrality(m, z, power)
-    ratio = (delta * math.sqrt(m) / nu) ** 2 / (2.0 * sigma**2)  # sigma_W^2/sigma^2
+    q = delta / sigma * math.sqrt(m) / nu  # products, not **: no OverflowError
+    ratio = q * q / 2.0  # the sigma_W^2 / sigma^2 that detects delta
     if ratio >= 1.0:
         return 0.0
     # 1 - x / 3 <= f(x) <= 2 / x for f = sigma_W^2 / sigma^2, so the root is
-    # between 3 (1 - ratio) and 2 / ratio.
-    low, high = 3.0 * (1.0 - ratio), 2.0 / ratio
+    # between 3 (1 - ratio) and 2 / ratio (widened by 1e-9 against rounding).
+    bound = 2.0 / ratio * (1.0 + 1e-9) if ratio > 0.0 else math.inf
+    high = _in_range(bound, "the window / tau")
     x = brentq(
-        lambda x: 2.0 * _excess(x, 2) / x**2 - ratio,
-        low,
+        lambda x: _window_ratio(x) - ratio,
+        3.0 * (1.0 - ratio),
         high,
         xtol=1e-14 * high,
         rtol=4 * np.finfo(float).eps,
     )
-    return float(x) * scale
+    return _in_range(float(x) * scale, "the window")
 
 
 # ============================================================
@@ -458,9 +486,22 @@ def _power(nu: float, critical: float, dof: int) -> float:
     """Return P(|T'| > t_c) of a noncentral t, nu >= 0.
 
     The lower tail is taken as the upper tail at -nu: scipy's ``nct.cdf(-t_c,
-    dof, nu)`` returns NaN for large nu (scipy 1.18), where it is ~0.
+    dof, nu)`` returns NaN for large nu (scipy 1.18), where it is ~0. A
+    division warning (scipy 1.13, D-123) is harmless; a convergence warning of
+    the Boost series, or a NaN short of saturation, is refused (D-124).
     """
-    return float(nct.sf(critical, dof, nu) + nct.sf(critical, dof, -nu))
+    with warnings.catch_warnings(record=True) as caught, np.errstate(divide="ignore"):
+        warnings.simplefilter("always")
+        value = float(nct.sf(critical, dof, nu) + nct.sf(critical, dof, -nu))
+    if math.isfinite(value) and not caught:
+        return min(max(value, 0.0), 1.0)
+    if nu >= NU_SATURATION * max(critical, 1.0):
+        return 1.0
+    raise ValidationError(
+        f"scipy's noncentral t is not reliable at the critical value t_c = "
+        f"{critical:.4g} with {dof} degrees of freedom (nu = {nu:.4g}): lower z "
+        "or use more replicas"
+    )
 
 
 def _noncentrality(m: int, z: object, power: object) -> float:
@@ -476,23 +517,57 @@ def _noncentrality(m: int, z: object, power: object) -> float:
         if _power(high, critical, dof) >= target:
             break
         high *= 2.0
-    else:  # pragma: no cover - power < 1 is reached long before 2^60 t_c
-        raise ValidationError(f"no noncentrality reaches power {target}")
+    else:
+        raise ValidationError(
+            f"no noncentrality up to {high:.4g} reaches power {target} at the "
+            f"critical value t_c = {critical:.4g} ({dof} degrees of freedom)"
+        )
     root = brentq(lambda nu: _power(nu, critical, dof) - target, 0.0, high, xtol=1e-13)
     return float(root)
 
 
-def _excess(x: float, order: int) -> float:
-    """Return a window integral without cancellation: order 2 or 3.
+def _ratio(numerator: float, denominator: float, name: str) -> float:
+    """Return numerator / denominator; raise if it overflows."""
+    value = numerator / denominator
+    if not math.isfinite(value):
+        raise ValidationError(f"{name} = {numerator} / {denominator} is out of range")
+    return value
 
-    Order 2 is ``x - 1 + exp(-x)`` (series ``sum_{k>=2} (-x)^k / k!``); order
-    3 is ``x - E - E^2 / 2``, E = 1 - exp(-x) (series ``sum_{k>=3} (-x)^k
-    (2 - 2^(k-1)) / k!``).
-    """
+
+def _in_range(value: float, name: str) -> float:
+    """Return ``value``; raise unless finite and positive (D-120)."""
+    if not (math.isfinite(value) and value > 0.0):
+        raise ValidationError(
+            f"{name} is out of floating-point range ({value}); rescale the inputs"
+        )
+    return value
+
+
+def _window_ratio(x: float) -> float:
+    """Return sigma_W^2 / sigma^2 = 2 (x - 1 + exp(-x)) / x^2, finite at x -> 0."""
+    if x >= SERIES_BELOW:
+        return 2.0 * ((x + math.expm1(-x)) / x) / x
+    return 2.0 * _series(x, 2)
+
+
+def _paired_ratio(x: float) -> float:
+    """Return (x - E - E^2 / 2) / x^2, E = 1 - exp(-x), finite at x -> 0."""
     if x >= SERIES_BELOW:
         e = -math.expm1(-x)
-        return x - e if order == 2 else x - e - e * e / 2.0
+        return ((x - e - e * e / 2.0) / x) / x
+    return x * _series(x, 3)
+
+
+def _series(x: float, order: int) -> float:
+    """Return a window integral over x^order by its Taylor series, 0 <= x < 1.
+
+    Order 2 is ``(x - 1 + exp(-x)) / x^2 = sum_{k>=2} (-x)^(k-2) / k!``;
+    order 3 is ``(x - E - E^2 / 2) / x^3 = sum_{k>=3} (-x)^(k-3) (2 -
+    2^(k-1)) / k!``, E = 1 - exp(-x). Dividing by x^order before summing keeps
+    them finite for any x, however small.
+    """
     k = np.arange(order, order + SERIES_TERMS, dtype=np.float64)
     factorial = np.exp(np.cumsum(np.log(np.arange(1.0, k[-1] + 1.0))))[order - 1 :]
     weights = 1.0 if order == 2 else 2.0 - 2.0 ** (k - 1.0)
-    return float(np.sum((-x) ** k * weights / factorial))
+    sign = (-1.0) ** order  # (-x)^k = (-1)^order x^order (-x)^(k - order)
+    return sign * float(np.sum((-x) ** (k - order) * weights / factorial))

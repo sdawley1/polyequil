@@ -407,6 +407,31 @@ def ar1_ensemble(phi: float, n: int, replicas: int, seed: int) -> np.ndarray:
     return ar1_series(phi, n, replicas, seed).T.copy()
 
 
+def complex_ar1_ensemble(
+    r: float, theta: float, n: int, replicas: int, seed: int
+) -> np.ndarray:
+    """Re z_t of a stationary complex AR(1), z_t = r e^(i theta) z_(t-1) + e_t.
+
+    e_t has independent unit-variance real and imaginary parts, so Re z has
+    rho_j = r^j cos(j theta) and tau_int / spacing = 1/2 + Re[c / (1 - c)],
+    c = r e^(i theta): an oscillating autocorrelation (the sound mode).
+    Shape (n, M).
+    """
+    from scipy.signal import lfilter
+
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(size=(replicas, n)) + 1j * rng.normal(size=(replicas, n))
+    noise[:, 0] /= np.sqrt(1.0 - r**2)
+    z = lfilter([1.0], [1.0, -r * np.exp(1j * theta)], noise, axis=1)
+    return np.ascontiguousarray(z.real.T)
+
+
+def complex_ar1_tau(r: float, theta: float) -> float:
+    """Exact tau_int / spacing of Re z for :func:`complex_ar1_ensemble`."""
+    c = r * np.exp(1j * theta)
+    return float(0.5 + (c / (1.0 - c)).real)
+
+
 def time_resolved(samples: np.ndarray, times: np.ndarray) -> Any:
     """A frame ``TimeResolvedResult`` that retained ``samples`` (T, M, ...)."""
     from polyequil.ensemble import TimeResolvedResult

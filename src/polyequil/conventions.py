@@ -143,31 +143,55 @@ REPLICA_CONSISTENCY: str = (
 # ----- decorrelation times and power analysis (WP9) -----
 # Sokal's self-consistent window factor c (Madras and Sokal, J. Stat. Phys. 50,
 # 109 (1988)): 5 suits a decay close to exponential; an oscillating
-# autocorrelation closes the window early, which the block cross-check shows.
+# autocorrelation makes tau(W) swing beyond W, which the window-sensitivity
+# check reports.
 AUTOCORRELATION_WINDOW: float = 5.0
-# A series shorter than this many tau_int has no usable decorrelation time
-# (Sokal's rule of thumb, n >~ 1000 tau, relaxed for the replica average).
+# A series shorter than this many (tau_int + AUTOCORRELATION_LENGTH_MARGIN
+# s.e.) has no usable decorrelation time (Sokal's n >~ 1000 tau, relaxed for
+# the replica average; the margin removes the selection of a low tau_hat at
+# the boundary). Measured on AR(1), M = 8-16: nothing passes at tau >= n / 8,
+# 80-94 % pass at n = 33 tau with 93 % coverage, all pass from n = 50 tau.
 AUTOCORRELATION_MIN_LENGTH: float = 20.0
+AUTOCORRELATION_LENGTH_MARGIN: float = 2.0
+# Below this many replicas pooled centring does not prevent the false decay of
+# a run shorter than tau (D-115), so a block plateau in some replica is also
+# required; it needs n of roughly 64 x a few tau_int, and more near n = 2^k - 1
+# than at n = 2^k (the scan's levels), so it is strict: 100-400 tau_int.
+AUTOCORRELATION_PLATEAU_REPLICAS: int = 8
 AUTOCORRELATION_TIME: str = (
     "tau_int = spacing (1/2 + sum_{j=1}^{W} rho_j), so white noise has "
     "spacing / 2 and the statistical inefficiency is g = 2 tau_int / spacing; "
     "rho_j = C_j / C_0, C_j = (1/M) sum_i (1/(n - j)) sum_t (x_it - mu)(x_i,t+j - "
     "mu) over M replicas centred on the pooled mean mu; W the smallest lag with "
     f"W >= {AUTOCORRELATION_WINDOW:g} tau_int / spacing (Sokal), at most n // 2; "
-    "error by the delete-one-replica jackknife at fixed W (Madras-Sokal "
-    "tau sqrt(2 (2W + 1) / n) for one replica); unresolved when tau_int < "
-    "spacing, when no W <= n // 2 closes the window, when n spacing < "
-    f"{AUTOCORRELATION_MIN_LENGTH:g} tau_int, or when no replica's BLOCK_AVERAGE "
-    "scan finds a plateau"
+    "error se by the delete-one-replica jackknife at fixed W, M - 1 degrees of "
+    "freedom (one replica: Madras-Sokal |tau| sqrt(2 (2W + 1) / n), "
+    "conservative); refused (window_open, too_short, no_plateau) when no W <= "
+    f"n // 2 closes the window, when n spacing < {AUTOCORRELATION_MIN_LENGTH:g} "
+    f"(tau_int + {AUTOCORRELATION_LENGTH_MARGIN:g} se), or, for M < "
+    f"{AUTOCORRELATION_PLATEAU_REPLICAS}, when no replica's BLOCK_AVERAGE scan "
+    "finds a plateau; reported unresolved (window_sensitive) when max |tau(W') - "
+    "tau(W)| over W' in [W, 2W] exceeds DETECTION_Z se (an oscillating rho: "
+    "both tau and the block value overestimate), and (below_spacing) when "
+    "tau_int < spacing, which is the only statement then supported; drift_z is "
+    "the paired t of second- minus first-half means; the block value is "
+    "consistent when within the DETECTION_Z t_(M-1) quantile of the combined se"
 )
+DETECTION_POWER: float = 0.5  # the threshold sense of lambda*; 0.8 for planning
 POWER_ANALYSIS: str = (
     "paired test of M parents at DETECTION_Z: t_c = t_(M-1)^-1(1 - alpha / 2), "
     "alpha = erfc(z / sqrt 2); power = P(|T'_(M-1)(nu)| > t_c), nu = delta sqrt(M) "
     "/ sigma_d (noncentral t); the detectable effect is the delta with the given "
-    "power (default 0.5); window means of an exponentially correlated (OU) "
-    "observable: var = sigma^2 (2 tau / T)(1 - (tau / T)(1 - exp(-T / tau))), and "
-    "two branches of one parent frame over [t0, t1] have sigma_d^2 = 2 (var - "
-    "sigma^2 rho^2), rho = (tau / T)(exp(-t0 / tau) - exp(-t1 / tau)), T = t1 - t0"
+    f"power (default {DETECTION_POWER:g})"
+)
+WINDOW_VARIANCE: str = (
+    "window means of an exponentially correlated (Ornstein-Uhlenbeck) "
+    "observable of correlation time tau: var = sigma^2 (2 tau / T)(1 - (tau / T)"
+    "(1 - exp(-T / tau))) over a window of length T; two branches of one parent "
+    "frame over [t0, t1] have sigma_d^2 = 2 (var - sigma^2 rhobar^2), rhobar = "
+    "(tau / T)(exp(-t0 / tau) - exp(-t1 / tau)), T = t1 - t0; exact for one "
+    "mode, a lower bound on sigma_d for several modes in a window shorter than "
+    "tau_int"
 )
 
 # ----- pair correlation -----

@@ -19,11 +19,13 @@ for a scalar diagnostic, (T, M, ...) for a vector one, handled one component
 at a time.
 
 A decorrelation time is not always measurable, and is never returned as if
-it were (:data:`RESOLVED` against the other three statuses): below one
-sampling interval it is only a bound; a window that does not close, a
-series shorter than ``AUTOCORRELATION_MIN_LENGTH`` times tau_int, or one
-in which no replica's block scan finds a plateau (a run not long against its
-correlation; D-115) raises unless asked to report it.
+it were (:data:`RESOLVED` against five other statuses). A window that does
+not close, a series shorter than ``AUTOCORRELATION_MIN_LENGTH`` times
+(tau_int + ``AUTOCORRELATION_LENGTH_MARGIN`` s.e.), or, with fewer than
+``AUTOCORRELATION_PLATEAU_REPLICAS`` replicas, one in which no replica's
+block scan finds a plateau (D-115) raises unless asked to report it. An
+oscillating autocorrelation, which makes tau(W) swing beyond Sokal's window,
+and a time below one sampling interval are reported, not refused.
 
 Andrea Aude
 12/2026
@@ -43,8 +45,11 @@ from numpy.typing import ArrayLike, NDArray
 from scipy import fft
 
 # ----- local -----
+from polyequil._arrays import frozen_array
 from polyequil.conventions import (
+    AUTOCORRELATION_LENGTH_MARGIN,
     AUTOCORRELATION_MIN_LENGTH,
+    AUTOCORRELATION_PLATEAU_REPLICAS,
     AUTOCORRELATION_TIME,
     AUTOCORRELATION_WINDOW,
     BLOCK_PLATEAU_MIN_COUNT,
@@ -54,6 +59,7 @@ from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
 from polyequil.observables.blocking import block_average
+from polyequil.power_analysis.estimate import critical_value
 
 # ============================================================
 # CONSTANTS
@@ -61,9 +67,20 @@ from polyequil.observables.blocking import block_average
 
 # Statuses of a decorrelation time, one per component.
 RESOLVED: str = "resolved"
-BELOW_SPACING: str = "below_spacing"  # tau_int < spacing: only a bound
+BELOW_SPACING: str = "below_spacing"  # only tau_int < spacing is supported
+WINDOW_SENSITIVE: str = "window_sensitive"  # tau(W) swings beyond W: oscillation
+TOO_SHORT: str = "too_short"  # n spacing < 20 (tau_int + 2 se)
+NO_PLATEAU: str = "no_plateau"  # M < 8 and no replica's block scan has a plateau
 WINDOW_OPEN: str = "window_open"  # no W <= n // 2 closes the window
-TOO_SHORT: str = "too_short"  # n spacing < AUTOCORRELATION_MIN_LENGTH tau_int
+STATUSES: tuple[str, ...] = (
+    RESOLVED,
+    BELOW_SPACING,
+    WINDOW_SENSITIVE,
+    TOO_SHORT,
+    NO_PLATEAU,
+    WINDOW_OPEN,
+)
+REFUSED: tuple[str, ...] = (TOO_SHORT, NO_PLATEAU, WINDOW_OPEN)  # raise by default
 
 # Relative tolerance on the uniformity of a TimeResolvedResult's frame times.
 SPACING_TOLERANCE: float = 1e-9
@@ -90,21 +107,30 @@ class AutocorrelationTime:
     ----------
     tau : Estimate
         tau_int in the time units of ``spacing``, and its delete-one-replica
-        jackknife error (Madras-Sokal ``tau sqrt(2 (2W + 1) / n)`` for one
-        replica). Unless ``status`` is :data:`RESOLVED` it is not a
-        decorrelation time: a bound below one spacing, or the sum at
-        ``W = n // 2`` (window open), or a value the series is too short for.
+        jackknife error, with M - 1 degrees of freedom (use t_(M-1)
+        quantiles; for one replica the Madras-Sokal ``|tau| sqrt(2 (2W + 1)
+        / n)``, which overstates the s.d. by about a quarter). Unless
+        ``status`` is :data:`RESOLVED` it is not a decorrelation time: under
+        :data:`BELOW_SPACING` only tau_int < spacing is supported (the value
+        may even be negative for an anticorrelated series); otherwise it is
+        an overestimate (:data:`WINDOW_SENSITIVE`), the sum at ``W = n // 2``
+        (window open), or a value the series is too short for.
     window : IntArray
         W, the last lag summed, in samples (``n // 2`` if the window is open).
     autocorrelation : FloatArray
         rho_j for j = 0 .. n // 2, shape (n // 2 + 1, ...).
     status : StrArray
-        :data:`RESOLVED`, :data:`BELOW_SPACING`, :data:`WINDOW_OPEN` or
-        :data:`TOO_SHORT`.
+        One of :data:`STATUSES`; those in :data:`REFUSED` raise unless
+        ``allow_unresolved``.
+    window_sensitivity : FloatArray
+        ``max |tau(W') - tau(W)|`` over W' in [W, 2W] (capped at n // 2), in
+        jackknife errors; above ``DETECTION_Z`` the status is
+        :data:`WINDOW_SENSITIVE`. About 1 for a monotone decay.
     drift_z : FloatArray
         Paired t (M - 1 degrees of freedom) of the second half's mean minus
-        the first half's, across replicas; a stationarity guard (``|z| > 3`` is a
-        drift). NaN for one replica, which has no spread.
+        the first half's, across replicas; a stationarity guard (beyond the
+        ``DETECTION_Z`` quantile it is a drift). NaN for one replica, which
+        has no spread.
     block : Estimate or None
         tau_int from the block scan, ``(spacing / 2) n se^2 / C_0`` averaged
         over replicas (se each replica's ``block_average`` error), with the
@@ -112,15 +138,17 @@ class AutocorrelationTime:
         replica); None when n < ``BLOCK_PLATEAU_MIN_COUNT``.
     block_converged : BoolArray or None
         Whether every replica's scan found a plateau; where it did not, the
-        block value is a lower bound. Where no replica's scan found one, the
-        status is :data:`TOO_SHORT` (with fewer than
+        block value is a lower bound. With fewer than
+        ``AUTOCORRELATION_PLATEAU_REPLICAS`` replicas, where no replica's scan
+        found one, the status is :data:`NO_PLATEAU` (with fewer than
         ``BLOCK_PLATEAU_MIN_COUNT`` samples there is no scan and no such
         check).
     consistent : BoolArray or None
-        Whether the scan converged and the two values differ by at most
-        ``DETECTION_Z`` combined standard errors. For an oscillating or
-        hidden slow correlation Sokal's window closes early and the block
-        value is the better one.
+        Whether the scan converged, the window is not sensitive, and the two
+        values differ by at most the ``DETECTION_Z`` t_(M-1) quantile of their
+        combined standard error. A hidden slow mode makes Sokal's window close
+        early and the block value larger; for an oscillating rho neither value
+        is tau_int and both overestimate it.
     spacing : float
         Time between the samples used (after the stride).
     length : int
@@ -146,6 +174,7 @@ class AutocorrelationTime:
     window: IntArray
     autocorrelation: FloatArray
     status: StrArray
+    window_sensitivity: FloatArray
     drift_z: FloatArray
     block: Estimate | None
     block_converged: BoolArray | None
@@ -156,12 +185,23 @@ class AutocorrelationTime:
     convention: str
 
     def __post_init__(self) -> None:
-        for name in _ARRAY_FIELDS:
+        if not isinstance(self.tau, Estimate):
+            raise ValidationError(f"tau must be an Estimate, got {self.tau!r}")
+        if self.block is not None and not isinstance(self.block, Estimate):
+            raise ValidationError(f"block must be an Estimate, got {self.block!r}")
+        shape = self.tau.value.shape
+        for name, (dtype, rows) in _ARRAY_FIELDS.items():
             value = getattr(self, name)
             if value is not None:
-                array = np.array(value)
-                array.setflags(write=False)
+                wanted = (None, *shape) if rows else shape
+                array = frozen_array(value, name=name, dtype=dtype, shape=wanted)
                 object.__setattr__(self, name, array)
+        status = np.array(self.status, dtype=str)
+        if status.shape != shape or not np.isin(status, STATUSES).all():
+            raise ValidationError(f"status must hold {STATUSES}, got {self.status!r}")
+        status.setflags(write=False)
+        object.__setattr__(self, "status", status)
+        _check_scalars(self.spacing, self.length, self.replica_count, self.convention)
 
     @property
     def resolved(self) -> BoolArray:
@@ -172,12 +212,13 @@ class AutocorrelationTime:
         """Return whether every field is equal, NaN matching NaN."""
         if not isinstance(other, AutocorrelationTime):
             return NotImplemented
-        for name in _ARRAY_FIELDS:
+        for name in (*_ARRAY_FIELDS, "status"):
             mine, theirs = getattr(self, name), getattr(other, name)
             if (mine is None) != (theirs is None):
                 return False
-            if mine is not None and not np.array_equal(
-                mine, theirs, equal_nan=mine.dtype.kind == "f"
+            if mine is not None and (
+                mine.dtype != theirs.dtype
+                or not np.array_equal(mine, theirs, equal_nan=mine.dtype.kind == "f")
             ):
                 return False
         return bool(
@@ -194,19 +235,21 @@ class AutocorrelationTime:
         return (type(self), tuple(getattr(self, name) for name in _FIELDS))
 
 
-_ARRAY_FIELDS: tuple[str, ...] = (
-    "window",
-    "autocorrelation",
-    "status",
-    "drift_z",
-    "block_converged",
-    "consistent",
-)
+# The array fields, their dtype and whether they have a lag axis first.
+_ARRAY_FIELDS: dict[str, tuple[type, bool]] = {
+    "window": (np.int64, False),
+    "autocorrelation": (np.float64, True),
+    "window_sensitivity": (np.float64, False),
+    "drift_z": (np.float64, False),
+    "block_converged": (np.bool_, False),
+    "consistent": (np.bool_, False),
+}
 _FIELDS: tuple[str, ...] = (
     "tau",
     "window",
     "autocorrelation",
     "status",
+    "window_sensitivity",
     "drift_z",
     "block",
     "block_converged",
@@ -296,9 +339,10 @@ def autocorrelation_time(
     window : float, optional
         Sokal's factor c. Default ``conventions.AUTOCORRELATION_WINDOW``.
     allow_unresolved : bool, optional
-        Report a window that does not close by n // 2, or a series shorter
-        than ``AUTOCORRELATION_MIN_LENGTH`` tau_int or without a block
-        plateau in any replica, in ``status`` instead of raising. Default False.
+        Report the :data:`REFUSED` statuses (a window that does not close by
+        n // 2, a series too short for its tau_int, or, for M <
+        ``AUTOCORRELATION_PLATEAU_REPLICAS``, no block plateau in any
+        replica) in ``status`` instead of raising. Default False.
 
     Returns
     -------
@@ -312,10 +356,12 @@ def autocorrelation_time(
         If the samples are not as :func:`autocorrelation` needs (after the
         stride), a result kept no samples, is not a frame result, or has
         non-uniform times or times that contradict ``spacing``; if
-        ``spacing``, ``stride`` or ``window`` is not positive (and finite,
-        and an integer for ``stride``); if the replicas left after deleting
-        one are constant; or, unless ``allow_unresolved``, if a window does
-        not close or the series is too short.
+        ``spacing``, ``stride`` or ``window`` is not a positive number (and
+        finite, and an integer for ``stride``), or ``allow_unresolved`` not a
+        bool; if the replicas left after deleting one are constant; or,
+        unless ``allow_unresolved``, if a window does not close, the series is
+        too short, or (M < ``AUTOCORRELATION_PLATEAU_REPLICAS``) no replica's
+        block scan finds a plateau.
 
     Examples
     --------
@@ -336,29 +382,38 @@ def autocorrelation_time(
     """
     x, shape, step = _input(samples, spacing)
     _positive_int(stride, "stride")
-    if not (np.isfinite(window) and window > 0.0):
-        raise ValidationError(f"window must be positive and finite, got {window!r}")
+    factor = _window_factor(window)
+    if not isinstance(allow_unresolved, bool | np.bool_):
+        raise ValidationError(
+            f"allow_unresolved must be a bool, got {allow_unresolved!r}"
+        )
     x, _ = _samples(x[::stride])
     step *= stride
     n, replicas, _ = x.shape
     lag = n // 2
     cov = _autocovariance(x, lag)
     rho = cov / cov[0]
-    tau, w, closed = _sokal(rho, float(window))
+    tau, w, closed = _sokal(rho, factor)
+    # D-116: |tau|, since tau(W) < 0 for an anticorrelated replica
+    error = (
+        _jackknife(x, w) if replicas > 1 else np.abs(tau) * np.sqrt(2 * (2 * w + 1) / n)
+    )
+    sensitivity = _window_sensitivity(rho, w, error)
     block, converged, plateau = _block_tau(x, cov[0])
-    status = _status(tau, closed, n, plateau)
+    gate = plateau if replicas < AUTOCORRELATION_PLATEAU_REPLICAS else None
+    status = _status(tau, error, closed, n, gate, sensitivity)
     if not allow_unresolved:
-        _require_resolved(status, tau, w, n)
-    error = _jackknife(x, w) if replicas > 1 else tau * np.sqrt(2 * (2 * w + 1) / n)
+        _require_resolved(status, tau, error, w, n, shape)
     consistent = None
     if block is not None and converged is not None:
-        gap = np.abs(block[0] - tau) <= DETECTION_Z * np.hypot(block[1], error)
-        consistent = (converged & gap).reshape(shape)
+        agree = _consistent(block, converged, tau, error, sensitivity, replicas)
+        consistent = agree.reshape(shape)
     return AutocorrelationTime(
         tau=Estimate((step * tau).reshape(shape), (step * error).reshape(shape)),
         window=w.reshape(shape),
         autocorrelation=rho.reshape(lag + 1, *shape),
         status=status.reshape(shape),
+        window_sensitivity=sensitivity.reshape(shape),
         drift_z=_drift_z(x).reshape(shape),
         block=None
         if block is None
@@ -379,7 +434,9 @@ def autocorrelation_time(
 # ============================================================
 
 
-def _samples(samples: ArrayLike) -> tuple[FloatArray, tuple[int, ...]]:
+def _samples(
+    samples: ArrayLike, *, normalise: bool = True
+) -> tuple[FloatArray, tuple[int, ...]]:
     """Return samples as (n, M, K) floats and the value shape; raise if unusable."""
     try:
         array = np.asarray(samples)
@@ -394,9 +451,9 @@ def _samples(samples: ArrayLike) -> tuple[FloatArray, tuple[int, ...]]:
     if array.shape[0] < 2:
         raise ValidationError(f"samples need at least 2 times, got {array.shape[0]}")
     shape = tuple(int(s) for s in array.shape[2:])
-    x = np.asarray(array, dtype=np.float64).reshape(*array.shape[:2], -1)
-    if x.size == 0:
+    if array.size == 0:  # D-121: before the reshape, which cannot infer -1
         raise ValidationError(f"samples have no values, shape {array.shape}")
+    x = np.asarray(array, dtype=np.float64).reshape(*array.shape[:2], -1)
     if not np.all(np.isfinite(x)):
         raise ValidationError("every sample must be finite")
     flat = x.reshape(-1, x.shape[2])
@@ -407,7 +464,7 @@ def _samples(samples: ArrayLike) -> tuple[FloatArray, tuple[int, ...]]:
             f"component {tuple(int(i) for i in index)} is constant over every "
             "replica and time: it has no autocorrelation"
         )
-    return x, shape
+    return (_normalised(x) if normalise else x), shape
 
 
 def _input(
@@ -416,12 +473,13 @@ def _input(
     """Return the raw samples, their value shape and the spacing."""
     if spacing is not None and not (
         isinstance(spacing, int | float | np.number)
+        and not isinstance(spacing, bool | np.bool_)
         and np.isfinite(spacing)
         and spacing > 0
     ):
         raise ValidationError(f"spacing must be positive and finite, got {spacing!r}")
     if not isinstance(samples, TimeResolvedResult):
-        x, shape = _samples(samples)
+        x, shape = _samples(samples, normalise=False)
         return x, shape, 1.0 if spacing is None else float(spacing)
     if samples.kind != "frame":
         raise ValidationError(f"need a frame result, got kind {samples.kind!r}")
@@ -429,11 +487,13 @@ def _input(
         raise ValidationError(
             "the result kept no samples; evaluate with retain_samples=True"
         )
-    x, shape = _samples(samples.samples)
+    x, shape = _samples(samples.samples, normalise=False)
     times = samples.times
     step = float(times[-1] - times[0]) / (times.size - 1)
     if step <= 0 or np.max(np.abs(np.diff(times) - step)) > SPACING_TOLERANCE * step:
-        raise ValidationError(f"the frame times are not uniform: {times.tolist()[:8]}")
+        raise ValidationError(
+            f"the frame times are not uniform and increasing: {times.tolist()[:8]}"
+        )
     if spacing is not None and not np.isclose(spacing, step, rtol=SPACING_TOLERANCE):
         raise ValidationError(f"spacing {spacing} contradicts the frame times ({step})")
     return x, shape, step
@@ -468,7 +528,7 @@ def _autocovariance(x: FloatArray, lag: int) -> FloatArray:
     sums = fft.irfft(spectrum * spectrum.conj(), n=size, axis=0)[: lag + 1]
     counts = (n - np.arange(lag + 1, dtype=np.float64))[:, None]
     cov: FloatArray = sums.mean(axis=1) / counts
-    if np.any(cov[0] <= 0.0):  # cannot happen once _samples refused constants
+    if np.any(cov[0] <= 0.0):  # a constant subset (normalised, so no underflow)
         raise ValidationError("a component has zero variance")
     return cov
 
@@ -486,41 +546,137 @@ def _sokal(rho: FloatArray, c: float) -> tuple[FloatArray, IntArray, BoolArray]:
 
 
 def _status(
-    tau: FloatArray, closed: BoolArray, n: int, plateau: BoolArray | None
+    tau: FloatArray,
+    error: FloatArray,
+    closed: BoolArray,
+    n: int,
+    plateau: BoolArray | None,
+    sensitivity: FloatArray,
 ) -> StrArray:
     """Return the status of each component (``conventions.AUTOCORRELATION_TIME``).
 
-    D-115: a run about as long as its correlation time can close the window
-    on the false decay of a self-centred autocovariance; the block scans then
-    find no plateau, so a component where no replica's scan has one is too
-    short. (Requiring every replica's plateau would refuse ~15 % of sixteen
-    good AR(1) replicas, since the scan misses ~1 % of plateaus.)
+    D-115: with few replicas a run about as long as its correlation time can
+    close the window on the false decay of a self-centred autocovariance; the
+    block scans then find no plateau, so ``plateau`` (given for M <
+    ``AUTOCORRELATION_PLATEAU_REPLICAS``) refuses it. With more replicas the
+    pooled centring prevents that, and the length rule with its margin of
+    se decides alone (D-119).
     """
     status = np.full(tau.shape, RESOLVED, dtype="<U16")
     status[tau < 1.0] = BELOW_SPACING
-    status[closed & (n < AUTOCORRELATION_MIN_LENGTH * tau)] = TOO_SHORT
+    status[sensitivity > DETECTION_Z] = WINDOW_SENSITIVE
+    margin = tau + AUTOCORRELATION_LENGTH_MARGIN * error
+    status[closed & (n < AUTOCORRELATION_MIN_LENGTH * margin)] = TOO_SHORT
     if plateau is not None:
-        status[closed & ~plateau] = TOO_SHORT
+        status[closed & ~plateau] = NO_PLATEAU
     status[~closed] = WINDOW_OPEN
     return status
 
 
-def _require_resolved(status: StrArray, tau: FloatArray, w: IntArray, n: int) -> None:
-    """Raise for the first component whose window is open or series too short."""
+def _require_resolved(
+    status: StrArray,
+    tau: FloatArray,
+    error: FloatArray,
+    w: IntArray,
+    n: int,
+    shape: tuple[int, ...],
+) -> None:
+    """Raise for the first component whose status is one of :data:`REFUSED`."""
+    needed = AUTOCORRELATION_MIN_LENGTH * (tau + AUTOCORRELATION_LENGTH_MARGIN * error)
     for k, label in enumerate(status):
-        if label == WINDOW_OPEN:
-            raise ValidationError(
-                f"component {k}: the window does not close by lag {w[k]} = n // 2 "
-                f"(tau({w[k]}) = {tau[k]:.4g} samples); the series is correlated "
-                "over its whole length. Run longer or pass allow_unresolved=True"
-            )
-        if label == TOO_SHORT:
-            raise ValidationError(
-                f"component {k}: the series is too short for its correlation "
-                f"({n} samples; {AUTOCORRELATION_MIN_LENGTH:g} tau_int = "
-                f"{AUTOCORRELATION_MIN_LENGTH * tau[k]:.4g}, or no replica's block "
-                "scan has a plateau); run longer or pass allow_unresolved=True"
-            )
+        if label not in REFUSED:
+            continue
+        where = tuple(int(i) for i in np.unravel_index(k, shape)) if shape else ()
+        reason = {
+            WINDOW_OPEN: f"the window does not close by lag {w[k]} = n // 2 "
+            f"(tau({w[k]}) = {tau[k]:.4g} samples); the series is correlated "
+            "over its whole length",
+            TOO_SHORT: f"the series is too short: {n} samples < "
+            f"{AUTOCORRELATION_MIN_LENGTH:g} (tau_int + "
+            f"{AUTOCORRELATION_LENGTH_MARGIN:g} se) = {needed[k]:.4g}",
+            NO_PLATEAU: "no plateau in any replica's block scan, so with "
+            f"fewer than {AUTOCORRELATION_PLATEAU_REPLICAS} replicas the run is "
+            f"not shown to be long against its correlation (tau_int = {tau[k]:.4g} "
+            "samples is likely an underestimate)",
+        }[str(label)]
+        raise ValidationError(
+            f"component {where}: {reason}. Run longer, add replicas, or pass "
+            "allow_unresolved=True"
+        )
+
+
+def _window_factor(window: object) -> float:
+    """Return Sokal's factor as a float; raise unless a positive finite number."""
+    if (
+        isinstance(window, bool | np.bool_)
+        or not isinstance(window, int | float | np.number)
+        or not (np.isfinite(window) and window > 0.0)
+    ):
+        raise ValidationError(f"window must be positive and finite, got {window!r}")
+    return float(window)
+
+
+def _normalised(x: FloatArray) -> FloatArray:
+    """Return x centred on its pooled mean and scaled to unit range (D-121).
+
+    Every estimate here is invariant under an affine map, and this keeps the
+    products of the autocovariance away from overflow and underflow.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        centred = x - x.mean(axis=(0, 1))
+        scale = np.max(np.abs(centred), axis=(0, 1))
+        result: FloatArray = centred / scale
+    if not np.all(np.isfinite(result)):
+        raise ValidationError("the samples are too large to average (overflow)")
+    return result
+
+
+def _window_sensitivity(rho: FloatArray, w: IntArray, error: FloatArray) -> FloatArray:
+    """Return max |tau(W') - tau(W)| over W' in [W, min(2W, n // 2)], in errors."""
+    lag = rho.shape[0] - 1
+    partial = 0.5 + np.cumsum(rho[1:], axis=0)  # tau(W') for W' = 1 .. lag
+    lags = np.arange(1, lag + 1)[:, None]
+    inside = (lags >= w) & (lags <= np.minimum(2 * w, lag))
+    at_w = partial[w - 1, np.arange(rho.shape[1])]
+    swing = np.where(inside, np.abs(partial - at_w), 0.0).max(axis=0)
+    sensitivity = np.where(swing > 0.0, np.inf, 0.0)
+    np.divide(swing, error, out=sensitivity, where=error > 0.0)
+    return sensitivity
+
+
+def _consistent(
+    block: _BlockTau,
+    converged: BoolArray,
+    tau: FloatArray,
+    error: FloatArray,
+    sensitivity: FloatArray,
+    replicas: int,
+) -> BoolArray:
+    """Return where the block value agrees with tau at the DETECTION_Z quantile."""
+    quantile = critical_value(replicas) if replicas > 1 else DETECTION_Z
+    gap = np.abs(block[0] - tau) <= quantile * np.hypot(block[1], error)
+    return np.asarray(converged & gap & (sensitivity <= DETECTION_Z))
+
+
+def _check_scalars(
+    spacing: object, length: object, replicas: object, convention: object
+) -> None:
+    """Raise unless the scalar fields of :class:`AutocorrelationTime` are valid."""
+    if (
+        isinstance(spacing, bool)
+        or not isinstance(spacing, int | float | np.number)
+        or not (np.isfinite(spacing) and spacing > 0)
+    ):
+        raise ValidationError(f"spacing must be positive and finite, got {spacing!r}")
+    for name, value, low in (("length", length, 2), ("replica_count", replicas, 1)):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | np.integer)
+            or value < low
+        ):
+            raise ValidationError(f"{name} must be an integer >= {low}, got {value!r}")
+    if not isinstance(convention, str):
+        raise ValidationError(f"convention must be a string, got {convention!r}")
 
 
 def _jackknife(x: FloatArray, w: IntArray) -> FloatArray:

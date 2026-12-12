@@ -9,7 +9,7 @@ from hypothesis.extra import numpy as hnp
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.topology import ChainTopology, linear_chains
-from tests.conftest import random_walk_frame
+from tests.conftest import ar1_ensemble, random_walk_frame
 
 finite = st.floats(
     -1e3, 1e3, allow_nan=False, allow_infinity=False, allow_subnormal=False
@@ -322,13 +322,7 @@ def ar1_cases(draw: st.DrawFn) -> tuple[float, np.ndarray]:
     phi in [0, 0.8] (tau_int up to 4.5 spacings), n in [128, 512], M in [1, 5];
     the noise comes from a drawn seed, so a failure replays.
     """
-    from scipy.signal import lfilter
-
     phi = draw(st.floats(0.0, 0.8))
     n = draw(st.integers(128, 512))
     replicas = draw(st.integers(1, 5))
-    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
-    noise = rng.normal(size=(replicas, n))
-    noise[:, 0] /= np.sqrt(1.0 - phi**2)
-    series = lfilter([1.0], [1.0, -phi], noise, axis=1)
-    return phi, np.ascontiguousarray(series.T)
+    return phi, ar1_ensemble(phi, n, replicas, draw(st.integers(0, 2**32 - 1)))

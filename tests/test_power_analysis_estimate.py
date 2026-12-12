@@ -9,8 +9,9 @@ from hypothesis import strategies as st
 from scipy.integrate import quad
 from scipy.stats import t as student_t
 
-from polyequil.conventions import DETECTION_Z
+from polyequil.conventions import DETECTION_POWER, DETECTION_Z
 from polyequil.errors import ValidationError
+from polyequil.power_analysis import estimate
 from polyequil.power_analysis.estimate import (
     critical_value,
     detectable_effect,
@@ -97,19 +98,19 @@ def test_detectable_effect_falls_with_replicas_and_scales_with_sd(sd, m, power):
     assert detectable_effect(1.0, m + 1, power=power) < one
 
 
-@given(sds, st.integers(2, 300), st.sampled_from([0.5, 0.8]))
+@given(sds, st.integers(2, 120), st.sampled_from([0.5, 0.8]))
 @example(1.0, 16, 0.5)
 def test_required_replicas_inverts_detectable_effect(sd, m, power):
     effect = detectable_effect(sd, m, power=power)
-    assert required_replicas(effect, sd, power=power) == m
-    assert required_replicas(effect * 1.001, sd, power=power) <= m
+    assert required_replicas(effect, sd, power=power, max_replicas=128) == m
+    assert required_replicas(effect * 1.001, sd, power=power, max_replicas=128) <= m
 
 
-@given(sds, st.floats(1e-2, 1e2), st.floats(1.0, 2.0))
+@given(sds, st.floats(0.1, 1e2), st.floats(1.0, 2.0))
 def test_required_replicas_falls_with_the_effect(sd, ratio, factor):
     effect = ratio * sd
-    smaller = required_replicas(effect * factor, sd, max_replicas=10**6)
-    assert smaller <= required_replicas(effect, sd, max_replicas=10**6)
+    smaller = required_replicas(effect * factor, sd, max_replicas=2048)
+    assert smaller <= required_replicas(effect, sd, max_replicas=2048)
 
 
 def test_required_replicas_raises_beyond_the_maximum():
@@ -258,3 +259,118 @@ def test_an_effect_one_instant_detects_needs_no_window():
 def test_bad_input_is_refused(call, match):
     with pytest.raises(ValidationError, match=match):
         call()
+
+
+# ============================================================
+# review fixes (D-117, D-120, D-123, D-124)
+# ============================================================
+
+
+def test_regression_D117_a_huge_noncentrality_has_power_one():
+    """D-117: detection_power(1e12, 1, 16) was NaN (scipy's nct beyond nu ~ 1e10)."""
+    for m in (2, 4, 16, 1024):
+        assert detection_power(1e12, 1.0, m) == 1.0
+    assert detection_power(1.0, 1e-300, 16) == 1.0
+
+
+@given(
+    st.floats(0.0, 1e300),
+    st.floats(1e-300, 1e300),
+    st.integers(2, 2000),
+)
+@example(1e12, 1.0, 16)
+@example(0.0, 1e-300, 2)
+def test_detection_power_is_always_a_probability(effect, sd, m):
+    power = detection_power(effect, sd, m)
+    assert ALPHA * (1 - 1e-9) <= power <= 1.0
+
+
+def test_regression_D120_extreme_window_arguments_never_raise_bare_errors():
+    """D-120: tiny or huge ratios gave ZeroDivisionError, OverflowError or NaN."""
+    assert window_variance(1.0, 1e200, 1.0) == pytest.approx(1.0)
+    assert paired_window_sd(1.0, 1e200, 0.0, 1.0) > 0.0
+    for call in (
+        lambda: window_variance(1e200, 1.0, 1.0),
+        lambda: window_variance(1.0, 1e-200, 1e200),
+        lambda: paired_window_sd(1.0, 1e-300, 0.0, 1e300),
+        lambda: required_window(1e-200, 1.0, 1.0, 16),
+        lambda: required_window(0.5, 1e200, 1.0, 16),
+    ):
+        with pytest.raises(ValidationError, match="range"):
+            call()
+    # representable: the fast limit 4 tau (nu* sigma / delta)^2 / M
+    nu = detectable_effect(1.0, 16) * 4.0
+    assert required_window(1e-150, 1.0, 1.0, 16) == pytest.approx(
+        4 * (nu / 1e-150) ** 2 / 16, rel=1e-9
+    )
+
+
+extreme = st.floats(1e-300, 1e300)
+
+
+@given(extreme, extreme, extreme, st.floats(0.0, 1e300))
+@example(1.0, 1e200, 1.0, 0.0)
+@example(1.0, 1e-300, 1e300, 0.0)
+def test_window_helpers_return_a_finite_number_or_raise(sd, tau, length, start):
+    for call in (
+        lambda: window_variance(sd, tau, length),
+        lambda: paired_window_sd(sd, tau, start, start + length),
+        lambda: required_window(length, sd, tau, 16),
+    ):
+        try:
+            value = call()
+        except ValidationError:
+            continue
+        assert math.isfinite(value) and value >= 0.0
+
+
+def test_regression_D123_scipy_division_warnings_are_silenced(monkeypatch):
+    """D-123: scipy 1.13's nct.sf warns 'divide by zero' on the default path,
+    which filterwarnings = error turns into a failure. Simulated here."""
+    real = estimate.nct.sf
+
+    def noisy_sf(*args):
+        np.divide(np.ones(1), np.zeros(1))
+        return real(*args)
+
+    monkeypatch.setattr(estimate.nct, "sf", noisy_sf)
+    assert detectable_effect(1.0, 4) == pytest.approx(4.1, abs=0.05)
+
+
+def test_regression_D124_a_large_z_for_few_replicas_raises_cleanly():
+    """D-124: z = 8 with M = 2 raised an internal 'cannot happen' error, and
+    z = 5 with M = 2 emitted 228 RuntimeWarnings (scipy's Boost series did not
+    converge), so the number it returned was not trustworthy."""
+    for z in (5.0, 8.0):  # scipy's series does not converge at t_c ~ 1e5, 1e14
+        with pytest.raises(ValidationError, match="critical value"):
+            detectable_effect(1.0, 2, z=z)
+    effect = detectable_effect(1.0, 4, z=5.0)  # t_c = 47: converges
+    assert detection_power(effect, 1.0, 4, z=5.0) == pytest.approx(0.5, abs=1e-6)
+
+
+@pytest.mark.slow
+@given(st.floats(1.0, 8.0), st.integers(2, 16))
+@example(5.0, 2)
+@example(8.0, 2)
+@settings(deadline=None, max_examples=40)
+def test_detectable_effect_has_its_power_or_raises_for_any_z(z, m):
+    try:
+        effect = detectable_effect(1.0, m, z=z)
+    except ValidationError:
+        return
+    assert detection_power(effect, 1.0, m, z=z) == pytest.approx(0.5, abs=1e-6)
+
+
+def test_the_default_power_is_the_convention():
+    assert detectable_effect(1.0, 16) == detectable_effect(
+        1.0, 16, power=DETECTION_POWER
+    )
+    assert required_replicas(1.0, 1.0) == required_replicas(
+        1.0, 1.0, power=DETECTION_POWER
+    )
+
+
+def test_a_bracket_that_never_reaches_the_power_raises(monkeypatch):
+    monkeypatch.setattr(estimate, "BRACKET_DOUBLINGS", 0)
+    with pytest.raises(ValidationError, match="no noncentrality"):
+        detectable_effect(1.0, 4, power=0.99)

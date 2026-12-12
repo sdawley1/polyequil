@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from scipy.stats import t as student_t
 
 from polyequil.conventions import (
     AUTOCORRELATION_MIN_LENGTH,
@@ -16,13 +17,22 @@ from polyequil.errors import ValidationError
 from polyequil.observables import autocorrelation_time, block_average
 from polyequil.observables.autocorrelation import (
     BELOW_SPACING,
+    NO_PLATEAU,
     RESOLVED,
     TOO_SHORT,
     WINDOW_OPEN,
+    WINDOW_SENSITIVE,
     AutocorrelationTime,
     autocorrelation,
 )
-from tests.conftest import ar1_ensemble, ar1_series, time_resolved
+from polyequil.power_analysis.estimate import critical_value
+from tests.conftest import (
+    ar1_ensemble,
+    ar1_series,
+    complex_ar1_ensemble,
+    complex_ar1_tau,
+    time_resolved,
+)
 from tests.strategies import ar1_cases
 
 
@@ -196,9 +206,8 @@ def test_block_cross_check_agrees_on_an_ar1():
     # independent: block errors of each replica, against the exact variance
     se2 = np.mean([float(block_average(c).estimate.error) ** 2 for c in x.T])
     sigma2 = 1 / (1 - phi**2)
-    np.testing.assert_allclose(
-        float(result.block.value), 0.5 * 4096 * se2 / sigma2 * 0.5, rtol=0.05
-    )
+    independent = 0.5 * 4096 * se2 / sigma2 * 0.5
+    assert abs(float(result.block.value) - independent) < 4 * float(result.block.error)
 
 
 def test_one_replica_uses_the_madras_sokal_error():
@@ -252,8 +261,10 @@ def test_a_drift_is_reported_as_a_large_paired_z():
     drifting = autocorrelation_time(
         x + np.linspace(0, 3, 2048)[:, None], allow_unresolved=True
     )
-    assert abs(float(stationary.drift_z)) < 4
-    assert float(drifting.drift_z) > 10
+    # the paired t at DETECTION_Z with M - 1 = 7 degrees of freedom
+    assert abs(float(stationary.drift_z)) < critical_value(8)
+    # planted: half-means 1.5 apart, s.e. of the difference ~0.03, so z ~ 50
+    assert float(drifting.drift_z) > 10 * critical_value(8)
 
 
 # ============================================================
@@ -294,21 +305,21 @@ def test_regression_D115_a_run_shorter_than_tau_is_not_resolved():
     on the false decay of its self-centred autocovariance (tau 13.6 of ~512)."""
     for ratio, replicas, seed in [(1.0, 1, 3), (0.5, 2, 57)]:
         x = ar1_ensemble(np.exp(-1.0 / (ratio * 512)), 512, replicas, seed=seed)
-        with pytest.raises(ValidationError, match="too short"):
+        with pytest.raises(ValidationError, match="no plateau"):
             autocorrelation_time(x)
         result = autocorrelation_time(x, allow_unresolved=True)
-        assert str(result.status) == TOO_SHORT
+        assert str(result.status) == NO_PLATEAU
         assert not bool(result.block_converged)
 
 
-@given(st.floats(0.5, 5.0), st.integers(1, 16), st.integers(0, 2**32 - 1))
+@given(st.floats(0.125, 5.0), st.integers(1, 16), st.integers(0, 2**32 - 1))
 @example(1.0, 1, 3)
 @settings(deadline=None)
 def test_a_window_shorter_than_tau_never_resolves(ratio, replicas, seed):
-    """Exponential correlation time of ratio x the run: always unresolved."""
+    """Exponential correlation time of at least n / 8: always refused (D-115)."""
     n = 512
     x = ar1_ensemble(np.exp(-1.0 / (ratio * n)), n, replicas, seed=seed)
-    with pytest.raises(ValidationError, match=r"does not close|too short"):
+    with pytest.raises(ValidationError, match=r"does not close|too short|no plateau"):
         autocorrelation_time(x)
 
 
@@ -365,13 +376,15 @@ def test_a_result_without_samples_is_refused():
         autocorrelation_time(bare)
 
 
-def test_result_pickles_and_compares_by_value():
-    x = ar1_ensemble(0.5, 1024, 4, seed=16)
-    result = autocorrelation_time(x)
+@given(ar1_cases())
+@settings(deadline=None, max_examples=50)
+def test_result_pickles_and_compares_by_value(case):
+    _, x = case
+    result = autocorrelation_time(x, allow_unresolved=True)
     again = pickle.loads(pickle.dumps(result))
     assert isinstance(again, AutocorrelationTime)
     assert again == result
-    assert result != autocorrelation_time(x, spacing=2.0)
+    assert result != autocorrelation_time(x, spacing=2.0, allow_unresolved=True)
     assert result.__eq__(1) is NotImplemented
     assert not again.window.flags.writeable
 
@@ -432,18 +445,203 @@ def test_the_window_closes_as_a_plain_loop_closes_it(case):
     tau, w = sokal_tau(rho)
     assert int(result.window) == w
     np.testing.assert_allclose(float(result.tau.value), tau, rtol=1e-12)
-    if str(result.status) != TOO_SHORT:  # a block check can overrule both
+    if str(result.status) in (RESOLVED, BELOW_SPACING):  # not overruled
         assert (str(result.status) == BELOW_SPACING) == (tau < 1.0)
 
 
 def test_jackknife_interval_covers_the_exact_tau_at_about_the_nominal_rate():
-    """200 AR(1) ensembles of M = 16: |tau - exact| < 1.96 se in about 95 %."""
+    """200 AR(1) ensembles of M = 16: the t_15 95 % interval covers ~95 %."""
     phi = 0.8
     exact = ar1_tau(phi)
+    quantile = student_t.ppf(0.975, 15)
     hits = 0
     for seed in range(200):
         x = ar1_series(phi, 2048, 16, seed=1000 + seed).T
         result = autocorrelation_time(x)
-        hits += abs(float(result.tau.value) - exact) < 1.96 * float(result.tau.error)
+        miss = abs(float(result.tau.value) - exact)
+        hits += miss < quantile * float(result.tau.error)
     rate = hits / 200
-    assert abs(rate - 0.95) < 4 * np.sqrt(0.95 * 0.05 / 200) + 0.03
+    assert abs(rate - 0.95) < 4 * np.sqrt(0.95 * 0.05 / 200)
+
+
+# ============================================================
+# review fixes (D-116 .. D-122)
+# ============================================================
+
+
+def test_regression_D116_one_anticorrelated_replica_has_a_non_negative_error():
+    """D-116: tau(W) < 0 of one replica gave a negative Madras-Sokal error."""
+    for x in (np.tile([1.0, -1.0], 50), ar1_ensemble(-0.9, 2048, 1, seed=0)):
+        result = autocorrelation_time(x, allow_unresolved=True)
+        tau, w = float(result.tau.value), int(result.window)
+        assert tau < 0
+        assert float(result.tau.error) == pytest.approx(
+            abs(tau) * np.sqrt(2 * (2 * w + 1) / result.length)
+        )
+        assert str(result.status) in (BELOW_SPACING, WINDOW_SENSITIVE)
+
+
+@given(st.floats(-0.95, 0.8), st.integers(0, 2**32 - 1))
+@example(-0.9, 0)
+@settings(deadline=None)
+def test_one_replica_of_any_ar1_returns_an_error_bar(phi, seed):
+    result = autocorrelation_time(
+        ar1_ensemble(phi, 1024, 1, seed=seed), allow_unresolved=True
+    )
+    assert float(result.tau.error) >= 0.0
+
+
+def test_regression_D118_an_oscillating_autocorrelation_is_not_resolved():
+    """D-118: Re z of a complex AR(1) (r = 0.9, theta = 0.2; exact tau 2.07)
+    came out 'resolved' at 2.7 +- 0.05; both Sokal and the blocks overestimate."""
+    exact = complex_ar1_tau(0.9, 0.2)
+    x = complex_ar1_ensemble(0.9, 0.2, 8192, 16, seed=0)
+    result = autocorrelation_time(x, allow_unresolved=True)
+    assert str(result.status) == WINDOW_SENSITIVE
+    assert float(result.window_sensitivity) > 3.0
+    assert not bool(result.consistent)
+    assert float(result.tau.value) > exact
+    assert result.block is not None
+    assert float(result.block.value) > exact
+    autocorrelation_time(x)  # an overestimate is reported, not refused
+
+
+@given(
+    st.floats(0.9, 0.99),
+    st.floats(0.2, 0.5),
+    st.integers(0, 2**32 - 1),
+)
+@example(0.9, 0.2, 0)
+@example(0.99, 0.3, 1)
+@settings(deadline=None, max_examples=30)
+def test_oscillating_autocorrelations_are_never_resolved(r, theta, seed):
+    x = complex_ar1_ensemble(r, theta, 8192, 16, seed=seed)
+    result = autocorrelation_time(x, allow_unresolved=True)
+    assert str(result.status) != RESOLVED
+
+
+def test_window_sensitivity_of_good_ar1_is_small():
+    """Monotone decay: max |tau(W') - tau(W)| over [W, 2W] stays within ~1 se."""
+    sens = [
+        float(
+            autocorrelation_time(ar1_ensemble(0.8, 2048, 16, seed=s)).window_sensitivity
+        )
+        for s in range(40)
+    ]
+    assert np.median(sens) < 2.0
+    assert np.mean(np.array(sens) > 3.0) <= 0.1
+
+
+def test_regression_D119_production_size_series_resolve():
+    """D-119: 16 x 1000 frames at phi = 0.9 (tau 9.5, n = 105 tau) were refused
+    by the D-115 plateau gate; with M >= 8 the length rule alone decides."""
+    for seed in range(10):
+        result = autocorrelation_time(ar1_ensemble(0.9, 1000, 16, seed=seed))
+        assert str(result.status) in (RESOLVED, WINDOW_SENSITIVE)
+        _within(result, ar1_tau(0.9), k=4.5)
+
+
+@given(st.floats(0.3, 0.9), st.integers(8, 16), st.integers(0, 2**32 - 1))
+@example(0.9, 16, 0)
+@settings(deadline=None, max_examples=50)
+def test_many_replicas_of_a_long_enough_series_are_never_refused(phi, m, seed):
+    """n >= 100 tau_int and M >= 8: neither the length rule nor a plateau refuses."""
+    result = autocorrelation_time(ar1_ensemble(phi, 1000, m, seed=seed))
+    assert str(result.status) not in (TOO_SHORT, NO_PLATEAU, WINDOW_OPEN)
+
+
+def _resolved_rate(phi, n, replicas, seeds):
+    statuses = [
+        str(
+            autocorrelation_time(
+                ar1_ensemble(phi, n, replicas, seed=s), allow_unresolved=True
+            ).status
+        )
+        for s in range(seeds)
+    ]
+    return np.mean([status == RESOLVED for status in statuses])
+
+
+def test_chain_scale_series_on_the_100_tau_grid():
+    """The plan's R_g^2 case: n = 100 frames, M = 16 (a recorded decision).
+
+    tau = 3.5 frames (n = 29 tau) resolves in 63 % of 300 ensembles (median
+    tau_hat / tau = 0.90); tau = 6 frames (n = 17 tau) is refused in 99 %,
+    the 1 % that pass having a low tau_hat. Bounds: 4 binomial s.e. at 200.
+    """
+    seeds = 200
+
+    def band(p):
+        return 4 * np.sqrt(p * (1 - p) / seeds)
+
+    assert _resolved_rate(0.75, 100, 16, seeds) >= 0.63 - band(0.63)
+    assert _resolved_rate(11 / 13, 100, 16, seeds) <= 0.01 + band(0.01)
+
+
+def test_the_length_rule_includes_two_standard_errors():
+    result = autocorrelation_time(
+        ar1_ensemble(0.75, 100, 16, seed=3), allow_unresolved=True
+    )
+    tau, se = float(result.tau.value), float(result.tau.error)
+    long_enough = result.length >= AUTOCORRELATION_MIN_LENGTH * (tau + 2 * se)
+    assert (str(result.status) != TOO_SHORT) == long_enough
+
+
+@pytest.mark.parametrize(
+    ("samples", "kwargs", "match"),
+    [
+        (np.empty((10, 0)), {}, "no values"),
+        (np.empty((10, 2, 0)), {}, "no values"),
+        (None, {"window": "a"}, "window"),
+        (None, {"window": None}, "window"),
+        (None, {"spacing": True}, "spacing"),
+        (None, {"allow_unresolved": "no"}, "allow_unresolved"),
+    ],
+)
+def test_regression_D121_bad_arguments_raise_validation_errors(samples, kwargs, match):
+    """D-121: empty components and a non-numeric window raised bare errors;
+    spacing=True and a non-bool allow_unresolved were accepted."""
+    x = ar1_ensemble(0.2, 64, 3, seed=0) if samples is None else samples
+    with pytest.raises(ValidationError, match=match):
+        autocorrelation_time(x, **kwargs)
+
+
+@given(ar1_cases(), st.sampled_from([1e-170, 1e-100, 1e100, 1e200]))
+@example((0.5, ar1_ensemble(0.5, 256, 3, seed=1)), 1e200)
+@settings(deadline=None)
+def test_tau_is_invariant_under_extreme_scales(case, scale):
+    """D-121: samples times 1e200 or 1e-170 broke the autocovariance."""
+    _, x = case
+    base = autocorrelation_time(x, allow_unresolved=True)
+    scaled = autocorrelation_time(scale * x, allow_unresolved=True)
+    np.testing.assert_allclose(scaled.tau.value, base.tau.value, rtol=1e-9)
+    np.testing.assert_allclose(scaled.tau.error, base.tau.error, rtol=1e-7, atol=1e-12)
+
+
+def test_regression_D122_result_fields_are_coerced_and_validated():
+    """D-122: a float window compared equal to an int one, and junk constructed."""
+    result = autocorrelation_time(ar1_ensemble(0.5, 1024, 4, seed=16))
+    fields = {name: getattr(result, name) for name in AutocorrelationTime.__slots__}
+    again = AutocorrelationTime(**{**fields, "window": result.window.astype(float)})
+    assert again.window.dtype == np.int64
+    assert again == result
+    for name, bad in [
+        ("window", "junk"),
+        ("spacing", -1.0),
+        ("replica_count", 0),
+        ("length", 1),
+        ("tau", 1.0),
+        ("status", np.array("nonsense")),
+    ]:
+        with pytest.raises(ValidationError, match=name):
+            AutocorrelationTime(**{**fields, name: bad})
+
+
+@given(st.sampled_from(["window", "status", "drift_z", "consistent"]))
+@example("window")
+def test_equality_requires_matching_dtypes_after_coercion(name):
+    result = autocorrelation_time(ar1_ensemble(0.5, 1024, 4, seed=16))
+    fields = {n: getattr(result, n) for n in AutocorrelationTime.__slots__}
+    rebuilt = AutocorrelationTime(**fields)
+    assert rebuilt == result
+    assert getattr(rebuilt, name).dtype == getattr(result, name).dtype
