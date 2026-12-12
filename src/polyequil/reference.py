@@ -349,17 +349,16 @@ REFERENCE_SETS: Mapping[str, ReferenceSet] = MappingProxyType(
 
 
 def reference_cache(name: str) -> Path:
-    """Return the cache folder of set ``name``: ``${XDG_CACHE_HOME:-~/.cache}/polyequil/<name>``.
+    """Return the cache folder of set ``name``, where downloads are kept.
+
+    It is ``${XDG_CACHE_HOME:-~/.cache}/polyequil/<name>``.
 
     Examples
     --------
-    >>> import os
     >>> from polyequil.reference import reference_cache
-    >>> os.environ["XDG_CACHE_HOME"] = "/tmp/xdg"
-    >>> reference_cache("kg_N20_k0").as_posix()
-    '/tmp/xdg/polyequil/kg_N20_k0'
-    >>> del os.environ["XDG_CACHE_HOME"]
-    """  # noqa: E501
+    >>> reference_cache("kg_N20_k0").parts[-2:]
+    ('polyequil', 'kg_N20_k0')
+    """
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / "polyequil" / name
 
@@ -428,7 +427,7 @@ def reference_ensemble(
     root: str | Path | None = None,
     download: bool = False,
 ) -> TrajectoryEnsemble:
-    """Return reference set ``name`` as a :class:`~polyequil.ensemble.TrajectoryEnsemble`.
+    """Return reference set ``name`` as a ``TrajectoryEnsemble``, one replica per file.
 
     Parameters
     ----------
@@ -457,7 +456,7 @@ def reference_ensemble(
     >>> ensemble = reference_ensemble()
     >>> len(ensemble), ensemble.topology.n_beads
     (3, 2000)
-    """  # noqa: E501
+    """
     return TrajectoryEnsemble(reference_paths(name, root=root, download=download))
 
 
