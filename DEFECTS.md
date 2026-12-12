@@ -106,15 +106,15 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-011 — pair_correlation invariance test assumes distances are bit-identical under an axis permutation
 - **Found:** 2026-12-08, while working on WP7 (`polyequil.kg`); unrelated to it
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/test_pair.py (`test_invariant_under_axis_permutation_reversal_and_images`)
 - **Symptom:** the test requires equal `pair_counts` after permuting the box axes. Permuting the axes changes the order in which the squared components are summed, so a distance can differ in its last bit. The test frames have bonds of exactly 0.97 and the `binnings` strategy can draw `r_max = 0.97`, which puts every bonded pair on the last bin edge: one pair then falls inside for one axis order and outside for another.
 - **Repro:** Hypothesis found it in the default `dev` profile: 7 beads in chains of 2, 2 and 3, `binning=(0.97, 1)`, `axes=[0, 2, 1]`, `image_shift=0` gives `pair_counts` `[3]` against `[2]`. Once found, the example is replayed from the local `.hypothesis` database on every run.
 - **Also seen (2026-12-08):** the same knife edge in a second test of that file, `test_histogram_matches_a_brute_force_double_loop` (and, in later runs the same day, in `test_counts_do_not_depend_on_the_block_size` and `test_invariant_under_translation_and_lattice_shifts`, again with `r_max = 0.97`): with `binning=(0.97, 1)` (9 beads in chains of 2, 5 and 2) the histogram and the test's double loop disagree by one bonded pair that sits on the bin edge, because the two compute the distance in a different order of operations. Found by Hypothesis during a full-suite run and replayed from the local database since.
 - **Also seen (2026-12-11):** `test_invariant_under_translation_and_lattice_shifts` again in a full-suite run of the `dev` profile, with `binning=(0.97, 1)`, two beads in one chain, box lo = (-1, 0, 2), lengths (6, 7, 8), `shift=[0, 0, 0]`, `seed=0`: g(r) 87.889 against 0 (the one bonded pair inside for one frame and outside for the translated one).
 - **Impact:** a test that fails intermittently (and then persistently on that machine). `pair_correlation` itself counts each pair consistently within one call; only the cross-orientation comparison at a knife-edge distance is affected.
-- **Regression test:** none yet.
-- **Fix:** — (options: keep `r_max` and the bin edges off the bond length in the strategy, or compare counts only away from bin edges; changes a WP4 test, so not done here)
+- **Regression test:** tests/test_pair.py::test_regression_D011_bonds_on_the_last_bin_edge, and the four tests above with the recorded repros pinned by `@example` (frames from `random_walk_frame` with chains 2, 2, 3 / seed 5, chains 2, 5, 2 / seed 7, and one chain of 2 / seed 1, all with `binning=(0.97, 1)`)
+- **Fix:** the test claimed more than holds: a pair whose distance equals a bin edge to rounding may fall on either side, depending on the order of the arithmetic. The pair-count comparisons in tests/test_pair.py now go through a bracket: below each edge e, the counted pairs lie between the reference count below e (1 - 1e-12) and below e (1 + 1e-12), which is equality wherever no pair lies within 1e-12 of an edge; g(r) values are compared in the bins whose counts agree. The strategy still draws `r_max = 0.97`, so the tie stays exercised. `pair_correlation` is unchanged.
 
 ## D-012 — prepack's shell structure factor averaged wavevectors of different length in a box that is not cubic
 - **Found:** 2026-12-08, physics review of `polyequil.kg` (WP7)
@@ -238,7 +238,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-024 — the brute-force reference of the pair_correlation test rounds a pair at exactly r_max to the other side
 - **Found:** 2026-12-10, running the default suite while working on WP7 (Grest model); not caused by that work (no file of `polyequil.observables` or tests/test_pair.py is changed on the branch). The cause was found in review the same day.
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/test_pair.py (`test_histogram_matches_a_brute_force_double_loop` with `brute_force_counts`, and the `binnings` strategy with the chains of tests/strategies.py)
 - **Symptom:** the test requires `pair_counts` to equal a double loop that keeps a pair if `r < r_max`. The chains of tests/strategies.py have bonds of exactly 0.97 and `binnings` can draw `r_max = 0.97`, so every bonded pair sits on the last bin edge to within 1e-15. `pair_correlation` and the double loop compute the distance by different arithmetic, and one such pair can fall inside for one and outside for the other: in the frame Hypothesis found (31 beads, box lo = (-1, 0, 2), lengths = (6, 7, 8), binning (0.97, 1)) the counts were [31] against [32]. The same knife edge as D-011, in a second comparison.
 - **Repro:** two unbonded beads 0.97 apart, `r_max = 0.97`, `n_bins = 1`, 2000 random orientations and positions; the count of `pair_correlation` differs from `r < r_max` in 59 of them (the same loop through the test's own `brute_force_counts` and wrapped positions: 55 of 2000):
@@ -265,8 +265,8 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
   print(different)  # 59
   ```
 - **Impact:** a test that fails at random (Hypothesis must draw `r_max = 0.97`; it does not reproduce from a clean example database) and then on every run on the machine that found it, where the example is replayed. Not a wrong g(r): a pair whose distance equals a bin edge to rounding belongs to either side, and `pair_correlation` counts each pair once.
-- **Regression test:** none yet.
-- **Fix:** not fixed; it belongs with D-011, to the owner of the pair_correlation tests (keep `r_max` and the bin edges off the bond length in the strategy, or compare counts away from bin edges).
+- **Regression test:** tests/test_pair.py::test_regression_D024_a_pair_at_r_max_is_counted_on_either_side (the repro above, 500 orientations), and `test_histogram_matches_a_brute_force_double_loop` / `test_counts_do_not_depend_on_the_block_size` with the chains 2, 5, 2 / seed 7 frame pinned by `@example`
+- **Fix:** with D-011: the brute-force comparison checks that the counts of `pair_correlation` lie in the bracket of the reference distances at each bin edge (relative tie width 1e-12), instead of requiring equality with `r < r_max` at a tie.
 
 ## D-025 — stage.in's `ptemp ${tstop}` is ignored: every stage keeps the barostat reference temperature of the switch-on
 - **Found:** 2026-12-10, by the physics review of the shared attractive layer (WP7); confirmed here
