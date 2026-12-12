@@ -454,6 +454,67 @@ def ar1_mean_variance(phi: float, n: int) -> float:
     return float(gamma0 / n * (1.0 + 2.0 * np.sum((1.0 - k / n) * phi**k)))
 
 
+def ar1_ensemble(phi: float, n: int, replicas: int, seed: int) -> np.ndarray:
+    """Return ``replicas`` stationary AR(1) series as samples of shape (n, M) (T7).
+
+    Exact tau_int = (1 + phi) / (2 (1 - phi)) in units of the spacing
+    (``conventions.AUTOCORRELATION_TIME``); the layout of
+    ``TimeResolvedResult.samples`` for a scalar observable.
+    """
+    return ar1_series(phi, n, replicas, seed).T.copy()
+
+
+def complex_ar1_ensemble(
+    r: float, theta: float, n: int, replicas: int, seed: int
+) -> np.ndarray:
+    """Re z_t of a stationary complex AR(1), z_t = r e^(i theta) z_(t-1) + e_t.
+
+    e_t has independent unit-variance real and imaginary parts, so Re z has
+    rho_j = r^j cos(j theta) and tau_int / spacing = 1/2 + Re[c / (1 - c)],
+    c = r e^(i theta): an oscillating autocorrelation (the sound mode).
+    Shape (n, M).
+    """
+    from scipy.signal import lfilter
+
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(size=(replicas, n)) + 1j * rng.normal(size=(replicas, n))
+    noise[:, 0] /= np.sqrt(1.0 - r**2)
+    z = lfilter([1.0], [1.0, -r * np.exp(1j * theta)], noise, axis=1)
+    return np.ascontiguousarray(z.real.T)
+
+
+def complex_ar1_tau(r: float, theta: float) -> float:
+    """Exact tau_int / spacing of Re z for :func:`complex_ar1_ensemble`."""
+    c = r * np.exp(1j * theta)
+    return float(0.5 + (c / (1.0 - c)).real)
+
+
+def time_resolved(samples: np.ndarray, times: np.ndarray) -> Any:
+    """A frame ``TimeResolvedResult`` that retained ``samples`` (T, M, ...)."""
+    from polyequil.ensemble import TimeResolvedResult
+    from polyequil.results import SeparableAxes
+
+    samples = np.asarray(samples, dtype=np.float64)
+    axes = SeparableAxes(
+        tuple(
+            (f"axis{i}", np.arange(float(m))) for i, m in enumerate(samples.shape[2:])
+        )
+    )
+    count = samples.shape[1]
+    sd = samples.std(axis=1, ddof=1) if count > 1 else None
+    return TimeResolvedResult(
+        kind="frame",
+        times=times,
+        mean=samples.mean(axis=1),
+        standard_deviation=sd,
+        standard_error=None if sd is None else sd / np.sqrt(count),
+        replica_count=count,
+        coordinates=axes,
+        metadata={"observable": "synthetic"},
+        samples=samples,
+    )
+
+
 def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
     """Mean squared distance at separation n of each chain, by an explicit loop."""
     x, top = frame.unwrapped(), frame.topology

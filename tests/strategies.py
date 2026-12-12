@@ -11,7 +11,7 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.results import ObservableResult, PointSet, SeparableAxes
 from polyequil.topology import ChainTopology, linear_chains
-from tests.conftest import random_walk_frame, window_from_unwrapped
+from tests.conftest import ar1_ensemble, random_walk_frame, window_from_unwrapped
 
 finite = st.floats(
     -1e3, 1e3, allow_nan=False, allow_infinity=False, allow_subnormal=False
@@ -312,6 +312,22 @@ def analysis_option_cases(draw: st.DrawFn) -> dict[str, Any]:
         "k_fit": draw(st.sampled_from([0.9, 1.0, 1.5, 2.0])) * np.sqrt(2.0) * first,
         "box": box,
     }
+
+
+# ----- AR(1) ensembles (WP9 decorrelation times) -----
+
+
+@st.composite
+def ar1_cases(draw: st.DrawFn) -> tuple[float, np.ndarray]:
+    """An AR(1) coefficient and samples (n, M) of M stationary replicas (T7).
+
+    phi in [0, 0.8] (tau_int up to 4.5 spacings), n in [128, 512], M in [1, 5];
+    the noise comes from a drawn seed, so a failure replays.
+    """
+    phi = draw(st.floats(0.0, 0.8))
+    n = draw(st.integers(128, 512))
+    replicas = draw(st.integers(1, 5))
+    return phi, ar1_ensemble(phi, n, replicas, draw(st.integers(0, 2**32 - 1)))
 
 
 @st.composite
