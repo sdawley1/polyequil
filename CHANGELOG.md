@@ -20,7 +20,7 @@ version and date.
   whose flags were rebuilt from bonds are refused, and so are, by `msd`,
   windows whose box changes between frames (D-155) and time grids too fine
   for the lag tolerance (D-156). Conventions `MSD`, `MSD_KINDS`,
-  `END_TO_END_AUTOCORRELATION` and `LAG_RELATIVE_TOLERANCE`. (WP5, #PR)
+  `END_TO_END_AUTOCORRELATION` and `LAG_RELATIVE_TOLERANCE`. (WP5, #47)
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)
   is branched twice at lambda = 0 (zero0, the reference, and zero1, the
