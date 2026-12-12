@@ -14,16 +14,11 @@ from hypothesis import strategies as st
 
 from polyequil import _run, conventions
 from polyequil.errors import ValidationError
+from tests.strategies import json_records as records
 from tests.strategies import temperatures
 
 REPO = Path(__file__).resolve().parents[1]
 PACKAGE = REPO / "src" / "polyequil"
-
-records = st.dictionaries(
-    st.text(max_size=8),
-    st.one_of(st.integers(), st.floats(allow_nan=False), st.text(max_size=8)),
-    max_size=5,
-)
 
 
 def script(path: Path, body: str) -> list[str]:

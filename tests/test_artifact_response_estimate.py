@@ -22,10 +22,10 @@ from polyequil.artifacts import align, stiffen
 from polyequil.errors import ValidationError
 from polyequil.melts.cell.affine import isotropic_bond_order
 from tests.conftest import frc_msid, freely_rotating_frame
+from tests.strategies import artifact_levels as levels
 from tests.strategies import equal_chain_frames
+from tests.strategies import stretch_axes as axes
 
-levels = st.floats(0.01, 0.4, allow_nan=False)
-axes = st.integers(0, 2)
 PAIRS = [(operator, scale) for operator, scales in SCALES.items() for scale in scales]
 
 
