@@ -929,3 +929,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** an unhelpful failure; no wrong number.
 - **Regression test:** `test_regression_D090_a_missing_or_corrupt_file_is_refused_by_name` (also a missing log) and the property test `test_analyse_names_any_unreadable_trajectory` (the repro pinned by `@example`), plus `test_main_analyse_exits_one_when_the_ensemble_fails`, tests/test_artifact_response_analysis.py
 - **Fix:** a missing trajectory or log is a ValidationError and an unreadable trajectory a FormatError, each naming the file; `main_analyse` turns any package error and any OSError into its message and exit code 1.
+
+## D-091 — some refusals of the WP8 analysis do not name the bad value
+- **Found:** 2026-12-12, in the standards review of the WP8 analysis (PR D, N2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_real`, `_read_manifest`, `_check_grid`, `_write_strict`, `_ensembles`)
+- **Symptom:** "base must be finite", "a paired score needs at least 2 parents", "the time grid must start at t = 0", "would hold a non-finite number" and "has another root_seed" said what was wrong but not the value or where, against AGENTS.md rule 5.
+- **Repro:** `paired_detection(np.ones((1, 2, 3)), base, np.ones((2, 3)), [0.1])` with `base[1, 2] = nan` raises "base must be finite".
+- **Impact:** harder diagnosis of a bad input; no wrong number.
+- **Regression test:** `test_regression_D091_errors_name_the_bad_value` (NaN and, the nearby edge, -inf; also the grid start and the report) and the property test `test_a_non_finite_input_is_named_with_its_index` (the repro pinned by `@example`), plus `test_too_few_parents_are_named`, tests/test_artifact_response_analysis.py
+- **Fix:** each message names the value and its index or JSON path (one walker, `_non_finite`, serves the manifest check and the report), the number of parents, the first time of the grid and both root seeds. The grid's time tolerance is now TIME_TOLERANCE_IN_STEPS times the manifest's timestep, the tolerance the pressure windows use, instead of a bare 1e-9.

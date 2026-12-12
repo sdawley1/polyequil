@@ -36,7 +36,6 @@ Andrea Aude
 # ----- standard library -----
 import argparse
 import itertools
-import json
 import math
 import sys
 from collections.abc import Mapping, Sequence
@@ -62,7 +61,7 @@ from polyequil.conventions import (
     S_Q_CENTRED_MIN_PARENTS,
     S_Q_CENTRED_PAIRED,
 )
-from polyequil.ensemble import TrajectoryEnsemble
+from polyequil.ensemble import TimeResolvedResult, TrajectoryEnsemble
 from polyequil.errors import FormatError, PolyequilError, ValidationError
 from polyequil.execution import ExecutionPolicy
 from polyequil.indices import (
@@ -456,7 +455,10 @@ def _real(values: ArrayLike, name: str, *, finite: bool = True) -> FloatArray:
     if array.dtype.kind not in "iuf":
         raise ValidationError(f"{name} must be real numbers, got dtype {array.dtype}")
     if finite and not np.all(np.isfinite(array)):
-        raise ValidationError(f"{name} must be finite")
+        index = tuple(int(i) for i in np.argwhere(~np.isfinite(array))[0])
+        raise ValidationError(
+            f"{name} must be finite, got {float(array[index])} at index {index}"
+        )
     return np.asarray(array, dtype=np.float64)
 
 
@@ -511,7 +513,10 @@ def _read_manifest(root: Path) -> dict[str, Any]:
     _check_sizes(manifest)
     parents = manifest["parents"]
     if not isinstance(parents, list) or len(parents) < 2:
-        raise ValidationError(f"{path}: a paired score needs at least 2 parents")
+        count = len(parents) if isinstance(parents, list) else "not a list"
+        raise ValidationError(
+            f"{path}: a paired score needs at least 2 parents, got {count}: {parents!r}"
+        )
     _roles(manifest["branches"])
     names = [branch.get("name") for branch in manifest["branches"]]
     files = ["trajectories", *(["logs"] if "logs" in manifest else [])]
@@ -566,19 +571,27 @@ def _check_sizes(manifest: Mapping[str, Any]) -> None:
 
 
 def _check_finite(manifest: Mapping[str, Any]) -> None:
-    """Raise if a number in the manifest is not finite (D-070); no recursion."""
-    stack: list[tuple[str, Any]] = [("", manifest)]
+    """Raise if a number in the manifest is not finite (D-070)."""
+    found = _non_finite(manifest)
+    if found is not None:
+        raise ValidationError(
+            f"the manifest holds {found}; every number must be finite (a "
+            "non-finite value is null with a status)"
+        )
+
+
+def _non_finite(document: Any) -> str | None:
+    """Return the first non-finite float of parsed JSON and where; no recursion."""
+    stack: list[tuple[str, Any]] = [("", document)]
     while stack:  # bounded: each node of the parsed JSON is visited once
         where, node = stack.pop()
         if isinstance(node, Mapping):
             stack.extend((f"{where}/{key}", value) for key, value in node.items())
-        elif isinstance(node, list):
+        elif isinstance(node, list | tuple):
             stack.extend((f"{where}/{k}", value) for k, value in enumerate(node))
         elif isinstance(node, float) and not math.isfinite(node):
-            raise ValidationError(
-                f"the manifest holds {node} at {where}; every number must be "
-                "finite (a non-finite value is null with a status)"
-            )
+            return f"{node} at {where}"
+    return None
 
 
 def _roles(
@@ -633,6 +646,7 @@ def _ensembles(
 ) -> dict[str, TrajectoryEnsemble]:
     """Return each branch's ensemble; raise unless paired by parent, on one grid."""
     parents = manifest["parents"]
+    tolerance = TIME_TOLERANCE_IN_STEPS * float(manifest["timestep"])
     first: list[Trajectory] = []
     ensembles = {}
     for branch in manifest["branches"]:
@@ -641,12 +655,14 @@ def _ensembles(
         for i, (trajectory, path) in enumerate(
             zip(files, manifest["trajectories"][name], strict=True)
         ):
-            if first and trajectory.attrs["root_seed"] != first[i].attrs["root_seed"]:
+            seed = trajectory.attrs["root_seed"]
+            if first and seed != first[i].attrs["root_seed"]:
                 raise ValidationError(
-                    f"{path} has another root_seed than parent {parents[i]!r} in "
-                    f"branch {manifest['branches'][0]['name']!r}"
+                    f"{path} has root_seed {seed!r}, but parent {parents[i]!r} has "
+                    f"{first[i].attrs['root_seed']!r} in branch "
+                    f"{manifest['branches'][0]['name']!r}"
                 )
-            _check_grid(trajectory, first[0] if first else trajectory)
+            _check_grid(trajectory, first[0] if first else trajectory, tolerance)
         first = first or files
         ensembles[name] = TrajectoryEnsemble(files)
         lengths = ensembles[name].topology.chain_lengths
@@ -673,19 +689,27 @@ def _open(path: Path) -> Trajectory:
     return trajectory
 
 
-def _check_grid(trajectory: Trajectory, reference: Trajectory) -> None:
-    """Raise unless ``trajectory`` has the frame grid of ``reference``, from t = 0."""
+def _check_grid(
+    trajectory: Trajectory, reference: Trajectory, tolerance: float
+) -> None:
+    """Raise unless ``trajectory`` has the frame grid of ``reference``, from t = 0.
+
+    Times agree within ``tolerance``, in the time unit of the files.
+    """
     same = np.array_equal(trajectory.steps, reference.steps) and np.allclose(
-        trajectory.times, reference.times, rtol=0.0, atol=1e-9
+        trajectory.times, reference.times, rtol=0.0, atol=tolerance
     )
     if not same:
         raise ValidationError(
             f"{trajectory.path} has another time grid than {reference.path}"
         )
-    if trajectory.times.size == 0 or abs(float(trajectory.times[0])) > 1e-9:
+    if trajectory.times.size == 0:
+        raise ValidationError(f"{trajectory.path} has no frame")
+    if abs(float(trajectory.times[0])) > tolerance:
         raise ValidationError(
-            f"{trajectory.path}: the time grid must start at t = 0, the end of "
-            "the relaxation"
+            f"{trajectory.path}: the time grid starts at t = "
+            f"{float(trajectory.times[0]):g}; it must start at t = 0, the end "
+            "of the relaxation"
         )
 
 
@@ -765,7 +789,7 @@ def _branch_samples(
     return samples, reported
 
 
-def _samples(result: Any) -> FloatArray:
+def _samples(result: TimeResolvedResult) -> FloatArray:
     """Return a result's retained per-replica samples as floats, (T, M, ...)."""
     assert result.samples is not None, "evaluated with retain_samples=True"
     return np.asarray(result.samples, dtype=np.float64)
@@ -977,10 +1001,9 @@ def _diagnostic_report(
 
 def _write_strict(path: Path, report: Mapping[str, Any]) -> None:
     """Write the report with write_json once it is known to be standard JSON."""
-    try:
-        json.dumps(report, allow_nan=False)
-    except ValueError as exc:  # write_json would write NaN (D-070)
-        raise ValidationError(f"{path} would hold a non-finite number") from exc
+    found = _non_finite(report)  # write_json would write NaN (D-070)
+    if found is not None:
+        raise ValidationError(f"{path} would hold {found}")
     write_json(path, dict(report))
 
 

@@ -3,6 +3,7 @@ import json
 import math
 import re
 import shutil
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -14,10 +15,12 @@ from scipy.stats import ttest_rel
 
 from polyequil.artifact_response import analysis
 from polyequil.artifact_response.analysis import (
+    _check_grid,
     _diagnostic_report,
     _mean_order_squared,
     _mean_order_squared_error,
     _score_diagnostic,
+    _write_strict,
     analyse,
     main_analyse,
     paired_detection,
@@ -287,6 +290,56 @@ def test_one_diagnostic_never_aborts_the_others(parents, seed, key, flat):
         assert "no spread" in entry["reason"]
         assert "lambda = 0.5" in entry["reason"]
     _strict(json.dumps(entry))
+
+
+# ----- error messages name the bad value -----
+
+
+def test_regression_D091_errors_name_the_bad_value(tmp_path):
+    """D-091: four refusals said what was wrong but not the value.
+
+    A non-finite input of paired_detection, a manifest with too few parents,
+    a frame grid not starting at t = 0 and a report holding a non-finite
+    number; the nearby edge is an infinity rather than a NaN.
+    """
+    base = np.zeros((2, 3))
+    for bad in (np.nan, -np.inf):
+        base[1, 2] = bad
+        with pytest.raises(ValidationError, match=rf"got {bad} at index \(1, 2\)"):
+            paired_detection(np.ones((1, 2, 3)), base, np.ones((2, 3)), [0.1])
+    late = SimpleNamespace(
+        path="late.h5", steps=np.array([10, 20]), times=np.array([0.1, 0.2])
+    )
+    with pytest.raises(ValidationError, match=r"starts at t = 0\.1"):
+        _check_grid(late, late, 1e-8)
+    with pytest.raises(ValidationError, match=r"nan at /operators/align/1"):
+        _write_strict(tmp_path / "x.json", {"operators": {"align": [0.0, np.nan]}})
+    assert not (tmp_path / "x.json").exists()
+
+
+@given(
+    st.tuples(st.integers(1, 3), st.integers(1, 4)),
+    st.integers(0, 11),
+    st.sampled_from([np.nan, np.inf, -np.inf]),
+)
+@example((2, 3), 5, np.nan)
+def test_a_non_finite_input_is_named_with_its_index(shape, flat, bad):
+    values = np.zeros(shape)
+    index = np.unravel_index(flat % values.size, shape)
+    values[index] = bad
+    expected = f"got {bad} at index {tuple(int(i) for i in index)}"
+    with pytest.raises(ValidationError, match=re.escape(expected)):
+        paired_detection(values[None] + 1.0, values, values + 0.5, [0.1])
+
+
+def test_too_few_parents_are_named(shared_set):
+    original = (shared_set / "artifacts.json").read_text()
+    try:
+        _rewrite(shared_set, lambda m: m.update(parents=["rep000"]))
+        with pytest.raises(ValidationError, match=r"got 1: \['rep000'\]"):
+            analyse(shared_set, windows=WINDOWS, k_fit=K_FIT)
+    finally:
+        (shared_set / "artifacts.json").write_text(original)
 
 
 # ============================================================
