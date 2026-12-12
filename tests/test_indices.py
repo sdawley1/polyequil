@@ -7,6 +7,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 from scipy.stats import t as student_t
+from scipy.stats import ttest_rel
 
 from polyequil.conventions import DETECTION_Z
 from polyequil.ensemble import TrajectoryEnsemble
@@ -19,6 +20,7 @@ from polyequil.indices import (
     estimate_from,
     normalized_msid,
     orientational_index,
+    paired_estimate,
     wlc_normalized_msid,
 )
 from polyequil.observables import msid
@@ -29,6 +31,7 @@ from tests.strategies import (
     detection_grids,
     estimate_arrays,
     not_real_numbers,
+    paired_samples,
     small_contours,
 )
 
@@ -778,3 +781,95 @@ def test_estimate_refuses_anything_but_real_numbers(value, as_error):
     args = (1.0, value) if as_error else (value, 0.1)
     with pytest.raises(ValidationError, match="must be real numbers"):
         Estimate(*args)
+
+
+# ----- paired estimates -----
+
+
+def test_paired_estimate_matches_hand_computation():
+    # differences 1, 2, 3: mean 2, sample sd 1, standard error 1/sqrt(3)
+    result = paired_estimate([[1.0, 2.0, 4.0]], [[0.0, 0.0, 1.0]])
+    np.testing.assert_allclose(result.value, [2.0], rtol=1e-15)
+    np.testing.assert_allclose(result.error, [1.0 / math.sqrt(3.0)], rtol=1e-15)
+
+
+def test_paired_estimate_score_is_the_paired_t_statistic():
+    rng = np.random.default_rng(3)
+    samples = rng.normal(0.3, 1.0, (4, 16, 2))
+    control = 0.8 * samples + rng.normal(0.0, 0.5, samples.shape)
+    result = paired_estimate(samples, control)
+    expected = ttest_rel(samples, control, axis=1).statistic
+    np.testing.assert_allclose(result.value / result.error, expected, rtol=1e-12)
+
+
+@given(paired_samples(), st.randoms(use_true_random=False), st.floats(0.01, 100.0))
+def test_paired_estimate_respects_its_symmetries(pair, random, scale):
+    samples, control = pair
+    result = paired_estimate(samples, control)
+    # a parent's offset shared by both branches cancels
+    offset = np.linspace(-50.0, 50.0, samples.shape[1])
+    offset = offset.reshape((1, -1) + (1,) * (samples.ndim - 2))
+    shifted = paired_estimate(samples + offset, control + offset)
+    np.testing.assert_allclose(shifted.value, result.value, atol=1e-9)
+    np.testing.assert_allclose(shifted.error, result.error, atol=1e-9)
+    # the order of the parents does not matter, if both branches share it
+    order = list(range(samples.shape[1]))
+    random.shuffle(order)
+    permuted = paired_estimate(samples[:, order], control[:, order])
+    np.testing.assert_allclose(permuted.value, result.value, atol=1e-9)
+    np.testing.assert_allclose(permuted.error, result.error, atol=1e-9)
+    # swapping the branches flips the sign; scaling both scales the estimate
+    swapped = paired_estimate(control, samples)
+    np.testing.assert_array_equal(swapped.value, -result.value)
+    np.testing.assert_array_equal(swapped.error, result.error)
+    scaled = paired_estimate(scale * samples, scale * control)
+    np.testing.assert_allclose(scaled.value, scale * result.value, atol=1e-8)
+    np.testing.assert_allclose(scaled.error, scale * result.error, atol=1e-8)
+    # identical branches: no difference and no spread
+    same = paired_estimate(samples, samples)
+    assert np.all(same.value == 0.0)
+    assert np.all(same.error == 0.0)
+    assert result.value.shape == samples.shape[:1] + samples.shape[2:]
+
+
+def test_paired_control_rate_is_nominal_at_sixteen_parents():
+    """Correlated null pairs scored with an exact zero reference fire at alpha.
+
+    The two branches of each parent share a parent component (correlation
+    0.9), as same-parent branches do; the paired estimate fed to
+    ``detection_threshold`` with an exact zero reference is a paired t test
+    with M - 1 degrees of freedom.
+    """
+    rng = np.random.default_rng(68)
+    slices, parents = 200_000, 16
+    parent = rng.normal(0.0, 3.0, (slices, parents))
+    branch = parent + rng.normal(0.0, 1.0, (slices, parents))
+    control = parent + rng.normal(0.0, 1.0, (slices, parents))
+    far = Estimate(np.full(slices, 50.0), 1.0)
+    result = detection_threshold(
+        [paired_estimate(branch, control), far],
+        [0.0, 0.5],
+        reference=Estimate(0.0, 0.0),
+        replicas=parents,
+        reference_replicas=parents,
+    )
+    sigma = math.sqrt(NOMINAL * (1.0 - NOMINAL) / slices)
+    assert abs(result.false_positive.mean() - NOMINAL) < 4.0 * sigma
+
+
+@pytest.mark.parametrize(
+    ("samples", "control", "match"),
+    [
+        ([1.0, 2.0], [0.0, 1.0], "at least 2-D"),
+        ([[1.0, 2.0]], [[0.0, 1.0, 2.0]], "same shape"),
+        ([[1.0, 2.0]], [0.0, 1.0], "same shape"),
+        ([[1.0]], [[0.0]], "at least 2 parents"),
+        ([[1.0, np.nan]], [[0.0, 1.0]], "finite"),
+        ([[1.0, 2.0]], [[0.0, np.inf]], "finite"),
+        ([[True, False]], [[0.0, 1.0]], "real numbers"),
+        ([["a", "b"]], [[0.0, 1.0]], "real numbers"),
+    ],
+)
+def test_paired_estimate_refuses_bad_input(samples, control, match):
+    with pytest.raises(ValidationError, match=match):
+        paired_estimate(samples, control)

@@ -181,6 +181,21 @@ def estimate_arrays(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray]:
 
 
 @st.composite
+def paired_samples(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray]:
+    """Two same-shape ``(T, M, *S)`` replica sample arrays with M >= 2."""
+    shape = (
+        draw(st.integers(1, 3)),
+        draw(st.integers(2, 6)),
+        *draw(hnp.array_shapes(min_dims=0, max_dims=1, max_side=3)),
+    )
+    value = st.floats(-1e3, 1e3, allow_nan=False, allow_subnormal=False)
+    return (
+        draw(hnp.arrays(np.float64, shape, elements=value)),
+        draw(hnp.arrays(np.float64, shape, elements=value)),
+    )
+
+
+@st.composite
 def equal_chain_frames(draw: st.DrawFn, min_beads: int = 3) -> ChainConfiguration:
     """Random-walk chains of one length (bond 0.97) in a drawn box, with velocities.
 

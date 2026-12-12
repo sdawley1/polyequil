@@ -522,6 +522,70 @@ def wlc_normalized_msid(x: ArrayLike) -> FloatArray:
     return y
 
 
+def paired_estimate(samples: ArrayLike, control: ArrayLike) -> Estimate:
+    """Return the mean and standard error of per-parent differences.
+
+    WP8 branches every artifact level and the control from the same M parent
+    frames, so the two branches of one parent share its slow conformation:
+    the difference ``samples[:, i] - control[:, i]`` cancels it, and the
+    differences of independent parents are independent
+    (``conventions.PAIRED_ESTIMATE``). Pass the result to
+    :func:`detection_threshold` with an exact zero reference,
+    ``Estimate(0.0, 0.0)``, and ``replicas=M``: the score is then the paired
+    t statistic with M - 1 degrees of freedom.
+
+    Parameters
+    ----------
+    samples, control : ArrayLike
+        One value per parent, shape ``(T, M, *S)``, the layout of
+        :attr:`~polyequil.ensemble.TimeResolvedResult.samples`: replica
+        ``i`` of both arrays must come from parent ``i``, and each parent
+        must appear once (several frames of one parent are not independent
+        pairs). For a time window, average each parent over the window
+        first, e.g. ``samples[sel].mean(axis=0, keepdims=True)``.
+
+    Returns
+    -------
+    Estimate
+        Mean difference and its standard error (``ddof=1``, divided by
+        sqrt M), shape ``(T, *S)``. Identical branches give an error of zero,
+        which :func:`detection_threshold` refuses by name.
+
+    Raises
+    ------
+    ValidationError
+        If either is not real numbers or not finite, has fewer than two
+        axes or fewer than two parents, or the shapes differ (no
+        broadcasting, which would pair one control with every parent).
+
+    Examples
+    --------
+    >>> from polyequil.indices import paired_estimate
+    >>> d = paired_estimate([[1.0, 2.0, 4.0]], [[0.0, 0.0, 1.0]])
+    >>> d.value.tolist(), round(float(d.error[0]) ** 2, 12)
+    ([2.0], 0.333333333333)
+    """
+    first = _numeric(samples, "samples")
+    second = _numeric(control, "control")
+    if first.ndim < 2:
+        raise ValidationError(
+            f"samples must be at least 2-D (time, parent, ...), got shape {first.shape}"
+        )
+    if first.shape != second.shape:
+        raise ValidationError(
+            f"samples {first.shape} and control {second.shape} must have the same shape"
+        )
+    if first.shape[1] < 2:
+        raise ValidationError(
+            f"a paired estimate needs at least 2 parents, got {first.shape[1]}"
+        )
+    if not (np.all(np.isfinite(first)) and np.all(np.isfinite(second))):
+        raise ValidationError("samples and control must be finite")
+    difference = first - second
+    error = difference.std(axis=1, ddof=1) / math.sqrt(first.shape[1])
+    return Estimate(difference.mean(axis=1), error)
+
+
 def detection_threshold(
     diagnostics: Iterable[Estimate],
     amplitudes: ArrayLike,

@@ -186,6 +186,12 @@ ARTIFACT_CONTROL: str = (
     "of the relaxation and is excluded"
 )
 
+PAIRED_ESTIMATE: str = (
+    "mean and standard error (ddof = 1, / sqrt M) over parents i of "
+    "d_i(lambda) - d_i(0), replica i of both branches from parent i, one value "
+    "per parent; a Student t with M - 1 degrees of freedom"
+)
+
 # ----- responses measured on finished productions -----
 # A response run has the thermostat of the production it branches from. The
 # kinetic temperature averaged over all runs of a set may differ from the
