@@ -121,16 +121,21 @@ def test_regression_D060_a_shared_response_does_not_enter_the_score():
 
     200 000 slices of M = 16 parents, X_Q per parent with S_Q(0) known to 5 %
     and one chi per slice known to 2 %. Index estimates fed to an unpaired
-    Welch test count chi's error twice (0.096 % against 0.27 %); the paired
-    score of paired_detection does not see it.
+    Welch test count chi's error twice: seen failing that way, they fired at
+    0.0995 % against 0.27 %; the paired score of paired_detection does not
+    see chi. The nearby edge, chi known to 5 % (0.004 % unpaired in the
+    review), as well.
     """
-    rng = np.random.default_rng(60)
-    slices = 200_000
-    level, base, control = shared_chi_indices(rng, slices, 16)
-    result = paired_detection(level, base, control, [0.5])
-    rate = result.false_positive.mean()
-    assert abs(rate - NOMINAL) < 4.0 * _rate_sigma(slices), rate
-    np.testing.assert_array_equal(np.isnan(result.lambda_star), result.false_positive)
+    for chi_error, seed in ((0.02, 60), (0.05, 61)):
+        rng = np.random.default_rng(seed)
+        slices = 200_000
+        level, base, control = shared_chi_indices(rng, slices, 16, chi_error=chi_error)
+        result = paired_detection(level, base, control, [0.5])
+        rate = result.false_positive.mean()
+        assert abs(rate - NOMINAL) < 4.0 * _rate_sigma(slices), (chi_error, rate)
+        np.testing.assert_array_equal(
+            np.isnan(result.lambda_star), result.false_positive
+        )
 
 
 def test_planted_artifact_is_found_at_its_level_and_the_control_is_nominal():

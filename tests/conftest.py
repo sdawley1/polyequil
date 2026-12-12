@@ -451,17 +451,17 @@ def planted_branches(
 
 
 def shared_chi_indices(
-    rng: np.random.Generator, slices: int, parents: int
+    rng: np.random.Generator, slices: int, parents: int, *, chi_error: float = 0.02
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return per-parent X_Q of two lambda = 0 branches and one far level (D-060).
 
     S_Q(0) of each parent is 1 with sd ``0.05 sqrt(M)``, a 5 % standard error
     of the mean; every slice divides all its branches by one measured chi
-    with a 2 % error, so ``X_i = S_i / chi - 1`` (T = 1). Shapes ``(T, M)``
-    for the two branches and ``(1, T, M)`` for the level.
+    with a relative error ``chi_error``, so ``X_i = S_i / chi - 1`` (T = 1).
+    Shapes ``(T, M)`` for the two branches and ``(1, T, M)`` for the level.
     """
     spread = 0.05 * np.sqrt(parents)
-    chi = rng.normal(1.0, 0.02, (slices, 1))
+    chi = rng.normal(1.0, chi_error, (slices, 1))
     s = rng.normal(1.0, spread, (3, slices, parents))
     s[2] += 1.0
     x = s / chi - 1.0
