@@ -175,6 +175,7 @@ from polyequil.artifact_response._manifest import (
 )
 from polyequil.artifact_response.analysis import (
     DETECTION,
+    AnalysedSet,
     analyse,
     check_analysis_options,
     print_lambda_star,
@@ -885,14 +886,12 @@ def _check_analysis(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         ),
         "z": DETECTION_Z if a.z is None else a.z,
     }
-    try:  # what analyse refuses, refused before hours of runs
-        axis = check_analysis_options(
+    try:  # what needs no set; _plan checks the rest against the set (D-093)
+        check_analysis_options(
             a.windows, a.k_fit, a.analysis["short_separation"], a.analysis["z"]
         )
     except ValidationError as exc:
         ap.error(str(exc))
-    if np.any(axis[:, 0] <= 0.0):
-        ap.error("a --window must start after t = 0, the end of the relaxation")
 
 
 def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
@@ -948,6 +947,18 @@ def _steps(a: argparse.Namespace, dt: float) -> dict[str, int]:
                 f"whole number of {part} = {steps[part]} steps (at dt = {dt:g})"
             )
     return steps
+
+
+def _frame_times(steps: Mapping[str, int], dt: float) -> tuple[float, ...]:
+    """Return the times of the frames relax.in dumps (its stride2 grid), tau.
+
+    Every dumpevery steps up to fastuntil (cut back to nprod), then every
+    slowevery steps up to nprod, t = 0 included.
+    """
+    nprod = steps["nprod"]
+    fast = set(range(0, min(steps["fastuntil"], nprod) + 1, steps["dumpevery"]))
+    slow = set(range(0, nprod + 1, steps["slowevery"]))
+    return tuple(step * dt for step in sorted(fast | slow))
 
 
 def _parents(found: Sequence[runset.Production]) -> list[Parent]:
@@ -1039,6 +1050,21 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     ]
     todo = branches(a.amplitudes)
     parents = _parents(found)
+    steps = _steps(a, timestep)
+    if a.analysis is not None:  # what analyse would refuse, before any run
+        topology = parents[0].frame.topology
+        analysed = AnalysedSet(
+            times=_frame_times(steps, timestep),
+            timestep=timestep,
+            chain_length=topology.n_beads // topology.n_chains,
+            segment_bonds=a.segment_bonds,
+            box_lengths=tuple(float(x) for x in parents[0].frame.box.lengths),
+        )
+        options = a.analysis
+        check_analysis_options(
+            options["windows"], options["k_fit"], options["short_separation"],
+            options["z"], analysed=analysed,
+        )  # fmt: skip
     options = {
         "amplitudes": a.amplitudes, "axis": a.axis, "cap_speed": a.cap_speed,
         "capped_time": a.capped_time, "free_time": a.free_time,
@@ -1057,7 +1083,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
         "branches": todo,
         "frames": _preflight(parents, todo, a.axis),
         "forcefield": forcefield,
-        "steps": _steps(a, timestep),
+        "steps": steps,
         "options": options,
         "unfinished": runset.unfinished_note(set_dir, a.temperature),
     }

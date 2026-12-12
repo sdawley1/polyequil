@@ -43,7 +43,12 @@ from tests.conftest import (
     write_artifact_set,
     write_trajectory,
 )
-from tests.strategies import d060_branch_set, order_samples, paired_branch_sets
+from tests.strategies import (
+    analysis_option_cases,
+    d060_branch_set,
+    order_samples,
+    paired_branch_sets,
+)
 
 NOMINAL = math.erfc(DETECTION_Z / math.sqrt(2.0))  # 0.27 %
 
@@ -557,6 +562,8 @@ def test_analyse_finds_the_order_along_the_align_axis(artifact_set):
         ([], "at least one window"),
         ([(0.11, 0.19)], "no frame"),
         ([(0.1, np.inf)], "finite"),
+        ([(0.3, 0.5)], "after the production"),
+        ([(1e-9, 0.1)], "t = 0"),
     ],
 )
 def test_analyse_refuses_windows_with_t0_or_shared_frames(artifact_set, windows, match):
@@ -564,6 +571,69 @@ def test_analyse_refuses_windows_with_t0_or_shared_frames(artifact_set, windows,
     with pytest.raises(ValidationError, match=match):
         analyse(out, windows=windows, k_fit=K_FIT)
     assert not (out / "detection.json").exists()
+
+
+def _accepted_by_loop(case):
+    """Whether the options of ``case`` fit its set, checked frame by frame."""
+    times, tolerance = case["times"], 1e-6 * case["dt"]
+    taken = set()
+    for t0, t1 in case["windows"]:
+        inside = {
+            i for i, t in enumerate(times) if t0 - tolerance <= t <= t1 + tolerance
+        }
+        if t1 > times[-1] + tolerance or not inside or 0 in inside or inside & taken:
+            return False
+        taken |= inside
+    first = 2.0 * math.pi / case["box"]  # cubic: shells at 1, sqrt(2), ... x first
+    return (
+        case["short_separation"] < case["chain_length"] - 1
+        and case["segment_bonds"] < case["chain_length"]
+        and case["k_fit"] >= math.sqrt(2.0) * first * (1.0 - 1e-12)
+    )
+
+
+@example(
+    {
+        "times": (0.0, 0.01, 0.02), "dt": 0.01, "windows": [(1e-9, 0.01)],
+        "chain_length": 6, "segment_bonds": 1, "short_separation": 2,
+        "k_fit": 1.5, "box": 6.0,
+    }  # the repro of D-093: t = 0 within the tolerance of the window
+)  # fmt: skip
+@given(analysis_option_cases())
+def test_the_analysis_options_are_accepted_exactly_as_a_brute_force_check_says(case):
+    analysed = analysis.AnalysedSet(
+        case["times"], case["dt"], case["chain_length"], case["segment_bonds"],
+        (case["box"],) * 3,
+    )  # fmt: skip
+    try:
+        analysis.check_analysis_options(
+            case["windows"], case["k_fit"], case["short_separation"], 3.0,
+            analysed=analysed,
+        )  # fmt: skip
+        accepted = True
+    except ValidationError:
+        accepted = False
+    assert accepted == _accepted_by_loop(case)
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"times": (0.0, 0.0, 1.0)}, "increase from t = 0"),
+        ({"times": (0.1, 1.0)}, "increase from t = 0"),
+        ({"timestep": 0.0}, "positive timestep"),
+        ({"box_lengths": (6.0, 6.0)}, "three box lengths"),
+        ({"chain_length": 0}, "chain_length"),
+        ({"segment_bonds": True}, "segment_bonds"),
+    ],
+)
+def test_an_analysed_set_refuses_bad_fields(change, match):
+    fields = {
+        "times": (0.0, 1.0), "timestep": 0.01, "chain_length": 6,
+        "segment_bonds": 1, "box_lengths": (6.0, 6.0, 6.0),
+    }  # fmt: skip
+    with pytest.raises(ValidationError, match=match):
+        analysis.AnalysedSet(**{**fields, **change})
 
 
 def _rewrite(out, change):

@@ -39,6 +39,7 @@ import itertools
 import math
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -57,6 +58,7 @@ from polyequil.artifact_response._manifest import (
     ROLES,
     branch_name,
 )
+from polyequil.box import Box
 from polyequil.conventions import (
     ARTIFACT_CONTROL,
     ARTIFACT_SHORT_SEPARATION,
@@ -89,6 +91,7 @@ from polyequil.observables import (
     structure_factor,
     window_mean,
 )
+from polyequil.reciprocal import reciprocal_shells
 from polyequil.trajectory import TIME_TOLERANCE_IN_STEPS, Trajectory
 
 # ============================================================
@@ -122,6 +125,44 @@ COPIED = ("relaxation", "parent_check")
 # ============================================================
 
 FloatArray = NDArray[np.float64]
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysedSet:
+    """What the check of the analysis options needs to know of a set.
+
+    ``times`` is the frame grid of every branch, from t = 0 (the end of the
+    relaxation) to the end of the production, in the time unit of
+    ``timestep``; ``box_lengths`` the parents' box, sigma. polyequil-artifacts
+    builds it from the planned grid before any run, :func:`analyse` from the
+    files. Raises ValidationError unless the grid is increasing from t = 0,
+    the timestep and box positive, and the chain length and segment ints of
+    at least 1.
+    """
+
+    times: tuple[float, ...]
+    timestep: float
+    chain_length: int
+    segment_bonds: int
+    box_lengths: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        grid = np.asarray(self.times, dtype=np.float64)
+        if grid.size == 0 or grid[0] != 0.0 or np.any(np.diff(grid) <= 0.0):
+            raise ValidationError(
+                f"a frame grid must increase from t = 0, got {list(self.times)}"
+            )
+        lengths = np.asarray(self.box_lengths, dtype=np.float64)
+        if not (self.timestep > 0.0 and lengths.shape == (3,) and np.all(lengths > 0)):
+            raise ValidationError(
+                f"need a positive timestep and three box lengths, got "
+                f"{self.timestep!r} and {list(self.box_lengths)}"
+            )
+        for name in ("chain_length", "segment_bonds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValidationError(f"{name} must be an int >= 1, got {value!r}")
+
 
 # ============================================================
 # PUBLIC API
@@ -311,13 +352,10 @@ def analyse(
     # an earlier result must not outlive a failure to replace it (D-088)
     (root / DETECTION).unlink(missing_ok=True)
     reference, control, levels = _roles(manifest["branches"])
-    if short_separation >= manifest["chain_length"] - 1:
-        raise ValidationError(
-            f"short_separation must be below N - 1 = {manifest['chain_length'] - 1}, "
-            f"got {short_separation}"
-        )
     ensembles = _ensembles(root, manifest)
-    frames = _window_frames(ensembles[reference].trajectories[0], axis)
+    analysed = _analysed_set(ensembles[reference].trajectories[0], manifest)
+    check_analysis_options(windows, k_fit, short_separation, z, analysed=analysed)
+    frames = _window_frames(analysed, axis)
     options = {
         "k_fit": float(k_fit),
         "short_separation": int(short_separation),
@@ -404,12 +442,24 @@ def check_analysis_options(
     k_fit: float,
     short_separation: int,
     z: float,
+    *,
+    analysed: AnalysedSet | None = None,
 ) -> FloatArray:
     """Return the windows as a (W, 2) array once every analysis option is valid.
 
     The one check of the options of :func:`analyse`, which
-    polyequil-artifacts also runs before any LAMMPS run, so that an option
-    the analysis would refuse is refused first.
+    polyequil-artifacts also runs on its planned frame grid and parents
+    before any LAMMPS run, so that an option the analysis would refuse is
+    refused first (D-093). Without ``analysed``, only what needs no set is
+    checked. With it, also: every window ends within the production and
+    holds a frame of the grid, none holds the frame at t = 0, no two share a
+    frame, ``short_separation < N - 1``, ``segment_bonds < N``, and
+    ``k_fit`` reaches the two shells of the box that the S0 fit needs (so at
+    least its smallest wavevector, 2 pi / L with L its longest side; an
+    aligned cell, longer along its axis, has smaller ones, and is checked
+    again when fitted). A frame within TIME_TOLERANCE_IN_STEPS timesteps of a
+    window end is inside it, as in
+    :meth:`~polyequil.trajectory.Trajectory.window`.
 
     Parameters
     ----------
@@ -422,6 +472,8 @@ def check_analysis_options(
         Bonds of the short-n MSID, an int of at least 1.
     z : float
         The detection threshold, positive and finite.
+    analysed : AnalysedSet or None, optional
+        The set the options are for.
 
     Returns
     -------
@@ -435,9 +487,18 @@ def check_analysis_options(
 
     Examples
     --------
-    >>> from polyequil.artifact_response.analysis import check_analysis_options
+    >>> from polyequil.artifact_response.analysis import (
+    ...     AnalysedSet,
+    ...     check_analysis_options,
+    ... )
     >>> check_analysis_options([(1.0, 2.0), (3.0, 4.0)], 1.5, 2, 3.0).tolist()
     [[1.0, 2.0], [3.0, 4.0]]
+    >>> grid = AnalysedSet((0.0, 1.0, 2.0), 0.01, 50, 1, (20.0, 20.0, 20.0))
+    >>> try:
+    ...     check_analysis_options([(1e-9, 1.0)], 1.5, 2, 3.0, analysed=grid)
+    ... except ValidationError as exc:
+    ...     print(exc)
+    window [1e-09, 1] contains t = 0, the end of the relaxation, which is never scored
     """
     for name, value in (("k_fit", k_fit), ("z", z)):
         number = isinstance(value, int | float) and not isinstance(value, bool)
@@ -463,6 +524,9 @@ def check_analysis_options(
         raise ValidationError(f"window ends must be finite, got {axis.tolist()}")
     if np.any(axis[:, 1] < axis[:, 0]):
         raise ValidationError(f"every window needs t_start <= t_stop: {axis.tolist()}")
+    if analysed is not None:
+        _window_frames(analysed, axis)
+        _check_against_set(analysed, k_fit, short_separation)
     return axis
 
 
@@ -740,6 +804,17 @@ def _ensembles(
     return ensembles
 
 
+def _analysed_set(trajectory: Trajectory, manifest: Mapping[str, Any]) -> AnalysedSet:
+    """Return the set as the option check sees it, from one file and the manifest."""
+    return AnalysedSet(
+        times=tuple(float(t) for t in trajectory.times),
+        timestep=float(manifest["timestep"]),
+        chain_length=int(manifest["chain_length"]),
+        segment_bonds=int(manifest["segment_bonds"]),
+        box_lengths=tuple(float(x) for x in trajectory.frame(0).box.lengths),
+    )
+
+
 def _open(path: Path) -> Trajectory:
     """Return the trajectory at ``path``; raise unless readable with a root_seed."""
     if not path.is_file():
@@ -779,17 +854,30 @@ def _check_grid(
         )
 
 
-def _window_frames(trajectory: Trajectory, axis: FloatArray) -> list[tuple[int, int]]:
-    """Return each window's frames ``start:stop``; refuse t = 0 and shared frames."""
+def _window_frames(analysed: AnalysedSet, axis: FloatArray) -> list[tuple[int, int]]:
+    """Return each window's frames ``start:stop`` of the grid.
+
+    Refuses a window after the production, without a frame, holding t = 0,
+    or sharing frames with another.
+    """
+    times = np.asarray(analysed.times)
+    tolerance = TIME_TOLERANCE_IN_STEPS * analysed.timestep
     frames = []
     for t0, t1 in axis:
-        window = trajectory.window(float(t0), float(t1))
-        if window.start == 0:
+        if t1 > times[-1] + tolerance:
+            raise ValidationError(
+                f"window [{t0:g}, {t1:g}] ends after the production, which ends "
+                f"at t = {times[-1]:g}"
+            )
+        inside = np.flatnonzero((times >= t0 - tolerance) & (times <= t1 + tolerance))
+        if inside.size == 0:
+            raise ValidationError(f"window [{t0:g}, {t1:g}] holds no frame of the grid")
+        if inside[0] == 0:
             raise ValidationError(
                 f"window [{t0:g}, {t1:g}] contains t = 0, the end of the "
                 "relaxation, which is never scored"
             )
-        frames.append((window.start, window.stop))
+        frames.append((int(inside[0]), int(inside[-1]) + 1))
     ordered = sorted(range(len(frames)), key=lambda w: frames[w])
     for left, right in itertools.pairwise(ordered):
         if frames[right][0] < frames[left][1]:
@@ -798,6 +886,30 @@ def _window_frames(trajectory: Trajectory, axis: FloatArray) -> list[tuple[int, 
                 "frames (both ends are inclusive)"
             )
     return frames
+
+
+def _check_against_set(
+    analysed: AnalysedSet, k_fit: float, short_separation: int
+) -> None:
+    """Raise unless the separations fit the chains and k_fit reaches a shell."""
+    n = analysed.chain_length
+    if short_separation >= n - 1:
+        raise ValidationError(
+            f"short_separation must be below N - 1 = {n - 1}, got {short_separation}"
+        )
+    if analysed.segment_bonds >= n:
+        raise ValidationError(
+            f"segment_bonds must be below N = {n}, got {analysed.segment_bonds}"
+        )
+    box = Box(lo=np.zeros(3), lengths=np.asarray(analysed.box_lengths))
+    shells = reciprocal_shells(box, k_fit, include_zero=True).shell_k[1:]
+    if shells.size < 2:  # small_k_limit fits two shells or more
+        smallest = 2.0 * math.pi / max(analysed.box_lengths)
+        raise ValidationError(
+            f"k_fit {k_fit:g} reaches {shells.size} shell(s) of the box "
+            f"{list(analysed.box_lengths)}, whose smallest wavevector is "
+            f"2 pi / L = {smallest:g}; the S0 fit needs two"
+        )
 
 
 def _branch_samples(

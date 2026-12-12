@@ -279,3 +279,34 @@ def d060_branch_set() -> dict[str, Any]:
         "control": rng.normal(1.0, 0.2, shape),
         "amplitudes": np.array([0.1]),
     }
+
+
+@st.composite
+def analysis_option_cases(draw: st.DrawFn) -> dict[str, Any]:
+    """Analysis options and a set they are checked against (D-093).
+
+    A frame grid from t = 0 in steps of ``dt`` and windows whose ends sit on
+    or near frames (within and beyond the 1e-6-timestep tolerance), with a
+    chain length, segment, short separation, k_fit and cubic box near their
+    limits. Keys: times, dt, windows, chain_length, segment_bonds,
+    short_separation, k_fit, box.
+    """
+    dt = draw(st.sampled_from([0.005, 0.01]))
+    steps = draw(st.lists(st.integers(1, 30), unique=True, min_size=1, max_size=6))
+    times = tuple(step * dt for step in [0, *sorted(steps)])
+    nudge = st.sampled_from([0.0, 1e-9, -1e-9, 1e-7 * dt, 0.5 * dt])
+    end = st.tuples(st.integers(0, 32), nudge).map(lambda e: e[0] * dt + e[1])
+    pairs = st.tuples(end, end).map(lambda p: (min(p), max(p)))
+    n = draw(st.integers(3, 8))
+    box = draw(st.sampled_from([6.0, 20.0]))
+    first = 2.0 * np.pi / box
+    return {
+        "times": times,
+        "dt": dt,
+        "windows": draw(st.lists(pairs, min_size=1, max_size=3)),
+        "chain_length": n,
+        "segment_bonds": draw(st.integers(1, n)),
+        "short_separation": draw(st.integers(1, n)),
+        "k_fit": draw(st.sampled_from([0.9, 1.0, 1.5, 2.0])) * np.sqrt(2.0) * first,
+        "box": box,
+    }

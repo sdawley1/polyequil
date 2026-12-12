@@ -1134,12 +1134,12 @@ def planned_set(tmp_path_factory):
 
 @example(windows=[(0.5, 1.0), (2.0, 3.0)], k_fit=1.5, short=None, z=None)
 @given(
+    # windows of the SHORT grid 0, 0.5, 1, 2, 3 that share no frame
     st.lists(
-        st.tuples(st.sampled_from([0.5, 1.0, 2.0]), st.sampled_from([0.0, 1.0])).map(
-            lambda pair: (pair[0], pair[0] + pair[1])
-        ),
+        st.sampled_from([(0.5, 0.5), (1.0, 1.0), (2.0, 3.0)]),
         min_size=1,
-        max_size=2,
+        max_size=3,
+        unique=True,
     ),
     st.sampled_from([1.5, 2.0, 4.0]),
     st.sampled_from([None, 1, 3]),
@@ -1184,7 +1184,6 @@ def test_a_failed_analysis_exits_1_and_keeps_the_manifest(tmp_path):
         ["--window", "0.5", "1", "--k-fit", "0"],
         ["--window", "0.5", "1", "--k-fit", "nan"],
         ["--window", "2", "1", "--k-fit", "1.5"],
-        ["--window", "0", "1", "--k-fit", "1.5"],
         [*ANALYSIS, "--short-separation", "0"],
         [*ANALYSIS, "--z", "-1"],
     ],
@@ -1194,6 +1193,51 @@ def test_command_refuses_bad_analysis_options(tmp_path, arguments):
     done = run(set_dir, fake, *arguments)
     assert done.returncode == 2, done.stderr
     assert not (set_dir / "artifacts").exists()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "match"),
+    [
+        (["--window", "1e-9", "1"], "t = 0"),  # the repro: 1e-9 is t = 0
+        (["--window", "0", "1"], "t = 0"),
+        (["--window", "2", "4"], "after the production"),
+        (["--window", "0.6", "0.9"], "no frame"),
+        (["--window", "0.5", "1", "--window", "1", "2"], "share"),
+        ([*ANALYSIS[:-2], "--short-separation", "5"], "short_separation"),
+        ([*ANALYSIS[:-2], "--segment-bonds", "6"], "segment_bonds"),
+    ],
+)
+def test_regression_D093_analysis_options_the_set_refuses_are_refused_before_any_run(
+    tmp_path, arguments, match
+):
+    """D-093: the driver checked only what needs no set, so these were refused
+    by the analysis after every run (and t = 0 had two tolerances). The grid
+    of SHORT is 0, 0.5, 1, 2, 3; N = 6; the nearby edges: each refusal."""
+    set_dir, fake = fake_set(tmp_path)
+    calls = tmp_path / "calls.txt"
+    k_fit = [] if "--k-fit" in arguments else ["--k-fit", "1.5"]
+    done = run(set_dir, fake, *arguments, *k_fit, env=env_with(FAKE_CALLS=str(calls)))
+    assert done.returncode == 1, done.stdout
+    assert re.search(match, done.stderr), done.stderr
+    assert not calls.exists() and not (set_dir / "artifacts").exists()
+
+
+def test_a_k_fit_below_two_shells_is_refused_before_any_run(tmp_path):
+    """The S0 fit needs two shells of the parents' cubic box (L = SET_BOX), at
+    2 pi / L and sqrt(2) 2 pi / L: below the first or the second, refused;
+    the edge, at the second, analysed."""
+    set_dir, fake = fake_set(tmp_path)
+    first = 2.0 * math.pi / SET_BOX
+    for k_fit in (0.99 * first, first, 0.99 * math.sqrt(2.0) * first):
+        done = run(set_dir, fake, "--window", "0.5", "1", "--k-fit", repr(k_fit))
+        assert done.returncode == 1 and "k_fit" in done.stderr, done.stderr
+        assert "2 pi / L" in done.stderr
+        assert not (set_dir / "artifacts").exists()
+    k_fit = repr(math.sqrt(2.0) * first)
+    edge = run(
+        set_dir, fake, "--window", "0.5", "1", "--k-fit", k_fit, env=env_with(**JITTER)
+    )
+    assert edge.returncode == 0, edge.stderr
 
 
 # ============================================================
