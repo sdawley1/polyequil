@@ -8,7 +8,7 @@ which come with the repository (they are not part of the installed package).
 git clone https://github.com/sdawley1/polyequil.git
 cd polyequil
 uv sync                                          # installs polyequil + matplotlib
-uv run python examples/check_equilibration.py    # about 2 s
+uv run python examples/check_equilibration.py    # about 4 s
 ```
 
 ## `check_equilibration.py`: has the melt relaxed?
@@ -23,13 +23,15 @@ whether the chains have relaxed, using the package's main entry points:
 | Load the replicas | `TrajectoryEnsemble(paths)` |
 | R_g² at every frame | `ensemble.evaluate(radius_of_gyration)` |
 | ⟨R²(n)⟩ averaged over each time window | `ensemble.evaluate_windows(window_mean, windows=..., frame_observable=msid, separations=...)` |
+| g(r) in the first and last frame | `ensemble.evaluate_windows(window_mean, windows=..., frame_observable=pair_correlation, r_max=..., n_bins=...)` |
+| House figure style | `polyequil.plotting.use()`, `highlight`, `refline` |
 
 Each value is averaged across replicas only; the error bars are standard
 errors over the three independent replicas.
 
 It writes `equilibration.png` (left: R_g² against time, with the three windows
-shaded; right: ⟨R²(n)⟩/n against bond separation n, one curve per window)
-and prints:
+shaded; middle: ⟨R²(n)⟩/n against bond separation n, one curve per window;
+right: g(r) in the first and the last frame) and prints:
 
 ```text
 <R^2(19)>/19 per window (mean ± standard error over replicas):
@@ -44,6 +46,14 @@ the melt relaxes, and t ≥ 1000 τ is taken as equilibrated for N = 20
 (`trajectories/ex/README.md`). With only three replicas the early-versus-late
 difference is about 1.3 standard errors; more replicas shrink the error bars
 as 1/√M.
+
+Local packing tells a different story: g(r) at t = 0 and at t = 5000 τ lie on
+top of each other (first peak at the bond length, 0.97 σ). The push-off that
+prepared the melt already fixed the bead-scale structure; what still relaxes
+is the chain conformation at large n. A local check alone would call this
+melt equilibrated from the first frame, which is why the package looks at
+several length scales. g(r) uses one-frame windows because each frame costs
+about 0.1 s (all two million bead pairs).
 
 Options: `--out PATH` names the figure; `--data DIR` points at another folder
 of replica `.h5` files (at least two, e.g. from
