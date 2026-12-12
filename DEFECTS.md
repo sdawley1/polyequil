@@ -1253,7 +1253,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Symptom:** every other command's entry point is `main(argv: Sequence[str] | None = None)`; `polyequil-kappa-t`'s cannot be called in-process with an argument list, so tests and drivers must patch `sys.argv` or use the private `_parser`.
 - **Repro:** `from polyequil.isothermal_compressibility.driver import main; main(["--help"])`: TypeError.
 - **Impact:** an inconsistent public contract; no wrong result.
-- **Regression test:** `test_regression_D126_kappa_t_main_takes_an_argument_list` (`main(["--help"])` exits 0, `main([])` exits 2) and the property test `test_every_command_parses_the_argument_list_it_is_given` over every command of `[project.scripts]` (the repro's command pinned by `@example`), tests/test_console_scripts.py; both fail on the code before #43 (added in the docs sync, WP11, #PR)
+- **Regression test:** `test_regression_D126_kappa_t_main_takes_an_argument_list` (`main(["--help"])` exits 0, `main([])` exits 2) and the property test `test_every_command_parses_the_argument_list_it_is_given` over every command of `[project.scripts]` (the repro's command pinned by `@example`), tests/test_console_scripts.py; both fail on the code before #43 (added in the docs sync, WP11, #50)
 - **Fix:** `main(argv: Sequence[str] | None = None)` parses its argument, as the other commands do (0833a06, #43).
 
 ## D-127 — the study accepts chi's and the artifacts' piloted defaults for stiffer chains

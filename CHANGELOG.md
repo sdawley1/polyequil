@@ -588,7 +588,7 @@ version and date.
   (`polyequil-artifacts --help`); `docs/dev/style.md` §6 lists the
   dependencies, groups, coverage and docs job as they are, and §7 states
   the console-script contract (`main(argv)`; `--help` exits 0, a usage
-  error 2), which a test checks for every command (D-126) (WP11, #PR).
+  error 2), which a test checks for every command (D-126) (WP11, #50).
 
 ### Fixed
 
@@ -711,9 +711,9 @@ version and date.
   naming it, and goes on, instead of ending with a traceback (WP7, #43).
 - D-175: the module docstring of `polyequil.artifact_response.driver` is
   valid reStructuredText (one command per usage line), so the Sphinx build
-  passes with the module in the API reference (WP11, #PR).
+  passes with the module in the API reference (WP11, #50).
 - D-177: the same for `polyequil.orientational_susceptibility.driver`
-  (`polyequil-chi`), so its module can join the API reference (WP11, #PR).
+  (`polyequil-chi`), so its module can join the API reference (WP11, #50).
 
 ## [0.1.0] - 2026-11-25
 
