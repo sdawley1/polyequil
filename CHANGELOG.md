@@ -394,6 +394,23 @@ version and date.
   model-free window variance from the block curve; `indices` still computes
   the t critical value itself instead of calling `critical_value`
   (WP9, #48).
+- `polyequil-power-analyse` (`polyequil.power_analysis.analysis`: `analyse`,
+  `diagnostic_power`, `check_options`, `main`): reads the dense
+  continuations of `polyequil-power-analysis` and writes `power.json`
+  (strict JSON, schema 1) beside their manifest. Per diagnostic (S(k_min),
+  S0 with `--k-fit`, the centred S_Q(0), q_aa, the MSID at each separation,
+  R_g^2, the pressure of the logs): tau_int with its status, the
+  single-frame s.d. across replicas, and, only from a `resolved` tau_int,
+  the Ornstein-Uhlenbeck sigma_d per `--window`, the detectable effect per
+  `--replicas` M and, for an `--effect`, the parents and the window that
+  detect it, labelled an upper bound on the power (`power_bound`); any
+  other status writes null, never an extrapolation. `--detection` takes
+  the measured sigma_d of a WP8 control (zero1 - zero0), which is then
+  preferred. Options go to `power_options.json` before any work, with the
+  output directory locked; the conventions AUTOCORRELATION_TIME,
+  POWER_ANALYSIS, WINDOW_VARIANCE and POWER_ANALYSIS_STAGE are recorded.
+  Chain-scale tau_int (R_g^2, MSID at N - 1, the order tensor) from the
+  parents' productions is not built (D-165) (WP9, #PR).
 
 ### Changed
 
