@@ -13,19 +13,21 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from importlib.metadata import entry_points
 from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil._run import MAX_SEED, output_lock
 from polyequil.conventions import (
     IMAGES_FROM_DUMP,
     POWER_ANALYSIS_STAGE,
+    POWER_ANALYSIS_TIME_ORIGIN,
     RESPONSE_TEMPERATURE_TOLERANCE,
 )
 from polyequil.ensemble import TrajectoryEnsemble
@@ -58,11 +60,19 @@ SHORT = ["--run-time", "2", "--dump-every", "0.5", "--thermo-every", "0.1"]
 # default 2000), a thermo block at the thermostat's temperature times
 # $FAKE_TEMPERATURE_FACTOR, and dumps every dumpevery steps the parent's
 # final.data (the production's last frame, beside the restart) without
-# velocities, as LAMMPS would from read_restart; then the final files.
+# velocities, as LAMMPS would from read_restart; then the final files, and
+# exits with $FAKE_EXIT (default 0). The thermo line of step 0 repeats the
+# last line of the parent's log.production.lammps, if there is one, as a
+# continuation of the same state does; where $FAKE_WRONG_ANGLE names a part
+# of the directory its E_angle is 0 instead (another k_theta). Where
+# $FAKE_NO_TEMP does, the log has no Temp column; where $FAKE_TRUNCATE does,
+# the dump ends inside its last frame.
 FAKE_LAMMPS = """#!{python}
 import os, sys
 from pathlib import Path
-from polyequil.io.lammps import read_data
+from polyequil.io.lammps import read_data, read_log
+def here(name):
+    return bool(os.environ.get(name)) and os.environ[name] in str(Path.cwd())
 args = sys.argv[1:]
 if "-h" in args:
     sys.exit(0)
@@ -80,10 +90,25 @@ nsteps, every = int(v["nsteps"]), int(v["dumpevery"])
 temp = float(v["temp"]) * float(os.environ.get("FAKE_TEMPERATURE_FACTOR", "1"))
 log = ["polyequil-power-analysis: parent step "
        + os.environ.get("FAKE_PARENT_STEP", "2000")]
-log += ["Step Time Temp Press Pxx Pyy Pzz Pxy Pxz Pyz PotEng KinEng E_bond "
-        "E_angle Density"]
+names = ["Step", "Time", "Temp", "Press", "Pxx", "Pyy", "Pzz", "Pxy", "Pxz", "Pyz",
+         "PotEng", "KinEng", "E_bond", "E_angle", "Density"]
+row = {{"press": 5.0, "pxx": 5.0, "pyy": 5.0, "pzz": 5.0, "pxy": 0.0, "pxz": 0.0,
+       "pyz": 0.0, "poteng": 1.0, "kineng": 1.5, "e_bond": 1.0, "e_angle": 1.0,
+       "density": 0.85}}
+parent = Path(v["restart"]).parent / "log.production.lammps"
+first = dict(row)
+if parent.exists():
+    last = read_log(parent)
+    first.update({{k: float(last[k][-1]) for k in row if k in last}})
+if here("FAKE_WRONG_ANGLE"):
+    first["e_angle"] = 0.0
+if here("FAKE_NO_TEMP"):
+    names[2] = "Tmp"
+log += [" ".join(names)]
 for step in range(0, nsteps + 1, int(v["thermoevery"])):
-    log.append(f"{{step}} {{step * dt}} {{temp}} 5.0 5 5 5 0 0 0 1 1.5 1 1 0.85")
+    values = first if step == 0 else row
+    log.append(f"{{step}} {{step * dt}} {{temp}} "
+               + " ".join(repr(float(values[k])) for k in row))
 log += ["Loop time of 1 on 1 procs", "Total wall time: 0:00:00", ""]
 Path("log.lammps").write_text("\\n".join(log))
 lo, hi = data.box.lo, data.box.hi
@@ -97,15 +122,36 @@ with open("traj.lammpstrj", "w") as dump:
     for step in range(0, nsteps + 1, every):
         dump.write(f"ITEM: TIMESTEP\\n{{step}}\\nITEM: NUMBER OF ATOMS\\n{{n}}\\n"
                    + head + "ITEM: ATOMS id mol type x y z ix iy iz\\n" + rows)
+    if here("FAKE_TRUNCATE"):
+        dump.write("ITEM: TIMESTEP\\n")
 Path("final.data").write_text("data")
 Path("final.restart").write_text("restart")
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
+
+# The last thermo line of every parent production (its log.production.lammps):
+# the state of final.restart, which the continuation's step 0 must repeat.
+PARENT_ROW = {"pxx": 4.687048, "pyy": 4.6, "pzz": 4.7, "poteng": 21.505859,
+              "e_bond": 19.2, "e_angle": 0.73832}  # fmt: skip
+
+
+def write_parent_logs(set_dir, step=2000):
+    """Give every finished production a log.production.lammps ending at step."""
+    header = "Step Time Temp Press " + " ".join(PARENT_ROW)
+    for restart in set_dir.rglob(runset.RESTART):
+        if "power_analysis" in restart.parts:
+            continue
+        rows = [f"{s} {s * 0.01} 1.0 5.0 " + " ".join(map(repr, PARENT_ROW.values()))
+                for s in (step - 100, step)]  # fmt: skip
+        text = "\n".join([header, *rows, "Loop time of 1 on 1 procs", ""])
+        (restart.parent / runset.PRODUCTION_LOG).write_text(text)
 
 
 def fake_set(tmp_path, replicas=4, **options):
     """A made run set (Kremer-Grest unless ``options`` say otherwise) and a
     stand-in for LAMMPS."""
     set_dir = make_run_set(tmp_path / "set", replicas=range(replicas), **options)
+    write_parent_logs(set_dir)
     fake = tmp_path / "fake_lammps"
     fake.write_text(FAKE_LAMMPS.format(python=sys.executable))
     fake.chmod(0o755)
@@ -124,7 +170,8 @@ def env_with(**values):
 
 
 def manifest(out):
-    return json.loads((out / driver.MANIFEST).read_text())
+    """The manifest, read as strict JSON (no NaN or Infinity)."""
+    return json.loads((out / driver.MANIFEST).read_text(), parse_constant=pytest.fail)
 
 
 # ============================================================
@@ -247,7 +294,7 @@ def test_the_parent_step_is_read_from_the_log(tmp_path):
 def test_a_dump_without_velocities_converts_bit_exactly(frame):
     """id mol type x y z ix iy iz: the columns of power_analysis.in. Stored
     positions and the dump's image flags, no velocities, no bond rebuild."""
-    with __import__("tempfile").TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         n_chains = frame.topology.n_chains
         unwrapped = frame.unwrapped().reshape(n_chains, -1, 3) - frame.box.lo
@@ -405,6 +452,10 @@ def test_command_continues_every_finished_production(tmp_path):
     for k, parent in enumerate(record["parents"]):
         replica = set_dir.resolve() / f"rep{k:03d}"
         restart = replica / runset.RESTART
+        check = parent.pop("parent_check")
+        assert check["within_tolerance"] is True
+        assert check["log"] == f"rep{k:03d}/{runset.PRODUCTION_LOG}"
+        assert check["step"] == [2000, 2000]
         assert parent == {
             "replica": f"rep{k:03d}",
             "root_seed": 1000 + k,
@@ -451,7 +502,7 @@ def test_trajectories_keep_the_parents_root_seed_and_step(tmp_path):
     assert attrs["power_analysis_parent_time"] == 20.0
     assert attrs["model"] == "kg" and attrs["temperature"] == 1.0
     assert attrs["k_theta"] == 1.5
-    assert attrs["time_origin"] == driver.TIME_ORIGIN
+    assert attrs["time_origin"] == POWER_ANALYSIS_TIME_ORIGIN
     # the first frame is the parent's last (the stand-in dumps final.data)
     parent = read_data(set_dir / "rep000" / runset.FINAL_DATA)
     assert np.array_equal(first.frame(0).positions, parent.positions)
@@ -678,7 +729,7 @@ def test_the_entry_point_resolves():
 
 
 def test_the_cli_signature_is_the_contract_of_the_study_driver():
-    """polyequil-study (P4) writes these options into its job scripts."""
+    """The command-line contract: job scripts write these options."""
     actions = {
         option: action
         for action in driver._parser()._actions
@@ -694,6 +745,310 @@ def test_the_cli_signature_is_the_contract_of_the_study_driver():
     assert (driver.RUN_TIME, driver.DUMP_EVERY, driver.THERMO_EVERY) == (
         500.0, 0.5, 1.0,
     )  # fmt: skip
+
+
+# ============================================================
+# review fixes: reuse, stale files, logs, the parent's state
+# ============================================================
+
+
+def test_regression_D108_a_run_on_another_time_grid_is_not_reused(tmp_path):
+    """D-108: with options.json gone, a run made on another frame grid was
+    reused and the manifest described a grid the files do not hold."""
+    set_dir, fake = fake_set(tmp_path, replicas=2)
+    assert run(set_dir, fake).returncode == 0
+    shutil.rmtree(set_dir / "power_analysis")
+    calls = tmp_path / "calls.txt"
+    finer = [*SHORT[:2], "--dump-every", "0.25", *SHORT[4:]]
+    command = [sys.executable, "-m", "polyequil.power_analysis.driver"]
+    command += [str(set_dir), "--lammps", str(fake), *finer]
+    refused = subprocess.run(
+        command, capture_output=True, text=True, env=env_with(FAKE_CALLS=str(calls))
+    )
+    assert refused.returncode == 1
+    assert "dumpevery" in refused.stderr and "(50, 25)" in refused.stderr
+    assert "remove" in refused.stderr and "--out" not in refused.stderr
+    assert str(set_dir.resolve() / "rep000" / "power_analysis") in refused.stderr
+    assert not calls.exists()
+    assert not (set_dir / "power_analysis" / driver.MANIFEST).exists()
+
+
+@example(recorded={"dumpevery": 50}, expected={"dumpevery": 25})
+@given(
+    st.dictionaries(
+        st.sampled_from(["nsteps", "dumpevery", "dt", "lseed"]), st.integers(0, 3)
+    ),
+    st.dictionaries(
+        st.sampled_from(["nsteps", "dumpevery", "dt", "lseed"]), st.integers(0, 3)
+    ),
+)
+def test_reuse_compares_every_expected_field(recorded, expected):
+    """Generalizes D-108: a run differs in exactly the expected fields whose
+    recorded value is another, a missing one included."""
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "seeds.json").write_text(json.dumps(recorded))
+        mismatch = driver._reuse_mismatch(Path(folder), expected)
+    assert set(mismatch) == {k for k in expected if recorded.get(k) != expected[k]}
+    assert all(mismatch[k] == (recorded.get(k), expected[k]) for k in mismatch)
+
+
+def test_other_options_name_what_to_remove(tmp_path):
+    set_dir, fake = fake_set(tmp_path, replicas=2)
+    assert run(set_dir, fake).returncode == 0
+    refused = run(set_dir, fake, "--thermo-every", "0.5")
+    assert refused.returncode == 1 and "--out" not in refused.stderr
+    out = set_dir.resolve() / "power_analysis"
+    assert f"remove {out / 'options.json'}" in refused.stderr
+    assert "rep*/power_analysis" in refused.stderr
+
+
+def test_regression_D109_a_redone_run_does_not_keep_the_old_trajectory(tmp_path):
+    """D-109: a run redone after its parent changed kept the HDF5 of the run
+    before, continued from the old production."""
+    set_dir, fake = fake_set(tmp_path, replicas=1)
+    assert run(set_dir, fake).returncode == 0
+    (set_dir / "rep000" / runset.RESTART).write_bytes(b"production done again")
+    write_parent_logs(set_dir, step=9000)
+    run_dir = set_dir / "rep000" / "power_analysis"
+    for name in (runset.RESTART, "seeds.json", "log.lammps"):
+        (run_dir / name).unlink()
+    again = run(set_dir, fake, env=env_with(FAKE_PARENT_STEP="9000"))
+    assert again.returncode == 0, again.stderr
+    attrs = Trajectory(run_dir / "set_rep000_power_analysis.h5").attrs
+    assert attrs["power_analysis_parent_step"] == 9000
+    sha = hashlib.sha256(b"production done again").hexdigest()
+    assert attrs["power_analysis_restart_sha256"] == sha
+
+
+def test_a_trajectory_from_another_run_is_refused(tmp_path):
+    set_dir, fake = fake_set(tmp_path, replicas=2)
+    assert run(set_dir, fake).returncode == 0
+    name = "rep{}/power_analysis/set_rep{}_power_analysis.h5"
+    shutil.copy(
+        set_dir / name.format("001", "001"), set_dir / name.format("000", "000")
+    )
+    refused = run(set_dir, fake)
+    assert refused.returncode == 1
+    assert "power_analysis_seed" in refused.stderr and "remove" in refused.stderr
+
+
+@example(attrs={"power_analysis_seed": 1}, expected={"power_analysis_seed": 2})
+@given(
+    st.dictionaries(
+        st.sampled_from(["power_analysis_seed", "dt", "replica_index"]),
+        st.integers(0, 3),
+    ),
+    st.dictionaries(
+        st.sampled_from(["power_analysis_seed", "dt", "replica_index"]),
+        st.integers(0, 3),
+    ),
+)
+@settings(deadline=None, max_examples=30)
+def test_a_trajectory_differs_in_exactly_the_attributes_that_differ(attrs, expected):
+    """Generalizes D-109 on the HDF5 a run would reuse."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "t.h5"
+        with h5py.File(path, "w") as h5:
+            h5.attrs.update(attrs)
+        mismatch = driver._trajectory_mismatch(path, expected)
+    assert set(mismatch) == {k for k in expected if attrs.get(k) != expected[k]}
+
+
+def test_regression_D110_a_log_without_temp_names_it_and_other_sets_run(tmp_path):
+    """D-110: a log without a Temp column ended the command in a KeyError
+    traceback, and the sets after it were never run."""
+    bad, fake = fake_set(tmp_path / "a", replicas=1)
+    good = make_run_set(tmp_path / "good", replicas=[0])
+    command = [sys.executable, "-m", "polyequil.power_analysis.driver"]
+    command += [str(bad), str(good), "--lammps", str(fake), *SHORT]
+    done = subprocess.run(
+        command, capture_output=True, text=True,
+        env=env_with(FAKE_NO_TEMP=str(bad.resolve())),
+    )  # fmt: skip
+    assert done.returncode == 1 and "Traceback" not in done.stderr
+    assert "no thermo column temp" in done.stderr and "log.lammps" in done.stderr
+    assert (good / "power_analysis" / driver.MANIFEST).is_file()
+
+
+@example(missing="temp")
+@given(st.sampled_from(["temp", "poteng", "e_bond", "e_angle", "pxx", "pzz"]))
+def test_every_column_a_run_is_checked_on_is_required(missing):
+    """Generalizes D-110: a log that lacks any column read is a FormatError."""
+    names = {
+        "temp": "Temp",
+        "poteng": "PotEng",
+        "e_bond": "E_bond",
+        "e_angle": "E_angle",
+        "pxx": "Pxx",
+        "pyy": "Pyy",
+        "pzz": "Pzz",
+    }
+    columns = [
+        "Step",
+        *(names[c] for c in ("temp", *driver.STATE_COLUMNS) if c != missing),
+    ]
+    with tempfile.TemporaryDirectory() as folder:
+        log = Path(folder) / "log.lammps"
+        rows = [
+            " ".join(columns),
+            *(" ".join([str(k)] + ["1"] * (len(columns) - 1)) for k in (0, 10)),
+        ]
+        log.write_text("\n".join([*rows, "Loop time of 1", ""]))
+        with pytest.raises(FormatError, match=f"no thermo column {missing}"):
+            driver.run_thermo(log)
+
+
+def test_regression_D111_a_continuation_off_its_parents_state_is_refused(tmp_path):
+    """D-111: a wrong --ktheta on a set that records no kappa continued
+    another model; step 0 no longer repeats the parent's last thermo line."""
+    set_dir, fake = fake_set(tmp_path, replicas=2)
+    refused = run(set_dir, fake, env=env_with(FAKE_WRONG_ANGLE="rep001"))
+    assert refused.returncode == 1
+    assert "rep001" in refused.stderr and "e_angle" in refused.stderr
+    assert "rep000" not in refused.stderr.split("e_angle")[0].split("\n")[-1]
+    assert "--ktheta" in refused.stderr and "remove" in refused.stderr
+    assert not (set_dir / "power_analysis" / driver.MANIFEST).exists()
+
+
+@example(  # the probe of the science review: N50_k1.5 continued at k_theta 0
+    parent={"poteng": 21.505859, "e_angle": 0.73832, "pxx": 4.687048},
+    start={"poteng": 20.767538, "e_angle": 0.0, "pxx": 4.6844291},
+)
+@given(
+    st.dictionaries(st.sampled_from(driver.STATE_COLUMNS),
+                    st.floats(-100, 100, allow_subnormal=False), min_size=1),
+    st.data(),
+)  # fmt: skip
+def test_the_parent_state_differs_where_a_value_moves_beyond_the_tolerance(
+    parent, start
+):
+    """Generalizes D-111: a column mismatches if and only if its values
+    differ by more than STATE_TOLERANCE relatively (of the larger, with a
+    floor of 1 for values near 0)."""
+    if isinstance(start, dict):
+        values = start
+    else:
+        values = {k: start.draw(st.sampled_from([v, v * (1 + 1e-9), v + 1e-3, -v]))
+                  for k, v in parent.items()}  # fmt: skip
+    differ = driver.state_mismatch(parent, values)
+    tolerance = driver.STATE_TOLERANCE
+    expected = {
+        k for k in parent
+        if abs(parent[k] - values[k]) > tolerance * max(abs(parent[k]),
+                                                       abs(values[k]), 1.0)
+    }  # fmt: skip
+    assert set(differ) == expected
+
+
+def test_a_parent_without_a_production_log_is_recorded_not_refused(tmp_path):
+    set_dir, fake = fake_set(tmp_path, replicas=2)
+    (set_dir / "rep001" / runset.PRODUCTION_LOG).unlink()
+    done = run(set_dir, fake)
+    assert done.returncode == 0, done.stderr
+    record = manifest(set_dir / "power_analysis")
+    assert record["parents"][1]["parent_check"]["within_tolerance"] is None
+    assert record["parent_check"]["unchecked"] == ["rep001"]
+    assert "not checked" in done.stdout
+
+
+def test_regression_D107_a_relative_lammps_path_is_made_absolute(tmp_path):
+    """D-107: --lammps ./lmp passed the check, then every run, started in its
+    own directory, could not find it."""
+    set_dir, _ = fake_set(tmp_path, replicas=1)
+    command = [sys.executable, "-m", "polyequil.power_analysis.driver"]
+    command += [str(set_dir), "--lammps", "./fake_lammps --flag", *SHORT]
+    done = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+
+
+@example(name="./lmp")
+@given(st.sampled_from(["./lmp", "bin/lmp", "lmp", "../x/lmp"]))
+def test_a_lammps_command_with_a_directory_becomes_absolute(name):
+    """Generalizes D-107: a command with a directory part is resolved; a bare
+    name is left to PATH, as the shell would."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder) / "a" / "b"
+        executable = (root / name).resolve()
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        root.mkdir(parents=True, exist_ok=True)
+        executable.write_text("#!/bin/sh\n")
+        executable.chmod(0o755)
+        before = Path.cwd()
+        os.chdir(root)
+        try:
+            command = driver._absolute_command(f"{name} -sf opt")
+        finally:
+            os.chdir(before)
+    words = command.split()
+    assert words[1:] == ["-sf", "opt"]
+    assert words[0] == (str(executable) if "/" in name else name)
+
+
+def test_regression_D112_a_run_that_exited_non_zero_is_run_again(tmp_path):
+    """D-112: a run that wrote everything and then exited 3 was failed once,
+    then taken as finished by the next invocation."""
+    set_dir, fake = fake_set(tmp_path, replicas=2)
+    assert run(set_dir, fake, env=env_with(FAKE_EXIT="3")).returncode == 1
+    calls = tmp_path / "calls.txt"
+    again = run(set_dir, fake, env=env_with(FAKE_CALLS=str(calls)))
+    assert again.returncode == 0, again.stderr
+    assert len(calls.read_text().splitlines()) == 2
+
+
+@example(status=3)
+@given(st.one_of(st.none(), st.integers(-9, 9)))
+def test_a_run_is_finished_only_with_exit_status_0(status):
+    """Generalizes D-112."""
+    with tempfile.TemporaryDirectory() as folder:
+        run_dir = Path(folder)
+        (run_dir / runset.RESTART).write_text("restart")
+        (run_dir / "log.lammps").write_text("Total wall time: 0:00:01\n")
+        if status is not None:
+            (run_dir / "seeds.json").write_text(json.dumps({"exit_status": status}))
+        assert driver._finished(run_dir) is (status == 0)
+
+
+def test_good_runs_are_converted_though_another_fails(tmp_path):
+    """Each run is converted, and with --delete-dump its dump removed, by its
+    own worker: one failed run does not keep the others' dumps."""
+    set_dir, fake = fake_set(tmp_path, replicas=3)
+    failed = run(set_dir, fake, "--delete-dump", env=env_with(FAKE_FAIL="rep001"))
+    assert failed.returncode == 1
+    good = set_dir / "rep000" / "power_analysis"
+    assert (good / "set_rep000_power_analysis.h5").is_file()
+    assert not (good / "traj.lammpstrj").exists()
+
+
+def test_a_dump_that_cannot_be_converted_names_the_remedy(tmp_path):
+    set_dir, fake = fake_set(tmp_path, replicas=1)
+    refused = run(set_dir, fake, "--delete-dump", env=env_with(FAKE_TRUNCATE="rep"))
+    assert refused.returncode == 1
+    run_dir = set_dir.resolve() / "rep000" / "power_analysis"
+    assert f"remove {run_dir}" in refused.stderr
+    assert (run_dir / "traj.lammpstrj").is_file()  # kept: never deleted first
+    assert not list(run_dir.glob("*.tmp"))
+
+
+def test_times_are_recorded_as_whole_steps(tmp_path):
+    set_dir, fake = fake_set(tmp_path, replicas=1)
+    assert run(set_dir, fake, "--run-time", "2.0000000001").returncode == 0
+    options = json.loads((set_dir / "power_analysis" / "options.json").read_text())
+    assert options["run_time"] == 2.0
+    assert run(set_dir, fake).returncode == 0  # the same options
+
+
+def test_a_non_finite_temperature_leaves_no_manifest(tmp_path):
+    set_dir, fake = fake_set(tmp_path, replicas=1)
+    refused = run(set_dir, fake, env=env_with(FAKE_TEMPERATURE_FACTOR="nan"))
+    assert refused.returncode == 1 and "finite" in refused.stderr
+    assert not (set_dir / "power_analysis" / driver.MANIFEST).exists()
+
+
+def test_the_manifest_lists_the_unfinished_replicas(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    (set_dir / "rep002" / runset.RESTART).unlink()
+    assert run(set_dir, fake).returncode == 0
+    assert manifest(set_dir / "power_analysis")["unfinished"] == ["rep002"]
 
 
 # ============================================================
@@ -728,6 +1083,9 @@ def test_polyequil_power_analysis_continues_a_small_kremer_grest_set(tmp_path):
     record = manifest(set_dir / "power_analysis")
     assert record["frames"] == {"count": 11, "every": 0.5, "first": 0.0, "last": 5.0}
     assert record["temperature_check"]["within_tolerance"] is True
+    # step 0 repeats the parent's last thermo line: same state, same force field
+    assert record["parent_check"]["unchecked"] == []
+    assert all(p["parent_check"]["within_tolerance"] for p in record["parents"])
     for k, name in enumerate(record["trajectories"]):
         trajectory = Trajectory(set_dir / name)
         np.testing.assert_allclose(trajectory.times, np.arange(11) * 0.5)

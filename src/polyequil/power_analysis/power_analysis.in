@@ -21,7 +21,9 @@
 # The parent's step is printed, then the step counter is reset to 0: the
 # first frame is the parent's last state, and every replica gets the same
 # time grid whatever its production length (a dump fires on multiples of
-# dumpevery). The thermo columns are the production's.
+# dumpevery). The thermo columns are those of the Kremer-Grest production
+# (stages/production.in); stages/nvt.in adds vol, constant here. The driver
+# checks that the line of step 0 repeats the parent's last one.
 #
 # Required variables (pass with -var NAME VALUE):
 #   restart  the production's final.restart

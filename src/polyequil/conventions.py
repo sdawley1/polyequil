@@ -395,3 +395,6 @@ POWER_ANALYSIS_STAGE: str = (
     "and image flags only, no velocities; the trajectory keeps the parent's "
     "root_seed, so it is never an independent replica of its parent"
 )
+POWER_ANALYSIS_TIME_ORIGIN: str = (
+    "t = 0 at the end of the parent production (its last state is frame 0)"
+)

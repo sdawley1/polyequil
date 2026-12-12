@@ -3,9 +3,12 @@ Continue finished run sets densely, for the power analysis (WP7, WP9).
 
 How long a window and how many replicas a diagnostic needs depends on how
 fast it decorrelates (``docs/design.md`` section 6, WP9), and the fast
-collective observables (S(k) at the smallest k, S_Q(0), the pressure)
-decorrelate within a few tau, faster than a production stores frames. This
-command makes the trajectories that resolve them. For every replica
+collective observables (S(k) at the smallest k, S_Q(0)) decorrelate within
+about a tau, faster than a production stores frames. This command makes the
+trajectories that measure them. The pressure decorrelates within 0.05 tau:
+thermo lines every 1 tau give its statistical inefficiency at that spacing,
+not the shape of its decay, and the frames hold no velocities to recompute
+it. For every replica
 (parent) of a run set made by polyequil-kg, polyequil-grest or
 polyequil-hsu-kremer whose production is finished, it continues the
 production from its final.restart in the same ensemble
@@ -32,11 +35,16 @@ Times. --run-time (default 500 tau), --dump-every (default 0.5 tau) and
 of the set's timesteps (0.01 for Kremer-Grest, the history's --timestep
 otherwise, e.g. 0.005), and the run a whole number of both intervals, so
 that the last frame is the end of the run; anything else is refused before
-anything is written. The sound period at the smallest wave number of a
-5000-bead Kremer-Grest melt is about 3.5 tau, and the squared density mode
-oscillates at half of it, 1.76 tau: 0.5 tau resolves the lowest shell of S(k); give
---dump-every 0.25 to resolve the next. 500 tau at 0.5 tau is 1001 frames,
-about 275 MB of text dump and 120 MB of HDF5 for 5000 beads.
+anything is written. Measured on a 5000-bead Kremer-Grest melt (one
+replica, 100 tau at 0.1 tau): S(k) at the smallest k decorrelates
+monotonically in about 0.5-0.7 tau (its autocorrelation is 0.48 at 0.5 tau
+and 0.07 at 1 tau; integrated time 0.68 tau), the higher shells faster. So
+0.5 tau, the default, measures its statistical inefficiency, which is what
+the power analysis needs, but not the shape of the decay, which needs
+0.25 tau or finer; at 1 tau nothing is resolved. 500 tau at 0.5 tau is
+1001 frames, about 290 MB of text dump and 110 MB of HDF5 for 5000 beads;
+chain-scale quantities (R_g, Q) decorrelate over hundreds of tau and need
+the productions, not this window.
 
 Output. Each run is in rep<NNN>/power_analysis/ (rep<NNN>/T<temperature>/
 power_analysis/ for a set with a thermal history), beside the production it
@@ -52,20 +60,34 @@ thermal history): options.json, the options of the first invocation,
 written before any run, after which other options are refused;
 power_analysis.json, the manifest (strict JSON, schema 1), written last:
 the trajectories and logs in replica order (paths relative to the set), the
-frame grid, every parent (replica, root_seed, Langevin seed, restart and its
-SHA-256, step and time) and the kinetic temperature of the runs against the
-production's (a difference beyond 2 %, RESPONSE_TEMPERATURE_TOLERANCE, is
-printed and recorded). A run is finished when LAMMPS exited with status 0,
-its log ends with LAMMPS's closing line and final.restart is written. A
-re-run reuses a finished run only if its seeds.json records this parent
-(SHA-256 of final.restart) and this seed, and refuses the set otherwise; it
-writes the manifest again, and a failed run leaves none. One invocation at a
-time may use OUT.
+replicas left out, the frame grid, every parent (replica, root_seed,
+Langevin seed, restart and its SHA-256, step and time, parent check) and
+the kinetic temperature of the runs against the production's (a difference
+beyond 2 %, RESPONSE_TEMPERATURE_TOLERANCE, is printed and recorded).
+
+Checks. Step 0 of each continuation must repeat the last thermo line of its
+parent's log.production.lammps, the state final.restart holds: the step,
+and the potential, bond and angle energies and the diagonal of the
+pressure tensor to STATE_TOLERANCE (LAMMPS prints 8 digits). A wrong
+--ktheta, or another force field, shows there (the scalar pressure does
+not move with the angle term), and the set is refused. A parent without
+that log is recorded as not checked and printed. A run is finished when
+LAMMPS exited with status 0 (recorded in its seeds.json), its log ends with
+LAMMPS's closing line and final.restart is written; each run is converted
+by its worker as soon as it ends, the frames counted before the HDF5 takes
+its name, and its dump deleted (with --delete-dump) only then. A re-run
+reuses a finished run only if its seeds.json records this parent (SHA-256
+of final.restart), this seed, this timestep and these step counts, and its
+HDF5 this seed and parent; otherwise the set is refused, naming the run
+directories to remove. Other options are refused, naming options.json and
+the runs to remove. A re-run writes the manifest again, and a failed run
+leaves none. One invocation at a time may use OUT.
 
 Seeds. A run's Langevin seed follows from --root-seed, a key of its own
 (SEED_KEY) and the parent's replica number, and for a production of a
-thermal history from the index of its stage (SEED_SCHEME): it is never the
-seed of a polyequil-chi or polyequil-kappa-t run of the same replica.
+thermal history from the index of its stage (SEED_SCHEME): its key is never
+that of a polyequil-chi or polyequil-kappa-t run, so its random stream is
+independent of theirs.
 
 Needs a LAMMPS executable with the MOLECULE package.
 
@@ -97,8 +119,13 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
+
+# ----- third party -----
+import h5py
+import numpy as np
 
 # ----- local -----
 from polyequil._run import (
@@ -114,7 +141,7 @@ from polyequil._run import (
     temperature_warning,
     write_json,
 )
-from polyequil.conventions import POWER_ANALYSIS_STAGE
+from polyequil.conventions import POWER_ANALYSIS_STAGE, POWER_ANALYSIS_TIME_ORIGIN
 from polyequil.errors import FormatError, PolyequilError, ValidationError
 from polyequil.io.lammps import convert_lammps, read_log
 from polyequil.melts import runset
@@ -146,7 +173,10 @@ SEED_SCHEME = (
 STEP_TOLERANCE = 1e-9
 # power_analysis.in prints it, with the parent's step, before the reset.
 PARENT_MARK = "polyequil-power-analysis: parent step "
-TIME_ORIGIN = "t = 0 at the end of the parent production (its last state is frame 0)"
+# Thermo columns of step 0 that must repeat the parent's last line, and how
+# closely (relatively, of the larger value, with a floor of 1).
+STATE_COLUMNS: tuple[str, ...] = ("poteng", "e_bond", "e_angle", "pxx", "pyy", "pzz")
+STATE_TOLERANCE = 1e-6
 LOG_TAIL = 500  # bytes of a log that hold LAMMPS's closing line
 DUMP = "traj.lammpstrj"
 # What a run writes after it starts: removed before it starts again, so that
@@ -371,6 +401,105 @@ def parent_step(log: Path) -> int:
     return int(found.group(1))
 
 
+def run_thermo(log: Path) -> dict[str, Any]:
+    r"""Return what a continuation's log says of its start and its temperature.
+
+    Parameters
+    ----------
+    log : Path
+        A continuation's log.lammps (its last thermo block is read).
+
+    Returns
+    -------
+    dict[str, Any]
+        ``start``: the values of STATE_COLUMNS on the first line, which is
+        step 0, the parent's last state; ``temperature``: the mean kinetic
+        temperature over the run, epsilon / k_B.
+
+    Raises
+    ------
+    FormatError
+        If the log has no thermo block, lacks ``step``, ``temp`` or a column
+        of STATE_COLUMNS, or its first line is not step 0.
+    OSError
+        If the log cannot be read.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> from polyequil.power_analysis.driver import run_thermo
+    >>> rows = ["Step Temp PotEng E_bond E_angle Pxx Pyy Pzz",
+    ...         "0 1.0 2 1 0.5 4 4 4", "10 1.2 2 1 0.5 4 4 4", "Loop time of 1"]
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     log = Path(tmp) / "log.lammps"
+    ...     _ = log.write_text("\n".join(rows))
+    ...     thermo = run_thermo(log)
+    >>> thermo["start"]["e_angle"], round(thermo["temperature"], 12)
+    (0.5, 1.1)
+    """
+    thermo = read_log(log)
+    missing = [c for c in ("step", "temp", *STATE_COLUMNS) if c not in thermo]
+    if missing:
+        raise FormatError(f"{log}: no thermo column {', '.join(missing)}")
+    if thermo["step"][0] != 0:
+        raise FormatError(f"{log}: the first thermo line is step {thermo['step'][0]}")
+    return {
+        "start": {c: float(thermo[c][0]) for c in STATE_COLUMNS},
+        "temperature": float(np.mean(thermo["temp"])),
+    }
+
+
+def state_mismatch(
+    parent: Mapping[str, float],
+    start: Mapping[str, float],
+    tolerance: float = STATE_TOLERANCE,
+) -> list[str]:
+    """Return the columns in which a continuation does not start as its parent ended.
+
+    Parameters
+    ----------
+    parent : Mapping[str, float]
+        The last thermo line of the parent's production, by column.
+    start : Mapping[str, float]
+        The continuation's line of step 0, with every column of ``parent``.
+    tolerance : float, optional
+        Largest relative difference, of the larger absolute value with a
+        floor of 1 (default STATE_TOLERANCE: LAMMPS prints 8 digits).
+
+    Returns
+    -------
+    list[str]
+        The columns of ``parent`` that differ by more, in its order; empty
+        when the continuation starts from the parent's state with its force
+        field. A wrong ``ktheta`` changes E_angle, the potential energy and
+        the diagonal of the pressure tensor, not the scalar pressure.
+
+    Raises
+    ------
+    ValidationError
+        If ``start`` lacks a column of ``parent`` or a value is not finite.
+
+    Examples
+    --------
+    >>> from polyequil.power_analysis.driver import state_mismatch
+    >>> parent = {"poteng": 21.505859, "e_angle": 0.73832}
+    >>> state_mismatch(parent, {"poteng": 21.505859, "e_angle": 0.73832})
+    []
+    >>> state_mismatch(parent, {"poteng": 20.767538, "e_angle": 0.0})
+    ['poteng', 'e_angle']
+    """
+    differ = []
+    for column, value in parent.items():
+        if column not in start:
+            raise ValidationError(f"no value of {column!r} at the start")
+        other = start[column]
+        if not (math.isfinite(value) and math.isfinite(other)):
+            raise ValidationError(f"{column}: not finite: {value}, {other}")
+        if abs(value - other) > tolerance * max(abs(value), abs(other), 1.0):
+            differ.append(column)
+    return differ
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Continue every set's finished productions; write each set's manifest.
 
@@ -398,7 +527,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Return the command-line parser (the contract of polyequil-study's jobs)."""
+    """Return the command-line parser (a contract: job scripts write these options)."""
     ap = argparse.ArgumentParser(
         prog="polyequil-power-analysis",
         description=__doc__,
@@ -459,9 +588,22 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     command = shlex.split(a.lammps)
     if not command or shutil.which(command[0]) is None:
         ap.error(f"LAMMPS not found: {a.lammps!r} (set --lammps)")
-    _, words = lammps_info(command)
+    a.lammps = _absolute_command(a.lammps)  # the runs start in their own directory
+    _, words = lammps_info(shlex.split(a.lammps))
     if words and "MOLECULE" not in words:  # no package list: not checked
         ap.error(f"{a.lammps!r} lacks the LAMMPS package MOLECULE")
+
+
+def _absolute_command(lammps: str) -> str:
+    """Return a LAMMPS command whose program, if it has a directory part, is absolute.
+
+    A bare name is left to PATH, as a shell would (D-107).
+    """
+    words = shlex.split(lammps)
+    found = shutil.which(words[0])
+    if os.sep in words[0] and found is not None:
+        words[0] = str(Path(found).resolve())
+    return shlex.join(words)
 
 
 def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
@@ -483,16 +625,22 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
             f"--thermo-every {a.thermo_every:g}: {exc}"
         ) from None
     restarts = [runset.lammps_path(p.directory / runset.RESTART) for p in found]
+
+    def tau(name: str) -> float:  # the time a run makes: whole steps (D-108)
+        return float(f"{steps[name] * timestep:.12g}")
+
     options = {
-        "run_time": a.run_time, "dump_every": a.dump_every,
-        "thermo_every": a.thermo_every, "dt": timestep, "ktheta": ktheta,
+        "run_time": tau("nsteps"), "dump_every": tau("dumpevery"),
+        "thermo_every": tau("thermoevery"), "dt": timestep, "ktheta": ktheta,
         "root_seed": a.root_seed, "model": first.model,
         "temperature": first.temperature,
     }  # fmt: skip
     assert tuple(options) == RECORDED_OPTIONS, "one value per recorded option"
+    names = {p.replica.name for p in found}
     return {
         "set": set_dir,
         "out": runset.output_directory(set_dir / STAGE, first).resolve(),
+        "runs": Path("rep*") / run_directory(first).relative_to(first.replica),
         "productions": found,
         "forcefield": [
             runset.forcefield_variables(p, ktheta, LAMMPS_VARIABLES) for p in found
@@ -503,7 +651,11 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
         "steps": steps,
         "options": options,
         "unfinished": runset.unfinished_note(set_dir, a.temperature),
-    }
+        "left_out": sorted(
+            d.name for d in set_dir.iterdir()
+            if d.is_dir() and re.fullmatch(r"rep\d+", d.name) and d.name not in names
+        ),
+    }  # fmt: skip
 
 
 def _root_seed(production: runset.Production) -> int:
@@ -525,13 +677,13 @@ def _root_seed(production: runset.Production) -> int:
 
 
 def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
-    """Plan, lock, record the options, run, convert, write the manifest."""
+    """Plan, lock, record the options, run and convert, write the manifest."""
     plan = _plan(a, set_dir)
     out = plan["out"]
     if plan["unfinished"]:
         print(plan["unfinished"], flush=True)
     with output_lock(out):
-        record_options(out / "options.json", plan["options"])
+        _record_options(plan)
         (out / MANIFEST).unlink(missing_ok=True)
         todo = _start_runs(a, plan)
         print(
@@ -539,9 +691,10 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
             f"to do, {plan['steps']['nsteps']} steps each",
             flush=True,
         )
+        work = partial(_execute, plan, a.delete_dump)
         with ThreadPoolExecutor(max_workers=a.jobs or default_jobs()) as pool:
-            done = list(pool.map(_execute, todo))
-        failed = [str(run) for (run, _), ok in zip(todo, done, strict=True) if not ok]
+            done = list(pool.map(work, todo))
+        failed = [str(t[1]) for t, ok in zip(todo, done, strict=True) if not ok]
         if failed:
             raise ValidationError(
                 f"{len(failed)} runs failed; see their log.lammps:\n  "
@@ -552,65 +705,100 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
     _print_report(set_dir, record)
 
 
+def _record_options(plan: dict[str, Any]) -> None:
+    """Record the options, or refuse others, naming what to remove to change them."""
+    path = plan["out"] / "options.json"
+    try:
+        record_options(path, plan["options"])
+    except ValidationError as exc:
+        text = str(exc).removesuffix("; use another --out")
+        raise ValidationError(
+            f"{text}. To run with other options, remove {path} and the runs, "
+            f"{plan['set'] / plan['runs']}"
+        ) from None
+
+
+def _expected(plan: dict[str, Any], i: int) -> dict[str, Any]:
+    """Return what run i's seeds.json must record to be reused (D-108)."""
+    production = plan["productions"][i]
+    seed = langevin_seed(plan["options"]["root_seed"], production.number,
+                         production.stage)  # fmt: skip
+    return {"restart_sha256": plan["sha256"][i], "langevin_seed": seed,
+            "dt": plan["options"]["dt"], **plan["steps"]}  # fmt: skip
+
+
+def _attributes(plan: dict[str, Any], i: int) -> dict[str, Any]:
+    """Return the attributes of run i's HDF5 that tell it from another run's."""
+    expected = _expected(plan, i)
+    return {"power_analysis_seed": expected["langevin_seed"],
+            "power_analysis_restart_sha256": expected["restart_sha256"],
+            "dt": expected["dt"]}  # fmt: skip
+
+
 def _start_runs(
     a: argparse.Namespace, plan: dict[str, Any]
-) -> list[tuple[Path, list[str]]]:
+) -> list[tuple[int, Path, list[str]]]:
     """Write the seeds.json of every unfinished run; return their commands.
 
     A finished run is kept only if its seeds.json records this parent
-    (SHA-256 of final.restart) and seed; otherwise the set is refused,
+    (SHA-256 of final.restart), seed and step counts, and its HDF5, if
+    there is one, this seed and parent; otherwise the set is refused,
     naming every such run, before anything is written.
     """
     starts, foreign = [], []
     for i, production in enumerate(plan["productions"]):
         run = run_directory(production)
-        seed = langevin_seed(a.root_seed, production.number, production.stage)
         if not _finished(run):
-            starts.append((i, run, seed))
+            starts.append(i)
             continue
-        expected = {"restart_sha256": plan["sha256"][i], "langevin_seed": seed}
-        mismatch = _reuse_mismatch(run, expected)
+        mismatch = _reuse_mismatch(run, _expected(plan, i))
+        trajectory = run / trajectory_name(production)
+        if trajectory.exists():
+            mismatch |= _trajectory_mismatch(trajectory, _attributes(plan, i))
         if mismatch:
             foreign.append(f"{run}: (recorded, planned) {mismatch}")
     if foreign:
         raise ValidationError(
-            "finished runs were not made from this production with this seed (a "
-            "production redone, or another --root-seed?); remove them:\n  "
-            + "\n  ".join(foreign)
+            "finished runs were not made from this production with this seed and "
+            "these times (a production redone, or other options?); remove these "
+            "run directories to run them again:\n  " + "\n  ".join(foreign)
         )
     todo = []
-    for i, run, seed in starts:
-        production = plan["productions"][i]
+    for i in starts:
+        production, run = plan["productions"][i], run_directory(plan["productions"][i])
         run.mkdir(parents=True, exist_ok=True)
-        for name in RUN_OUTPUTS:  # nothing of an earlier attempt is this one's
-            (run / name).unlink(missing_ok=True)
-        write_json(
-            run / "seeds.json",
-            {
-                "langevin_seed": seed, "seed_scheme": SEED_SCHEME,
-                "root_seed": a.root_seed, "replica": production.replica.name,
-                "restart": str(plan["restarts"][i]),
-                "restart_sha256": plan["sha256"][i],
-                "parent_root_seed": plan["root_seeds"][i],
-            },
-        )  # fmt: skip
+        name = trajectory_name(production)
+        for stale in (*RUN_OUTPUTS, name, name + ".tmp"):  # D-109
+            (run / stale).unlink(missing_ok=True)
+        expected = _expected(plan, i)
+        write_json(run / "seeds.json", expected | {
+            "seed_scheme": SEED_SCHEME, "root_seed": a.root_seed,
+            "replica": production.replica.name, "restart": str(plan["restarts"][i]),
+            "parent_root_seed": plan["root_seeds"][i],
+        })  # fmt: skip
         values = {
             "restart": plan["restarts"][i], "temp": repr(production.temperature),
-            "tdamp": repr(production.damping), "lseed": seed,
+            "tdamp": repr(production.damping), "lseed": expected["langevin_seed"],
             "dt": repr(plan["options"]["dt"]), **plan["steps"],
         }  # fmt: skip
         assert tuple(values) == LAMMPS_VARIABLES, "one value per variable"
         command = lammps_command(
             a.lammps, HERE / "power_analysis.in", values | plan["forcefield"][i]
         )
-        todo.append((run, command))
+        todo.append((i, run, command))
     return todo
 
 
 def _finished(run: Path) -> bool:
-    """Return whether LAMMPS finished a run: final.restart and a closed log."""
+    """Return whether LAMMPS finished a run.
+
+    final.restart is written, the log ends with LAMMPS's closing line, and
+    seeds.json records exit status 0 (D-112).
+    """
     log, restart = run / "log.lammps", run / runset.RESTART
     if not (log.is_file() and restart.is_file() and restart.stat().st_size > 0):
+        return False
+    if (read_json(run / "seeds.json") or {}).get("exit_status") != 0:
         return False
     with log.open("rb") as stream:
         stream.seek(max(0, log.stat().st_size - LOG_TAIL))
@@ -627,102 +815,218 @@ def _reuse_mismatch(run: Path, expected: Mapping[str, object]) -> dict[str, Any]
     }
 
 
-def _execute(task: tuple[Path, list[str]]) -> bool:
-    """Run one LAMMPS command in its directory; return whether it finished."""
-    run, command = task
+def _trajectory_mismatch(path: Path, expected: Mapping[str, object]) -> dict[str, Any]:
+    """Return the root attributes of an HDF5 that differ, (stored, expected)."""
+    with h5py.File(path, "r") as h5:
+        stored = {key: h5.attrs.get(key) for key in expected}
+    stored = {k: v.item() if hasattr(v, "item") else v for k, v in stored.items()}
+    return {
+        key: (stored[key], value)
+        for key, value in expected.items()
+        if stored[key] != value
+    }
+
+
+def _execute(
+    plan: dict[str, Any], delete_dump: bool, task: tuple[int, Path, list[str]]
+) -> bool:
+    """Run one LAMMPS command in its directory, then convert its dump.
+
+    Returns whether both succeeded. The exit status is recorded in the
+    run's seeds.json, which :func:`_finished` reads.
+    """
+    i, run, command = task
     try:
         status = subprocess.run(command, cwd=run, check=False).returncode
     except OSError as exc:
         print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
         return False
+    write_json(run / "seeds.json", (read_json(run / "seeds.json") or {})
+               | {"exit_status": status})  # fmt: skip
     if status != 0:
         print(f"{run}: LAMMPS exited with status {status}", file=sys.stderr, flush=True)
-    return status == 0 and _finished(run)
+    if not (status == 0 and _finished(run)):
+        return False
+    try:
+        _convert(plan, i, delete_dump)
+    except (PolyequilError, OSError) as exc:
+        print(f"{run}: {exc}", file=sys.stderr, flush=True)
+        return False
+    return True
 
 
-def _convert(
-    plan: dict[str, Any], i: int, step: int, delete_dump: bool
-) -> tuple[Path, int]:
+def _convert(plan: dict[str, Any], i: int, delete_dump: bool) -> Path:
     """Write run i's HDF5 once, keeping the parent's root_seed and step.
 
-    Returns the file and its number of frames. With ``delete_dump`` the
-    text dump is removed once the HDF5 is in place, never before.
+    An HDF5 already there must be this run's. The frames are counted
+    before the file takes its name, and the dump is deleted (with
+    ``delete_dump``) only after. Every error names the remedy.
     """
-    production, options = plan["productions"][i], plan["options"]
+    production = plan["productions"][i]
     run = run_directory(production)
     target = run / trajectory_name(production)
-    if not target.exists():
-        temporary = target.with_name(target.name + ".tmp")
-        attrs = {
-            "root_seed": plan["root_seeds"][i],
-            "replica_index": production.number,
-            "model": production.model,
-            "temperature": production.temperature,
-            "k_theta": options["ktheta"],
-            "time_origin": TIME_ORIGIN,
-            "power_analysis_seed": langevin_seed(
-                options["root_seed"], production.number, production.stage
-            ),
-            "power_analysis_parent": str(plan["restarts"][i]),
-            "power_analysis_parent_step": step,
-            "power_analysis_parent_time": step * options["dt"],
-        }
+    remedy = f"; remove {run} to run it again"
+    steps = plan["steps"]
+    count = steps["nsteps"] // steps["dumpevery"] + 1
+    try:
+        if target.exists():
+            mismatch = _trajectory_mismatch(target, _attributes(plan, i))
+            if mismatch:
+                raise ValidationError(f"{target}: (stored, planned) {mismatch}")
+        else:
+            _write_trajectory(plan, i, target, count)
+        frames = len(Trajectory(target))
+        if frames != count:
+            raise FormatError(f"{target}: {frames} frames, planned {count}")
+    except FormatError as exc:
+        raise FormatError(f"{exc}{remedy}") from None
+    except ValidationError as exc:
+        raise ValidationError(f"{exc}{remedy}") from None
+    if delete_dump:
+        (run / DUMP).unlink(missing_ok=True)
+    return target
+
+
+def _write_trajectory(plan: dict[str, Any], i: int, target: Path, count: int) -> None:
+    """Convert run i's dump to target through a .tmp, removed whatever happens."""
+    production, options = plan["productions"][i], plan["options"]
+    run = target.parent
+    step = parent_step(run / "log.lammps")
+    temporary = target.with_name(target.name + ".tmp")
+    attrs = {
+        "root_seed": plan["root_seeds"][i],
+        "replica_index": production.number,
+        "model": production.model,
+        "temperature": production.temperature,
+        "k_theta": options["ktheta"],
+        "time_origin": POWER_ANALYSIS_TIME_ORIGIN,
+        "power_analysis_parent": str(plan["restarts"][i]),
+        "power_analysis_parent_step": step,
+        "power_analysis_parent_time": step * options["dt"],
+    } | _attributes(plan, i)
+    try:
         convert_lammps(
             production.directory / runset.FINAL_DATA, run / DUMP, temporary,
             log=run / "log.lammps", dt=options["dt"], attrs=attrs, overwrite=True,
         )  # fmt: skip
+        frames = len(Trajectory(temporary))
+        if frames != count:
+            raise FormatError(f"{run / DUMP}: {frames} frames, planned {count}")
         os.replace(temporary, target)
-    if delete_dump:
-        (run / DUMP).unlink(missing_ok=True)
-    return target, len(Trajectory(target))
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _parent_check(production: runset.Production, log: Path) -> dict[str, Any]:
+    """Return step 0 of a continuation against its parent's last thermo line (D-111).
+
+    ``within_tolerance`` is None if the parent's production log is missing.
+    """
+    parent_log = production.directory / runset.PRODUCTION_LOG
+    step = parent_step(log)
+    start = run_thermo(log)["start"]
+    if not parent_log.is_file():
+        return {"log": None, "step": [None, step], "values": None,
+                "differ": [], "within_tolerance": None}  # fmt: skip
+    thermo = read_log(parent_log)
+    missing = [c for c in ("step", *STATE_COLUMNS) if c not in thermo]
+    if missing:
+        raise FormatError(f"{parent_log}: no thermo column {', '.join(missing)}")
+    parent = {c: float(thermo[c][-1]) for c in STATE_COLUMNS}
+    differ = state_mismatch(parent, start)
+    last = int(thermo["step"][-1])
+    if last != step:
+        differ.append("step")
+    return {
+        "log": parent_log.relative_to(production.replica.parent).as_posix(),
+        "step": [last, step],
+        "values": {c: [parent[c], start[c]] for c in STATE_COLUMNS},
+        "differ": differ,
+        "within_tolerance": not differ,
+    }
 
 
 def _manifest(plan: dict[str, Any], delete_dump: bool) -> dict[str, Any]:
     """Return power_analysis.json for a set whose runs are all finished.
 
-    Refuses the set if a trajectory does not hold the planned frames.
+    Converts what is not yet converted. Refuses the set if a continuation
+    does not start from its parent's last state (D-111).
     """
-    options, steps, set_dir = plan["options"], plan["steps"], plan["set"]
-    count = steps["nsteps"] // steps["dumpevery"] + 1
-    trajectories, logs, parents, temperatures = [], [], [], []
+    options, set_dir = plan["options"], plan["set"]
+    trajectories, logs, parents, temperatures, off = [], [], [], [], []
     for i, production in enumerate(plan["productions"]):
-        log = run_directory(production) / "log.lammps"
-        step = parent_step(log)
-        path, frames = _convert(plan, i, step, delete_dump)
-        if frames != count:
-            raise FormatError(f"{path}: {frames} frames, planned {count}")
+        run = run_directory(production)
+        log = run / "log.lammps"
+        path = _convert(plan, i, delete_dump)
+        check = _parent_check(production, log)
+        if check["differ"]:
+            off.append(f"{run}: {_differences(check)}")
         trajectories.append(path.relative_to(set_dir).as_posix())
         logs.append(log.relative_to(set_dir).as_posix())
-        temperatures.append(float(read_log(log)["temp"].mean()))
-        parents.append(
-            {
-                "replica": production.replica.name,
-                "root_seed": plan["root_seeds"][i],
-                "langevin_seed": langevin_seed(
-                    options["root_seed"], production.number, production.stage
-                ),
-                "restart": str(plan["restarts"][i]),
-                "restart_sha256": plan["sha256"][i],
-                "step": step,
-                "time": step * options["dt"],
-            }
+        temperatures.append(run_thermo(log)["temperature"])
+        step = check["step"][1]
+        expected = _expected(plan, i)
+        parents.append({
+            "replica": production.replica.name, "root_seed": plan["root_seeds"][i],
+            "langevin_seed": expected["langevin_seed"],
+            "restart": str(plan["restarts"][i]),
+            "restart_sha256": expected["restart_sha256"], "step": step,
+            "time": step * options["dt"], "parent_check": check,
+        })  # fmt: skip
+    if off:
+        raise ValidationError(
+            "these continuations do not start from their parent's last state "
+            "(another force field: a wrong --ktheta?); remove "
+            f"{plan['out'] / 'options.json'} and these runs, and run again with "
+            "the set's own --ktheta:\n  " + "\n  ".join(off)
         )
+    return _record(plan, trajectories, logs, parents, temperatures)
+
+
+def _differences(check: dict[str, Any]) -> str:
+    """Return the columns of a parent check that differ, with both values."""
+    parts = []
+    for column in check["differ"]:
+        pair = check["step"] if column == "step" else check["values"][column]
+        parts.append(f"{column} (parent {pair[0]:g}, start {pair[1]:g})")
+    return ", ".join(parts)
+
+
+def _record(
+    plan: dict[str, Any],
+    trajectories: list[str],
+    logs: list[str],
+    parents: list[dict[str, Any]],
+    temperatures: list[float],
+) -> dict[str, Any]:
+    """Return the manifest's fields (MANIFEST_SCHEMA)."""
+    options, steps = plan["options"], plan["steps"]
     return {
         "schema": MANIFEST_SCHEMA,
-        "set": str(set_dir),
+        "set": str(plan["set"]),
         "model": options["model"],
         "temperature": options["temperature"],
         "timestep": options["dt"],
         "replicas": [p.replica.name for p in plan["productions"]],
+        "unfinished": plan["left_out"],
         "trajectories": trajectories,
         "logs": logs,
         "frames": {
-            "count": count,
+            "count": steps["nsteps"] // steps["dumpevery"] + 1,
             "every": options["dump_every"],
             "first": 0.0,
             "last": options["run_time"],
         },
         "parents": parents,
+        "parent_check": {
+            "columns": list(STATE_COLUMNS),
+            "tolerance": STATE_TOLERANCE,
+            "unchecked": [
+                p["replica"]
+                for p in parents
+                if p["parent_check"]["within_tolerance"] is None
+            ],
+        },
         "temperature_check": temperature_check(temperatures, options["temperature"]),
         "options": options,
         "conventions": {"stage": POWER_ANALYSIS_STAGE, "seed_scheme": SEED_SCHEME},
@@ -732,6 +1036,7 @@ def _manifest(plan: dict[str, Any], delete_dump: bool) -> dict[str, Any]:
 def _print_report(set_dir: Path, record: dict[str, Any]) -> None:
     """Print what was written for one set and the temperature check."""
     frames, check = record["frames"], record["temperature_check"]
+    unchecked = record["parent_check"]["unchecked"]
     print(
         f"{set_dir}: wrote {MANIFEST}: {len(record['trajectories'])} trajectories "
         f"of {frames['count']} frames, every {frames['every']:g} tau; kinetic "
@@ -741,6 +1046,12 @@ def _print_report(set_dir: Path, record: dict[str, Any]) -> None:
     warning = temperature_warning(check)
     if warning:
         print(f"  {warning}", flush=True)
+    if unchecked:
+        print(
+            f"  start not checked against the parent's last state (no "
+            f"{runset.PRODUCTION_LOG}): {', '.join(unchecked)}",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":
