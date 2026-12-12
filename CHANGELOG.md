@@ -449,6 +449,10 @@ version and date.
 
 ### Changed
 
+- The API reference documents `polyequil.isothermal_compressibility` and
+  `polyequil.orientational_susceptibility` (estimate, driver and field
+  modules): `kappa_T_from_response` and `chi_from_response` were not on the
+  docs site because `docs/api.md` lists modules by hand (WP11).
 - `conventions.ARTIFACT_CONTROL` and `docs/design.md` section 4: every WP8
   branch has its own seeds, so the two lambda = 0 branches are independent
   from the branch point (zero0 the paired reference, zero1 the control), and
