@@ -108,9 +108,15 @@ def window_from_unwrapped(
 
     ``shifts`` (F, n, 3) of ints moves each stored bead by whole box lengths
     and its image flag the other way: the same path, stored differently.
+    ``x - n L`` can round onto ``hi``; it is clipped to the largest float
+    below ``hi``, the rule of ``wrapped_with_images`` in the D-067 fix (P1).
     """
     images = box.image_flags(unwrapped).astype(np.int32)
+    wrapped = np.clip(
+        unwrapped - images * box.lengths, box.lo, np.nextafter(box.hi, box.lo)
+    )
     if shifts is not None:
+        wrapped = wrapped - shifts * box.lengths
         images = images + shifts.astype(np.int32)
     n_frames = unwrapped.shape[0]
     return WindowData(
@@ -119,7 +125,7 @@ def window_from_unwrapped(
         times=np.asarray(times, dtype=np.float64),
         box_lo=np.tile(box.lo, (n_frames, 1)),
         box_hi=np.tile(box.hi, (n_frames, 1)),
-        positions=unwrapped - images * box.lengths,
+        positions=wrapped,
         images=images,
         velocities=None,
         images_source=images_source,

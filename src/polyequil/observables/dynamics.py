@@ -12,7 +12,9 @@ comes from independent replicas (AGENTS.md rule 2). Conventions:
 Displacements across frames need image flags written by the simulation:
 flags rebuilt per frame from bonds (``conventions.IMAGES_FROM_BONDS``) cannot
 follow a chain that crossed the box between two frames, so both observables
-refuse such windows rather than guess.
+refuse such windows rather than guess. ``msd`` also needs a box of constant
+size: in a box that changes, ``x + n L`` moves by ``n dL`` with no motion
+(D-155).
 
 Andrea Aude
 12/2026
@@ -35,6 +37,7 @@ from polyequil.conventions import (
     IMAGES_FROM_DUMP,
     LAG_RELATIVE_TOLERANCE,
     MSD,
+    MSD_KINDS,
     UNIT_SYSTEMS,
 )
 from polyequil.errors import ValidationError
@@ -49,13 +52,11 @@ from polyequil.trajectory import WindowData
 FloatArray = NDArray[np.float64]
 Pairs = tuple[NDArray[np.int64], NDArray[np.int64]]
 
-MSD_KINDS: dict[str, str] = {
-    "g1": "mean-squared displacement of monomers",
-    "g2": "mean-squared displacement of monomers relative to their chain's centre",
-    "g3": "mean-squared displacement of chain centres of mass",
-}
 # bound on the temporary (pairs, items, 3) array of one chunk, in float64s
 _CHUNK_ELEMENTS: int = 1 << 21
+# |R_a . R_b| <= (|R_a|^2 + |R_b|^2) / 2 holds exactly; sums of the two sides
+# may differ by a few ulp, so the internal check allows this much
+_ROUND_OFF: float = 1e-12
 
 # ============================================================
 # PUBLIC API
@@ -77,20 +78,30 @@ def msd(
     ----------
     window : WindowData
         Frames of one replica, with image flags from the simulation
-        (``images_source == "dump"``); any time grid, uniform or not.
+        (``images_source == "dump"``), finite positions and finite, strictly
+        increasing times on any grid, uniform or not, and the same box lengths
+        in every frame: in a box that changes, ``x + n L`` moves by ``n dL``
+        without any motion (D-155), so such windows are refused.
     lags : Sequence[float]
         Distinct lags t >= 0 in the window's time unit (tau), each the time
         difference of at least one pair of frames of the window (to
-        ``conventions.LAG_RELATIVE_TOLERANCE`` of the largest absolute time). The
-        output follows their order.
+        ``conventions.LAG_RELATIVE_TOLERANCE`` of the largest absolute time,
+        which must be below half the smallest frame spacing). The output
+        follows their order.
     kind : {"g1", "g2", "g3"}
         ``"g1"`` monomers (default), ``"g2"`` monomers relative to their
-        chain's centre of mass, ``"g3"`` chain centres of mass.
+        chain's centre of mass, ``"g3"`` chain centres of mass
+        (``conventions.MSD_KINDS``).
     subtract_drift : bool
-        Subtract the system's centre of mass from every frame first (default).
+        Subtract the system's centre of mass (all beads, equal masses) from
+        every frame first (default). For C independent chains this scales g3
+        by (1 - 1/C), and makes g3 of one chain zero by construction, so that
+        case is refused; g1 of n beads is scaled by (1 - 1/n).
     inner : int or None
         For g1 and g2, average over the ``inner`` middle beads of each chain
-        only (Kremer and Grest use 5); ``None`` uses every bead.
+        only (Kremer and Grest use 5); ``None`` uses every bead. When the
+        chain length and ``inner`` differ in parity the block sits one bead
+        nearer the chain start: 50 beads with ``inner=5`` take beads 22-26.
     threads : int
         Reserved by the execution layer; this observable is single-threaded.
 
@@ -101,22 +112,29 @@ def msd(
         over beads (g1, g2) or chains (g3, equal weight) and over every pair
         of frames one lag apart (``conventions.MSD``);
         ``auxiliary["origin_counts"]`` holds the number of such pairs.
+        ``TrajectoryEnsemble.evaluate_windows`` keeps the values only, so
+        replicas whose windows hold different frames are averaged with
+        different origin counts; call ``msd`` on one window to see them.
 
     Raises
     ------
     ValidationError
-        If ``window`` is not a ``WindowData``, its image flags were rebuilt
-        from bonds, its times do not strictly increase, a lag is not a
-        distinct finite number >= 0 found on the frame grid, ``kind`` is
-        unknown, ``subtract_drift`` is not a bool, ``inner`` is not an int in
-        [1, shortest chain] or is given with ``kind="g3"``, or ``threads`` is
-        not a positive int.
+        If ``window`` is not a ``WindowData`` or has no frames, its image
+        flags were rebuilt from bonds, its box lengths change between frames,
+        a time or position is not finite, its times do not strictly increase
+        or are spaced by no more than twice the lag tolerance, ``lags`` is not
+        a one-dimensional sequence of distinct finite numbers >= 0 each found
+        on the frame grid, two lags select the same pairs of frames, ``kind``
+        is not one of ``conventions.MSD_KINDS``, ``subtract_drift`` is not a
+        bool, ``kind="g3"`` with one chain and ``subtract_drift=True``,
+        ``inner`` is not an int in [1, shortest chain] or is given with
+        ``kind="g3"``, or ``threads`` is not a positive int.
 
     Examples
     --------
     Two beads moving apart at unit speed along x, frames at t = 0, 1, 3:
-    every bead moves a distance t, so g1 = t^2 (with or without the drift, which is
-    zero here):
+    every bead moves a distance t, so g1 = t^2 (the drift is zero here), and
+    the chain's centre does not move:
 
     >>> import numpy as np
     >>> from polyequil.observables import msd
@@ -140,16 +158,13 @@ def msd(
     >>> result = msd(window, lags=[1.0, 2.0, 3.0])
     >>> result.values.tolist(), result.auxiliary["origin_counts"].tolist()
     ([1.0, 4.0, 9.0], [1, 1, 1])
-    >>> msd(window, lags=[2.0], kind="g3").values.tolist()
+    >>> msd(window, lags=[2.0], kind="g3", subtract_drift=False).values.tolist()
     [0.0]
     """
     pairs = _checked_window_and_pairs(window, lags)
     check_threads(threads)
-    if kind not in MSD_KINDS:
-        raise ValidationError(f"kind {kind!r} is not one of {sorted(MSD_KINDS)}")
-    if not isinstance(subtract_drift, bool):
-        raise ValidationError(f"subtract_drift must be a bool, got {subtract_drift!r}")
-    beads = _inner_beads(window, inner, kind)
+    _check_constant_box(window)
+    beads = _checked_msd_options(window, kind, subtract_drift, inner)
     x = window.unwrapped()
     if subtract_drift:
         x = x - x.mean(axis=1, keepdims=True)
@@ -167,8 +182,9 @@ def msd(
         lags,
         pairs,
         {
-            "quantity": MSD_KINDS[kind],
+            "quantity": "mean-squared displacement",
             "kind": kind,
+            "definition": MSD_KINDS[kind],
             "units": f"{length}^2",
             "lag_units": time,
             "msd": MSD,
@@ -203,7 +219,9 @@ def end_to_end_autocorrelation(
     Raises
     ------
     ValidationError
-        As in :func:`msd` for the window, lags and threads; also if a chain
+        As in :func:`msd` for the window (except that its box may change: an
+        end-to-end vector's image difference scales with the box like the
+        vector), lags and threads; also if a chain
         has one bead, or every end-to-end vector of the pairs at a lag is
         zero (C_ee undefined).
 
@@ -250,7 +268,7 @@ def end_to_end_autocorrelation(
                 "of its frames is zero"
             )
         values[k] = product / norm
-    assert np.all(np.abs(values) <= 1.0 + 1e-12), "|R_a . R_b| <= (R_a^2 + R_b^2)/2"
+    assert np.all(np.abs(values) <= 1.0 + _ROUND_OFF), "|R_a.R_b| <= (R_a^2+R_b^2)/2"
     return _result(
         values,
         lags,
@@ -279,28 +297,94 @@ def _checked_window_and_pairs(window: WindowData, lags: Sequence[float]) -> list
             "track a bead across frames; displacements need flags dumped by the "
             f"simulation ({IMAGES_FROM_DUMP!r})"
         )
-    times = window.times
-    if np.any(np.diff(times) <= 0.0):
-        raise ValidationError(f"window times must be strictly increasing, got {times}")
+    if window.n_frames == 0:
+        raise ValidationError("the window has no frames")
+    times = _checked_times(window)
+    _check_finite_positions(window)
     checked = _checked_lags(lags)
     tolerance = LAG_RELATIVE_TOLERANCE * float(np.max(np.abs(times)))
-    differences = times[None, :] - times[:, None]
+    # every pair with the end at or after the origin, sorted by time apart
+    origins, ends = np.triu_indices(times.shape[0])
+    apart = times[ends] - times[origins]
+    order = np.argsort(apart, kind="stable")
+    sorted_apart = apart[order]
     pairs: list[Pairs] = []
+    ranges: dict[tuple[int, int], float] = {}
     for lag in checked:
-        origins, ends = np.nonzero(np.abs(differences - lag) <= tolerance)
-        if origins.size == 0:
+        lo = int(np.searchsorted(sorted_apart, lag - tolerance, side="left"))
+        hi = int(np.searchsorted(sorted_apart, lag + tolerance, side="right"))
+        if hi == lo:
             raise ValidationError(
                 f"lag {lag:g} is not the time difference of any two frames of the "
                 f"window (times {times.tolist()})"
             )
-        pairs.append((origins.astype(np.int64), ends.astype(np.int64)))
+        if (lo, hi) in ranges:
+            raise ValidationError(
+                f"lags {ranges[(lo, hi)]!r} and {lag!r} select the same pairs of frames"
+            )
+        ranges[(lo, hi)] = lag
+        chosen = np.sort(order[lo:hi])
+        pairs.append((origins[chosen].astype(np.int64), ends[chosen].astype(np.int64)))
     return pairs
+
+
+def _checked_times(window: WindowData) -> FloatArray:
+    """Return the window's times after checking they are finite and well spaced."""
+    times = window.times
+    if not np.all(np.isfinite(times)):
+        raise ValidationError(f"window times must be finite, got {times.tolist()}")
+    spacings = np.diff(times)
+    if np.any(spacings <= 0.0):
+        raise ValidationError(f"window times must be strictly increasing, got {times}")
+    tolerance = LAG_RELATIVE_TOLERANCE * float(np.max(np.abs(times)))
+    # within half the smallest spacing a lag can match one grid difference only
+    if spacings.size and not tolerance < 0.5 * float(np.min(spacings)):
+        raise ValidationError(
+            f"the lag tolerance {tolerance:g} (LAG_RELATIVE_TOLERANCE x the largest "
+            f"|t|, {float(np.max(np.abs(times))):g}) is not below half the smallest "
+            f"frame spacing {float(np.min(spacings)):g}: shift the window's time "
+            "origin closer to its frames"
+        )
+    return times
+
+
+def _check_finite_positions(window: WindowData) -> None:
+    """Refuse a window with a non-finite position or box, naming the first."""
+    bad = np.argwhere(~np.isfinite(window.positions))
+    if bad.size:
+        frame, bead, _ = (int(v) for v in bad[0])
+        raise ValidationError(
+            f"position of frame {frame}, bead {bead} is not finite: "
+            f"{window.positions[frame, bead].tolist()}"
+        )
+    if not np.all(np.isfinite(window.box_lengths)):
+        raise ValidationError("the window's box bounds must be finite")
+
+
+def _check_constant_box(window: WindowData) -> None:
+    """Refuse a box whose lengths differ between frames (D-155)."""
+    lengths = window.box_lengths
+    changed = np.flatnonzero(np.any(lengths != lengths[0], axis=1))
+    if changed.size:
+        frame = int(changed[0])
+        raise ValidationError(
+            f"box lengths change within the window, {lengths[0].tolist()} in frame "
+            f"0 and {lengths[frame].tolist()} in frame {frame}: with a changing "
+            "box, x + n L moves by n dL without any motion, so msd needs a box "
+            "of constant size"
+        )
 
 
 def _checked_lags(lags: Sequence[float]) -> list[float]:
     """Return ``lags`` as floats after checking they are distinct, finite, >= 0."""
-    if isinstance(lags, (str, bytes)) or not isinstance(lags, (Sequence, np.ndarray)):
-        raise ValidationError(f"lags must be a sequence of numbers, got {lags!r}")
+    if (
+        isinstance(lags, (str, bytes))
+        or not isinstance(lags, (Sequence, np.ndarray))
+        or np.ndim(lags) != 1
+    ):
+        raise ValidationError(
+            f"lags must be a sequence of numbers (one-dimensional), got {lags!r}"
+        )
     if len(lags) == 0:
         raise ValidationError("lags must not be empty")
     for lag in lags:
@@ -314,6 +398,22 @@ def _checked_lags(lags: Sequence[float]) -> list[float]:
     if len(set(checked)) != len(checked):
         raise ValidationError(f"lags must be distinct, got {checked}")
     return checked
+
+
+def _checked_msd_options(
+    window: WindowData, kind: str, subtract_drift: bool, inner: int | None
+) -> NDArray[np.int64] | None:
+    """Validate the options of :func:`msd`; return the inner beads or None."""
+    if not isinstance(kind, str) or kind not in MSD_KINDS:
+        raise ValidationError(f"kind {kind!r} is not one of {sorted(MSD_KINDS)}")
+    if not isinstance(subtract_drift, bool):
+        raise ValidationError(f"subtract_drift must be a bool, got {subtract_drift!r}")
+    if kind == "g3" and subtract_drift and window.topology.n_chains == 1:
+        raise ValidationError(
+            "g3 of one chain about the system's centre of mass is zero by "
+            "construction; pass subtract_drift=False"
+        )
+    return _inner_beads(window, inner, kind)
 
 
 def _inner_beads(
@@ -332,7 +432,7 @@ def _inner_beads(
             f"inner {inner} is out of range: the shortest chain has {shortest} beads"
         )
     topology = window.topology
-    # the middle block, shifted towards the chain start when the parity differs
+    # the middle block; on a parity tie, one bead nearer the chain start
     first = (topology.chain_lengths - inner) // 2
     offset = topology.bead_index_in_chain - first[topology.chain_id]
     return np.flatnonzero((offset >= 0) & (offset < inner)).astype(np.int64)

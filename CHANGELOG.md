@@ -17,7 +17,9 @@ version and date.
   uniform or not, averaged over every time origin of one replica; error bars
   come from replicas through `evaluate_windows`. Positions are unwrapped with
   dumped image flags and the system's drift is subtracted by default; windows
-  whose flags were rebuilt from bonds are refused. Conventions `MSD`,
+  whose flags were rebuilt from bonds are refused, and so are, by `msd`,
+  windows whose box changes between frames (D-155) and time grids too fine
+  for the lag tolerance (D-156). Conventions `MSD`, `MSD_KINDS`,
   `END_TO_END_AUTOCORRELATION` and `LAG_RELATIVE_TOLERANCE`. (WP5, #PR)
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)

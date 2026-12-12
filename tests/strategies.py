@@ -314,20 +314,19 @@ def analysis_option_cases(draw: st.DrawFn) -> dict[str, Any]:
 
 @st.composite
 def diffusing_windows(
-    draw: st.DrawFn, min_length: int = 1, max_length: int = 6
+    draw: st.DrawFn, min_length: int = 1, max_length: int = 6, min_chains: int = 1
 ) -> dict[str, Any]:
     """Beads that each take Gaussian steps between frames on any time grid.
 
-    One to five chains of ``min_length`` to ``max_length`` beads in a drawn
+    ``min_chains`` to five chains of ``min_length`` to ``max_length`` beads in a drawn
     box; two to seven frames at strictly increasing steps times a timestep, so
     the grid may be non-uniform; steps with a standard deviation of up to three
     sigma per component, so beads cross the box. Keys: window, unwrapped
     (F, n, 3), times, box, lags (distinct time differences that exist on the
     grid, possibly 0).
     """
-    topology = draw(
-        topologies(max_chains=5, max_length=max_length, min_length=min_length)
-    )
+    sizes = st.integers(min_length, max_length)
+    topology = linear_chains(draw(st.lists(sizes, min_size=min_chains, max_size=5)))
     box = draw(boxes())
     dt = draw(st.sampled_from([0.005, 0.01, 1.0, 100.0]))
     steps = sorted(draw(st.sets(st.integers(1, 40), min_size=1, max_size=6)))
