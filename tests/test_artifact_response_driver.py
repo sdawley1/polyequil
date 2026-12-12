@@ -22,6 +22,7 @@ from hypothesis import strategies as st
 
 from polyequil._run import output_lock, response_seed
 from polyequil.artifact_response import driver
+from polyequil.artifact_response.analysis import analyse
 from polyequil.artifacts import align, stiffen
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
@@ -36,7 +37,7 @@ from polyequil.conventions import (
 )
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import FormatError, ValidationError
-from polyequil.io.lammps import read_data
+from polyequil.io.lammps import read_data, read_log
 from polyequil.melts import runset
 from polyequil.melts.cell.affine import stretch_factors
 from polyequil.melts.cell.build_melt import write_data
@@ -67,9 +68,13 @@ BRANCHES = ["zero0", "zero1", "align+0.0500", "stiffen+0.1000"]
 # peak temperature of 1.25 and a lowest of 0.5, the free stage ends at the
 # mean T 0.84 and P 5.1 / 3 + 10 / 3. Where $FAKE_LONG_BOND names a part of
 # its directory, the first bond of every frame is 1.35 sigma.
+# $FAKE_JITTER (sigma) moves every bead of every frame and the production
+# pressure by Gaussian noise from the run's velocity seed, so that branches
+# differ, as the paired scores of the analysis need.
 FAKE_LAMMPS = """#!{python}
 import os, sys
 from pathlib import Path
+import numpy as np
 from polyequil.io.lammps import read_data
 args = sys.argv[1:]
 if "-h" in args:
@@ -110,8 +115,11 @@ for stage, peak in (("capped stage", 1.25), ("free stage", 1.02)):
     log += [warn] * (fene == stage) + ["Loop time of 1 on 1 procs"]
 log += ["polyequil-artifacts: production", "Step Time Temp Press Pxx Pyy Pzz "
         "Pxy Pxz Pyz PotEng KinEng E_bond E_angle Density"]
+jitter = float(os.environ.get("FAKE_JITTER", "0"))
+rng = np.random.default_rng(int(v["vseed"]))
 for step in range(0, nprod + 1, every):
-    log.append(f"{{step}} {{step * dt}} 1.0 5.0 5 5 5 0 0 0 1 1.5 1 1 0.85")
+    press = 5.0 + jitter * rng.normal()
+    log.append(f"{{step}} {{step * dt}} 1.0 {{press!r}} 5 5 5 0 0 0 1 1.5 1 1 0.85")
 log += [warn] * (fene == "production")
 log += ["Loop time of 1 on 1 procs", "Total wall time: 0:00:00", ""]
 Path("log.lammps").write_text("\\n".join(log))
@@ -121,15 +129,23 @@ steps = sorted(set(range(0, fast + 1, int(v["dumpevery"])))
 lo, hi = data.box.lo, data.box.hi
 head = "ITEM: BOX BOUNDS pp pp pp\\n" + "".join(
     f"{{float(a)!r}} {{float(b)!r}}\\n" for a, b in zip(lo, hi))
-rows = "".join(
-    f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
-    + " ".join(repr(float(c)) for c in pos[i]) + " "
-    + " ".join(str(int(c)) for c in img[i]) + "\\n" for i in range(n))
+def rows(positions, images):
+    return "".join(
+        f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
+        + " ".join(repr(float(c)) for c in positions[i]) + " "
+        + " ".join(str(int(c)) for c in images[i]) + "\\n" for i in range(n))
+unwrapped = pos + img * data.box.lengths
+positions, images = pos, img
 with open("traj.lammpstrj", "w") as dump:
     for step in steps:
+        if jitter:
+            moved = unwrapped + jitter * rng.normal(size=unwrapped.shape)
+            images = np.floor((moved - lo) / data.box.lengths)
+            positions = moved - images * data.box.lengths
         dump.write(f"ITEM: TIMESTEP\\n{{step}}\\nITEM: NUMBER OF ATOMS\\n{{n}}\\n"
                    + head
-                   + "ITEM: ATOMS id mol type x y z ix iy iz\\n" + rows)
+                   + "ITEM: ATOMS id mol type x y z ix iy iz\\n"
+                   + rows(positions, images))
 Path("final.data").write_text(Path(v["datafile"]).read_text())
 Path("final.restart").write_text("restart")
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
@@ -951,6 +967,85 @@ def test_one_operator_can_be_run_alone(tmp_path):
     assert run(set_dir, fake, "--operators", "stiffen").returncode == 0
     names = [b["name"] for b in manifest(set_dir / "artifacts")["branches"]]
     assert names == ["zero0", "zero1", "stiffen+0.1000"]
+
+
+# ============================================================
+# the analysis (PR D) of what the command writes
+# ============================================================
+
+WINDOWS = [(0.5, 1.0), (2.0, 3.0)]  # after t = 0 on the SHORT grid 0, 0.5, 1, 2, 3
+JITTER = {"FAKE_JITTER": "0.02"}  # branches must differ for a paired score
+
+
+def window_pressure(log, t0, t1):
+    """Mean production pressure of one log over [t0, t1], from its last block."""
+    thermo = read_log(log)
+    inside = (thermo["time"] >= t0 - 1e-9) & (thermo["time"] <= t1 + 1e-9)
+    return float(thermo["press"][inside].mean())
+
+
+def test_analyse_reads_the_manifest_the_command_writes(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    done = run(set_dir, fake, env=env_with(**JITTER))
+    assert done.returncode == 0, done.stderr
+    out = set_dir / "artifacts"
+    record = manifest(out)
+    assert {"axis", "options", "conventions"} <= set(record)
+    assert {"end_temperature", "end_pressure"} <= set(record["relaxation"]["zero0"])
+    report = analyse(out, windows=WINDOWS, k_fit=1.5)
+    text = (out / "detection.json").read_text()
+    written = json.loads(text, parse_constant=pytest.fail)
+    assert written == json.loads(json.dumps(report))
+    assert written["parents"] == record["parents"]
+    assert written["retained"] == record["retained"]
+    assert written["operators"]["align"]["branches"] == ["zero1", "align+0.0500"]
+    assert written["operators"]["stiffen"]["branches"] == ["zero1", "stiffen+0.1000"]
+    for entry in written["operators"].values():
+        assert set(entry["diagnostics"]) == {
+            "s0", "centred_s_q0", "msid_short", "msid_long", "rg2", "pressure",
+        }  # fmt: skip
+    assert "pressure" not in written["not_scored"]
+    # the pressure is the production's (the last thermo block), paired by parent
+    pressure = written["operators"]["align"]["diagnostics"]["pressure"]
+    for w, (t0, t1) in enumerate(WINDOWS):
+        differences = [
+            window_pressure(out / "zero1" / p / "log.lammps", t0, t1)
+            - window_pressure(out / "zero0" / p / "log.lammps", t0, t1)
+            for p in record["parents"]
+        ]
+        assert pressure["difference"]["value"][0][w] == pytest.approx(
+            np.mean(differences), rel=1e-12, abs=1e-12
+        )
+
+
+def test_analyse_copies_a_null_retained_amplitude_and_its_status(tmp_path, monkeypatch):
+    """A lambda_eff the driver cannot estimate is null with a status; it passes."""
+    set_dir, fake = fake_set(tmp_path)
+    monkeypatch.setenv("FAKE_JITTER", JITTER["FAKE_JITTER"])
+    estimate = driver.retained_amplitude
+
+    def refuse_bond(level, base, operator, scale, amplitude):
+        if scale == "bond":
+            raise ValidationError("no estimate on the bond scale")
+        return estimate(level, base, operator, scale, amplitude)
+
+    monkeypatch.setattr(driver, "retained_amplitude", refuse_bond)
+    driver.main([str(set_dir), "--lammps", str(fake), *LEVELS, *SHORT])
+    out = set_dir / "artifacts"
+    retained = manifest(out)["retained"]
+    assert retained["align+0.0500"]["bond"] == {
+        "t0": None, "final": None,
+        "status": {
+            "t0": "no estimate on the bond scale",
+            "final": "no estimate on the bond scale",
+        },
+    }  # fmt: skip
+    report = analyse(out, windows=WINDOWS, k_fit=1.5)
+    assert report["retained"] == retained
+    written = json.loads(
+        (out / "detection.json").read_text(), parse_constant=pytest.fail
+    )
+    assert written["retained"] == retained
 
 
 # ============================================================
