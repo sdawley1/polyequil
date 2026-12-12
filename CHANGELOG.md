@@ -295,7 +295,7 @@ version and date.
 - `polyequil._run.finite_or_null`: a statistic that can be infinite is
   written to a strict JSON record as null with a status that keeps its sign
   and reason (`"+inf: ..."`); used by polyequil-chi and polyequil-kappa-t
-  (WP7, #PR).
+  (WP7, #43).
 
 ### Changed
 
@@ -483,7 +483,7 @@ version and date.
   before. Both remove the `chi.json` or `kappa_T.json` of before when they
   take a set up. polyequil-kappa-t prints failed runs on stderr.
   `polyequil.isothermal_compressibility.driver.main` takes `argv` like the
-  other commands (WP7, #PR).
+  other commands (WP7, #43).
 
 ### Fixed
 
@@ -553,28 +553,28 @@ version and date.
   is refused for a set of another model reached with `--out` (WP7, #31).
 - D-084: `chi.json` and `kappa_T.json` no longer write the token Infinity, which
   strict JSON readers refuse, for a statistic with zero error; see "Changed"
-  (WP7, #PR).
+  (WP7, #43).
 - D-039: `polyequil-kappa-t` records its options before the first run, so the
   runs an interrupted invocation left are no longer reused and recorded under
-  another `--root-seed`, `--discard` or `--run-time` (WP7, #PR).
+  another `--root-seed`, `--discard` or `--run-time` (WP7, #43).
 - D-040: `polyequil-chi` and `polyequil-kappa-t` refuse a second invocation on
-  an output directory in use, which used to start every run twice (WP7, #PR).
+  an output directory in use, which used to start every run twice (WP7, #43).
 - D-145: `polyequil-kappa-t` reports an analysis that refuses a set's logs (a
   modulus that is not positive, an unreadable log) on stderr naming the set,
   goes on to the next set and exits 1, instead of ending with a traceback
-  (WP7, #PR).
+  (WP7, #43).
 - D-146: `polyequil-kappa-t` reports a log without a column the fit reads,
   and a two-point bulk modulus of 0, naming the set, instead of ending with
-  a KeyError or ZeroDivisionError traceback (WP7, #PR).
+  a KeyError or ZeroDivisionError traceback (WP7, #43).
 - D-147: a set whose `polyequil-kappa-t` output directory is in use no
-  longer stops the command before the sets after it (WP7, #PR).
+  longer stops the command before the sets after it (WP7, #43).
 - D-148: `polyequil-kappa-t` refuses an output directory holding runs that
   neither `options.json` nor `kappa_T.json` describes, instead of recording
-  the present options as theirs (WP7, #PR).
+  the present options as theirs (WP7, #43).
 - D-149: a re-run of `polyequil-chi` or `polyequil-kappa-t` that fails no
-  longer leaves the `chi.json` or `kappa_T.json` of before (WP7, #PR).
+  longer leaves the `chi.json` or `kappa_T.json` of before (WP7, #43).
 - D-150: `polyequil-chi` reports any package error or OSError of a set,
-  naming it, and goes on, instead of ending with a traceback (WP7, #PR).
+  naming it, and goes on, instead of ending with a traceback (WP7, #43).
 
 ## [0.1.0] - 2026-11-25
 
