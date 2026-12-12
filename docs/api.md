@@ -278,6 +278,25 @@ polyequil-hsu-kremer --kappa 1.5 --history stepwise --temperature 0.5 \
 .. automodule:: polyequil.melts.models.hsu_kremer.potentials
 ```
 
+## chi(N) extrapolation: `polyequil.orientational_susceptibility.chain_length`
+
+The command `polyequil-chi-extrapolate` reads the `chi.json` that
+`polyequil-chi` wrote in run sets differing only in chain length, and
+extrapolates chi to a target N (a prototype; its defaults are provisional).
+In Python the extrapolated chi is an `Estimate` for `orientational_index`:
+
+```python
+from polyequil.indices import Estimate, orientational_index
+from polyequil.orientational_susceptibility.chain_length import chi_extrapolation
+
+result = chi_extrapolation([10, 20, 40], Estimate([0.20, 0.25, 0.275], 0.01), target_n=500)
+x_q = orientational_index(sq0, temperature=1.0, chi=result.fit.chi_target)
+```
+
+```{eval-rst}
+.. automodule:: polyequil.orientational_susceptibility.chain_length
+```
+
 ## Power analysis: `polyequil.power_analysis`
 
 The command `polyequil-power-analysis` continues every finished production of

@@ -10,6 +10,15 @@ version and date.
 
 ### Added
 
+- `polyequil.orientational_susceptibility.chain_length` and the command
+  `polyequil-chi-extrapolate` (prototype): chi(N) extrapolated from run sets
+  of several chain lengths, chi_inf + a/N by default, a weighted fit whose
+  errors are multiplied by max(1, sqrt(chi2/dof)); the forms 1/N + 1/N^2,
+  1/sqrt(N) and constant are always fitted and their spread reported beside
+  the error; p < 0.01 is flagged `inconsistent` and a fit through two chain
+  lengths `unchecked: dof = 0`. The result is an `Estimate` for
+  `orientational_index`; the defaults are provisional
+  (`conventions.CHI_CHAIN_LENGTH`) (WP7, #PR).
 - `polyequil.reference`: the registry of reference trajectory sets
   (`REFERENCE_SETS`: files with SHA-256 and size, and the system's metadata,
   including from when it is equilibrated), `reference_paths` and
