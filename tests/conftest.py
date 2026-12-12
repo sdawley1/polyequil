@@ -22,6 +22,7 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.io.atomistic import AtomisticTopology
 from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.melts import driver as melt_driver
+from polyequil.melts.cell.build_melt import write_data
 from polyequil.melts.history import temperature_label
 from polyequil.topology import ChainTopology, linear_chains
 
@@ -570,6 +571,8 @@ MODEL_VARIABLES: dict[str, dict[str, object]] = {
     "hsu_kremer": {"hkpairpoints": 28001, "hkanglepoints": 19636, "hkbend": 1},
 }
 SET_BEADS = 6  # beads of the one chain in a made set's initial.data
+SET_CHAINS = 3  # chains of SET_BEADS beads in a made production's final.data
+SET_BOX = 20.0  # box length of a made production's final.data, sigma
 
 
 def dump_text(steps: Sequence[int]) -> str:
@@ -587,6 +590,15 @@ def _chain_data() -> str:
     lines += ["", "Bonds", ""]
     lines += [f"{k + 1} 1 {k + 1} {k + 2}" for k in range(SET_BEADS - 1)]
     return "\n".join(lines) + "\n"
+
+
+def _final_cell(seed: int) -> np.ndarray:
+    """Return SET_CHAINS random walks of SET_BEADS beads, bonds of 0.97 sigma."""
+    rng = np.random.default_rng(seed)
+    steps = rng.normal(size=(SET_CHAINS, SET_BEADS, 3))
+    steps *= 0.97 / np.linalg.norm(steps, axis=2, keepdims=True)
+    steps[:, 0] = rng.uniform(0.0, SET_BOX, size=(SET_CHAINS, 3))
+    return np.cumsum(steps, axis=1)
 
 
 def make_run_set(
@@ -611,7 +623,11 @@ def make_run_set(
     ``finished`` lists the (replica number, temperature) pairs whose
     production is finished (default: all; T = 1 for Kremer-Grest). Every
     production directory gets traj.lammpstrj with ``frames``, every replica
-    initial.data (one chain of SET_BEADS beads).
+    initial.data (one chain of SET_BEADS beads) and a seeds.json with its
+    own root_seed. A finished production also gets the final.data a
+    production writes (``runset.FINAL_DATA``): SET_CHAINS random walks of
+    SET_BEADS beads in a cubic box of SET_BOX from 0, the same for the set
+    and different for each replica and temperature.
     """
     switch_on = model != "kg"
     temperatures = tuple(temperatures) if switch_on else (1.0,)
@@ -619,7 +635,7 @@ def make_run_set(
         replica = set_dir / f"rep{number:03d}"
         replica.mkdir(parents=True)
         (replica / "initial.data").write_text(_chain_data())
-        seeds: dict[str, Any] = {"kappa": kappa}
+        seeds: dict[str, Any] = {"kappa": kappa, "root_seed": 1000 + number}
         if switch_on:
             (replica / "tables").mkdir()
             seeds["model"] = {"name": model, "variables": MODEL_VARIABLES[model]}
@@ -636,6 +652,8 @@ def make_run_set(
             directory.mkdir(exist_ok=True)
             (directory / "traj.lammpstrj").write_text(dump_text(frames))
             if finished is None or (number, t) in finished:
+                seed = 100 * number + temperatures.index(t)
+                write_data(directory / "final.data", _final_cell(seed), SET_BOX)
                 (directory / "final.restart").write_bytes(b"")
     return set_dir
 

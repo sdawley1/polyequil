@@ -22,7 +22,8 @@ one place that knows where a set keeps them:
   ``seeds.json["damping_times"]["thermostat"]`` (TDAMP for replicas made
   before that was recorded, DEFECTS.md D-022).
 - A production is finished when its directory holds final.restart (RESTART),
-  the file the production writes last.
+  the file the production writes last, just after its last frame as a data
+  file, final.data (FINAL_DATA).
 
 The reader refuses what it cannot read rather than guess: a set that is not
 a directory, a directory named rep<anything but digits>, a seeds.json that
@@ -77,6 +78,9 @@ TDAMP = 2.0
 # In a production directory: the restart file the production writes last, so
 # a production that has it is finished; polyequil-chi starts from it.
 RESTART = "final.restart"
+# In a production directory: the last frame as a data file, written just
+# before RESTART; polyequil-artifacts branches from it.
+FINAL_DATA = "final.data"
 # A timestep given on a command line is the set's if it differs by no more
 # than this, relatively (a decimal text read back as a float).
 TIMESTEP_TOLERANCE = 1e-12

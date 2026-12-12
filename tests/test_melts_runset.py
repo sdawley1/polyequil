@@ -11,12 +11,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil.errors import ValidationError
 from polyequil.melts import driver, runset
+from polyequil.melts.cell._data import read_cell
 from polyequil.melts.history import temperature_label
 from polyequil.melts.models import grest, hsu_kremer, kg
 from tests.conftest import (
@@ -24,6 +26,8 @@ from tests.conftest import (
     MELT_MODELS,
     MODEL_VARIABLES,
     PROTOCOLS,
+    SET_BEADS,
+    SET_CHAINS,
     STAGES,
     make_run_set,
 )
@@ -140,6 +144,7 @@ def test_the_listing_is_exactly_the_finished_productions(arguments):
                     p.replica if kg else p.replica / temperature_label(temperature)
                 )
                 assert (p.directory / runset.RESTART).exists()
+                assert (p.directory / runset.FINAL_DATA).exists()
                 assert p.model == arguments["model"]
                 assert p.temperature == temperature
                 assert p.timestep == (0.01 if kg else arguments["timestep"])
@@ -159,6 +164,21 @@ def test_the_listing_is_exactly_the_finished_productions(arguments):
         else:
             with pytest.raises(ValidationError, match="--temperature"):
                 runset.productions(set_dir)
+
+
+def test_a_made_set_has_a_last_frame_of_whole_chains_in_each_production(tmp_path):
+    set_dir = make_run_set(tmp_path / "set", replicas=[0, 1])
+    frames = [
+        read_cell(p.directory / runset.FINAL_DATA) for p in runset.productions(set_dir)
+    ]
+    for x, box, data in frames:
+        assert data.topology.n_chains == SET_CHAINS
+        assert set(data.topology.chain_lengths.tolist()) == {SET_BEADS}
+        assert np.allclose(
+            np.linalg.norm(np.diff(x.reshape(SET_CHAINS, -1, 3), axis=1), axis=2), 0.97
+        )
+        assert box.tolist() == frames[0][1].tolist()  # one box for the set
+    assert not np.array_equal(frames[0][0], frames[1][0])  # replicas differ
 
 
 # ============================================================
