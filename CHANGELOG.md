@@ -499,6 +499,12 @@ version and date.
   take a set up. polyequil-kappa-t prints failed runs on stderr.
   `polyequil.isothermal_compressibility.driver.main` takes `argv` like the
   other commands (WP7, #43).
+- Docs sync: `docs/design.md` has a table of what each work package has
+  built on `main`, with its pull requests, and what is not built; the API
+  reference documents `polyequil.artifact_response` and its driver
+  (`polyequil-artifacts --help`); `docs/dev/style.md` §6 lists the
+  dependencies, groups, coverage and docs job as they are; a test checks
+  that every console script's `main` takes an argument list (D-126) (WP11, #PR).
 
 ### Fixed
 
@@ -619,6 +625,9 @@ version and date.
   longer leaves the `chi.json` or `kappa_T.json` of before (WP7, #43).
 - D-150: `polyequil-chi` reports any package error or OSError of a set,
   naming it, and goes on, instead of ending with a traceback (WP7, #43).
+- D-175: the module docstring of `polyequil.artifact_response.driver` is
+  valid reStructuredText (one command per usage line), so the Sphinx build
+  passes with the module in the API reference (WP11, #PR).
 
 ## [0.1.0] - 2026-11-25
 
