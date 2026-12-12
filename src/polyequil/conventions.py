@@ -91,6 +91,26 @@ WLC_NORMALIZED_MSID: str = (
     "y = 1 - (1 - exp(-2x)) / (2x): worm-like chain with persistence length l_K / 2"
 )
 
+# ----- dynamics: mean-squared displacement and end-to-end autocorrelation -----
+MSD: str = (
+    "positions unwrapped with image flags dumped by the simulation; the system's "
+    "centre of mass (equal bead masses) subtracted per frame unless disabled; "
+    "g1 = <|r_i(t0 + t) - r_i(t0)|^2> over beads (optionally the inner beads of "
+    "each chain), g2 the same for r_i - r_cm,c, g3 = <|r_cm,c(t0 + t) - "
+    "r_cm,c(t0)|^2> over chains; equal-weight mean over every pair of frames of "
+    "one window that are t apart (all time origins, overlapping and correlated: "
+    "an estimate, never an error bar, which comes from replicas)"
+)
+END_TO_END_AUTOCORRELATION: str = (
+    "C_ee(t) = sum <R_c(t0 + t) . R_c(t0)> / sum <(|R_c(t0 + t)|^2 + "
+    "|R_c(t0)|^2) / 2>, R_c = last minus first bead, unwrapped; both sums over "
+    "chains and every pair of frames of one window that are t apart, so "
+    "|C_ee| <= 1 and C_ee(0) = 1"
+)
+# a lag matches a pair of frames when their time difference is within this
+# fraction of the window's largest |t|: times are step * dt in floating point
+LAG_RELATIVE_TOLERANCE: float = 1e-9
+
 BOND_ANGLES: dict[str, str] = {
     "bond": (
         "angle between consecutive bond vectors b1 = r_j - r_i, b2 = r_k - r_j of "
