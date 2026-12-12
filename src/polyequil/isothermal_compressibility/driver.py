@@ -80,11 +80,18 @@ and per parent and age the checks: densities, mean pressures and kinetic
 temperatures with their offsets from the
 production's temperature, the pressure drift (second half minus first half
 of the kept rows) and the two-point kappa_T at each strain, which must agree
-with the fit. Re-running skips finished runs and repeats the analysis; a
-set keeps the options of its first invocation (recorded in the JSON file),
-and other options, another model or another temperature are refused; a
-file made before the model and temperature were recorded is a
-Kremer-Grest one at T = 1.
+with the fit. kappa_T.json is strict JSON, schema 2 (KAPPA_T_SCHEMA): a t
+of an age against the last that is infinite (a difference that is the same
+nonzero value in every parent) is written as null, with
+t_against_last_age_status saying "+inf: ..." or "-inf: ..." beside it; a
+kappa_T.json of before (no schema) wrote the token Infinity there.
+Re-running skips finished runs and repeats the analysis. A set keeps the
+options of its first invocation: OUT/options.json, written before the first
+run with the model and the temperature, and other options, another model or
+another temperature are refused. A directory made before options.json
+existed takes it from its kappa_T.json, where a file made before the model
+and temperature were recorded is a Kremer-Grest one at T = 1. One
+invocation at a time works in OUT (OUT/.lock); a second one is refused.
 
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
 number, the frame's step and the strain (SEED_SCHEME), and for a production
@@ -115,6 +122,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -125,8 +133,11 @@ import numpy as np
 from polyequil._run import (
     SEED_STAGE,
     default_jobs,
+    finite_or_null,
     lammps_command,
+    output_lock,
     read_json,
+    record_options,
     response_seed,
     temperature_check,
     temperature_offset,
@@ -163,13 +174,15 @@ LAMMPS_VARIABLES: tuple[str, ...] = (
     "datafile", "dumpfile", "step", "eps", "lseed", "nsteps", "dt", "thermoevery",
     "temp", "tdamp",
 )  # fmt: skip
-# Options that change the result: recorded in kappa_T.json and compared.
+# Options that change the result: recorded in options.json, with the state
+# below, before the first run, and compared (D-039).
 RECORDED_OPTIONS: tuple[str, ...] = (
     "ages", "strains", "run_time", "discard", "dt", "ktheta", "root_seed",
 )  # fmt: skip
 # What the set must agree on for an output directory to be used again, with
 # what a kappa_T.json made before these were recorded stands for: every set
-# was then Kremer-Grest at T = 1 (DEFECTS.md D-052).
+# was then Kremer-Grest at T = 1 (DEFECTS.md D-052). Read from kappa_T.json
+# only in a directory made before options.json existed.
 RECORDED_STATE: dict[str, object] = {
     "model": runset.KG,
     "temperature": runset.KG_TEMPERATURE,
@@ -177,6 +190,11 @@ RECORDED_STATE: dict[str, object] = {
 SEED_SCHEME = (
     "numpy SeedSequence(root_seed, spawn_key=(replica number, step, strain "
     "index))" + SEED_STAGE
+)
+KAPPA_T_SCHEMA = 2  # of kappa_T.json; 1 (unrecorded) could hold Infinity (D-084)
+# The status of an infinite t_against_last_age, after its sign (finite_or_null).
+AGE_T_INFINITE = (
+    "the difference from the last age is the same nonzero value in every parent"
 )
 # What the ages (ages_tau) are counted from: without and with a thermal history.
 AGES_SINCE: dict[bool, str] = {
@@ -657,11 +675,41 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     }
 
 
-def _check_recorded(plan: dict[str, Any]) -> None:
-    """Refuse options that differ from those kappa_T.json was first made with."""
-    path = plan["out"] / "kappa_T.json"
+def _record_options(plan: dict[str, Any]) -> None:
+    """Write options.json before the first run, or refuse other options (D-039).
+
+    The record holds ``RECORDED_OPTIONS`` and ``RECORDED_STATE``. In an
+    output directory made before options.json existed, the options are first
+    compared with those of its kappa_T.json (:func:`_legacy_options`), so
+    that the runs already there are kept only under their own options; a
+    refused invocation writes nothing.
+    """
+    options = plan["options"] | {name: plan[name] for name in RECORDED_STATE}
+    path = plan["out"] / "options.json"
     if not path.exists():
-        return
+        old = plan["out"] / "kappa_T.json"
+        legacy = _legacy_options(old) or {}
+        # an option the old file lacks was not compared then, nor now
+        changed = {k: (v, options[k]) for k, v in legacy.items() if v != options[k]}
+        if changed:
+            raise ValidationError(
+                f"{old} was made with other options (recorded, now): {changed}; "
+                "use another --out"
+            )
+    record_options(path, options)
+
+
+def _legacy_options(path: Path) -> dict[str, Any] | None:
+    """Return the options a kappa_T.json of before options.json records.
+
+    None if there is no such file. Absent model and temperature are
+    ``RECORDED_STATE``'s (D-052); absent options are left out. The file may
+    hold the token Infinity (D-084), which Python reads. Raises
+    ValidationError for a file that is not a readable JSON object with
+    options (D-050).
+    """
+    if not path.exists():
+        return None
     record = read_json(path)
     if record is None or not isinstance(record.get("options"), dict):
         raise ValidationError(
@@ -670,21 +718,9 @@ def _check_recorded(plan: dict[str, Any]) -> None:
             "made with the present options"
         )
     recorded = record["options"]
-    changed = {
-        name: (recorded[name], plan["options"][name])
-        for name in RECORDED_OPTIONS
-        if name in recorded and recorded[name] != plan["options"][name]
+    return {name: recorded[name] for name in RECORDED_OPTIONS if name in recorded} | {
+        name: record.get(name, default) for name, default in RECORDED_STATE.items()
     }
-    changed |= {
-        name: (record.get(name, default), plan[name])
-        for name, default in RECORDED_STATE.items()
-        if record.get(name, default) != plan[name]
-    }
-    if changed:
-        raise ValidationError(
-            f"{path} was made with other options (recorded, now): {changed}; "
-            "use another --out"
-        )
 
 
 def _commands(
@@ -735,6 +771,38 @@ def _run(task: tuple[Path, list[str]]) -> bool:
     return _finished(run)
 
 
+def _run_set(
+    set_dir: Path, plan: dict[str, Any], todo: list[tuple[Path, list[str]]], jobs: int
+) -> bool:
+    """Run one set's unfinished runs and analyse it; return whether it succeeded.
+
+    A run that failed or an analysis that refuses the logs is reported on
+    stderr, naming the set (D-145), and the next set is still measured.
+    """
+    if plan["unfinished"]:
+        print(plan["unfinished"], flush=True)
+    total = len(plan["productions"]) * len(plan["steps"])
+    total *= len(plan["options"]["strains"])
+    print(
+        f"{set_dir}: {total} runs of {plan['nsteps']} steps "
+        f"({len(plan['productions'])} parents, T = {plan['temperature']:g}, "
+        f"steps {plan['steps']}, strains "
+        f"{plan['options']['strains']}); {len(todo)} to run, {jobs} at a time",
+        flush=True,
+    )
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        done = list(pool.map(_run, todo))
+    if not all(done):
+        print(f"{set_dir}: {done.count(False)} run(s) FAILED", flush=True)
+        return False
+    try:
+        _report(plan)
+    except (ValidationError, FormatError, OSError) as exc:
+        print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
+        return False
+    return True
+
+
 def _report(plan: dict[str, Any]) -> None:
     """Analyse the finished runs of one set; write kappa_T.json and print it."""
     options = plan["options"]
@@ -745,6 +813,7 @@ def _report(plan: dict[str, Any]) -> None:
     )  # fmt: skip
     ages = [step * options["dt"] for step in plan["steps"]]
     record = {
+        "schema": KAPPA_T_SCHEMA,
         "quantity": KAPPA_T_RESPONSE,
         "pooling": KAPPA_T_POOLING,
         "model": plan["model"],
@@ -758,11 +827,7 @@ def _report(plan: dict[str, Any]) -> None:
         "ages_since": plan["ages_since"],
         "steps": plan["steps"],
         "kappa_t_by_parent_and_age": result.per_parent.tolist(),
-        "per_age": {
-            "kappa_t": result.per_age.value.tolist(),
-            "standard_error": result.per_age.error.tolist(),
-            "t_against_last_age": list(result.age_t),
-        },
+        "per_age": _per_age(result),
         "pooled": {
             "kappa_t": float(result.pooled.value),
             "standard_error": float(result.pooled.error),
@@ -772,8 +837,23 @@ def _report(plan: dict[str, Any]) -> None:
         "temperature_check": _check_temperatures(checks, plan["temperature"]),
         "checks": checks,
     }
-    write_json(plan["out"] / "kappa_T.json", record)
+    write_json(plan["out"] / "kappa_T.json", record, strict=True)
     _print_report(record, result)
+
+
+def _per_age(result: PooledCompressibility) -> dict[str, Any]:
+    """Return kappa_T per age and the t of each age against the last, as JSON.
+
+    An infinite t is null, with its sign and reason at the same place in
+    ``t_against_last_age_status`` (D-084); a finite one has a null status.
+    """
+    encoded = [finite_or_null(t, AGE_T_INFINITE) for t in result.age_t]
+    return {
+        "kappa_t": result.per_age.value.tolist(),
+        "standard_error": result.per_age.error.tolist(),
+        "t_against_last_age": [value for value, _ in encoded],
+        "t_against_last_age_status": [status for _, status in encoded],
+    }
 
 
 def _check_temperatures(
@@ -827,38 +907,23 @@ def _print_report(record: dict[str, Any], result: PooledCompressibility) -> None
 # ============================================================
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     """Run the unfinished response runs of every set, then analyse each set."""
     ap = _parser()
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     _check_values(ap, a)
     jobs = a.jobs or default_jobs()
     failed = False
     for set_dir in a.sets:
-        try:
-            plan = _plan(a, set_dir)
-            _check_recorded(plan)
-        except (ValidationError, FormatError, OSError) as exc:
-            ap.error(str(exc))
-        todo = _commands(a, plan)
-        if plan["unfinished"]:
-            print(plan["unfinished"], flush=True)
-        total = len(plan["productions"]) * len(plan["steps"])
-        total *= len(plan["options"]["strains"])
-        print(
-            f"{set_dir}: {total} runs of {plan['nsteps']} steps "
-            f"({len(plan['productions'])} parents, T = {plan['temperature']:g}, "
-            f"steps {plan['steps']}, strains "
-            f"{plan['options']['strains']}); {len(todo)} to run, {jobs} at a time",
-            flush=True,
-        )
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            done = list(pool.map(_run, todo))
-        if not all(done):
-            print(f"{set_dir}: {done.count(False)} run(s) FAILED", flush=True)
-            failed = True
-            continue
-        _report(plan)
+        with ExitStack() as held:
+            try:
+                plan = _plan(a, set_dir)
+                # the lock first: a second invocation changes nothing (D-040)
+                held.enter_context(output_lock(plan["out"]))
+                _record_options(plan)
+            except (ValidationError, FormatError, OSError) as exc:
+                ap.error(str(exc))
+            failed |= not _run_set(set_dir, plan, _commands(a, plan), jobs)
     if failed:
         raise SystemExit(1)
 

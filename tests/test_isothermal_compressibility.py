@@ -4,6 +4,8 @@ The test marked ``lammps`` runs the protocol end to end and needs ``lmp`` on
 PATH.
 """
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -20,7 +23,7 @@ from hypothesis import strategies as st
 
 from polyequil import _run, conventions
 from polyequil._run import MAX_SEED
-from polyequil.errors import ValidationError
+from polyequil.errors import FormatError, ValidationError
 from polyequil.indices import Estimate, density_index
 from polyequil.io.lammps import read_log
 from polyequil.isothermal_compressibility import driver, estimate
@@ -565,18 +568,22 @@ def test_the_command_refuses_a_set_with_one_replica(tmp_path, finished):
 # the command, with a stand-in for LAMMPS
 # ============================================================
 
-# Stands in for LAMMPS: writes the log of a melt with P = 5 + 20 ln(rho / rho0)
+# Stands in for LAMMPS: writes the log of a melt with P = 5 + K ln(rho / rho0)
 # at the thermostat's temperature times $FAKE_TEMPERATURE_FACTOR, and the
-# variables it was given.
+# variables it was given. K = $FAKE_MODULUS (default 20) plus
+# $FAKE_AGE_SLOPE (default 0) times the step of the frame: the same in every
+# parent.
 FAKE_LAMMPS = """#!{python}
 import math, os, sys
 start = sys.argv.index("-var")
 v = dict(zip(sys.argv[start + 1::3], sys.argv[start + 2::3]))
 eps, dt = float(v["eps"]), float(v["dt"])
 temp = float(v["temp"]) * float(os.environ.get("FAKE_TEMPERATURE_FACTOR", "1"))
+modulus = float(os.environ.get("FAKE_MODULUS", "20"))
+modulus += float(os.environ.get("FAKE_AGE_SLOPE", "0")) * int(v["step"])
 rows = ["Step Time Temp Press Density"]
 for k in range(0, int(v["nsteps"]) + 1, int(v["thermoevery"])):
-    press, density = 5 + 20 * math.log(1 + eps), 0.85 * (1 + eps)
+    press, density = 5 + modulus * math.log(1 + eps), 0.85 * (1 + eps)
     rows.append(f"{{k}} {{k * dt}} {{temp}} {{press}} {{density}}")
 rows += ["Loop time of 1", ""]
 open("log.lammps", "w").write("\\n".join(rows))
@@ -639,7 +646,8 @@ def test_a_kremer_grest_set_runs_as_its_production_did(tmp_path, fake):
 
 def old_result(out):
     """Rewrite kappa_T.json as it was before the model and temperature were
-    recorded; return the path."""
+    recorded, in a folder of before options.json (D-039); return the path."""
+    (out / "options.json").unlink()
     path = out / "kappa_T.json"
     record = json.loads(path.read_text())
     del record["model"], record["temperature"]
@@ -695,6 +703,7 @@ def test_regression_D050_a_result_file_that_cannot_be_read_is_named(tmp_path, fa
     """
     set_dir = make_run_set(tmp_path / "set")
     assert run_kappa(set_dir, fake).returncode == 0
+    (set_dir / "kappa_T" / "options.json").unlink()  # read only without it (D-039)
     for text in ("{oops", "[1, 2]"):
         (set_dir / "kappa_T" / "kappa_T.json").write_text(text)
         refused = run_kappa(set_dir, fake)
@@ -864,6 +873,207 @@ def test_a_temperature_off_the_sets_is_reported_and_changes_nothing(tmp_path, fa
     np.testing.assert_allclose(hot["checks"][0]["temperature_offset"], 0.05, atol=1e-12)
     assert hot["temperature"] == 0.5
     assert hot["kappa_t_by_parent_and_age"] == reference["kappa_t_by_parent_and_age"]
+
+
+def strict(path):
+    """The JSON object in path, read as a strict reader does."""
+    return json.loads(path.read_text(), parse_constant=pytest.fail)
+
+
+def test_regression_D084_kappa_t_json_is_strict_json(tmp_path, fake):
+    """D-084: an age whose kappa_T differs from the last by the same amount in
+    every parent (zero spread) wrote "t_against_last_age": [Infinity, ...].
+
+    Each is now null with its status; the last age (t = 0) and the pooled
+    keys the README reads are unchanged."""
+    set_dir = make_run_set(tmp_path / "set")
+    env = os.environ | {"FAKE_AGE_SLOPE": "0.01"}  # K = 20, 25, 30 at the ages
+    done = run_kappa(set_dir, fake, env=env)
+    assert done.returncode == 0, done.stderr
+    record = strict(set_dir / "kappa_T" / "kappa_T.json")
+    assert record["schema"] == driver.KAPPA_T_SCHEMA == 2
+    per_age = record["per_age"]
+    assert per_age["t_against_last_age"] == [None, None, 0.0]
+    status = f"+inf: {driver.AGE_T_INFINITE}"
+    assert per_age["t_against_last_age_status"] == [status, status, None]
+    np.testing.assert_allclose(per_age["kappa_t"], [1 / 20, 1 / 25, 1 / 30], rtol=1e-3)
+    assert set(record["pooled"]) == {"kappa_t", "standard_error"}
+    assert record["ages_consistent"] is False and "t = +inf" in done.stdout
+
+
+@given(compressibilities, st.floats(-0.005, 0.005))
+@example([[0.05, 0.04, 0.03]] * 4, 0.0)  # the repro: zero spread at every age
+@example([[0.045, 0.045, 0.045]] * 2, 0.0)  # nothing differs: t = 0
+def test_the_per_age_record_is_strict_json(rows, shift):
+    """Whatever pool_ages gives, the record of the ages is strict JSON and
+    gives every t back."""
+    kappa = np.array(rows)
+    kappa[:, 0] += shift  # the same in every parent
+    result = estimate.pool_ages(kappa)
+    per_age = json.loads(
+        json.dumps(driver._per_age(result), allow_nan=False),
+        parse_constant=pytest.fail,
+    )
+    for t, value, status in zip(
+        result.age_t,
+        per_age["t_against_last_age"],
+        per_age["t_against_last_age_status"],
+        strict=True,
+    ):
+        assert value == t if np.isfinite(t) else float(status.split(":")[0]) == t
+
+
+def without_options(out):
+    """Make out an output directory of before D-039: no options.json, and a
+    kappa_T.json without schema and with Infinity among its t values."""
+    (out / "options.json").unlink()
+    path = out / "kappa_T.json"
+    record = json.loads(path.read_text())
+    del record["schema"], record["per_age"]["t_against_last_age_status"]
+    record["per_age"]["t_against_last_age"] = [np.inf, -np.inf, 0.0]
+    path.write_text(json.dumps(record))
+    assert "-Infinity" in path.read_text()
+    return path
+
+
+def test_regression_D039_options_are_recorded_before_the_first_run(tmp_path, fake):
+    """D-039: after an invocation that left runs and no kappa_T.json, one
+    with another --root-seed was accepted and recorded as the runs' seed.
+
+    The nearby edges: the same options are accepted, and so is the run of
+    before; options.json is written before LAMMPS starts."""
+    set_dir = make_run_set(tmp_path / "set")
+    out = set_dir / "kappa_T"
+    dead = run_kappa(set_dir, Path(shutil.which("false")))  # every run fails
+    assert dead.returncode == 1 and not (out / "kappa_T.json").exists()
+    options = json.loads((out / "options.json").read_text())
+    assert (options["model"], options["temperature"]) == ("kg", 1.0)
+    assert set(driver.RECORDED_OPTIONS) < set(options)
+    assert run_kappa(set_dir, fake).returncode == 0
+    (out / "kappa_T.json").unlink()  # what an interrupted invocation leaves
+    for other in (["--root-seed", "99"], ["--discard", "2"], ["--run-time", "3"]):
+        refused = run_kappa(set_dir, fake, *other)
+        assert refused.returncode == 2 and "other options" in refused.stderr
+        assert "options.json" in refused.stderr
+    again = run_kappa(set_dir, fake)
+    assert again.returncode == 0 and "0 to run" in again.stdout
+
+
+def test_an_old_kappa_t_folder_is_still_accepted(tmp_path, fake):
+    """A folder of before D-039 and D-084 (no options.json; Infinity in
+    kappa_T.json) is accepted with its own options and refused with others,
+    and a re-run writes strict JSON and options.json."""
+    set_dir = make_run_set(tmp_path / "set")
+    out = set_dir / "kappa_T"
+    assert run_kappa(set_dir, fake).returncode == 0
+    without_options(out)
+    refused = run_kappa(set_dir, fake, "--root-seed", "99")
+    assert refused.returncode == 2 and "'root_seed': (20261209, 99)" in refused.stderr
+    assert "kappa_T.json" in refused.stderr
+    assert "Infinity" in (out / "kappa_T.json").read_text()  # left as it was
+    assert not (out / "options.json").exists()  # a refusal writes nothing
+    again = run_kappa(set_dir, fake)
+    assert again.returncode == 0 and "0 to run" in again.stdout, again.stderr
+    assert strict(out / "kappa_T.json")["schema"] == 2
+    recorded = strict(out / "options.json")
+    assert recorded["root_seed"] == 20261209 and recorded["model"] == "kg"
+
+
+OPTIONS = {
+    "ages": ["first", "mid", "last"], "strains": [-0.02, -0.01, 0.0, 0.01, 0.02],
+    "run_time": 2.0, "discard": 1.0, "dt": 0.01, "ktheta": 1.5,
+    "root_seed": 20261209,
+}  # fmt: skip
+
+
+@given(
+    st.dictionaries(
+        st.sampled_from(["root_seed", "discard", "run_time"]),
+        st.sampled_from([99, 2.0, 3.0]),
+    ),
+    st.sets(st.sampled_from(["ages", "root_seed", "model"])),
+)
+@example({"root_seed": 99}, set())  # the repro: another --root-seed
+def test_an_old_folder_accepts_exactly_the_options_of_its_kappa_t_json(
+    tmp_path_factory, now, missing
+):
+    """A folder of before D-039 keeps the options its kappa_T.json records;
+    an option it lacks (a key added later) is not compared, as before, and a
+    missing model and temperature are Kremer-Grest's at T = 1 (D-052)."""
+    out = tmp_path_factory.mktemp("kappa_T")
+    old = {"options": dict(OPTIONS), "model": "kg", "temperature": 1.0}
+    for name in missing:
+        (old["options"] if name in OPTIONS else old).pop(name)
+    (out / "kappa_T.json").write_text(json.dumps(old))
+    plan = {"out": out, "options": OPTIONS | now, "model": "kg", "temperature": 1.0}
+    if all(name in missing or OPTIONS[name] == now[name] for name in now):
+        driver._record_options(plan)
+        assert json.loads((out / "options.json").read_text())["model"] == "kg"
+        driver._record_options(plan)  # and again, now from options.json
+    else:
+        with pytest.raises(ValidationError, match=r"kappa_T\.json .* other options"):
+            driver._record_options(plan)
+        assert not (out / "options.json").exists()
+        driver._record_options(plan | {"options": OPTIONS})  # the runs' own
+
+
+@given(
+    st.sampled_from([ValidationError, FormatError, OSError]),
+    st.text(min_size=1, max_size=20).filter(str.strip),
+)
+@example(ValidationError, "parent 0, age 0: bulk modulus -20.0 is not positive")
+def test_a_failed_analysis_is_reported_and_names_the_set(error, message):
+    """Whatever package error the analysis raises, the set is reported as
+    failed on stderr, naming it, and nothing is raised (D-145)."""
+    plan = {"unfinished": "", "productions": [], "steps": [], "nsteps": 1}
+    plan |= {"temperature": 1.0, "options": {"strains": []}}
+    stderr, stdout = io.StringIO(), io.StringIO()
+    with (
+        mock.patch.object(driver, "_report", side_effect=error(message)),
+        contextlib.redirect_stderr(stderr),
+        contextlib.redirect_stdout(stdout),
+    ):
+        assert driver._run_set(Path("SET"), plan, [], jobs=1) is False
+    assert stderr.getvalue().startswith("SET: ") and message in stderr.getvalue()
+
+
+def test_regression_D040_a_kappa_t_folder_in_use_is_refused(tmp_path, fake):
+    """D-040: two invocations on one folder both ran every run.
+
+    The test holds the folder's lock as a first invocation would: the second
+    is refused before it starts a run or records its options."""
+    set_dir = make_run_set(tmp_path / "set")
+    out = set_dir / "kappa_T"
+    with _run.output_lock(out):
+        refused = run_kappa(set_dir, fake)
+    assert refused.returncode == 2 and "in use" in refused.stderr
+    assert sorted(path.name for path in out.iterdir()) == [".lock"]
+    assert run_kappa(set_dir, fake).returncode == 0  # released at the end
+
+
+def test_regression_D145_an_analysis_that_fails_is_reported_without_a_traceback(
+    tmp_path, fake
+):
+    """D-145: a set whose runs give a modulus that is not positive ended the
+    command with a ValidationError traceback, and the sets after it were not
+    measured.
+
+    The nearby edge: the next set is still measured, and the status is 1."""
+    bad, good = make_run_set(tmp_path / "bad"), make_run_set(tmp_path / "good")
+    text = fake.read_text().replace(
+        "rows = [", "modulus *= -1 if '/bad/' in v['datafile'] else 1\nrows = ["
+    )
+    assert text != fake.read_text()
+    fake.write_text(text)
+    done = run_kappa(bad, fake)
+    assert done.returncode == 1 and "Traceback" not in done.stderr
+    assert "not positive" in done.stderr and str(bad) in done.stderr
+    command = [*COMMAND, str(bad), str(good), "--lammps", str(fake)]
+    command += ["--discard", "1", "--run-time", "2"]
+    both = subprocess.run(command, capture_output=True, text=True)
+    assert both.returncode == 1 and "Traceback" not in both.stderr
+    assert (good / "kappa_T" / "kappa_T.json").exists()
+    assert not (bad / "kappa_T" / "kappa_T.json").exists()
 
 
 def planned_seeds(set_dir, *arguments):
