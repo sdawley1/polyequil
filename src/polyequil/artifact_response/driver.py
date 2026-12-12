@@ -191,6 +191,12 @@ OPERATOR_CODES: dict[str, int] = {NONE: 0, "align": 1, "stiffen": 2}
 STAGE_MARK = "polyequil-artifacts: "  # relax.in prints it before each stage
 STAGES: tuple[str, ...] = ("capped stage", "free stage", "production")
 FENE_WARNING = "WARNING: FENE bond too long"
+# What a run writes after it starts: removed before it starts again, so that
+# no file of an earlier attempt is taken for this one's (D-076).
+RUN_OUTPUTS: tuple[str, ...] = (
+    "log.lammps", "traj.lammpstrj", "traj.h5", "traj.h5.tmp", "final.data",
+    runset.RESTART,
+)  # fmt: skip
 # The -var names the driver passes to relax.in besides those of the model's
 # force field (polyequil.melts.runset.forcefield_variables).
 LAMMPS_VARIABLES: tuple[str, ...] = (
@@ -576,9 +582,7 @@ def relaxation_summary(log: Path) -> dict[str, Any]:
     for stage in STAGES[1:]:
         if counts[stage]:
             raise ValidationError(
-                f"{log}: {counts[stage]} FENE warning(s) in the {stage}: a bond "
-                "held beyond 0.95 R0 is an overlap the relaxation did not "
-                "remove; use a smaller amplitude or a longer capped stage"
+                f"{log}: {counts[stage]} FENE warning(s) in the {stage}"
             )
     capped, free = read_log(log, 0), read_log(log, 1)
     end = free["time"] >= free["time"][-1] - END_WINDOW
@@ -687,7 +691,9 @@ def _add_run_arguments(ap: argparse.ArgumentParser) -> None:
 
 def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Exit with a usage error on a bad option or a missing LAMMPS."""
-    a.amplitudes = {op: getattr(a, f"{op}_amplitudes") for op in a.operators}
+    a.amplitudes = _sorted_amplitudes(
+        {op: getattr(a, f"{op}_amplitudes") for op in a.operators}
+    )
     try:
         branches(a.amplitudes)
     except ValidationError as exc:
@@ -712,7 +718,7 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
 
 
 def _steps(a: argparse.Namespace, dt: float) -> dict[str, int]:
-    """Return the step counts relax.in takes, each at least 1."""
+    """Return the step counts relax.in takes; refuse a grid that misses the end."""
     times = {
         "capsteps": a.capped_time, "freesteps": a.free_time,
         "relaxthermo": RELAX_THERMO_TIME, "nprod": a.production,
@@ -723,6 +729,17 @@ def _steps(a: argparse.Namespace, dt: float) -> dict[str, int]:
     short = [name for name, count in steps.items() if count < 1]
     if short:
         raise ValidationError(f"shorter than one timestep of {dt:g}: {short}")
+    # The frame grid must end at the end of the production and both of its
+    # parts be whole numbers of their intervals, so that the last frame is
+    # the production's end and every branch has the grid the dump writes
+    # (stride2 in relax.in; D-081).
+    for whole, part in (("nprod", "slowevery"), ("fastuntil", "dumpevery"),
+                        ("fastuntil", "slowevery")):  # fmt: skip
+        if steps[whole] % steps[part]:
+            raise ValidationError(
+                f"the frame grid needs {whole} = {steps[whole]} steps to be a "
+                f"whole number of {part} = {steps[part]} steps (at dt = {dt:g})"
+            )
     return steps
 
 
@@ -822,7 +839,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
         "fast_until": a.fast_until, "slow_every": a.slow_every, "dt": timestep,
         "ktheta": ktheta, "root_seed": a.root_seed,
         "segment_bonds": a.segment_bonds, "model": first.model,
-        "temperature": first.temperature,
+        "temperature": first.temperature, "set": str(set_dir),
     }  # fmt: skip
     return {
         "set": set_dir,
@@ -864,8 +881,12 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
         )
         with ThreadPoolExecutor(max_workers=a.jobs or default_jobs()) as pool:
             done = list(pool.map(_execute, todo))
-        if not all(done):
-            raise ValidationError(f"{done.count(False)} runs failed; see their logs")
+        failed = [str(run) for (run, _), ok in zip(todo, done, strict=True) if not ok]
+        if failed:
+            raise ValidationError(
+                f"{len(failed)} runs failed; see their log.lammps:\n  "
+                + "\n  ".join(failed)
+            )
         record = _manifest(plan)
         # PR D: analysis (analysis.analyse(out)) is called here, after the
         # manifest is complete and before it is written.
@@ -881,32 +902,88 @@ def _run_directory(out: Path, branch: Branch, parent: Parent) -> Path:
 def _start_runs(
     a: argparse.Namespace, plan: dict[str, Any]
 ) -> list[tuple[Path, list[str]]]:
-    """Write the start files of every unfinished run; return their commands."""
-    options, todo = plan["options"], []
+    """Write the start files of every unfinished run; return their commands.
+
+    A finished run is kept only if its seeds.json records this plan's parent
+    (SHA-256 of final.data) and seeds; otherwise the set is refused, naming
+    every such run, before anything is written (D-074).
+    """
+    options, starts, foreign = plan["options"], [], []
     for i, parent in enumerate(plan["parents"]):
         production = parent.production
         for branch in plan["branches"]:
             run = _run_directory(plan["out"], branch, parent)
-            if (run / runset.RESTART).exists():
-                continue
-            vseed, lseed = branch_seeds(
+            seeds = branch_seeds(
                 options["root_seed"], production.number, branch.operator,
                 branch.amplitude, branch.ordinal, production.stage,
             )  # fmt: skip
-            frame = plan["frames"][branch.name, i]
-            _write_start(run, parent, frame, branch, a, (vseed, lseed))
-            values = {
-                "datafile": "initial.data", "temp": repr(production.temperature),
-                "tdamp": repr(production.damping), "vseed": vseed, "lseed": lseed,
-                "dt": repr(options["dt"]), "cap": repr(options["cap"]),
-                **plan["steps"],
-            }  # fmt: skip
-            assert tuple(values) == LAMMPS_VARIABLES, "one value per variable"
-            command = lammps_command(
-                a.lammps, HERE / "relax.in", values | plan["forcefield"][i]
-            )
-            todo.append((run, command))
+            if not _finished(run):
+                starts.append((i, parent, branch, run, seeds))
+                continue
+            expected = {"parent_sha256": parent.sha256, "velocity_seed": seeds[0],
+                        "langevin_seed": seeds[1]}  # fmt: skip
+            mismatch = _reuse_mismatch(run, expected)
+            if mismatch:
+                foreign.append(f"{run}: (recorded, planned) {mismatch}")
+    if foreign:
+        raise ValidationError(
+            "finished runs in the output were not made from this set's parents "
+            "with these seeds (a parent's production redone?); remove them or "
+            "use another --out:\n  " + "\n  ".join(foreign)
+        )
+    todo = []
+    for i, parent, branch, run, (vseed, lseed) in starts:
+        _write_start(run, parent, plan["frames"][branch.name, i], branch, a,
+                     (vseed, lseed))  # fmt: skip
+        values = {
+            "datafile": "initial.data", "temp": repr(parent.production.temperature),
+            "tdamp": repr(parent.production.damping), "vseed": vseed,
+            "lseed": lseed, "dt": repr(options["dt"]), "cap": repr(options["cap"]),
+            **plan["steps"],
+        }  # fmt: skip
+        assert tuple(values) == LAMMPS_VARIABLES, "one value per variable"
+        command = lammps_command(
+            a.lammps, HERE / "relax.in", values | plan["forcefield"][i]
+        )
+        todo.append((run, command))
     return todo
+
+
+def _finished(run: Path) -> bool:
+    """Return whether a run is finished (D-077).
+
+    relax.in writes final.data, then final.restart, last; the log must also
+    name the three stages, which the relaxation checks read.
+    """
+    for name in (runset.RESTART, runset.FINAL_DATA, "log.lammps"):
+        path = run / name
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+    try:
+        stage_warnings(run / "log.lammps")
+    except FormatError:
+        return False
+    return True
+
+
+def _reuse_mismatch(run: Path, expected: Mapping[str, object]) -> dict[str, Any]:
+    """Return the fields of a run's seeds.json that differ from ``expected``.
+
+    Each is (recorded, expected); a missing or unreadable seeds.json differs
+    in every field.
+    """
+    recorded = read_json(run / "seeds.json") or {}
+    return {
+        key: (recorded.get(key), value)
+        for key, value in expected.items()
+        if recorded.get(key) != value
+    }
+
+
+def _clear_outputs(run: Path) -> None:
+    """Remove what an earlier attempt of a run wrote (RUN_OUTPUTS; D-076)."""
+    for name in RUN_OUTPUTS:
+        (run / name).unlink(missing_ok=True)
 
 
 def _write_start(
@@ -917,8 +994,13 @@ def _write_start(
     a: argparse.Namespace,
     seeds: tuple[int, int],
 ) -> None:
-    """Write a run's initial.data and seeds.json, before LAMMPS starts."""
+    """Write a run's initial.data and seeds.json, before LAMMPS starts.
+
+    Whatever an earlier attempt left is removed first, so that no file of
+    it is taken for this attempt's (D-076).
+    """
     run.mkdir(parents=True, exist_ok=True)
+    _clear_outputs(run)
     n_chains = frame.topology.n_chains
     before = parent.frame.unwrapped().reshape(n_chains, -1, 3) - parent.frame.box.lo
     after = frame.unwrapped().reshape(n_chains, -1, 3) - frame.box.lo
@@ -947,11 +1029,13 @@ def _execute(task: tuple[Path, list[str]]) -> bool:
     """Run one LAMMPS command in its directory; return whether it finished."""
     run, command = task
     try:
-        subprocess.run(command, cwd=run, check=False)
+        status = subprocess.run(command, cwd=run, check=False).returncode
     except OSError as exc:
         print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
         return False
-    return (run / runset.RESTART).exists()
+    if status != 0:
+        print(f"{run}: LAMMPS exited with status {status}", file=sys.stderr, flush=True)
+    return status == 0 and _finished(run)
 
 
 def _convert(run: Path, parent: Parent, branch: Branch, dt: float) -> None:
@@ -976,16 +1060,18 @@ def _manifest(plan: dict[str, Any]) -> dict[str, Any]:
     """Return artifacts.json for a set whose runs are all finished."""
     out, parents, options = plan["out"], plan["parents"], plan["options"]
     names = [p.production.replica.name for p in parents]
+    every = [(b, p) for b in plan["branches"] for p in parents]
+    summaries = _relaxations(
+        [_run_directory(out, b, p) / "log.lammps" for b, p in every]
+    )
     trajectories, logs, relaxation = {}, {}, {}
-    for branch in plan["branches"]:
-        summaries = []
+    for k, branch in enumerate(plan["branches"]):
         for parent in parents:
-            run = _run_directory(out, branch, parent)
-            summaries.append(relaxation_summary(run / "log.lammps"))
-            _convert(run, parent, branch, options["dt"])
+            _convert(_run_directory(out, branch, parent), parent, branch, options["dt"])
         trajectories[branch.name] = [f"{branch.name}/{n}/traj.h5" for n in names]
         logs[branch.name] = [f"{branch.name}/{n}/log.lammps" for n in names]
-        relaxation[branch.name] = _pool_relaxation(summaries)
+        mine = summaries[k * len(parents) : (k + 1) * len(parents)]
+        relaxation[branch.name] = _pool_relaxation(mine)
     topology = parents[0].frame.topology
     return {
         "schema": MANIFEST_SCHEMA,
@@ -1019,6 +1105,31 @@ def _manifest(plan: dict[str, Any]) -> dict[str, Any]:
             "seed_scheme": SEED_SCHEME,
         },
     }
+
+
+def _relaxations(logs: Sequence[Path]) -> list[dict[str, Any]]:
+    """Return relaxation_summary of every log; refuse naming every bad run (D-082)."""
+    summaries, refused = [], []
+    for log in logs:
+        try:
+            summaries.append(relaxation_summary(log))
+        except ValidationError as exc:
+            refused.append(str(exc))
+    if refused:
+        raise ValidationError(
+            f"{len(refused)} run(s) logged FENE warnings after the capped stage: "
+            "a bond held beyond 0.95 R0 is an overlap the relaxation did not "
+            "remove; use smaller amplitudes or a longer capped stage:\n  "
+            + "\n  ".join(refused)
+        )
+    return summaries
+
+
+def _sorted_amplitudes(
+    amplitudes: Mapping[str, Sequence[float]],
+) -> dict[str, list[float]]:
+    """Return the levels of each operator in ascending order (D-083)."""
+    return {operator: sorted(levels) for operator, levels in amplitudes.items()}
 
 
 def _pool_relaxation(summaries: Sequence[dict[str, Any]]) -> dict[str, Any]:

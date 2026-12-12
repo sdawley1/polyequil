@@ -779,3 +779,63 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** the pre-flight message could name a wrong limit for a bad call; the driver itself only passed valid levels, so no run was affected.
 - **Regression test:** `test_regression_D078_bad_operator_inputs_are_refused_not_placeholders` and the property test `test_largest_admissible_is_accepted_and_the_next_step_is_not`, tests/test_artifact_response_driver.py
 - **Fix:** `largest_admissible` refuses an operator outside OPERATORS and an amplitude that is not positive and finite, and raises the operator's own error if it refuses the frame at lambda = 0; `apply_operator` refuses `"none"` with an amplitude other than 0. Both have full Parameters/Returns/Raises sections.
+
+## D-074 — a re-run reuses finished runs of another parent or set
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S1); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_start_runs`: skipped every run whose final.restart existed)
+- **Symptom:** a finished run was reused without checking that it was branched from this set's parent with these seeds: after a parent's production was redone (another final.data), or with another set given the same --out, the manifest named the new set but listed trajectories branched from the old frames.
+- **Repro:** run a set with --out X; rewrite rep001/final.data; run again: exit 0, and the rep001 runs keep the old parent_sha256.
+- **Impact:** wrong trajectories paired with the wrong parents, silently; every score of such a set is wrong.
+- **Regression test:** `test_regression_D074_a_finished_run_of_another_parent_is_not_reused` and the property test `test_a_run_is_reused_only_if_its_parent_and_seeds_match`, tests/test_artifact_response_driver.py
+- **Fix:** a finished run is kept only if its seeds.json records the planned parent_sha256, velocity_seed and langevin_seed; otherwise the set is refused before anything is written, naming every such run. options.json also records the resolved set path, so another set is refused by its options.
+
+## D-076 — a redone run keeps the outputs of an earlier attempt
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S8); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_write_start`; `_convert` skips an existing traj.h5)
+- **Symptom:** a run started again (its final.restart missing) kept the traj.h5, final.data and log.lammps of the earlier attempt; `_convert` then skipped the existing traj.h5, so the manifest could list the old trajectory with the new log.
+- **Repro:** finish a set; delete one run's final.restart; re-run: its old traj.h5 is kept, and a killed attempt leaves it beside half a dump.
+- **Impact:** a trajectory that does not belong to the run's log and seeds; wrong scores, silently.
+- **Regression test:** `test_regression_D076_a_redone_run_leaves_no_stale_outputs` (a killed run: half a dump and a log, status 1) and the property test `test_clearing_a_run_removes_its_outputs_only`, tests/test_artifact_response_driver.py
+- **Fix:** `_write_start` removes every file a run writes (RUN_OUTPUTS: log.lammps, traj.lammpstrj, traj.h5, traj.h5.tmp, final.data, final.restart) before the run starts.
+
+## D-077 — a run counts as finished with final.restart alone, whatever LAMMPS returned
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, N3); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_start_runs`, `_execute`: `(run / RESTART).exists()`)
+- **Symptom:** a run with a final.restart but no log.lammps (or an empty restart) was taken as finished, and the manifest then stopped with FileNotFoundError; a LAMMPS that exited with an error status was taken as finished if the restart existed.
+- **Repro:** finish a set, delete one run's log.lammps, re-run: FileNotFoundError instead of redoing the run.
+- **Impact:** a set that cannot be completed without deleting runs by hand; an errored run accepted.
+- **Regression test:** `test_regression_D077_a_run_is_finished_only_with_its_files_and_status` and the property test `test_a_run_is_finished_exactly_with_restart_data_and_staged_log`, tests/test_artifact_response_driver.py
+- **Fix:** `_finished` requires a non-empty final.restart and final.data and a log.lammps naming the three stages; `_execute` also requires LAMMPS's exit status 0 and prints it otherwise.
+
+## D-081 — a frame grid that is not whole numbers of its intervals misses the end of the production
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, N6); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_steps`)
+- **Symptom:** with a production that is not a whole number of slow frame intervals (production 22, slow every 5) the last frame was at 20, not at the end, so the retained amplitude "at the end" was measured early; a dense part that is not a whole number of its intervals gave the stand-in for LAMMPS another grid than relax.in's stride2.
+- **Repro:** `--production 22 --slow-every 5`: the last frame is at t = 20.
+- **Impact:** lambda_eff at the end measured before the end; tests whose stand-in grid differs from the real one.
+- **Regression test:** `test_regression_D081_a_frame_grid_that_misses_the_end_is_refused` and the property test `test_frame_grids_are_accepted_exactly_when_their_parts_divide`, tests/test_artifact_response_driver.py
+- **Fix:** `_steps` refuses a grid unless the production and the dense part are whole numbers of the slow interval and the dense part a whole number of its own interval, before anything is written.
+
+## D-082 — late FENE warnings refuse the set naming only the first run
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, N1); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_manifest` called `relaxation_summary` run by run)
+- **Symptom:** a FENE warning after the capped stage in several runs refused the set naming only the first log, so the others were found one invocation at a time.
+- **Repro:** four runs of one level with a warning in the production: the message names one.
+- **Impact:** slow diagnosis only; no wrong number.
+- **Regression test:** `test_regression_D082_every_run_with_late_fene_warnings_is_named` and the property test `test_relaxations_name_exactly_the_runs_with_late_warnings`, tests/test_artifact_response_driver.py
+- **Fix:** `_relaxations` reads every run's log and refuses the set naming every run with a late warning.
+
+## D-083 — levels given in another order are taken for other options
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, N2); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_check_values`: the levels recorded as given)
+- **Symptom:** options.json recorded the levels in the order given, so a re-run with the same levels in another order was refused as other options.
+- **Repro:** `--align-amplitudes 0.1 0.05`, then `--align-amplitudes 0.05 0.1`: refused.
+- **Impact:** a needless refusal; no wrong number.
+- **Regression test:** `test_regression_D083_levels_in_another_order_are_the_same_options` and the property test `test_recorded_amplitudes_do_not_depend_on_the_order_given`, tests/test_artifact_response_driver.py
+- **Fix:** the levels are sorted before they are recorded and compared.

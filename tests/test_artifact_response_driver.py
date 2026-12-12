@@ -30,11 +30,13 @@ from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.io.lammps import read_data
 from polyequil.melts.cell.affine import stretch_factors
+from polyequil.melts.cell.build_melt import write_data
 from polyequil.topology import linear_chains
 from polyequil.trajectory import Trajectory
 from tests.conftest import (
     SET_BOX,
     STAGES,
+    _final_cell,
     make_run_set,
     passed_variables,
 )
@@ -47,10 +49,13 @@ SHORT += ["--slow-every", "1"]
 BRANCHES = ["zero0", "zero1", "align+0.0500", "stiffen+0.1000"]
 
 # Stands in for LAMMPS under relax.in: records its variables (and its call in
-# $FAKE_CALLS), fails where $FAKE_FAIL names a part of its directory, and
-# otherwise writes the log, the dump and the final files a run leaves, the
-# frames all equal to initial.data. $FAKE_FENE names a stage that logs one
-# FENE warning; the capped stage logs a peak temperature of 1.25.
+# $FAKE_CALLS), fails where $FAKE_FAIL names a part of its directory, is
+# killed half way (half a log and a dump, status 1) where $FAKE_KILL does,
+# and otherwise writes the log, the dump and the final files a run leaves,
+# the frames all equal to initial.data, then exits with $FAKE_EXIT (default
+# 0). $FAKE_FENE names a stage that logs one FENE warning, in the runs whose
+# directory contains $FAKE_FENE_IN (default: all); the capped stage logs a
+# peak temperature of 1.25 and a lowest of 0.5.
 FAKE_LAMMPS = """#!{python}
 import os, sys
 from pathlib import Path
@@ -65,7 +70,14 @@ if os.environ.get("FAKE_CALLS"):
         calls.write(str(Path.cwd()) + "\\n")
 if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in str(Path.cwd()):
     sys.exit(1)
+if os.environ.get("FAKE_KILL") and os.environ["FAKE_KILL"] in str(Path.cwd()):
+    Path("log.lammps").write_text("polyequil-artifacts: capped stage\\n"
+                                  "Step Time Temp Press\\n0 0 1.0 5.0\\n")
+    Path("traj.lammpstrj").write_text("ITEM: TIMESTEP\\n0\\nITEM: NUMBER OF")
+    sys.exit(1)
 fene = os.environ.get("FAKE_FENE", "")
+if os.environ.get("FAKE_FENE_IN", "") not in str(Path.cwd()):
+    fene = ""
 data = read_data(v["datafile"])
 n, dt = data.topology.n_beads, float(v["dt"])
 nprod, every = int(v["nprod"]), int(v["thermoevery"])
@@ -74,7 +86,8 @@ log = []
 for stage, peak in (("capped stage", 1.25), ("free stage", 1.02)):
     log += ["polyequil-artifacts: " + stage]
     log += ["Step Time Temp Press PotEng E_bond E_angle"]
-    log += ["0 0 1.0 5.0 1 1 1", f"10 0.1 {{peak}} 5.1 1 1 1"]
+    log += ["0 0 1.0 5.0 1 1 1", "5 0.05 0.5 5.0 1 1 1"]
+    log += [f"10 0.1 {{peak}} 5.1 1 1 1"]
     log += [warn] * (fene == stage) + ["Loop time of 1 on 1 procs"]
 log += ["polyequil-artifacts: production", "Step Time Temp Press Pxx Pyy Pzz "
         "Pxy Pxz Pyz PotEng KinEng E_bond E_angle Density"]
@@ -100,6 +113,7 @@ with open("traj.lammpstrj", "w") as dump:
                    + "ITEM: ATOMS id mol type x y z ix iy iz\\n" + rows)
 Path("final.data").write_text(Path(v["datafile"]).read_text())
 Path("final.restart").write_text("restart")
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
 
 
@@ -347,7 +361,7 @@ def test_regression_D078_bad_operator_inputs_are_refused_not_placeholders():
         with pytest.raises(ValidationError, match=operator + "|amplitude"):
             driver.largest_admissible(frame, operator, amplitude)
     for operator, amplitude in [("none", 0.3), ("shear", 0.1), ("none", -0.0001)]:
-        with pytest.raises(ValidationError, match="none|shear"):
+        with pytest.raises(ValidationError, match=r"none|shear"):
             driver.apply_operator(frame, operator, amplitude)
     assert driver.apply_operator(frame, "none", 0.0) is frame
 
@@ -423,6 +437,7 @@ def test_a_failed_run_exits_1_and_removes_the_manifest(tmp_path):
     shutil.rmtree(set_dir / "artifacts" / "zero0" / "rep001")
     failed = run(set_dir, fake, env=env_with(FAKE_FAIL="zero0/rep001"))
     assert failed.returncode == 1 and "failed" in failed.stderr
+    assert "zero0/rep001" in failed.stderr  # the failed run is named
     assert not (set_dir / "artifacts" / "artifacts.json").exists()
 
 
@@ -467,6 +482,201 @@ def test_main_reports_an_os_error_and_exits_1(monkeypatch, capsys):
         driver.main(["some_set"])
     assert exit_.value.code == 1
     assert "some_set: [Errno 28] No space left" in capsys.readouterr().err
+
+
+def test_regression_D074_a_finished_run_of_another_parent_is_not_reused(tmp_path):
+    """D-074: a re-run reused every finished run without checking it was made
+    from this set's parent with these seeds; after a parent's production was
+    redone, the manifest listed trajectories branched from the old frame.
+    Every such run is now named and the set refused; the nearby edge: another
+    set with the same --out is refused by its recorded options."""
+    set_dir, fake = fake_set(tmp_path)
+    out = tmp_path / "out"
+    assert run(set_dir, fake, "--out", str(out)).returncode == 0
+    # the production of rep001 is redone: another last frame in the same box
+    write_data(set_dir / "rep001" / "final.data", _final_cell(999), SET_BOX)
+    again = run(set_dir, fake, "--out", str(out))
+    assert again.returncode == 1, again.stdout
+    for name in BRANCHES:
+        assert f"{name}/rep001" in again.stderr
+    assert "rep000" not in again.stderr and "parent_sha256" in again.stderr
+    other, _ = fake_set(tmp_path / "other")
+    refused = run(other, fake, "--out", str(out))
+    assert refused.returncode == 1 and "'set'" in refused.stderr
+
+
+@example(field="parent_sha256")
+@given(st.sampled_from(["parent_sha256", "velocity_seed", "langevin_seed", None]))
+def test_a_run_is_reused_only_if_its_parent_and_seeds_match(tmp_path_factory, field):
+    run_dir = tmp_path_factory.mktemp("run")
+    expected = {"parent_sha256": "ab" * 32, "velocity_seed": 5, "langevin_seed": 7}
+    recorded = dict(expected, branch="zero0")
+    if field is not None:
+        recorded[field] = "other"
+    (run_dir / "seeds.json").write_text(json.dumps(recorded))
+    mismatched = driver._reuse_mismatch(run_dir, expected)
+    assert set(mismatched) == ({field} if field else set())
+    (run_dir / "seeds.json").unlink()
+    assert set(driver._reuse_mismatch(run_dir, expected)) == set(expected)
+
+
+def test_regression_D076_a_redone_run_leaves_no_stale_outputs(tmp_path):
+    """D-076: a run started again kept the traj.h5, final.data and log of an
+    earlier attempt, and _convert skipped a traj.h5 that existed, so a redone
+    run could be listed with the old trajectory. A run about to start loses
+    them; the nearby edge: a killed run (half a log and a dump, status 1)
+    leaves no traj.h5, and the next invocation converts the new dump."""
+    set_dir, fake = fake_set(tmp_path)
+    assert run(set_dir, fake).returncode == 0
+    target = set_dir / "artifacts" / "zero0" / "rep001"
+    old = (target / "traj.h5").stat().st_ino, (target / "traj.h5").stat().st_mtime_ns
+    (target / "final.restart").unlink()
+    killed = run(set_dir, fake, env=env_with(FAKE_KILL="zero0/rep001"))
+    assert killed.returncode == 1 and "zero0/rep001" in killed.stderr
+    for stale in ("traj.h5", "final.data", "final.restart", "traj.h5.tmp"):
+        assert not (target / stale).exists(), stale
+    assert run(set_dir, fake).returncode == 0
+    new = (target / "traj.h5").stat().st_ino, (target / "traj.h5").stat().st_mtime_ns
+    assert new != old
+
+
+@example(present=["traj.h5", "final.data"])
+@given(st.lists(st.sampled_from(driver.RUN_OUTPUTS), unique=True))
+def test_clearing_a_run_removes_its_outputs_only(tmp_path_factory, present):
+    run_dir = tmp_path_factory.mktemp("run")
+    for name in [*present, "initial.data", "seeds.json"]:
+        (run_dir / name).write_text("x")
+    driver._clear_outputs(run_dir)
+    assert sorted(p.name for p in run_dir.iterdir()) == ["initial.data", "seeds.json"]
+
+
+def test_regression_D077_a_run_is_finished_only_with_its_files_and_status(tmp_path):
+    """D-077: a run counted as finished once final.restart existed, so one with
+    a restart but no log stopped the manifest with FileNotFoundError, and a
+    LAMMPS that exited with an error was taken at its word. Such a run is
+    redone; the nearby edge: a run that writes everything but exits 1 fails."""
+    set_dir, fake = fake_set(tmp_path)
+    assert run(set_dir, fake).returncode == 0
+    (set_dir / "artifacts" / "zero1" / "rep002" / "log.lammps").unlink()
+    again = run(set_dir, fake)
+    assert again.returncode == 0, again.stderr
+    assert "1 runs to do" in again.stdout
+    shutil.rmtree(set_dir / "artifacts" / "zero1" / "rep003")
+    failed = run(set_dir, fake, env=env_with(FAKE_EXIT="1"))
+    assert failed.returncode == 1 and "zero1/rep003" in failed.stderr
+
+
+@example(files=("final.restart",), marks=0)
+@given(
+    st.lists(st.sampled_from(["final.restart", "final.data", "log.lammps"]),
+             unique=True).map(tuple),
+    st.integers(0, 3),
+)  # fmt: skip
+def test_a_run_is_finished_exactly_with_restart_data_and_staged_log(
+    tmp_path_factory, files, marks
+):
+    run_dir = tmp_path_factory.mktemp("run")
+    for name in files:
+        text = "restart"
+        if name == "log.lammps":
+            text = "\n".join("polyequil-artifacts: " + s for s in driver.STAGES[:marks])
+        (run_dir / name).write_text(text)
+    expected = len(files) == 3 and marks == 3
+    assert driver._finished(run_dir) == expected
+
+
+def test_regression_D081_a_frame_grid_that_misses_the_end_is_refused(tmp_path):
+    """D-081: with a production that is not a whole number of slow frame
+    intervals, the last frame fell before the end (production 22, slow every
+    5: last frame at 20) and the stand-in's grid differed from stride2's.
+    Such grids are refused before anything is written; the nearby edge: a
+    dense part that is not a whole number of its own intervals."""
+    set_dir, fake = fake_set(tmp_path)
+    for bad in (["--production", "22", "--slow-every", "5"],
+                ["--fast-until", "1.25", "--fast-every", "0.5"]):  # fmt: skip
+        done = run(set_dir, fake, *bad)
+        assert done.returncode == 1 and "whole number" in done.stderr, done.stderr
+        assert not (set_dir / "artifacts").exists()
+
+
+@example(production=22, slow=5, fast_every=1, fast_until=10)
+@given(st.integers(1, 60), st.integers(1, 12), st.integers(1, 6), st.integers(1, 30))
+def test_frame_grids_are_accepted_exactly_when_their_parts_divide(
+    production, slow, fast_every, fast_until
+):
+    import argparse
+
+    a = argparse.Namespace(
+        capped_time=1.0, free_time=1.0, production=production * 0.01,
+        fast_every=fast_every * 0.01, fast_until=fast_until * 0.01,
+        slow_every=slow * 0.01,
+    )  # fmt: skip
+    divides = (production % slow == 0 and fast_until % fast_every == 0
+               and fast_until % slow == 0)  # fmt: skip
+    if divides:
+        steps = driver._steps(a, 0.01)
+        assert steps["nprod"] % steps["slowevery"] == 0
+    else:
+        with pytest.raises(ValidationError, match="whole number"):
+            driver._steps(a, 0.01)
+
+
+def test_regression_D082_every_run_with_late_fene_warnings_is_named(tmp_path):
+    """D-082: a FENE warning after the capped stage refused the set naming only
+    the first log; every offending run is named. The nearby edge: runs of
+    other branches with no warning are not."""
+    set_dir, fake = fake_set(tmp_path)
+    env = env_with(FAKE_FENE="production", FAKE_FENE_IN="stiffen+0.1000")
+    done = run(set_dir, fake, env=env)
+    assert done.returncode == 1
+    for number in range(4):
+        assert f"stiffen+0.1000/rep{number:03d}" in done.stderr
+    assert "zero0/" not in done.stderr and "align+0.0500/" not in done.stderr
+
+
+@example(late=[True, False, True])
+@given(st.lists(st.booleans(), min_size=1, max_size=5))
+def test_relaxations_name_exactly_the_runs_with_late_warnings(tmp_path_factory, late):
+    root = tmp_path_factory.mktemp("logs")
+    block = ["Step Time Temp Press", "0 0 1.0 5.0", "10 0.1 1.2 5.2", "Loop time"]
+    logs = []
+    for k, warn in enumerate(late):
+        lines = []
+        for stage in driver.STAGES:
+            lines += [driver.STAGE_MARK + stage, *block]
+            if warn and stage == "production":
+                lines.append(driver.FENE_WARNING + ": 3 1 2 1.43")
+        (root / f"r{k}").mkdir()
+        logs.append(root / f"r{k}" / "log.lammps")
+        logs[-1].write_text("\n".join(lines))
+    if not any(late):
+        assert len(driver._relaxations(logs)) == len(late)
+        return
+    with pytest.raises(ValidationError) as refused:
+        driver._relaxations(logs)
+    named = {k for k in range(len(late)) if f"r{k}/log.lammps" in str(refused.value)}
+    assert named == {k for k, warn in enumerate(late) if warn}
+
+
+def test_regression_D083_levels_in_another_order_are_the_same_options(tmp_path):
+    """D-083: options.json recorded the levels in the order given, so a re-run
+    with the same levels in another order was refused. They are recorded
+    sorted; the nearby edge: other levels are still refused."""
+    set_dir, fake = fake_set(tmp_path)
+    assert run(set_dir, fake, "--align-amplitudes", "0.1", "0.05").returncode == 0
+    recorded = json.loads((set_dir / "artifacts" / "options.json").read_text())
+    assert recorded["amplitudes"]["align"] == [0.05, 0.1]
+    again = run(set_dir, fake, "--align-amplitudes", "0.05", "0.1")
+    assert again.returncode == 0, again.stderr
+    other = run(set_dir, fake, "--align-amplitudes", "0.05", "0.2")
+    assert other.returncode == 1 and "other options" in other.stderr
+
+
+@example(levels=[0.1, 0.05])
+@given(st.lists(st.integers(1, 4000).map(lambda k: k / 1e4), unique=True, max_size=4))
+def test_recorded_amplitudes_do_not_depend_on_the_order_given(levels):
+    forward = driver._sorted_amplitudes({"align": levels, "stiffen": levels[::-1]})
+    assert forward == {"align": sorted(levels), "stiffen": sorted(levels)}
 
 
 def test_a_second_invocation_on_one_output_is_refused(tmp_path):
