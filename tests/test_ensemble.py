@@ -131,17 +131,44 @@ def test_regression_D069_results_built_alike_compare_equal():
     assert d069_result().__eq__(d069_result().mean) is NotImplemented
     with pytest.raises(TypeError, match="unhashable"):
         hash(d069_result())
+    # a NumPy count compares as a plain bool (review P1)
+    assert (
+        d069_result(
+            replica_count=np.int64(3),
+            standard_error=d069_result().standard_deviation / np.sqrt(3.0),
+        )
+        == d069_result()
+    ) is False
+
+
+def with_zero_uncertainty(result, replicas):
+    """``result`` as a ``replicas``-replica result with zero deviations, no samples."""
+    zeros = np.zeros(result.mean.shape)
+    return dataclasses.replace(
+        result,
+        replica_count=replicas,
+        standard_deviation=zeros,
+        standard_error=zeros,
+        samples=None,
+    )
 
 
 def perturbed_time_resolved(result, field):
-    """Return ``result`` with exactly one field (or the uncertainty pair) changed."""
+    """Return a base result and a copy with exactly one field changed (the
+    uncertainty as a pair); the base is ``result`` unless the field needs
+    several replicas."""
+    if field == "replica_count":
+        base = with_zero_uncertainty(result, max(result.replica_count, 2))
+        return base, dataclasses.replace(base, replica_count=base.replica_count + 1)
     if field == "uncertainty":
+        base = result
         if result.standard_deviation is None:
-            return dataclasses.replace(result, coordinates=result.coordinates)
-        deviation = result.standard_deviation + 1.0
-        error = deviation / np.sqrt(float(result.replica_count))
+            base = with_zero_uncertainty(result, 2)
+        deviation = base.standard_deviation + 1.0
+        error = deviation / np.sqrt(float(base.replica_count))
         change = {"standard_deviation": deviation, "standard_error": error}
-    elif field in ("times", "mean"):
+        return base, dataclasses.replace(base, **change)
+    if field in ("times", "mean"):
         change = {field: changed(getattr(result, field))}
     elif field == "coordinates":
         change = {field: changed_coordinates(result.coordinates)}
@@ -151,25 +178,23 @@ def perturbed_time_resolved(result, field):
         samples = result.samples
         shape = (*result.mean.shape[:1], result.replica_count, *result.mean.shape[1:])
         change = {field: np.zeros(shape) if samples is None else changed(samples)}
-    return dataclasses.replace(result, **change)
+    return result, dataclasses.replace(result, **change)
 
 
-@given(
-    time_resolved_results(),
-    st.sampled_from(
-        ["times", "mean", "uncertainty", "coordinates", "metadata", "samples"]
-    ),
-)
+FIELDS = ["times", "mean", "uncertainty", "replica_count", "coordinates"]
+
+
+@given(time_resolved_results(), st.sampled_from([*FIELDS, "metadata", "samples"]))
 @example(d069_result(), "mean")  # D-069 repro
+@example(d069_result(), "replica_count")
 def test_time_resolved_equality_is_an_equivalence_that_sees_every_field(result, field):
     copy = pickle.loads(pickle.dumps(result))
     assert copy is not result
     assert result == result and result == copy and copy == result
-    other = perturbed_time_resolved(result, field)
-    if field == "uncertainty" and result.standard_deviation is None:
-        assert other == result  # one replica: there is no uncertainty to change
-    else:
-        assert result != other and other != result
+    base, other = perturbed_time_resolved(result, field)
+    assert base == pickle.loads(pickle.dumps(base))
+    assert base != other and other != base
+    assert type(base == other) is bool
 
 
 def test_independence_checks(tmp_path, replicas):

@@ -110,6 +110,13 @@ def test_result_equality_matches_nan_to_nan_and_refuses_hashing():
     assert a == ObservableResult(np.array([np.nan, 1.0]), n, convention={"u": np.nan})
     assert a != ObservableResult(np.array([1.0, np.nan]), n, convention={"u": np.nan})
     assert ObservableResult(1.0) != ObservableResult(1.0 + 0j)
+    # complex NaN matches component-wise (review P1), as in metadata
+    nan_1, nan_2 = complex(np.nan, 1.0), complex(np.nan, 2.0)
+    assert ObservableResult([nan_1, 2], n) == ObservableResult([nan_1, 2], n)
+    assert ObservableResult([nan_1, 2], n) != ObservableResult([nan_2, 2], n)
+    assert ObservableResult([nan_1, 2], n) != ObservableResult(
+        [complex(1, np.nan), 2], n
+    )
     assert a.__eq__(1) is NotImplemented and a != 1
     for unhashable in (a, a.coordinates, PointSet(np.zeros((1, 1)), ("x",))):
         with pytest.raises(TypeError, match="unhashable"):

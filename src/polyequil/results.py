@@ -282,7 +282,12 @@ def _frozen_coordinate(values: ArrayLike, name: str, *, ndim: int) -> FloatArray
 def _equal_array(left: NDArray[Any], right: NDArray[Any]) -> bool:
     """Exact equality treating NaNs in identical positions as equal."""
     if left.dtype.kind in "fc" and right.dtype.kind in "fc":
-        return bool(np.array_equal(left, right, equal_nan=True))
+        # Real and imaginary parts apart: equal_nan would match any complex
+        # NaNs (complex(nan, 1) == complex(nan, 2)).
+        return bool(
+            np.array_equal(left.real, right.real, equal_nan=True)
+            and np.array_equal(np.imag(left), np.imag(right), equal_nan=True)
+        )
     return bool(np.array_equal(left, right))
 
 

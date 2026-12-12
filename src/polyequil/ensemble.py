@@ -150,7 +150,8 @@ class TimeResolvedResult:
         """Return whether every field is exactly equal, NaN matching NaN."""
         if not isinstance(other, TimeResolvedResult):
             return NotImplemented
-        same = (
+        # bool(): a NumPy replica_count would make == return np.bool_.
+        same = bool(
             self.kind == other.kind
             and self.replica_count == other.replica_count
             and self.coordinates == other.coordinates
