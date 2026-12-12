@@ -1,0 +1,30 @@
+# Checks that run on every `git commit` once installed (week 4 of the course,
+# "Pre-commit"). Run them by hand with `uvx prek run --all-files`; install the
+# git hook with `uvx prek install`. CI runs the same file (job `pre-commit`).
+# mypy and pytest are not here: they need the project environment, and CI
+# runs them with `uv run` (AGENTS.md section 2).
+# Third-party font files and their licenses are kept byte for byte as shipped.
+exclude: ^src/polyequil/plotting/fonts/
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: "v6.0.0"
+    hooks:
+      - id: check-added-large-files # data stays out of git (AGENTS.md rule 6)
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: debug-statements
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+      - id: trailing-whitespace
+
+  # Keep rev equal to the ruff version in uv.lock, so the hook and
+  # `uv run ruff` agree.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: "v0.17.1"
+    hooks:
+      - id: ruff-check
+        args: ["--fix", "--show-fixes"]
+      - id: ruff-format
