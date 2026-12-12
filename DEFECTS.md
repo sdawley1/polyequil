@@ -739,3 +739,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** degenerate cells only (no melt has <R^2> = 0); a bare exception, no wrong number. `artifact_response.estimate.amplitude_measure` catches it and raises a ValidationError.
 - **Regression test:** none yet
 - **Fix:** pending
+
+## D-072 — iter_dump raises a bare ValueError for a frame header that is not numeric
+- **Found:** 2026-12-12, while building the WP8 artifact runs (PR C): a stand-in for LAMMPS wrote box bounds as `np.float64(0.0)`
+- **Status:** open
+- **Where:** src/polyequil/io/lammps.py (`_read_dump_table`: `int(lines[3])` and `np.array(..., dtype=np.float64)` of the box bounds)
+- **Symptom:** a dump whose atom count or box bounds are not numbers raises ValueError ("could not convert string to float") instead of the FormatError naming the frame that every other malformed header gets (AGENTS.md rule 5).
+- **Repro:** a one-frame dump with the bound line `np.float64(0.0) 10.0`: `list(iter_dump(path, topology, dt=0.01))` raises ValueError.
+- **Impact:** a malformed file is reported without its name and frame, and escapes callers that catch FormatError (`convert_lammps` and the commands that call it); no wrong number.
+- **Regression test:** none yet
+- **Fix:** pending
