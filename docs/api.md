@@ -51,6 +51,8 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.observables.window
 
+.. automodule:: polyequil.observables.msd
+
 .. automodule:: polyequil.io.hdf5
 
 .. automodule:: polyequil.io.lammps

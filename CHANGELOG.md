@@ -10,6 +10,15 @@ version and date.
 
 ### Added
 
+- `polyequil.observables.msd`: the window observables `msd` (g1 of the
+  monomers, g2 relative to their chain's centre of mass, g3 of the chain
+  centres; optionally the inner beads of each chain) and
+  `end_to_end_autocorrelation` (C_ee), at lags on the window's frame grid,
+  uniform or not, averaged over every time origin of one replica; error bars
+  come from replicas through `evaluate_windows`. Positions are unwrapped with
+  dumped image flags and the system's drift is subtracted by default; windows
+  whose flags were rebuilt from bonds are refused. Conventions `MSD`,
+  `END_TO_END_AUTOCORRELATION` and `LAG_RELATIVE_TOLERANCE`. (WP5, #PR)
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)
   is branched twice at lambda = 0 (zero0, the reference, and zero1, the
