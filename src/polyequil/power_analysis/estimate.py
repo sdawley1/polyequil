@@ -14,16 +14,20 @@ and the window (:func:`required_window`) an effect needs
 sigma_d comes from data when there is any: the spread of the zero1 - zero0
 control differences of ``detection.json`` is a direct measurement. To move to
 another window, the module models the diagnostic as an exponentially
-correlated (Ornstein-Uhlenbeck) variable with tau = tau_int from
-:func:`polyequil.observables.autocorrelation_time`: the variance of a window
-mean (:func:`window_variance`) and the paired s.d. of two branches that start
-from the same parent frame (:func:`paired_window_sd`)
-(``conventions.WINDOW_VARIANCE``). Those are exact for a Markov observable
-only. For a sum of modes (R_g^2 and MSID are sums of Rouse modes) in a window
-shorter than tau_int, sigma_d of the single-tau model is a lower bound (by up
-to a factor 3 for modes of 10 and 1000 tau in a window of 10 tau), so the
-power it implies is an upper bound: there, use the measured zero1 - zero0
-sigma_d.
+correlated (Ornstein-Uhlenbeck) variable of time tau: the variance of a
+window mean and the paired s.d. of two branches that start from the same
+parent frame, over the frames the test actually averages
+(:func:`frame_window_variance`, :func:`frame_paired_sd`), or over a
+continuous window (:func:`window_variance`, :func:`paired_window_sd`), which
+the frame sums approach only for frames much closer than tau
+(``conventions.WINDOW_VARIANCE``). :func:`ou_time` converts a measured
+tau_int, a sum over sampled lags, to tau. The model is exact for a Markov
+observable only. For a sum of modes (R_g^2 and MSID are sums of Rouse modes)
+it is approximate in either direction: in a window much shorter than tau_int
+the single-tau sigma_d is too small when a fast mode decorrelates within the
+window (by a factor 3 for equal modes of 10 and 1000 tau in a window of 10
+tau), and too large in a window comparable with tau_int. Where it matters,
+use the measured zero1 - zero0 sigma_d.
 
 The functions are pure: numbers in, numbers out.
 
@@ -41,6 +45,7 @@ import warnings
 
 # ----- third party -----
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import brentq
 from scipy.stats import nct
 from scipy.stats import t as student_t
@@ -64,6 +69,18 @@ BRACKET_DOUBLINGS: int = 60
 # (the miss needs chi_dof / sqrt(dof) > ~1e6); scipy's nct returns NaN from
 # nu ~ 1e10 (D-117), so the power is set to 1 there.
 NU_SATURATION: float = 1e6
+# Frames of a required window at or below which the variance of the window
+# mean is summed lag by lag; above, its closed form (relative cancellation
+# below 1e-10 there for any tau).
+DIRECT_FRAMES: int = 1 << 20
+# The most frames a required window may hold (1e18 tau at a spacing of 1).
+MAX_FRAMES: int = 1 << 60
+
+# ============================================================
+# TYPES
+# ============================================================
+
+FloatArray = NDArray[np.float64]
 
 # ============================================================
 # PUBLIC API
@@ -277,8 +294,9 @@ def window_variance(sd: float, tau: float, window: float) -> float:
     variable averaged continuously over the window; for frames every dt it
     holds to O(dt / tau) when the window holds T / dt frames (+0.7 % at dt =
     0.1 tau); counting both end frames (T / dt + 1) makes it a few per cent
-    high for a short window. For a sum of modes it is not exact; with tau =
-    tau_int it is exact only for a window much longer than every mode.
+    high for a short window; for frames as sparse as tau use
+    :func:`frame_window_variance`. For a sum of modes it is approximate
+    (``conventions.WINDOW_VARIANCE``).
 
     Parameters
     ----------
@@ -322,10 +340,13 @@ def paired_window_sd(sd: float, tau: float, start: float, stop: float) -> float:
     (``conventions.WINDOW_VARIANCE``). Long after the branch it is
     ``2 sigma_W^2``; for tau much longer than stop it is
     ``2 sigma^2 (2 start + 2 T / 3) / tau``: the branches diffuse apart, so a
-    slow diagnostic is best compared early and briefly. That is also where
-    the single-tau model is optimistic: for an observable with several modes
-    (R_g^2, MSID) and a window shorter than tau_int the result is a lower
-    bound on sigma_d, so use the measured zero1 - zero0 sigma_d there.
+    slow diagnostic is best compared early and briefly. This is the limit of
+    :func:`frame_paired_sd` for frames much closer than tau; the test
+    averages frames, so use that for a sampled window. For an observable
+    with several modes (R_g^2, MSID) the single-tau sigma_d is approximate,
+    and may be off by a factor of a few in a window shorter than tau_int
+    (``conventions.WINDOW_VARIANCE``): use the measured zero1 - zero0
+    sigma_d there.
 
     Parameters
     ----------
@@ -381,18 +402,21 @@ def required_window(
     *,
     z: float = DETECTION_Z,
     power: float = DETECTION_POWER,
+    spacing: float | None = None,
 ) -> float:
     """Return the shortest window whose paired test of M parents detects an effect.
 
-    Solves ``detectable_effect(sqrt(2 window_variance(sd, tau, T)), M) =
-    effect`` for T: two windows that share no noise, as long after the branch
-    (start >> tau) or between unpaired replicas. Long windows approach
-    ``T = 4 tau (nu* sigma / delta)^2 / M`` (``conventions.POWER_ANALYSIS``,
-    ``conventions.WINDOW_VARIANCE``). For a window close to the branch use
-    :func:`paired_window_sd`. For an observable with several modes the
-    single-tau window variance is a lower bound when the window is shorter
-    than tau_int, so the window returned there is too short; use a measured
-    sigma_d.
+    Solves ``detectable_effect(sqrt(2 var), M) = effect`` for the window:
+    two windows that share no noise, as long after the branch (start >> tau)
+    or between unpaired replicas. With ``spacing`` None, var is the
+    continuous :func:`window_variance` and long windows approach ``T = 4 tau
+    (nu* sigma / delta)^2 / M``; with a ``spacing``, var is
+    :func:`frame_window_variance` of n frames that far apart and the window
+    is (n - 1) spacing for the fewest n that detect
+    (``conventions.POWER_ANALYSIS_WINDOW``, ``conventions.WINDOW_VARIANCE``).
+    For a window close to the branch use :func:`frame_paired_sd`. For an
+    observable with several modes the single-tau variance is approximate;
+    use a measured sigma_d where it matters.
 
     Parameters
     ----------
@@ -408,6 +432,9 @@ def required_window(
         Default ``conventions.DETECTION_Z``.
     power : float, optional
         Default ``conventions.DETECTION_POWER``.
+    spacing : float or None, optional
+        Time between the frames averaged, > 0, in the units of ``tau``; None
+        (default) for a continuous average.
 
     Returns
     -------
@@ -426,16 +453,21 @@ def required_window(
     >>> from polyequil.power_analysis.estimate import required_window
     >>> round(required_window(0.1, 1.0, 2.0, 16), 1)
     617.9
+    >>> required_window(0.1, 1.0, 2.0, 16, spacing=10.0)  # frames 10 tau apart
+    1570.0
     """
     delta = _number(effect, "effect")
     sigma = _number(sd, "sd")
     scale = _number(tau, "tau")
     m = _replicas(replicas, "replicas")
+    step = None if spacing is None else _number(spacing, "spacing")
     nu = _noncentrality(m, z, power)
     q = delta / sigma * math.sqrt(m) / nu  # products, not **: no OverflowError
     ratio = q * q / 2.0  # the sigma_W^2 / sigma^2 that detects delta
     if ratio >= 1.0:
         return 0.0
+    if step is not None:
+        return _in_range(_fewest_frames(ratio, step / scale) * step, "the window")
     # 1 - x / 3 <= f(x) <= 2 / x for f = sigma_W^2 / sigma^2, so the root is
     # between 3 (1 - ratio) and 2 / ratio (widened by 1e-9 against rounding).
     bound = 2.0 / ratio * (1.0 + 1e-9) if ratio > 0.0 else math.inf
@@ -448,6 +480,161 @@ def required_window(
         rtol=4 * np.finfo(float).eps,
     )
     return _in_range(float(x) * scale, "the window")
+
+
+def frame_window_variance(sd: float, tau: float, times: ArrayLike) -> float:
+    """Return the variance of the mean of an OU variable over a set of frames.
+
+    ``(sigma^2 / n^2) sum_ij exp(-|t_i - t_j| / tau)`` over the n frame times
+    t_i of the window (``conventions.WINDOW_VARIANCE``): sigma^2 / n for
+    frames much further apart than tau, :func:`window_variance` for frames
+    much closer. Summed in O(n) by the recursion ``S_i = exp(-(t_i -
+    t_{i-1}) / tau)(S_{i-1} + 1)`` of the lagged terms, which are all
+    non-negative.
+
+    Parameters
+    ----------
+    sd : float
+        sigma, the single-frame standard deviation, > 0.
+    tau : float
+        Correlation time, > 0, in the units of ``times``.
+    times : ArrayLike
+        The frame times, 1-D, finite, >= 0 and strictly increasing.
+
+    Returns
+    -------
+    float
+        sigma_W^2, in [sigma^2 / n, sigma^2].
+
+    Raises
+    ------
+    ValidationError
+        If ``sd`` or ``tau`` is not positive and finite, or ``times`` is not
+        as above.
+
+    Examples
+    --------
+    Two frames one tau apart:
+
+    >>> import math
+    >>> from polyequil.power_analysis.estimate import frame_window_variance
+    >>> value = frame_window_variance(1.0, 1.0, [3.0, 4.0])
+    >>> bool(abs(value - (1 + math.exp(-1)) / 2) < 1e-15)
+    True
+    """
+    sigma = _number(sd, "sd")
+    scale = _number(tau, "tau")
+    t = _frame_times(times)
+    decay = np.exp(-np.diff(t) / scale)
+    lagged, total = 0.0, float(t.size)
+    for i in range(decay.size):  # bounded by the frames
+        lagged = float(decay[i]) * (lagged + 1.0)
+        total += 2.0 * lagged
+    return _in_range(sigma * sigma * (total / t.size) / t.size, "the window variance")
+
+
+def frame_paired_sd(sd: float, tau: float, times: ArrayLike) -> float:
+    """Return sigma_d of two branches of one parent frame over a set of frames.
+
+    Two branches of a stationary OU variable that leave one frame at t = 0
+    have ``Cov(x^A(t), x^B(s)) = sigma^2 rho(t) rho(s)``, so the difference
+    of their means over frames t_i has variance ``(2 sigma^2 / n^2) sum_ij
+    exp(-|t_i - t_j| / tau)(1 - exp(-2 min(t_i, t_j) / tau))``
+    (``conventions.WINDOW_VARIANCE``): every term is non-negative, so no
+    difference of near-equal sums is taken. Summed in O(n) by ``A_i =
+    exp(-(t_i - t_{i-1}) / tau)(A_{i-1} + h_{i-1})``, h_j = 1 - exp(-2 t_j /
+    tau). The limit of :func:`paired_window_sd` for frames much closer than
+    tau; the paired test averages frames, which is what this sums.
+
+    Parameters
+    ----------
+    sd : float
+        sigma, the single-frame standard deviation, > 0.
+    tau : float
+        Correlation time, > 0, in the units of ``times``.
+    times : ArrayLike
+        The frame times after the branch, 1-D, finite, >= 0 and strictly
+        increasing.
+
+    Returns
+    -------
+    float
+        sigma_d, >= 0 (0 only for the branch frame alone).
+
+    Raises
+    ------
+    ValidationError
+        If ``sd`` or ``tau`` is not positive and finite, or ``times`` is not
+        as above.
+
+    Examples
+    --------
+    Frames far apart and long after the branch are independent:
+
+    >>> import math
+    >>> from polyequil.power_analysis.estimate import frame_paired_sd
+    >>> value = frame_paired_sd(1.0, 0.01, [10.0, 20.0, 30.0, 40.0])
+    >>> bool(abs(value - math.sqrt(2.0 / 4)) < 1e-15)
+    True
+    """
+    sigma = _number(sd, "sd")
+    scale = _number(tau, "tau")
+    t = _frame_times(times)
+    h = -np.expm1(-2.0 * t / scale)
+    decay = np.exp(-np.diff(t) / scale)
+    lagged, total = 0.0, float(np.sum(h))
+    for i in range(decay.size):  # bounded by the frames
+        lagged = float(decay[i]) * (lagged + float(h[i]))
+        total += 2.0 * lagged
+    variance = 2.0 * sigma * sigma * (total / t.size) / t.size
+    if not math.isfinite(variance):
+        raise ValidationError(
+            f"the paired s.d. is out of floating-point range ({variance})"
+        )
+    return math.sqrt(variance)
+
+
+def ou_time(tau_int: float, spacing: float) -> float:
+    """Return the exponential time tau of an OU variable with a sampled tau_int.
+
+    A series sampled every dt with rho_k = exp(-k dt / tau) has ``tau_int =
+    dt (1/2 + sum_k rho_k) = (dt / 2) coth(dt / (2 tau))``
+    (``conventions.AUTOCORRELATION_TIME``), so ``tau = dt / (2 atanh(dt /
+    (2 tau_int)))`` (``conventions.WINDOW_VARIANCE``). tau -> tau_int for
+    tau_int >> dt; tau_int < dt means tau < dt / (2 atanh(1/2)) = 0.910 dt.
+
+    Parameters
+    ----------
+    tau_int : float
+        The measured integrated time, > spacing / 2 and finite.
+    spacing : float
+        dt, the sampling interval of the series, > 0.
+
+    Returns
+    -------
+    float
+        tau, in the units of ``spacing``.
+
+    Raises
+    ------
+    ValidationError
+        If ``spacing`` is not positive and finite, or ``tau_int`` is not
+        finite and above spacing / 2 (no exponential has it).
+
+    Examples
+    --------
+    >>> from polyequil.power_analysis.estimate import ou_time
+    >>> round(ou_time(2.25, 0.5), 4)  # an AR(1) of phi = 0.8 every 0.5
+    2.2407
+    """
+    step = _number(spacing, "spacing")
+    value = _number(tau_int, "tau_int")
+    if not value > step / 2.0:
+        raise ValidationError(
+            f"tau_int {tau_int!r} must be above spacing / 2 = {step / 2.0:g}: no "
+            "exponential autocorrelation has a smaller one"
+        )
+    return _in_range(step / (2.0 * math.atanh(step / (2.0 * value))), "tau")
 
 
 # ============================================================
@@ -571,3 +758,58 @@ def _series(x: float, order: int) -> float:
     weights = 1.0 if order == 2 else 2.0 - 2.0 ** (k - 1.0)
     sign = (-1.0) ** order  # (-x)^k = (-1)^order x^order (-x)^(k - order)
     return sign * float(np.sum((-x) ** (k - order) * weights / factorial))
+
+
+def _frame_times(times: ArrayLike) -> FloatArray:
+    """Return frame times as floats; raise unless 1-D, finite, >= 0, increasing."""
+    try:
+        t = np.asarray(times, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(f"frame times must be real numbers: {exc}") from exc
+    if t.ndim != 1 or t.size == 0:
+        raise ValidationError(f"frame times must be 1-D and non-empty, shape {t.shape}")
+    if not (np.all(np.isfinite(t)) and t[0] >= 0.0):
+        raise ValidationError("frame times must be finite and >= 0")
+    if np.any(np.diff(t) <= 0.0):
+        raise ValidationError("frame times must be strictly increasing")
+    return t
+
+
+def _evenly_spaced_ratio(n: int, step: float) -> float:
+    """Return var / sigma^2 of the mean of n OU frames ``step`` tau apart.
+
+    Lag by lag, ``(1/n^2)(n + 2 sum_k (n - k) phi^k)``, up to DIRECT_FRAMES;
+    beyond, the closed form ``(1/n)(coth(step / 2) - 2 phi (1 - phi^n) / (n (1
+    - phi)^2))``, phi = exp(-step), whose subtraction loses at most a factor
+    1 / (n (1 - phi)) of the precision.
+    """
+    if n <= DIRECT_FRAMES:
+        k = np.arange(1, n, dtype=np.float64)
+        return (n + 2.0 * float(np.sum((n - k) * np.exp(-k * step)))) / n / n
+    one_minus = -math.expm1(-step)
+    tail = 2.0 * math.exp(-step) * -math.expm1(-n * step) / (n * one_minus) / one_minus
+    return (1.0 / math.tanh(step / 2.0) - tail) / n
+
+
+def _fewest_frames(ratio: float, step: float) -> int:
+    """Return n - 1 for the fewest n frames ``step`` tau apart with var <= ratio.
+
+    The mean of n frames has var / sigma^2 <= coth(step / 2) / n, so n =
+    ceil(coth(step / 2) / ratio) frames detect; bisection finds the fewest.
+    """
+    top = math.ceil(_in_range(1.0 / math.tanh(step / 2.0) / ratio, "the frames"))
+    if top > MAX_FRAMES:
+        raise ValidationError(
+            f"the window needs about {top:.3g} frames, more than {MAX_FRAMES}"
+        )
+    low, high = 1, max(top, 2)  # ratio(low) = 1 > ratio; ratio(high) <= ratio
+    for _ in range(high.bit_length() + 1):
+        if high - low <= 1:
+            break
+        middle = (low + high) // 2
+        low, high = (
+            (low, middle)
+            if _evenly_spaced_ratio(middle, step) <= ratio
+            else (middle, high)
+        )
+    return high - 1

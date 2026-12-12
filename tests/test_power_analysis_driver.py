@@ -49,120 +49,14 @@ from tests.conftest import (
     with_kg_forcefield,
     with_model_forcefield,
 )
+from tests.conftest import POWER_FAKE_LAMMPS as FAKE_LAMMPS
+from tests.conftest import POWER_SHORT as SHORT
+from tests.conftest import power_stage_set as fake_set
+from tests.conftest import run_power_stage as run
+from tests.conftest import write_power_parent_logs as write_parent_logs
 from tests.strategies import equal_chain_frames
 
 HERE = Path(driver.__file__).resolve().parent
-SHORT = ["--run-time", "2", "--dump-every", "0.5", "--thermo-every", "0.1"]
-
-# Stands in for LAMMPS under power_analysis.in: records its variables (and
-# its working directory in $FAKE_CALLS), fails where $FAKE_FAIL names a part
-# of its directory, and otherwise logs the parent's step ($FAKE_PARENT_STEP,
-# default 2000), a thermo block at the thermostat's temperature times
-# $FAKE_TEMPERATURE_FACTOR, and dumps every dumpevery steps the parent's
-# final.data (the production's last frame, beside the restart) without
-# velocities, as LAMMPS would from read_restart; then the final files, and
-# exits with $FAKE_EXIT (default 0). The thermo line of step 0 repeats the
-# last line of the parent's log.production.lammps, if there is one, as a
-# continuation of the same state does; where $FAKE_WRONG_ANGLE names a part
-# of the directory its E_angle is 0 instead (another k_theta). Where
-# $FAKE_NO_TEMP does, the log has no Temp column; where $FAKE_TRUNCATE does,
-# the dump ends inside its last frame.
-FAKE_LAMMPS = """#!{python}
-import os, sys
-from pathlib import Path
-from polyequil.io.lammps import read_data, read_log
-def here(name):
-    return bool(os.environ.get(name)) and os.environ[name] in str(Path.cwd())
-args = sys.argv[1:]
-if "-h" in args:
-    sys.exit(0)
-v = {{args[i + 1]: args[i + 2] for i, w in enumerate(args) if w == "-var"}}
-Path("variables.txt").write_text(repr(v))
-if os.environ.get("FAKE_CALLS"):
-    with open(os.environ["FAKE_CALLS"], "a") as calls:
-        calls.write(str(Path.cwd()) + "\\n")
-if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in str(Path.cwd()):
-    Path("log.lammps").write_text("ERROR: something\\n")
-    sys.exit(1)
-data = read_data(Path(v["restart"]).parent / "final.data")
-n, dt = data.topology.n_beads, float(v["dt"])
-nsteps, every = int(v["nsteps"]), int(v["dumpevery"])
-temp = float(v["temp"]) * float(os.environ.get("FAKE_TEMPERATURE_FACTOR", "1"))
-log = ["polyequil-power-analysis: parent step "
-       + os.environ.get("FAKE_PARENT_STEP", "2000")]
-names = ["Step", "Time", "Temp", "Press", "Pxx", "Pyy", "Pzz", "Pxy", "Pxz", "Pyz",
-         "PotEng", "KinEng", "E_bond", "E_angle", "Density"]
-row = {{"press": 5.0, "pxx": 5.0, "pyy": 5.0, "pzz": 5.0, "pxy": 0.0, "pxz": 0.0,
-       "pyz": 0.0, "poteng": 1.0, "kineng": 1.5, "e_bond": 1.0, "e_angle": 1.0,
-       "density": 0.85}}
-parent = Path(v["restart"]).parent / "log.production.lammps"
-first = dict(row)
-if parent.exists():
-    last = read_log(parent)
-    first.update({{k: float(last[k][-1]) for k in row if k in last}})
-if here("FAKE_WRONG_ANGLE"):
-    first["e_angle"] = 0.0
-if here("FAKE_NO_TEMP"):
-    names[2] = "Tmp"
-log += [" ".join(names)]
-for step in range(0, nsteps + 1, int(v["thermoevery"])):
-    values = first if step == 0 else row
-    log.append(f"{{step}} {{step * dt}} {{temp}} "
-               + " ".join(repr(float(values[k])) for k in row))
-log += ["Loop time of 1 on 1 procs", "Total wall time: 0:00:00", ""]
-Path("log.lammps").write_text("\\n".join(log))
-lo, hi = data.box.lo, data.box.hi
-head = "ITEM: BOX BOUNDS pp pp pp\\n" + "".join(
-    f"{{float(a)!r}} {{float(b)!r}}\\n" for a, b in zip(lo, hi))
-rows = "".join(
-    f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
-    + " ".join(repr(float(c)) for c in data.positions[i]) + " "
-    + " ".join(str(int(c)) for c in data.images[i]) + "\\n" for i in range(n))
-with open("traj.lammpstrj", "w") as dump:
-    for step in range(0, nsteps + 1, every):
-        dump.write(f"ITEM: TIMESTEP\\n{{step}}\\nITEM: NUMBER OF ATOMS\\n{{n}}\\n"
-                   + head + "ITEM: ATOMS id mol type x y z ix iy iz\\n" + rows)
-    if here("FAKE_TRUNCATE"):
-        dump.write("ITEM: TIMESTEP\\n")
-Path("final.data").write_text("data")
-Path("final.restart").write_text("restart")
-sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
-"""
-
-# The last thermo line of every parent production (its log.production.lammps):
-# the state of final.restart, which the continuation's step 0 must repeat.
-PARENT_ROW = {"pxx": 4.687048, "pyy": 4.6, "pzz": 4.7, "poteng": 21.505859,
-              "e_bond": 19.2, "e_angle": 0.73832}  # fmt: skip
-
-
-def write_parent_logs(set_dir, step=2000):
-    """Give every finished production a log.production.lammps ending at step."""
-    header = "Step Time Temp Press " + " ".join(PARENT_ROW)
-    for restart in set_dir.rglob(runset.RESTART):
-        if "power_analysis" in restart.parts:
-            continue
-        rows = [f"{s} {s * 0.01} 1.0 5.0 " + " ".join(map(repr, PARENT_ROW.values()))
-                for s in (step - 100, step)]  # fmt: skip
-        text = "\n".join([header, *rows, "Loop time of 1 on 1 procs", ""])
-        (restart.parent / runset.PRODUCTION_LOG).write_text(text)
-
-
-def fake_set(tmp_path, replicas=4, **options):
-    """A made run set (Kremer-Grest unless ``options`` say otherwise) and a
-    stand-in for LAMMPS."""
-    set_dir = make_run_set(tmp_path / "set", replicas=range(replicas), **options)
-    write_parent_logs(set_dir)
-    fake = tmp_path / "fake_lammps"
-    fake.write_text(FAKE_LAMMPS.format(python=sys.executable))
-    fake.chmod(0o755)
-    return set_dir, fake
-
-
-def run(set_dir, fake, *arguments, env=None):
-    """Run the command on a set with short times; return the finished process."""
-    command = [sys.executable, "-m", "polyequil.power_analysis.driver"]
-    command += [str(set_dir), "--lammps", str(fake), *SHORT, *arguments]
-    return subprocess.run(command, capture_output=True, text=True, env=env)
 
 
 def env_with(**values):
