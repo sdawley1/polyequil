@@ -31,6 +31,7 @@ Andrea Aude
 
 # ----- standard library -----
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,9 +41,17 @@ from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
 from polyequil._arrays import frozen_array
-from polyequil.conventions import CROSSING_INTERPOLATIONS, CROSSING_TIME
+from polyequil.conventions import (
+    CHAIN_RELAXATION_TIME,
+    CROSSING_INTERPOLATIONS,
+    CROSSING_TIME,
+    END_TO_END_RELAXATION_LEVEL,
+    END_TO_END_RELAXATION_TIME,
+)
+from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
+from polyequil.results import SeparableAxes
 
 # ============================================================
 # CONSTANTS
@@ -53,6 +62,9 @@ NOT_REACHED: str = "not_reached"  # tau > last lag: a lower bound only
 BEFORE_FIRST_LAG: str = "before_first_lag"  # tau <= first lag: an upper bound only
 STATUSES: tuple[str, ...] = (CROSSED, NOT_REACHED, BEFORE_FIRST_LAG)
 DIRECTIONS: tuple[str, str] = ("rising", "falling")
+MSD_QUANTITY: str = "mean-squared displacement"
+END_TO_END_QUANTITY: str = "end-to-end vector autocorrelation"
+RG2_QUANTITY: str = "mean squared radius of gyration"
 
 FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
@@ -314,6 +326,152 @@ def crossing_time(
     return _crossing(lags, curves, level, direction, interpolation, CROSSING_TIME)
 
 
+def chain_relaxation_time(
+    g3: TimeResolvedResult,
+    rg2: TimeResolvedResult | ArrayLike,
+    *,
+    window: int = 0,
+    interpolation: str = "log-log",
+) -> CrossingTime:
+    """Return tau*, where each replica's g3 reaches its <R_g^2>.
+
+    ``conventions.CHAIN_RELAXATION_TIME``: the rising crossing of g3, the
+    mean-squared displacement of the chain centres, through the chain's own
+    size, per replica, in one window. With the system's drift subtracted (the
+    default of :func:`~polyequil.observables.msd`) g3 of C chains is
+    (1 - 1/C) of theirs, so tau* is longer by about 1/C; not corrected.
+
+    Parameters
+    ----------
+    g3 : TimeResolvedResult
+        ``TrajectoryEnsemble.evaluate_windows(msd, windows=..., lags=...,
+        kind="g3", retain_samples=True)``.
+    rg2 : TimeResolvedResult or ArrayLike
+        ``evaluate_windows(window_mean, windows=<the same>,
+        frame_observable=radius_of_gyration, retain_samples=True)``, whose
+        replica r is replica r of ``g3``; or a positive scalar or (M,) array
+        (a literature value, or one computed elsewhere).
+    window : int, optional
+        Index of the window in both results; default 0.
+    interpolation : str, optional
+        Default ``"log-log"``, exact for any power law g3 ~ t^alpha, diffusion
+        included.
+
+    Returns
+    -------
+    CrossingTime
+        As :func:`crossing_time`, with ``convention`` the text of
+        ``conventions.CHAIN_RELAXATION_TIME``.
+
+    Raises
+    ------
+    ValidationError
+        If ``g3`` is not a window ``TimeResolvedResult`` of ``msd`` with
+        ``kind="g3"``, retained samples and a single ``lag`` axis; ``window``
+        is not an int (a bool is refused) in [0, T); ``rg2`` as a result is
+        not a window result of the mean squared radius of gyration with
+        retained scalar samples, the same times, replica count, replica files
+        and units; ``rg2`` as numbers is not finite and positive, scalar or
+        (M,); or :func:`crossing_time` refuses the curves (e.g. a log-log
+        crossing between lag 0 and the next lag).
+
+    Examples
+    --------
+    Two replicas with g3 = 6 D t and R_g^2 = 9, built by hand as
+    ``evaluate_windows`` returns them:
+
+    >>> import numpy as np
+    >>> from polyequil.ensemble import TimeResolvedResult
+    >>> from polyequil.observables.relaxation import chain_relaxation_time
+    >>> from polyequil.results import SeparableAxes
+    >>> lags = np.array([10.0, 100.0, 1000.0])
+    >>> samples = 6.0 * np.array([[[0.01], [0.02]]]) * lags  # (T, M, L)
+    >>> sd = samples.std(axis=1, ddof=1)
+    >>> convention = {"quantity": "mean-squared displacement", "kind": "g3"}
+    >>> g3 = TimeResolvedResult(
+    ...     "window", [[0.0, 1000.0]], samples.mean(1), sd, sd / 2**0.5, 2,
+    ...     SeparableAxes((("lag", lags),)), {"convention": convention}, samples,
+    ... )
+    >>> got = chain_relaxation_time(g3, 9.0)
+    >>> [round(t, 9) for t in got.per_replica.tolist()]
+    [150.0, 75.0]
+    """
+    lags, curves = _dynamics_curves(g3, MSD_QUANTITY, window)
+    levels = _chain_size(rg2, g3, window)
+    return _crossing(
+        lags, curves, levels, "rising", interpolation, CHAIN_RELAXATION_TIME
+    )
+
+
+def end_to_end_relaxation_time(
+    c_ee: TimeResolvedResult,
+    *,
+    window: int = 0,
+    interpolation: str = "log-linear",
+) -> CrossingTime:
+    """Return tau_ee, where each replica's C_ee falls to 1/e.
+
+    ``conventions.END_TO_END_RELAXATION_TIME``: the falling crossing of the
+    end-to-end vector autocorrelation through
+    ``conventions.END_TO_END_RELAXATION_LEVEL``, per replica, in one window.
+
+    Parameters
+    ----------
+    c_ee : TimeResolvedResult
+        ``TrajectoryEnsemble.evaluate_windows(end_to_end_autocorrelation,
+        windows=..., lags=..., retain_samples=True)``.
+    window : int, optional
+        Index of the window; default 0.
+    interpolation : str, optional
+        Default ``"log-linear"``: near 1/e the first Rouse mode carries
+        99.98 % of C_ee, and one exponential is exact in it.
+
+    Returns
+    -------
+    CrossingTime
+        As :func:`crossing_time`, with ``convention`` the text of
+        ``conventions.END_TO_END_RELAXATION_TIME``.
+
+    Raises
+    ------
+    ValidationError
+        If ``c_ee`` is not a window ``TimeResolvedResult`` of
+        ``end_to_end_autocorrelation`` with retained samples and a single
+        ``lag`` axis, ``window`` is not an int (a bool is refused) in
+        [0, T), or :func:`crossing_time` refuses the curves (e.g. a log-linear
+        bracket with a value <= 0).
+
+    Examples
+    --------
+    One exponential per replica, with times 1 and 2:
+
+    >>> import numpy as np
+    >>> from polyequil.ensemble import TimeResolvedResult
+    >>> from polyequil.observables.relaxation import end_to_end_relaxation_time
+    >>> from polyequil.results import SeparableAxes
+    >>> lags = np.array([0.0, 0.5, 1.5, 3.0])
+    >>> samples = np.exp(-lags / np.array([[[1.0], [2.0]]]))  # (T, M, L)
+    >>> sd = samples.std(axis=1, ddof=1)
+    >>> convention = {"quantity": "end-to-end vector autocorrelation"}
+    >>> c_ee = TimeResolvedResult(
+    ...     "window", [[0.0, 1000.0]], samples.mean(1), sd, sd / 2**0.5, 2,
+    ...     SeparableAxes((("lag", lags),)), {"convention": convention}, samples,
+    ... )
+    >>> got = end_to_end_relaxation_time(c_ee)
+    >>> [round(t, 9) for t in got.per_replica.tolist()]
+    [1.0, 2.0]
+    """
+    lags, curves = _dynamics_curves(c_ee, END_TO_END_QUANTITY, window)
+    return _crossing(
+        lags,
+        curves,
+        END_TO_END_RELAXATION_LEVEL,
+        "falling",
+        interpolation,
+        END_TO_END_RELAXATION_TIME,
+    )
+
+
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
@@ -500,3 +658,94 @@ def _check_crossings(
             f"a crossing lies outside its bracket: {per_replica.tolist()} in "
             f"[{lower.tolist()}, {upper.tolist()}]"
         )
+
+
+def _convention_of(result: TimeResolvedResult) -> Mapping[str, Any]:
+    """Return the convention mapping of an ensemble result, or an empty one."""
+    convention = result.metadata.get("convention")
+    return convention if isinstance(convention, Mapping) else {}
+
+
+def _checked_window_result(
+    result: object, name: str, window: int
+) -> TimeResolvedResult:
+    """Refuse anything but a window result with samples; check the window."""
+    if not isinstance(result, TimeResolvedResult):
+        raise ValidationError(
+            f"{name} must be a TimeResolvedResult, got {type(result).__name__}"
+        )
+    if result.kind != "window":
+        raise ValidationError(
+            f"{name} must come from evaluate_windows, got a {result.kind} result"
+        )
+    if result.samples is None:
+        raise ValidationError(
+            f"{name} has no samples; evaluate with retain_samples=True"
+        )
+    count = result.times.shape[0]
+    if isinstance(window, bool) or not isinstance(window, int | np.integer):
+        raise ValidationError(f"window must be an int, got {window!r}")
+    if not 0 <= window < count:
+        raise ValidationError(f"window {window} is not in [0, {count})")
+    return result
+
+
+def _dynamics_curves(
+    result: TimeResolvedResult, quantity: str, window: int
+) -> tuple[FloatArray, FloatArray]:
+    """Return the lags (increasing) and the (M, L) curves of one window."""
+    checked = _checked_window_result(result, "the dynamics result", window)
+    axes = checked.coordinates
+    if not isinstance(axes, SeparableAxes) or axes.names() != ("lag",):
+        found = axes.names() if isinstance(axes, SeparableAxes) else type(axes).__name__
+        raise ValidationError(f"the result must be on a single lag axis, got {found}")
+    convention = _convention_of(checked)
+    if convention.get("quantity") != quantity:
+        raise ValidationError(
+            f"expected a result of the {quantity}, got "
+            f"{convention.get('quantity')!r}; pass bare arrays to crossing_time"
+        )
+    if quantity == MSD_QUANTITY and convention.get("kind") != "g3":
+        raise ValidationError(
+            f"tau* needs g3 (msd kind='g3'), got kind {convention.get('kind')!r}"
+        )
+    lags = np.asarray(axes.axes[0][1], dtype=np.float64)
+    order = np.argsort(lags, kind="stable")
+    assert checked.samples is not None, "checked above"
+    curves = np.asarray(checked.samples[window], dtype=np.float64)[:, order]
+    assert curves.shape == (checked.replica_count, lags.size), "(M, L) curves"
+    return lags[order], curves
+
+
+def _chain_size(
+    rg2: TimeResolvedResult | ArrayLike, g3: TimeResolvedResult, window: int
+) -> FloatArray:
+    """Return the level <R_g^2> of each replica of ``g3``."""
+    m = g3.replica_count
+    if not isinstance(rg2, TimeResolvedResult):
+        levels = np.asarray(rg2)
+        ok = levels.dtype.kind in "iuf" and levels.shape in {(), (m,)}
+        if not ok or not np.all(np.isfinite(levels)) or np.any(levels <= 0):
+            raise ValidationError(
+                f"rg2 must be positive and finite, a scalar or ({m},), got {rg2!r}"
+            )
+        return np.array(np.broadcast_to(levels.astype(np.float64), (m,)))
+    checked = _checked_window_result(rg2, "rg2", window)
+    convention, reference = _convention_of(checked), _convention_of(g3)
+    pairs = {
+        "quantity": (convention.get("quantity"), RG2_QUANTITY),
+        "times": (checked.times.tolist(), g3.times.tolist()),
+        "replica_count": (checked.replica_count, m),
+        "units": (convention.get("units"), reference.get("units")),
+    }
+    if "replica_files" in checked.metadata and "replica_files" in g3.metadata:
+        files = (checked.metadata["replica_files"], g3.metadata["replica_files"])
+        pairs["replica_files"] = files
+    for name, (mine, theirs) in pairs.items():
+        if mine != theirs:
+            raise ValidationError(f"rg2 {name} {mine!r} does not match {theirs!r}")
+    assert checked.samples is not None, "checked above"
+    levels = np.asarray(checked.samples[window], dtype=np.float64)
+    if levels.shape != (m,):
+        raise ValidationError(f"rg2 must be a scalar per replica, got {levels.shape}")
+    return levels

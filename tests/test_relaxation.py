@@ -1,3 +1,4 @@
+import dataclasses
 import math
 import pickle
 
@@ -6,20 +7,32 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from polyequil.box import Box
+from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
+    CHAIN_RELAXATION_TIME,
     CROSSING_TIME,
     END_TO_END_RELAXATION_LEVEL,
+    END_TO_END_RELAXATION_TIME,
 )
+from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
+from polyequil.io.hdf5 import TrajectoryWriter
+from polyequil.observables import msd, radius_of_gyration, window_mean
 from polyequil.observables.relaxation import (
     BEFORE_FIRST_LAG,
     CROSSED,
     NOT_REACHED,
     STATUSES,
     CrossingTime,
+    chain_relaxation_time,
     crossing_time,
+    end_to_end_relaxation_time,
 )
+from polyequil.results import SeparableAxes
+from polyequil.topology import linear_chains
+from tests.conftest import time_resolved
 from tests.strategies import crossing_cases, power_law_cases
 
 LEVEL = END_TO_END_RELAXATION_LEVEL
@@ -385,3 +398,187 @@ def test_crossing_time_compares_and_pickles():
         assert back == result
         assert not back.per_replica.flags.writeable
         assert not back.status.flags.writeable
+
+
+# ============================================================
+# wrappers on the dynamics results
+# ============================================================
+
+FILES = ("rep0.h5", "rep1.h5", "rep2.h5", "rep3.h5", "rep4.h5")
+G3 = {"quantity": "mean-squared displacement", "kind": "g3", "units": "sigma^2"}
+CEE = {"quantity": "end-to-end vector autocorrelation", "units": "1"}
+RG2 = {"quantity": "mean squared radius of gyration", "units": "sigma^2"}
+
+
+def _window_result(samples, convention, lags=None, files=FILES, times=None):
+    """A window TimeResolvedResult of samples (T, M, ...) as evaluate_windows
+    returns it: on the lag axis when ``lags`` is given."""
+    samples = np.asarray(samples, dtype=np.float64)
+    count = samples.shape[0]
+    times = (
+        np.array([[0.0, 1000.0 * (t + 1)] for t in range(count)])
+        if times is None
+        else times
+    )
+    axes = None if lags is None else SeparableAxes((("lag", np.asarray(lags)),))
+    metadata = {"convention": convention, "replica_files": files[: samples.shape[1]]}
+    return time_resolved(
+        samples, times, kind="window", coordinates=axes, metadata=metadata
+    )
+
+
+def _g3(curves=O1_CURVES, lags=O1_LAGS, **kwargs):
+    return _window_result(np.asarray(curves)[None], G3, lags, **kwargs)
+
+
+def _rg2(levels=O1_LEVEL, **kwargs):
+    return _window_result(np.asarray(levels)[None], RG2, **kwargs)
+
+
+def _same_but_convention(got, expected, convention):
+    assert got.convention == convention
+    assert got == dataclasses.replace(expected, convention=convention)
+
+
+@pytest.mark.parametrize("as_", ["result", "array", "scalar"])
+def test_w1_chain_relaxation_time_is_crossing_time_on_the_same_numbers(as_):
+    rg2 = {"result": _rg2(), "array": O1_LEVEL, "scalar": 9.0}[as_]
+    level = {"result": O1_LEVEL, "array": O1_LEVEL, "scalar": 9.0}[as_]
+    got = chain_relaxation_time(_g3(), rg2)
+    expected = crossing_time(
+        O1_LAGS, O1_CURVES, level, direction="rising", interpolation="log-log"
+    )
+    _same_but_convention(got, expected, CHAIN_RELAXATION_TIME)
+
+
+def test_w2_a_lag_axis_in_decreasing_order_gives_the_same_answer():
+    flipped = _g3(O1_CURVES[:, ::-1], O1_LAGS[::-1])
+    assert chain_relaxation_time(flipped, _rg2()) == chain_relaxation_time(
+        _g3(), _rg2()
+    )
+
+
+def test_w3_window_picks_its_own_curves_and_levels():
+    curves = np.stack([O1_CURVES, 2.0 * O1_CURVES])
+    g3 = _window_result(curves, G3, O1_LAGS)
+    rg2 = _window_result(np.stack([O1_LEVEL, O1_LEVEL + 1.0]), RG2)
+    got = chain_relaxation_time(g3, rg2, window=1)
+    expected = crossing_time(
+        O1_LAGS,
+        2.0 * O1_CURVES,
+        O1_LEVEL + 1.0,
+        direction="rising",
+        interpolation="log-log",
+    )
+    _same_but_convention(got, expected, CHAIN_RELAXATION_TIME)
+
+
+def test_w4_end_to_end_relaxation_time_is_crossing_time_at_one_over_e():
+    lags = np.geomspace(0.05, 20.0, 15)
+    curves = np.exp(-lags / np.array([[1.0], [1.3], [0.8]]))
+    got = end_to_end_relaxation_time(_window_result(curves[None], CEE, lags))
+    expected = crossing_time(
+        lags, curves, LEVEL, direction="falling", interpolation="log-linear"
+    )
+    _same_but_convention(got, expected, END_TO_END_RELAXATION_TIME)
+    np.testing.assert_allclose(got.per_replica, [1.0, 1.3, 0.8], rtol=1e-9)
+
+
+def _rods(path, speed, times, box):
+    """Two rigid 3-bead rods (spacing 1) moving apart along y at +/- speed."""
+    top = linear_chains([3, 3])
+    rod = np.array([[0.0, 0, 0], [1, 0, 0], [2, 0, 0]])
+    with TrajectoryWriter(path, top, {"dt": 0.01}) as writer:
+        for t in times:
+            x = np.vstack(
+                [
+                    rod + np.array([5.0, 10.0 + speed * t, 5.0]),
+                    rod + np.array([5.0, 10.0 - speed * t, 9.0]),
+                ]
+            )
+            images = box.image_flags(x).astype(np.int32)
+            writer.append(
+                ChainConfiguration(
+                    box, x - images * box.lengths, images, top, int(100 * t), float(t)
+                )
+            )
+    return path
+
+
+def test_w5_end_to_end_through_hdf5(tmp_path):
+    """g3 = v^2 t^2 exactly, so log-log gives tau* = sqrt(2/3) / v.
+
+    The rods move in opposite directions at the same speed within a replica,
+    so the system's centre stays put and the default subtract_drift=True
+    changes nothing (up to rounding).
+    """
+    box = Box(np.zeros(3), np.full(3, 20.0))
+    times = [0.0, 1.0, 2.0, 4.0, 8.0, 16.0]
+    paths = [
+        _rods(tmp_path / f"rep{r}.h5", v, times, box) for r, v in enumerate([0.1, 0.2])
+    ]
+    ensemble = TrajectoryEnsemble(paths)
+    g3 = ensemble.evaluate_windows(
+        msd,
+        windows=[(0.0, 16.0)],
+        lags=[1.0, 2.0, 4.0, 8.0, 16.0],
+        kind="g3",
+        retain_samples=True,
+    )
+    rg2 = ensemble.evaluate_windows(
+        window_mean,
+        windows=[(0.0, 16.0)],
+        frame_observable=radius_of_gyration,
+        retain_samples=True,
+    )
+    got = chain_relaxation_time(g3, rg2)
+    expected = [8.16496580927726, 4.08248290463863]
+    np.testing.assert_allclose(got.per_replica, expected, rtol=1e-9)
+    np.testing.assert_allclose(got.tau.value, np.mean(expected), rtol=1e-9)
+    np.testing.assert_allclose(
+        got.tau.error, (expected[0] - expected[1]) / 2, rtol=1e-9
+    )
+
+
+def _frame_result():
+    return time_resolved(
+        O1_CURVES[None],
+        np.array([0.0]),
+        coordinates=SeparableAxes((("lag", O1_LAGS),)),
+        metadata={"convention": G3},
+    )
+
+
+@pytest.mark.parametrize(
+    ("g3", "rg2", "kwargs", "match"),
+    [
+        (O1_CURVES, O1_LEVEL, {}, "TimeResolvedResult"),
+        (_frame_result(), O1_LEVEL, {}, "window"),
+        (dataclasses.replace(_g3(), samples=None), O1_LEVEL, {}, "retain_samples"),
+        (_window_result(O1_CURVES[None], G3), O1_LEVEL, {}, "lag"),
+        (_window_result(O1_CURVES[None], CEE, O1_LAGS), O1_LEVEL, {}, "end-to-end"),
+        (
+            _window_result(O1_CURVES[None], {**G3, "kind": "g1"}, O1_LAGS),
+            O1_LEVEL,
+            {},
+            "g1",
+        ),
+        (_g3(), O1_LEVEL, {"window": True}, "window"),
+        (_g3(), O1_LEVEL, {"window": 5}, "window"),
+        (_g3(), _rg2(times=np.array([[0.0, 500.0]])), {}, "times"),
+        (_g3(), _rg2(files=("a.h5",) * 5), {}, "replica_files"),
+        (_g3(), _rg2(O1_LEVEL[:4]), {}, "replica"),
+        (_g3(), _window_result(O1_LEVEL[None], {**RG2, "units": "nm^2"}), {}, "units"),
+        (_g3(), _window_result(O1_LEVEL[None], G3), {}, "radius of gyration"),
+        (_g3(), 0.0, {}, "rg2"),
+        (_g3(), np.ones(6), {}, "rg2"),
+    ],
+)
+def test_chain_relaxation_time_refuses_bad_input(g3, rg2, kwargs, match):
+    with pytest.raises(ValidationError, match=match):
+        chain_relaxation_time(g3, rg2, **kwargs)
+
+
+def test_end_to_end_relaxation_time_refuses_a_g3_result():
+    with pytest.raises(ValidationError, match="end-to-end vector autocorrelation"):
+        end_to_end_relaxation_time(_g3())
