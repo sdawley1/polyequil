@@ -208,7 +208,14 @@ def _corrupted_dump(tmp_path, line, token):
 
 @pytest.mark.parametrize(
     ("line", "token"),
-    [(5, "np.float64(0.0)"), (1, "abc"), (3, "7.0"), (9, "1,5")],
+    [
+        (5, "np.float64(0.0)"),
+        (1, "abc"),
+        (3, "7.0"),
+        (9, "1,5"),
+        (1, "1_000"),  # int() takes these; LAMMPS never writes them
+        (1, "-5"),
+    ],
 )
 def test_regression_D072_non_numeric_frame_header_is_a_format_error(
     tmp_path, line, token

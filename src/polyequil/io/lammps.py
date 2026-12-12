@@ -448,13 +448,15 @@ def _numeric_table(rows: list[str], where: str) -> NDArray[np.float64]:
 
 
 def _header_int(line: str, what: str, where: str) -> int:
-    """Return the integer on a dump header line, or name the frame (D-072)."""
-    try:
-        return int(line)
-    except ValueError as exc:
-        raise FormatError(
-            f"{where}: {what} is not an integer: {line.strip()!r}"
-        ) from exc
+    """Return the non-negative integer on a dump header line (D-072).
+
+    Only ASCII digits, as LAMMPS writes them: ``int`` alone would also take
+    ``1_000``, a sign or other Unicode digits.
+    """
+    token = line.strip()
+    if not (token.isascii() and token.isdigit()):
+        raise FormatError(f"{where}: {what} is not an integer: {token!r}")
+    return int(token)
 
 
 def _header_bounds(lines: list[str], where: str) -> NDArray[np.float64]:
