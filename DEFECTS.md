@@ -632,12 +632,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-061 — Estimate compares by identity and comes back writable from a pickle
 - **Found:** 2026-12-11, in the standards review of detection_threshold (WP8, #37); present since `Estimate` was added (WP5)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/indices.py (`Estimate`)
 - **Symptom:** docs/dev/style.md section 4 asks data types for an explicit `__eq__` and a `__reduce__` through the constructor; `Estimate` has neither (`eq=False`).
 - **Repro:** `pickle.loads(pickle.dumps(Estimate(1.0, 0.1))).value.flags.writeable` is True; `Estimate(1, 0) == Estimate(1, 0)` is False.
 - **Impact:** an Estimate passed between processes can be modified; equal estimates do not compare equal. No number is wrong.
-- **Regression test:** to be written with the fix
+- **Regression test:** `test_regression_D061_estimate_compares_by_value_and_pickles_read_only` and the property test `test_estimate_survives_pickling_equal_and_read_only`, tests/test_indices.py
+- **Fix:** `Estimate` has `__eq__` (values and errors equal, NaN matching NaN), `__hash__ = None`, and a `__reduce__` through the constructor, as `Detection` does.
 
 ## D-062 — stiffen moves the beads of long chains further than it needs to
 - **Found:** 2026-12-11, in the scientific review of the artifact operators (WP8, #38); never released. IDs D-055 to D-061 were taken by #35 and #37.
@@ -696,5 +697,25 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Symptom:** an unwrapped coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
 - **Repro:** as D-065, through `frame_from_unwrapped`.
 - **Impact:** test inputs only; `unwrapped()` is right, so no test result changes unless it checks [lo, hi).
+- **Regression test:** none yet
+- **Fix:** pending
+
+## D-068 — Estimate takes True as 1.0 and raises bare errors for strings and complex numbers
+- **Found:** 2026-12-12, in the review planning the WP8 paired estimates (PR B); present since `Estimate` was added (WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/indices.py (`Estimate.__post_init__`: `np.array(value, dtype=np.float64)`)
+- **Symptom:** booleans are coerced to 1.0 and 0.0; a string raises a bare ValueError and a complex number a bare TypeError, against AGENTS.md rule 5 and the class's own Raises section.
+- **Repro:** `Estimate(True, 0.1).value` is 1.0; `Estimate("x", 0.1)` raises ValueError; `Estimate(1 + 2j, 0.1)` raises TypeError.
+- **Impact:** a mask passed by mistake becomes an estimate; a bad input is not reported as a ValidationError naming it. No computed number is wrong.
+- **Regression test:** `test_regression_D068_estimate_refuses_values_that_are_not_real_numbers` and the property test `test_estimate_refuses_anything_but_real_numbers`, tests/test_indices.py
+- **Fix:** `Estimate` converts both fields through `_numeric` (the D-007 helper), which refuses booleans, complex numbers, strings and None by name.
+
+## D-069 — result types compare by identity or raise on comparison
+- **Found:** 2026-12-12, in the review planning the WP8 paired estimates (PR B)
+- **Status:** open
+- **Where:** src/polyequil/results.py (`SeparableAxes`, `ObservableResult`: default dataclass `__eq__` on array fields); src/polyequil/ensemble.py (`TimeResolvedResult`, `eq=False`)
+- **Symptom:** `==` on two equal `SeparableAxes` (and so on `ObservableResult`s holding them) raises "truth value of an array ... is ambiguous"; two equal `TimeResolvedResult`s compare unequal. docs/dev/style.md section 4 asks data types for an explicit `__eq__`.
+- **Repro:** `SeparableAxes((("k", np.arange(2.0)),)) == SeparableAxes((("k", np.arange(2.0)),))` raises ValueError; two `TimeResolvedResult`s built from the same arguments compare False.
+- **Impact:** results cannot be compared in tests or deduplicated; no number is wrong.
 - **Regression test:** none yet
 - **Fix:** pending

@@ -169,6 +169,41 @@ def detection_grids(draw: st.DrawFn) -> dict[str, Any]:
 
 
 @st.composite
+def estimate_arrays(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray]:
+    """A value array, NaN allowed, and a same-shape non-negative error array."""
+    shape = draw(hnp.array_shapes(min_dims=0, max_dims=2, max_side=3))
+    value = st.floats(-1e3, 1e3, allow_infinity=False, allow_subnormal=False)
+    error = st.floats(0.0, 1e3, allow_subnormal=False)
+    return (
+        draw(hnp.arrays(np.float64, shape, elements=value)),
+        draw(hnp.arrays(np.float64, shape, elements=error)),
+    )
+
+
+@st.composite
+def paired_samples(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray]:
+    """Two same-shape ``(T, M, *S)`` replica sample arrays with M >= 2."""
+    shape = (
+        draw(st.integers(1, 3)),
+        draw(st.integers(2, 6)),
+        *draw(hnp.array_shapes(min_dims=0, max_dims=1, max_side=3)),
+    )
+    value = st.floats(-1e3, 1e3, allow_nan=False, allow_subnormal=False)
+    return (
+        draw(hnp.arrays(np.float64, shape, elements=value)),
+        draw(hnp.arrays(np.float64, shape, elements=value)),
+    )
+
+
+@st.composite
+def order_samples(draw: st.DrawFn) -> np.ndarray:
+    """Per-replica 3 x 3 tensors, shape ``(T, M, 3, 3)`` with M >= 2."""
+    shape = (draw(st.integers(1, 3)), draw(st.integers(2, 6)), 3, 3)
+    entry = st.floats(-1.0, 1.0, allow_nan=False, allow_subnormal=False)
+    return draw(hnp.arrays(np.float64, shape, elements=entry))
+
+
+@st.composite
 def equal_chain_frames(draw: st.DrawFn, min_beads: int = 3) -> ChainConfiguration:
     """Random-walk chains of one length (bond 0.97) in a drawn box, with velocities.
 

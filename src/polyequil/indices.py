@@ -14,7 +14,10 @@ The module also holds the normalized MSID and its worm-like-chain reference
 which, like the indices, act on results rather than on frames, and
 :func:`detection_threshold`, the smallest artifact amplitude lambda* at which a
 diagnostic departs from its equilibrium reference (``docs/design.md``
-section 2; ``conventions.DETECTION_THRESHOLD``).
+section 2; ``conventions.DETECTION_THRESHOLD``), with its two WP8 inputs:
+:func:`paired_estimate`, the per-parent difference between two branches of
+the same parent frames, and :func:`centred_orientational_fluctuation`,
+S_Q(0) about the ensemble mean order.
 
 Sam Dawley
 10/2026
@@ -37,9 +40,10 @@ from scipy.stats import t as student_t
 
 # ----- local -----
 from polyequil._arrays import frozen_array
-from polyequil.conventions import DETECTION_Z
+from polyequil.conventions import DETECTION_Z, S_Q_CENTRED, S_Q_PREFACTOR
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
+from polyequil.results import SeparableAxes
 
 # ============================================================
 # CONSTANTS
@@ -76,8 +80,9 @@ class Estimate:
     Raises
     ------
     ValidationError
-        If ``value`` and ``error`` do not broadcast, or any error is negative
-        or not finite.
+        If either is not real numbers (booleans, complex numbers, and strings
+        are refused), ``value`` and ``error`` do not broadcast, or any error
+        is negative or not finite.
 
     Examples
     --------
@@ -85,6 +90,10 @@ class Estimate:
     >>> s0 = Estimate([0.30, 0.26], 0.01)
     >>> s0.value.tolist(), float(s0.error)
     ([0.3, 0.26], 0.01)
+    >>> s0 == Estimate([0.30, 0.26], [0.01, 0.01])
+    False
+    >>> s0 == Estimate([0.30, 0.26], 0.01)
+    True
     >>> Estimate(0.30, -0.01)
     Traceback (most recent call last):
     ...
@@ -95,8 +104,9 @@ class Estimate:
     error: FloatArray
 
     def __post_init__(self) -> None:
-        value = np.array(self.value, dtype=np.float64)
-        error = np.array(self.error, dtype=np.float64)
+        # D-068: through _numeric, so True is not 1.0 and "x" is not a bare error.
+        value = np.array(_numeric(self.value, "value"))
+        error = np.array(_numeric(self.error, "error"))
         try:
             np.broadcast_shapes(value.shape, error.shape)
         except ValueError as exc:
@@ -108,6 +118,21 @@ class Estimate:
         for name, array in (("value", value), ("error", error)):
             array.setflags(write=False)
             object.__setattr__(self, name, array)
+
+    def __eq__(self, other: object) -> bool:
+        """Return whether values and errors are equal, NaN matching NaN."""
+        if not isinstance(other, Estimate):
+            return NotImplemented
+        return bool(
+            np.array_equal(self.value, other.value, equal_nan=True)
+            and np.array_equal(self.error, other.error)
+        )
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Rebuild through the constructor so arrays come back read-only."""
+        return (type(self), (self.value, self.error))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -501,6 +526,161 @@ def wlc_normalized_msid(x: ArrayLike) -> FloatArray:
     return y
 
 
+def centred_orientational_fluctuation(
+    order: TimeResolvedResult, *, n_segments: int
+) -> TimeResolvedResult:
+    """Return S_Q(0) about the ensemble mean order, at every time slice.
+
+    Per frame, S_Q(0) is ``(3/10) N_seg |q|^2`` with ``q = Q / N_seg`` the
+    mean segment order tensor (``conventions.S_Q_NORMALIZATION``). An aligned
+    or relaxing melt has a nonzero mean ``<q>``, which S_Q(0) counts as a
+    fluctuation; this returns the fluctuation about ``<q>`` instead, the
+    numerator of X_Q (``docs/design.md`` section 3, item 4). ``<q>`` is the
+    mean across the replicas of each slice, so the ``M / (M - 1)`` factor
+    makes the result unbiased (``conventions.S_Q_CENTRED``); ``|<q>|`` is
+    the separate anisotropy diagnostic.
+
+    Parameters
+    ----------
+    order : TimeResolvedResult
+        :func:`~polyequil.observables.structure.order_tensor` evaluated
+        frame by frame with ``retain_samples=True``. Not a window average:
+        averaging ``q`` in time before squaring removes the fluctuation.
+        Centre every branch the same way, the lambda = 0 ones included.
+    n_segments : int
+        N_seg, the number of segments ``order_tensor`` averaged, e.g.
+        ``topology.pairs_at_separation(n_s)[0].size``.
+
+    Returns
+    -------
+    TimeResolvedResult
+        Scalar values: ``samples`` holds each replica's contribution
+        ``(3/10) N_seg M / (M - 1) |q_i - <q>|^2``, and ``mean`` and the
+        deviations are taken over them, ready for :func:`estimate_from` or
+        :func:`paired_estimate`. The contributions share ``<q>``, so the
+        standard error is a few percent low for M near 16 and an absolute
+        interval is not Gaussian (the estimate is a scaled chi-squared).
+
+    Raises
+    ------
+    ValidationError
+        If ``order`` is not a frame result of 3 x 3 tensors with retained,
+        finite samples from at least 2 replicas, or ``n_segments`` is not a
+        positive int.
+
+    Examples
+    --------
+    Three replicas along one uniaxial direction, with ``q`` scaled by 0, 1/2
+    and 1, see ``tests/test_indices.py``; with no spread there is nothing:
+
+    >>> import numpy as np
+    >>> from polyequil.ensemble import TimeResolvedResult
+    >>> from polyequil.indices import centred_orientational_fluctuation
+    >>> from polyequil.results import SeparableAxes
+    >>> q = np.diag([-1.0, -1.0, 2.0]) / 3.0
+    >>> samples = np.array([[q, q]])  # one slice, two replicas, both aligned
+    >>> order = TimeResolvedResult(
+    ...     kind="frame", times=np.array([0.0]), mean=samples.mean(axis=1),
+    ...     standard_deviation=np.zeros((1, 3, 3)),
+    ...     standard_error=np.zeros((1, 3, 3)), replica_count=2,
+    ...     coordinates=SeparableAxes((("i", np.arange(3.0)), ("j", np.arange(3.0)))),
+    ...     metadata={}, samples=samples,
+    ... )
+    >>> centred_orientational_fluctuation(order, n_segments=100).mean.tolist()
+    [0.0]
+    """
+    q = _order_samples(order)
+    if isinstance(n_segments, bool) or not isinstance(n_segments, int | np.integer):
+        raise ValidationError(f"n_segments must be an int, got {n_segments!r}")
+    if n_segments < 1:
+        raise ValidationError(f"n_segments must be positive, got {n_segments}")
+    m = q.shape[1]
+    deviation = q - q.mean(axis=1, keepdims=True)
+    scale = S_Q_PREFACTOR * int(n_segments) * m / (m - 1)
+    contribution = scale * np.sum(deviation**2, axis=(2, 3))
+    spread = contribution.std(axis=1, ddof=1)
+    metadata = dict(order.metadata) | {
+        "quantity": "centred orientational fluctuation S_Q(0) about <Q>",
+        "normalization": S_Q_CENTRED,
+        "n_segments": int(n_segments),
+    }
+    return TimeResolvedResult(
+        kind=order.kind,
+        times=order.times,
+        mean=contribution.mean(axis=1),
+        standard_deviation=spread,
+        standard_error=spread / math.sqrt(m),
+        replica_count=m,
+        coordinates=SeparableAxes(()),
+        metadata=metadata,
+        samples=contribution,
+    )
+
+
+def paired_estimate(samples: ArrayLike, control: ArrayLike) -> Estimate:
+    """Return the mean and standard error of per-parent differences.
+
+    WP8 branches every artifact level and the control from the same M parent
+    frames, so the two branches of one parent share its slow conformation:
+    the difference ``samples[:, i] - control[:, i]`` cancels it, and the
+    differences of independent parents are independent
+    (``conventions.PAIRED_ESTIMATE``). Pass the result to
+    :func:`detection_threshold` with an exact zero reference,
+    ``Estimate(0.0, 0.0)``, and ``replicas=M``: the score is then the paired
+    t statistic with M - 1 degrees of freedom.
+
+    Parameters
+    ----------
+    samples, control : ArrayLike
+        One value per parent, shape ``(T, M, *S)``, the layout of
+        :attr:`~polyequil.ensemble.TimeResolvedResult.samples`: replica
+        ``i`` of both arrays must come from parent ``i``, and each parent
+        must appear once (several frames of one parent are not independent
+        pairs). For a time window, average each parent over the window
+        first, e.g. ``samples[sel].mean(axis=0, keepdims=True)``.
+
+    Returns
+    -------
+    Estimate
+        Mean difference and its standard error (``ddof=1``, divided by
+        sqrt M), shape ``(T, *S)``. Identical branches give an error of zero,
+        which :func:`detection_threshold` refuses by name.
+
+    Raises
+    ------
+    ValidationError
+        If either is not real numbers or not finite, has fewer than two
+        axes or fewer than two parents, or the shapes differ (no
+        broadcasting, which would pair one control with every parent).
+
+    Examples
+    --------
+    >>> from polyequil.indices import paired_estimate
+    >>> d = paired_estimate([[1.0, 2.0, 4.0]], [[0.0, 0.0, 1.0]])
+    >>> d.value.tolist(), round(float(d.error[0]) ** 2, 12)
+    ([2.0], 0.333333333333)
+    """
+    first = _numeric(samples, "samples")
+    second = _numeric(control, "control")
+    if first.ndim < 2:
+        raise ValidationError(
+            f"samples must be at least 2-D (time, parent, ...), got shape {first.shape}"
+        )
+    if first.shape != second.shape:
+        raise ValidationError(
+            f"samples {first.shape} and control {second.shape} must have the same shape"
+        )
+    if first.shape[1] < 2:
+        raise ValidationError(
+            f"a paired estimate needs at least 2 parents, got {first.shape[1]}"
+        )
+    if not (np.all(np.isfinite(first)) and np.all(np.isfinite(second))):
+        raise ValidationError("samples and control must be finite")
+    difference = first - second
+    error = difference.std(axis=1, ddof=1) / math.sqrt(first.shape[1])
+    return Estimate(difference.mean(axis=1), error)
+
+
 def detection_threshold(
     diagnostics: Iterable[Estimate],
     amplitudes: ArrayLike,
@@ -650,6 +830,29 @@ def _numeric(values: ArrayLike, name: str) -> FloatArray:
     if array.dtype.kind not in "iuf":
         raise ValidationError(f"{name} must be real numbers, got {values!r}")
     return np.asarray(array, dtype=np.float64)
+
+
+def _order_samples(order: object) -> FloatArray:
+    """Return the ``(T, M, 3, 3)`` samples of an order-tensor result; validate."""
+    if not isinstance(order, TimeResolvedResult):
+        raise ValidationError(f"order must be a TimeResolvedResult, got {order!r}")
+    if order.kind != "frame":
+        raise ValidationError(
+            f"order must be evaluated frame by frame, got kind {order.kind!r}: "
+            "a window average of q before squaring removes the fluctuation"
+        )
+    if order.samples is None:
+        raise ValidationError(
+            "order has no samples; evaluate order_tensor with retain_samples=True"
+        )
+    q = np.asarray(order.samples, dtype=np.float64)
+    if q.shape[2:] != (3, 3):
+        raise ValidationError(f"order values must be (3, 3) tensors, got {q.shape[2:]}")
+    if q.shape[1] < 2:
+        raise ValidationError(f"centring needs at least 2 replicas, got {q.shape[1]}")
+    if not np.all(np.isfinite(q)):
+        raise ValidationError("order samples must be finite")
+    return q
 
 
 def _ratio_index(

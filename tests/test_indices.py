@@ -6,28 +6,40 @@ import numpy as np
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
+from hypothesis.extra import numpy as hnp
 from scipy.stats import t as student_t
+from scipy.stats import ttest_rel
 
-from polyequil.conventions import DETECTION_Z
-from polyequil.ensemble import TrajectoryEnsemble
+from polyequil.conventions import DETECTION_Z, S_Q_PREFACTOR
+from polyequil.ensemble import TimeResolvedResult, TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.indices import (
     Detection,
     Estimate,
+    centred_orientational_fluctuation,
     density_index,
     detection_threshold,
     estimate_from,
     normalized_msid,
     orientational_index,
+    paired_estimate,
     wlc_normalized_msid,
 )
 from polyequil.observables import msid
+from polyequil.observables.structure import (
+    order_tensor,
+    orientational_structure_factor,
+)
+from polyequil.results import SeparableAxes
 from tests import observable_fixtures as fx
 from tests.conftest import chain_frame, frc_msid, per_chain_msid
 from tests.strategies import (
     contours,
     detection_grids,
+    estimate_arrays,
     not_real_numbers,
+    order_samples,
+    paired_samples,
     small_contours,
 )
 
@@ -728,3 +740,324 @@ def test_detection_refuses_inconsistent_fields(change, match):
     fields = _detection_fields(_grid([0.0, 0.1], [0.0, 5.0])) | change
     with pytest.raises(ValidationError, match=match):
         Detection(**fields)
+
+
+# ----- D-061 -----
+
+
+def test_regression_D061_estimate_compares_by_value_and_pickles_read_only():
+    """D-061: Estimate compared by identity and came back writable from a pickle."""
+    copy = pickle.loads(pickle.dumps(Estimate(1.0, 0.1)))
+    assert not copy.value.flags.writeable
+    assert not copy.error.flags.writeable
+    assert Estimate(1, 0) == Estimate(1, 0)
+    assert Estimate(np.nan, 0.1) == Estimate(np.nan, 0.1)
+    assert Estimate(1.0, 0.1) != Estimate(1.0, 0.2)
+    assert Estimate([1.0, 1.0], 0.1) != Estimate(1.0, 0.1)
+    assert Estimate(1.0, 0.1) != (1.0, 0.1)
+
+
+@given(estimate_arrays())
+@example(arrays=(np.array(1.0), np.array(0.1)))  # D-061 repro
+def test_estimate_survives_pickling_equal_and_read_only(arrays):
+    estimate = Estimate(*arrays)
+    copy = pickle.loads(pickle.dumps(estimate))
+    assert copy == estimate
+    assert not copy.value.flags.writeable
+    assert not copy.error.flags.writeable
+    assert Estimate(np.array(estimate.value), np.array(estimate.error)) == estimate
+
+
+# ----- D-068 -----
+
+
+def test_regression_D068_estimate_refuses_values_that_are_not_real_numbers():
+    """D-068: Estimate took True as 1.0 and raised bare ValueError/TypeError."""
+    for bad in ("x", 1 + 2j, True):
+        with pytest.raises(ValidationError, match="value must be real numbers"):
+            Estimate(bad, 0.1)
+        with pytest.raises(ValidationError, match="error must be real numbers"):
+            Estimate(1.0, bad)
+
+
+@given(not_real_numbers, st.booleans())
+@example(value=True, as_error=False)  # D-068 repro
+@example(value="x", as_error=False)
+def test_estimate_refuses_anything_but_real_numbers(value, as_error):
+    if isinstance(value, list):  # a list of real numbers is a valid array
+        return
+    args = (1.0, value) if as_error else (value, 0.1)
+    with pytest.raises(ValidationError, match="must be real numbers"):
+        Estimate(*args)
+
+
+# ----- paired estimates -----
+
+
+def test_paired_estimate_matches_hand_computation():
+    # differences 1, 2, 3: mean 2, sample sd 1, standard error 1/sqrt(3)
+    result = paired_estimate([[1.0, 2.0, 4.0]], [[0.0, 0.0, 1.0]])
+    np.testing.assert_allclose(result.value, [2.0], rtol=1e-15)
+    np.testing.assert_allclose(result.error, [1.0 / math.sqrt(3.0)], rtol=1e-15)
+
+
+def test_paired_estimate_score_is_the_paired_t_statistic():
+    rng = np.random.default_rng(3)
+    samples = rng.normal(0.3, 1.0, (4, 16, 2))
+    control = 0.8 * samples + rng.normal(0.0, 0.5, samples.shape)
+    result = paired_estimate(samples, control)
+    expected = ttest_rel(samples, control, axis=1).statistic
+    np.testing.assert_allclose(result.value / result.error, expected, rtol=1e-12)
+
+
+@given(paired_samples(), st.randoms(use_true_random=False), st.floats(0.01, 100.0))
+def test_paired_estimate_respects_its_symmetries(pair, random, scale):
+    samples, control = pair
+    result = paired_estimate(samples, control)
+    # a parent's offset shared by both branches cancels
+    offset = np.linspace(-50.0, 50.0, samples.shape[1])
+    offset = offset.reshape((1, -1) + (1,) * (samples.ndim - 2))
+    shifted = paired_estimate(samples + offset, control + offset)
+    np.testing.assert_allclose(shifted.value, result.value, atol=1e-9)
+    np.testing.assert_allclose(shifted.error, result.error, atol=1e-9)
+    # the order of the parents does not matter, if both branches share it
+    order = list(range(samples.shape[1]))
+    random.shuffle(order)
+    permuted = paired_estimate(samples[:, order], control[:, order])
+    np.testing.assert_allclose(permuted.value, result.value, atol=1e-9)
+    np.testing.assert_allclose(permuted.error, result.error, atol=1e-9)
+    # swapping the branches flips the sign; scaling both scales the estimate
+    swapped = paired_estimate(control, samples)
+    np.testing.assert_array_equal(swapped.value, -result.value)
+    np.testing.assert_array_equal(swapped.error, result.error)
+    scaled = paired_estimate(scale * samples, scale * control)
+    np.testing.assert_allclose(scaled.value, scale * result.value, atol=1e-8)
+    np.testing.assert_allclose(scaled.error, scale * result.error, atol=1e-8)
+    # identical branches: no difference and no spread
+    same = paired_estimate(samples, samples)
+    assert np.all(same.value == 0.0)
+    assert np.all(same.error == 0.0)
+    assert result.value.shape == samples.shape[:1] + samples.shape[2:]
+
+
+def test_paired_control_rate_is_nominal_at_sixteen_parents():
+    """Correlated null pairs scored with an exact zero reference fire at alpha.
+
+    The two branches of each parent share a parent component (correlation
+    0.9), as same-parent branches do; the paired estimate fed to
+    ``detection_threshold`` with an exact zero reference is a paired t test
+    with M - 1 degrees of freedom.
+    """
+    rng = np.random.default_rng(68)
+    slices, parents = 200_000, 16
+    parent = rng.normal(0.0, 3.0, (slices, parents))
+    branch = parent + rng.normal(0.0, 1.0, (slices, parents))
+    control = parent + rng.normal(0.0, 1.0, (slices, parents))
+    far = Estimate(np.full(slices, 50.0), 1.0)
+    result = detection_threshold(
+        [paired_estimate(branch, control), far],
+        [0.0, 0.5],
+        reference=Estimate(0.0, 0.0),
+        replicas=parents,
+        reference_replicas=parents,
+    )
+    sigma = math.sqrt(NOMINAL * (1.0 - NOMINAL) / slices)
+    assert abs(result.false_positive.mean() - NOMINAL) < 4.0 * sigma
+
+
+@pytest.mark.parametrize(
+    ("samples", "control", "match"),
+    [
+        ([1.0, 2.0], [0.0, 1.0], "at least 2-D"),
+        ([[1.0, 2.0]], [[0.0, 1.0, 2.0]], "same shape"),
+        ([[1.0, 2.0]], [0.0, 1.0], "same shape"),
+        ([[1.0]], [[0.0]], "at least 2 parents"),
+        ([[1.0, np.nan]], [[0.0, 1.0]], "finite"),
+        ([[1.0, 2.0]], [[0.0, np.inf]], "finite"),
+        ([[True, False]], [[0.0, 1.0]], "real numbers"),
+        ([["a", "b"]], [[0.0, 1.0]], "real numbers"),
+    ],
+)
+def test_paired_estimate_refuses_bad_input(samples, control, match):
+    with pytest.raises(ValidationError, match=match):
+        paired_estimate(samples, control)
+
+
+# ----- centred orientational fluctuation (design section 3, item 4) -----
+
+TENSOR_AXES = SeparableAxes((("i", np.arange(3.0)), ("j", np.arange(3.0))))
+UNIAXIAL = np.diag([-1.0 / 3.0, -1.0 / 3.0, 2.0 / 3.0])
+
+
+def _order_result(samples, kind="frame"):
+    """An ensemble result of ``order_tensor`` holding the given samples."""
+    samples = np.asarray(samples, dtype=np.float64)
+    count = samples.shape[1]
+    sd = samples.std(axis=1, ddof=1) if count > 1 else None
+    times = np.arange(samples.shape[0], dtype=np.float64)
+    if kind == "window":
+        times = np.stack([times, times + 1.0], axis=1)
+    axes = TENSOR_AXES if samples.ndim == 4 else SeparableAxes((("i", np.arange(3.0)),))
+    return TimeResolvedResult(
+        kind=kind,
+        times=times,
+        mean=samples.mean(axis=1),
+        standard_deviation=sd,
+        standard_error=None if sd is None else sd / np.sqrt(count),
+        replica_count=count,
+        coordinates=axes,
+        metadata={"observable": "order_tensor"},
+        samples=samples,
+    )
+
+
+def _isotropic_order(rng, shape, n_segments):
+    """Order tensors of ``n_segments`` independent isotropic unit vectors."""
+    u = rng.normal(size=(*shape, n_segments, 3))
+    u /= np.linalg.norm(u, axis=-1, keepdims=True)
+    return np.einsum("...si,...sj->...ij", u, u) / n_segments - np.eye(3) / 3.0
+
+
+def test_centred_fluctuation_matches_hand_computation():
+    # q_i = a_i diag(-1/3, -1/3, 2/3), |diag|^2 = 2/3, a = (0, 1/2, 1):
+    # (3/10) 20 (3/2) |q_i - mean|^2 = 9 (1/6, 0, 1/6)
+    result = centred_orientational_fluctuation(
+        _order_result([[0.0 * UNIAXIAL, 0.5 * UNIAXIAL, UNIAXIAL]]), n_segments=20
+    )
+    np.testing.assert_allclose(result.samples, [[1.5, 0.0, 1.5]], atol=1e-14)
+    np.testing.assert_allclose(result.mean, [1.0], rtol=1e-14)
+    np.testing.assert_allclose(result.standard_error, [0.5], rtol=1e-14)
+    assert result.replica_count == 3
+    assert result.kind == "frame"
+
+
+def test_centred_fluctuation_of_isotropic_segments_is_one_fifth():
+    """T5: independent isotropic segments give S_Q(0) = (3/10)(2/3) = 1/5."""
+    rng = np.random.default_rng(10)
+    order = _isotropic_order(rng, (2000, 8), 50)
+    result = centred_orientational_fluctuation(_order_result(order), n_segments=50)
+    se = result.samples.std() / np.sqrt(result.samples.size)
+    assert abs(result.mean.mean() - 0.2) < 5.0 * se
+
+
+def test_centred_fluctuation_is_unbiased_for_four_replicas():
+    """The ddof = 1 trace is unbiased; the plug-in |<q>|^2 subtraction is not."""
+    rng = np.random.default_rng(11)
+    slices, replicas, sigma, n_seg = 100_000, 4, 0.1, 30
+    # five independent normal components in an orthonormal traceless basis
+    basis = np.array(
+        [
+            np.diag([1.0, -1.0, 0.0]) / np.sqrt(2.0),
+            np.diag([-1.0, -1.0, 2.0]) / np.sqrt(6.0),
+            (np.eye(3)[[0]].T @ np.eye(3)[[1]] + np.eye(3)[[1]].T @ np.eye(3)[[0]])
+            / np.sqrt(2.0),
+            (np.eye(3)[[0]].T @ np.eye(3)[[2]] + np.eye(3)[[2]].T @ np.eye(3)[[0]])
+            / np.sqrt(2.0),
+            (np.eye(3)[[1]].T @ np.eye(3)[[2]] + np.eye(3)[[2]].T @ np.eye(3)[[1]])
+            / np.sqrt(2.0),
+        ]
+    )
+    weights = rng.normal(0.0, sigma, (slices, replicas, 5)) + 0.3  # nonzero mean
+    order = np.einsum("tma,aij->tmij", weights, basis)
+    truth = S_Q_PREFACTOR * n_seg * 5 * sigma**2
+    result = centred_orientational_fluctuation(_order_result(order), n_segments=n_seg)
+    se = result.mean.std() / np.sqrt(slices)
+    assert abs(result.mean.mean() - truth) < 5.0 * se
+    plug_in = result.mean.mean() * (replicas - 1) / replicas
+    assert abs(plug_in - truth) > 20.0 * se
+
+
+@given(order_samples(), st.integers(1, 1000))
+def test_centred_fluctuation_matches_the_replica_variance(samples, n_seg):
+    result = centred_orientational_fluctuation(_order_result(samples), n_segments=n_seg)
+    expected = S_Q_PREFACTOR * n_seg * samples.var(axis=1, ddof=1).sum(axis=(-2, -1))
+    np.testing.assert_allclose(result.mean, expected, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(result.samples.mean(axis=1), result.mean, atol=1e-12)
+    assert np.all(result.samples >= 0.0)
+
+
+@given(
+    order_samples(),
+    st.integers(1, 100),
+    hnp.arrays(np.float64, (3, 3), elements=st.floats(-1.0, 1.0)),
+    st.randoms(use_true_random=False),
+)
+def test_centred_fluctuation_ignores_the_mean_order_and_the_frame(
+    samples, n_seg, shift, random
+):
+    result = centred_orientational_fluctuation(_order_result(samples), n_segments=n_seg)
+    shifted = centred_orientational_fluctuation(
+        _order_result(samples + shift), n_segments=n_seg
+    )
+    np.testing.assert_allclose(shifted.samples, result.samples, atol=1e-9)
+    rotation, _ = np.linalg.qr(np.array(random.sample(range(1, 100), 9)).reshape(3, 3))
+    rotated = np.einsum("ij,tmjk,lk->tmil", rotation, samples, rotation)
+    turned = centred_orientational_fluctuation(_order_result(rotated), n_segments=n_seg)
+    np.testing.assert_allclose(turned.samples, result.samples, atol=1e-9)
+    order = list(range(samples.shape[1]))
+    random.shuffle(order)
+    permuted = centred_orientational_fluctuation(
+        _order_result(samples[:, order]), n_segments=n_seg
+    )
+    np.testing.assert_allclose(permuted.samples, result.samples[:, order], atol=1e-12)
+
+
+def test_centred_fluctuation_agrees_with_the_structure_factor(tmp_path):
+    """Per replica, S_Q(0) = (3/10) N_seg |q|^2, so centring removes M/(M-1) of it."""
+    from tests.conftest import write_trajectory
+
+    paths = [
+        write_trajectory(tmp_path / f"r{k}.h5", seed=k, root_seed=k) for k in range(4)
+    ]
+    ensemble = TrajectoryEnsemble(paths)
+    order = ensemble.evaluate(order_tensor, retain_samples=True)
+    s_q = ensemble.evaluate(
+        orientational_structure_factor, retain_samples=True, k_max=0.0
+    )
+    n_seg = ensemble.topology.pairs_at_separation(1)[0].size
+    result = centred_orientational_fluctuation(order, n_segments=n_seg)
+    mean_order = order.mean
+    m = order.replica_count
+    expected = (
+        m
+        / (m - 1)
+        * (s_q.mean[:, 0] - S_Q_PREFACTOR * n_seg * np.sum(mean_order**2, axis=(1, 2)))
+    )
+    np.testing.assert_allclose(result.mean, expected, rtol=1e-10)
+    np.testing.assert_array_equal(result.times, order.times)
+    estimate = estimate_from(result)
+    np.testing.assert_array_equal(estimate.value, result.mean)
+
+
+def _without_samples():
+    order = _order_result(np.zeros((1, 2, 3, 3)))
+    return TimeResolvedResult(
+        kind=order.kind,
+        times=order.times,
+        mean=order.mean,
+        standard_deviation=order.standard_deviation,
+        standard_error=order.standard_error,
+        replica_count=order.replica_count,
+        coordinates=order.coordinates,
+        metadata={},
+    )
+
+
+@pytest.mark.parametrize(
+    ("make", "n_segments", "match"),
+    [
+        (lambda: "not a result", 10, "TimeResolvedResult"),
+        (_without_samples, 10, "retain_samples"),
+        (lambda: _order_result(np.zeros((1, 2, 3, 3)), kind="window"), 10, "frame"),
+        (lambda: _order_result(np.zeros((1, 2, 3))), 10, r"\(3, 3\)"),
+        (lambda: _order_result(np.zeros((1, 1, 3, 3))), 10, "at least 2 replicas"),
+        (lambda: _order_result(np.full((1, 2, 3, 3), np.nan)), 10, "finite"),
+        (lambda: _order_result(np.zeros((1, 2, 3, 3))), 0, "n_segments"),
+        (lambda: _order_result(np.zeros((1, 2, 3, 3))), True, "n_segments"),
+        (lambda: _order_result(np.zeros((1, 2, 3, 3))), 2.5, "n_segments"),
+    ],
+)
+def test_centred_fluctuation_refuses_bad_input(make, n_segments, match):
+    order = make()
+    with pytest.raises(ValidationError, match=match):
+        centred_orientational_fluctuation(order, n_segments=n_segments)
