@@ -36,9 +36,12 @@ Andrea Aude
 
 # ----- standard library -----
 import hashlib
+import http.client
+import math
 import os
 import re
 import shutil
+import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -56,10 +59,22 @@ from polyequil.errors import FormatError, ValidationError
 
 REFERENCE_ENV: str = "POLYEQUIL_REFERENCE"
 DEFAULT_SET: str = "kg_N20_k0"
+CACHE_ENV: str = "XDG_CACHE_HOME"
 HASH_CHUNK_BYTES: int = 1 << 20
+DOWNLOAD_TIMEOUT_S: float = 60.0  # per socket operation; a stalled server fails
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-# The repository root of a source checkout: src/polyequil/reference.py -> ../..
+# Where a source checkout's root would be (src/polyequil/reference.py -> ../..);
+# it is one only if its pyproject.toml is there, never in an installed wheel.
 _CHECKOUT = Path(__file__).resolve().parents[2]
+_POSITIVE_FIELDS = (
+    "n_chains",
+    "n_beads_per_chain",
+    "density",
+    "temperature",
+    "dt",
+    "box_length",
+    "n_frames",
+)
 
 # ============================================================
 # TYPES
@@ -73,7 +88,8 @@ class ReferenceFile:
     Parameters
     ----------
     name : str
-        File name without any folder.
+        File name without any folder (no slash, backslash or colon; not ``.``
+        or ``..``).
     sha256 : str
         Lower-case hexadecimal SHA-256 of the whole file (64 characters).
     size : int
@@ -82,7 +98,7 @@ class ReferenceFile:
     Raises
     ------
     ValidationError
-        If ``name`` is empty or contains a folder, ``sha256`` is not 64
+        If ``name`` is not a plain file name, ``sha256`` is not 64
         lower-case hex characters, or ``size`` is not a positive int.
 
     Examples
@@ -97,7 +113,7 @@ class ReferenceFile:
     size: int
 
     def __post_init__(self) -> None:
-        if not self.name or Path(self.name).name != self.name:
+        if self.name in ("", ".", "..") or any(c in self.name for c in "/\\:"):
             raise ValidationError(
                 f"a reference file needs a plain file name, got {self.name!r}"
             )
@@ -142,9 +158,13 @@ class ReferenceSet:
         The frame grid, as stored in each file's ``frame_selection`` attribute.
     equilibrated_after : float
         Time in tau from which frames may be treated as equilibrated; earlier
-        frames are deliberately out of equilibrium (crude preparation).
+        frames are deliberately out of equilibrium (crude preparation). An
+        estimate: its basis (observable, replicas, grid) is in ``notes``.
+    equilibrated_after_provisional : bool
+        True if that estimate is low-power and may change; read ``notes``
+        before relying on it.
     notes : str
-        Thermostat, preparation, and how firm ``equilibrated_after`` is.
+        Thermostat, preparation, and how ``equilibrated_after`` was found.
     checkout : str or None
         Folder of the files relative to a source checkout, or None.
     url : str or None
@@ -155,8 +175,10 @@ class ReferenceSet:
     ------
     ValidationError
         If ``name`` is empty, ``files`` is empty or names a file twice,
-        ``url`` does not end with ``/``, ``n_frames`` is not positive, or
-        ``equilibrated_after`` is negative.
+        ``url`` does not end with ``/``, a count or physical parameter
+        (``n_chains``, ``n_beads_per_chain``, ``density``, ``temperature``,
+        ``dt``, ``box_length``, ``n_frames``) is not positive and finite, or
+        ``k_theta`` or ``equilibrated_after`` is negative.
 
     Examples
     --------
@@ -179,6 +201,7 @@ class ReferenceSet:
     n_frames: int
     frame_selection: str
     equilibrated_after: float
+    equilibrated_after_provisional: bool
     notes: str
     checkout: str | None
     url: str | None
@@ -196,13 +219,22 @@ class ReferenceSet:
             raise ValidationError(
                 f"the url of {self.name} must end with '/', got {self.url!r}"
             )
-        if self.n_frames <= 0:
-            raise ValidationError(f"n_frames of {self.name} must be positive")
-        if not self.equilibrated_after >= 0.0:
-            raise ValidationError(
-                f"equilibrated_after of {self.name} must be >= 0, "
-                f"got {self.equilibrated_after}"
-            )
+        for field in _POSITIVE_FIELDS:
+            value = getattr(self, field)
+            if not (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and value > 0
+            ):
+                raise ValidationError(
+                    f"{field} of {self.name} must be positive and finite, got {value!r}"
+                )
+        for field in ("k_theta", "equilibrated_after"):
+            if not getattr(self, field) >= 0.0:
+                raise ValidationError(
+                    f"{field} of {self.name} must be >= 0, got {getattr(self, field)}"
+                )
 
 
 # ============================================================
@@ -212,8 +244,9 @@ class ReferenceSet:
 _KG_NOTES = (
     "Kremer-Grest melt (FENE k = 30, R0 = 1.5, plus WCA), NVT with a Langevin "
     "thermostat (damping time 2 tau). Started from random walks with a crude "
-    "soft push-off; t = 0 is the end of the push-off, so early frames are out "
-    "of equilibrium on purpose."
+    "soft push-off; t = 0 is the end of the preparation (the push-off, then "
+    "25 tau with FENE and WCA at dt = 0.005), so early frames are out of "
+    "equilibrium on purpose. Thermo every 1 tau."
 )
 _N50_GRID = (
     "t = 0, 20, ..., 80 tau; every 100 tau from 100 to 1000 tau; "
@@ -238,9 +271,12 @@ def _n50(k_theta: float, label: str, files: tuple[ReferenceFile, ...]) -> Refere
         n_frames=53,
         frame_selection=_N50_GRID,
         equilibrated_after=t_eq,
+        equilibrated_after_provisional=True,
         notes=_KG_NOTES
-        + f" t_eq ~ {t_eq:.0f} tau from block averaging over 4 replicas: "
-        "provisional (low power). Frame-subsampled from 20000 tau runs.",
+        + f" t_eq ~ {t_eq:.0f} tau from block averaging of the MSID on the full "
+        "220-frame runs over 4 replicas: provisional (low power), and the 53 "
+        "frames kept here cannot re-derive it. Frame-subsampled from 20000 tau "
+        "runs.",
         checkout=None,
         url=None,  # not distributed yet: hosting is the maintainer's decision
     )
@@ -277,8 +313,12 @@ _SETS: tuple[ReferenceSet, ...] = (
         n_frames=70,
         frame_selection="all frames with t < 100 tau, then every 100 tau",
         equilibrated_after=1000.0,
-        notes=_KG_NOTES + " <R^2(19)>/19 reaches its plateau (~1.52) within ~1000 tau "
-        "(trajectories/ex/README.md). Thermo every 1 tau.",
+        equilibrated_after_provisional=False,
+        notes=_KG_NOTES + " In the full 8-replica ensemble <R^2(19)>/19 reaches "
+        "its plateau (~1.52) within ~1000 tau (trajectories/ex/README.md); the "
+        "three replicas kept here give 1.557 +/- 0.014 over 1000-5000 tau, so "
+        "t_eq is taken from the full ensemble and cannot be re-derived from "
+        "M = 3.",
         checkout="trajectories/ex",
         # Pinned to the commit that added the files, so the URL cannot serve
         # other bytes; the checksums are verified anyway.
@@ -351,7 +391,8 @@ REFERENCE_SETS: Mapping[str, ReferenceSet] = MappingProxyType(
 def reference_cache(name: str) -> Path:
     """Return the cache folder of set ``name``, where downloads are kept.
 
-    It is ``${XDG_CACHE_HOME:-~/.cache}/polyequil/<name>``.
+    It is ``${XDG_CACHE_HOME:-~/.cache}/polyequil/<name>``; ``name`` must be
+    registered, so it cannot point outside that folder.
 
     Examples
     --------
@@ -359,8 +400,9 @@ def reference_cache(name: str) -> Path:
     >>> reference_cache("kg_N20_k0").parts[-2:]
     ('polyequil', 'kg_N20_k0')
     """
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "polyequil" / name
+    entry = _lookup(name)
+    base = os.environ.get(CACHE_ENV) or str(Path.home() / ".cache")
+    return Path(base).expanduser() / "polyequil" / entry.name
 
 
 def reference_paths(
@@ -381,7 +423,8 @@ def reference_paths(
         ``$POLYEQUIL_REFERENCE``, the source checkout, then the user cache.
     download : bool, optional
         If the set is found nowhere, fetch it from its URL into
-        :func:`reference_cache` (default False: never opens a URL).
+        :func:`reference_cache` (default False: never opens a URL). Not with
+        ``root``, which is searched alone.
 
     Returns
     -------
@@ -393,8 +436,9 @@ def reference_paths(
     ValidationError
         If ``name`` is not registered (the message lists the names), or the set
         is found nowhere; the message lists every folder searched and how to
-        get the data (a set without a URL is not distributed yet). Also if a
-        download cannot be fetched.
+        get the data (a set without a URL is not distributed yet). Also if
+        ``download`` is passed with ``root``, a download cannot be fetched, or
+        the cache folder cannot be written.
     FormatError
         If a file of the folder that holds the set (or a downloaded file) has
         the wrong size or SHA-256; the message names it.
@@ -406,16 +450,22 @@ def reference_paths(
     >>> from polyequil.reference import reference_paths
     >>> [p.name for p in reference_paths("kg_N20_k0")]
     ['kg_N20_k0_rep000.h5', 'kg_N20_k0_rep001.h5', 'kg_N20_k0_rep002.h5']
-    >>> reference_paths("kg_N50_k0", root="/nowhere")
+    >>> reference_paths("kg_N50_k0", root="/nowhere")  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
-    polyequil.errors.ValidationError: reference set kg_N50_k0 not found; searched: /nowhere (empty). It is not distributed yet: copy its files into one of these folders, or point POLYEQUIL_REFERENCE at them
-    """  # noqa: E501
+    polyequil.errors.ValidationError: reference set kg_N50_k0 not found; ...
+    """
     entry = _lookup(name)
+    if root is not None and download:
+        raise ValidationError(
+            f"download=True needs root=None: root={str(root)!r} is searched alone, "
+            "and downloads go to reference_cache(name)"
+        )
     places = _candidates(entry, root)
+    cache = reference_cache(entry.name)
     for folder in places:
         if all((folder / f.name).is_file() for f in entry.files):
-            return _verified(entry, folder)
+            return _verified(entry, folder, retry=folder == cache)
     if root is None and download and entry.url is not None:
         return _download(entry)
     raise ValidationError(_not_found(entry, places, root is None))
@@ -477,22 +527,32 @@ def _lookup(name: str) -> ReferenceSet:
 def _candidates(entry: ReferenceSet, root: str | Path | None) -> tuple[Path, ...]:
     """Return the folders to search, in order."""
     if root is not None:
-        return (Path(root),)
+        return (Path(root).expanduser(),)
     places: list[Path] = []
     env = os.environ.get(REFERENCE_ENV)
     if env:
-        places += [Path(env) / entry.name, Path(env)]
-    if entry.checkout is not None:
+        places += [Path(env).expanduser() / entry.name, Path(env).expanduser()]
+    if entry.checkout is not None and (_CHECKOUT / "pyproject.toml").is_file():
         places.append(_CHECKOUT / entry.checkout)
     places.append(reference_cache(entry.name))
     return tuple(places)
 
 
-def _verified(entry: ReferenceSet, folder: Path) -> tuple[Path, ...]:
-    """Return the set's files in ``folder`` after checking size and SHA-256."""
+def _verified(
+    entry: ReferenceSet, folder: Path, *, retry: bool = False
+) -> tuple[Path, ...]:
+    """Return the set's files in ``folder`` after checking size and SHA-256.
+
+    ``retry`` (the folder is the cache) adds "delete it and retry" to a refusal.
+    """
     paths = tuple(folder / f.name for f in entry.files)
     for spec, path in zip(entry.files, paths, strict=True):
-        _check_file(spec, path)
+        try:
+            _check_file(spec, path)
+        except FormatError as exc:
+            if not retry:
+                raise
+            raise FormatError(f"{exc}; delete it and retry") from exc
     return paths
 
 
@@ -501,7 +561,7 @@ def _check_file(spec: ReferenceFile, path: Path) -> None:
     size = path.stat().st_size
     if size != spec.size:
         raise FormatError(
-            f"{path.name} in {path.parent} has {size} bytes, the registry "
+            f"{spec.name} in {path.parent} has {size} bytes, the registry "
             f"says {spec.size}: the copy is incomplete or not this file"
         )
     digest = hashlib.sha256()
@@ -510,7 +570,7 @@ def _check_file(spec: ReferenceFile, path: Path) -> None:
             digest.update(chunk)
     if digest.hexdigest() != spec.sha256:
         raise FormatError(
-            f"{path.name} in {path.parent} has sha256 {digest.hexdigest()}, the "
+            f"{spec.name} in {path.parent} has sha256 {digest.hexdigest()}, the "
             f"registry says {spec.sha256}: the file is corrupt or was modified"
         )
 
@@ -519,30 +579,43 @@ def _download(entry: ReferenceSet) -> tuple[Path, ...]:
     """Fetch every missing file into the cache, verified before it is kept."""
     assert entry.url is not None, "only sets with a URL are downloaded"
     cache = reference_cache(entry.name)
-    cache.mkdir(parents=True, exist_ok=True)
     for spec in entry.files:
-        target = cache / spec.name
-        if target.is_file():
-            continue
-        partial = cache / f"{spec.name}.part"
+        if not (cache / spec.name).is_file():
+            _fetch(entry.url + spec.name, spec, cache)
+    return _verified(entry, cache, retry=True)
+
+
+def _fetch(url: str, spec: ReferenceFile, cache: Path) -> None:
+    """Download one file through a private temporary file, verify it, move it in.
+
+    Each call writes its own ``*.part`` file, so concurrent downloads of one
+    set (e.g. every rank of a job) never share a partial file; the move is
+    atomic and the bytes are identical, so the last one in wins harmlessly.
+    """
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        handle, name = tempfile.mkstemp(
+            dir=cache, prefix=f"{spec.name}.", suffix=".part"
+        )
+    except OSError as exc:
+        raise ValidationError(
+            f"could not write the cache folder {cache}: {exc}; set {CACHE_ENV} "
+            "to a writable folder, or put the files somewhere and pass root="
+        ) from exc
+    partial = Path(name)
+    try:
         try:
             with (
-                urllib.request.urlopen(entry.url + spec.name) as response,
-                partial.open("wb") as handle,
+                os.fdopen(handle, "wb") as out,
+                urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_S) as response,
             ):
-                shutil.copyfileobj(response, handle)
-        except (urllib.error.URLError, OSError) as exc:
-            partial.unlink(missing_ok=True)
-            raise ValidationError(
-                f"could not fetch {entry.url + spec.name}: {exc}"
-            ) from exc
-        try:
-            _check_file(spec, partial)
-        except FormatError:
-            partial.unlink()
-            raise
-        partial.replace(target)
-    return _verified(entry, cache)
+                shutil.copyfileobj(response, out)
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+            raise ValidationError(f"could not fetch {url}: {exc}") from exc
+        _check_file(spec, partial)
+        partial.replace(cache / spec.name)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def _not_found(entry: ReferenceSet, places: tuple[Path, ...], searched: bool) -> str:

@@ -1,8 +1,12 @@
 """Tests for polyequil.reference: the registry, the search, and the refusals."""
 
 import hashlib
+import http.client
+import io
 import shutil
 import tempfile
+import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -66,6 +70,7 @@ def fake_set(files: tuple[Path, ...], *, url: str | None = None) -> ReferenceSet
         n_frames=4,
         frame_selection="every 10 steps",
         equilibrated_after=0.0,
+        equilibrated_after_provisional=False,
         notes="none",
         checkout=None,
         url=url,
@@ -87,6 +92,12 @@ def registered(monkeypatch, isolated):
     entry = fake_set(files)
     monkeypatch.setattr(reference, "REFERENCE_SETS", {**REFERENCE_SETS, FAKE: entry})
     return files
+
+
+def replaced(entry: ReferenceSet, **change) -> ReferenceSet:
+    """A copy of ``entry`` with some fields changed (validated again)."""
+    fields = {name: getattr(entry, name) for name in entry.__slots__}
+    return ReferenceSet(**{**fields, **change})
 
 
 def forbid_network(monkeypatch):
@@ -236,16 +247,12 @@ def test_without_download_no_url_is_opened(isolated, monkeypatch):
     forbid_network(monkeypatch)
     entry = REFERENCE_SETS["kg_N20_k0"]
     monkeypatch.setattr(
-        reference, "REFERENCE_SETS", {"kg_N20_k0": _without_checkout(entry)}
+        reference,
+        "REFERENCE_SETS",
+        {"kg_N20_k0": replaced(entry, checkout="no/such/folder")},
     )
     with pytest.raises(ValidationError, match=r"download=True"):
         reference_paths()
-
-
-def _without_checkout(entry: ReferenceSet) -> ReferenceSet:
-    """The same set as an installed wheel sees it: no checkout folder."""
-    fields = {name: getattr(entry, name) for name in entry.__slots__}
-    return ReferenceSet(**{**fields, "checkout": "no/such/folder"})
 
 
 def test_wrong_checksum_names_the_file(registered, isolated):
@@ -281,18 +288,22 @@ def test_corrupt_copy_is_not_skipped_for_a_later_place(registered, isolated):
         ({"url": "https://example.org/no-slash"}, "end with '/'"),
         ({"equilibrated_after": -1.0}, "equilibrated_after"),
         ({"n_frames": 0}, "n_frames"),
+        ({"n_chains": -1}, "n_chains"),
+        ({"n_beads_per_chain": 0}, "n_beads_per_chain"),
+        ({"density": -0.85}, "density"),
+        ({"temperature": 0.0}, "temperature"),
+        ({"dt": 0.0}, "dt"),
+        ({"box_length": float("nan")}, "box_length"),
     ],
 )
 def test_reference_set_refuses_bad_fields(change, match):
-    fields = {name: getattr(N20, name) for name in N20.__slots__}
     with pytest.raises(ValidationError, match=match):
-        ReferenceSet(**{**fields, **change})
+        replaced(N20, **change)
 
 
 def test_reference_set_refuses_duplicate_files():
-    fields = {name: getattr(N20, name) for name in N20.__slots__}
     with pytest.raises(ValidationError, match="twice"):
-        ReferenceSet(**{**fields, "files": (N20.files[0], N20.files[0])})
+        replaced(N20, files=(N20.files[0], N20.files[0]))
 
 
 @pytest.mark.parametrize(
@@ -303,6 +314,10 @@ def test_reference_set_refuses_duplicate_files():
         ("a.h5", "0" * 64, 0, "size"),
         ("sub/a.h5", "0" * 64, 1, "plain file name"),
         ("", "0" * 64, 1, "plain file name"),
+        ("..", "0" * 64, 1, "plain file name"),
+        (".", "0" * 64, 1, "plain file name"),
+        ("a\\b.h5", "0" * 64, 1, "plain file name"),
+        ("C:x.h5", "0" * 64, 1, "plain file name"),
     ],
 )
 def test_reference_file_refuses_bad_fields(name, digest, size, match):
@@ -346,9 +361,172 @@ def test_download_reports_an_unreachable_url(served):
         reference_paths(FAKE, download=True)
 
 
+def no_partial_files(folder: Path) -> bool:
+    """True if no download leftover (``*.part``) is in ``folder``."""
+    return not folder.exists() or not list(folder.glob("*.part"))
+
+
+class SlowResponse(io.BytesIO):
+    """A response that hands out its bytes in small, slow pieces."""
+
+    def read(self, size=-1):
+        time.sleep(0.001)
+        return super().read(256)
+
+
+def serve_with(monkeypatch, make_response):
+    """Replace urlopen with ``make_response(url)``; record each call's timeout."""
+    calls = []
+
+    def fake(url, *, timeout=None):
+        calls.append(timeout)
+        return make_response(url)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    return calls
+
+
+def local_bytes(url: str) -> bytes:
+    return Path(urllib.request.url2pathname(url.removeprefix("file://"))).read_bytes()
+
+
+def test_download_uses_a_timeout(served, monkeypatch):
+    """A stalled connection must not hang the loader forever."""
+    calls = serve_with(monkeypatch, lambda url: io.BytesIO(local_bytes(url)))
+    reference_paths(FAKE, download=True)
+    assert calls == [reference.DOWNLOAD_TIMEOUT_S] * len(served)
+    assert 0 < reference.DOWNLOAD_TIMEOUT_S < 600
+
+
+def test_download_reports_a_dropped_connection_and_keeps_nothing(served, monkeypatch):
+    """An HTTPException (not an OSError) is reported, and no .part is left."""
+
+    class Dropped(io.BytesIO):
+        def read(self, size=-1):
+            raise http.client.IncompleteRead(b"partial")
+
+    serve_with(monkeypatch, lambda url: Dropped())
+    with pytest.raises(ValidationError, match=r"could not fetch"):
+        reference_paths(FAKE, download=True)
+    assert no_partial_files(reference_cache(FAKE))
+
+
+def test_interrupted_download_leaves_no_partial_file(served, monkeypatch):
+    class Interrupted(io.BytesIO):
+        def read(self, size=-1):
+            raise KeyboardInterrupt
+
+    serve_with(monkeypatch, lambda url: Interrupted())
+    with pytest.raises(KeyboardInterrupt):
+        reference_paths(FAKE, download=True)
+    assert no_partial_files(reference_cache(FAKE))
+
+
+def test_concurrent_downloads_both_succeed(served, monkeypatch):
+    """Two processes (here threads) filling a cold cache at once both succeed."""
+    serve_with(monkeypatch, lambda url: SlowResponse(local_bytes(url)))
+    results, errors = [], []
+
+    def fetch():
+        try:
+            results.append(reference_paths(FAKE, download=True))
+        except Exception as exc:  # any error is a failure, reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=fetch) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert results[0] == results[1]
+    assert [sha256(p) for p in results[0]] == [sha256(p) for p in served]
+    assert no_partial_files(reference_cache(FAKE))
+
+
+def test_download_with_root_is_refused(served, isolated):
+    """root= is searched alone, so download=True could never be used: say so."""
+    with pytest.raises(ValidationError, match="root"):
+        reference_paths(FAKE, root=isolated / "served", download=True)
+
+
+def test_corrupt_cache_copy_says_delete_and_retry(served):
+    cached = reference_cache(FAKE)
+    shutil.copytree(served[0].parent, cached)
+    (cached / served[0].name).write_bytes(b"x" * served[0].stat().st_size)
+    with pytest.raises(FormatError, match="delete it and retry"):
+        reference_paths(FAKE, download=True)
+
+
+def test_regression_D135_unwritable_cache_raises_validation_error(served, monkeypatch):
+    """D-135: a cache folder that cannot be created raised a raw OSError."""
+    blocker = reference_cache(FAKE).parents[1]  # XDG_CACHE_HOME itself
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_bytes(b"a file where the cache folder should be")
+    with pytest.raises(ValidationError, match=r"cache folder.*XDG_CACHE_HOME"):
+        reference_paths(FAKE, download=True)
+
+
+@given(level=st.integers(0, 2))
+@example(level=0)  # D-135 repro: XDG_CACHE_HOME is a file
+def test_any_unwritable_cache_level_raises_validation_error(level):
+    """A file at any level of the cache path gives ValidationError naming it."""
+    with tempfile.TemporaryDirectory() as base, pytest.MonkeyPatch.context() as mp:
+        base_path = Path(base)
+        mp.delenv(reference.REFERENCE_ENV, raising=False)
+        mp.setenv("XDG_CACHE_HOME", str(base_path / "cache"))
+        files = fake_files(base_path / "served", 1)
+        entry = fake_set(files, url=(base_path / "served").as_uri() + "/")
+        mp.setattr(reference, "REFERENCE_SETS", {FAKE: entry})
+        cache = reference_cache(FAKE)
+        blocker = (cache.parents[1], cache.parents[0], cache)[level]
+        blocker.parent.mkdir(parents=True, exist_ok=True)
+        blocker.write_bytes(b"not a folder")
+        with pytest.raises(ValidationError, match=r"XDG_CACHE_HOME") as info:
+            reference_paths(FAKE, download=True)
+        assert str(reference_cache(FAKE)) in str(info.value)
+
+
+def test_root_and_environment_expand_the_home_folder(registered, isolated, monkeypatch):
+    monkeypatch.setenv("HOME", str(isolated))
+    assert reference_paths(FAKE, root="~/data") == registered
+    monkeypatch.setenv(reference.REFERENCE_ENV, "~/data")
+    assert reference_paths(FAKE) == registered
+
+
+def test_installed_package_lists_no_checkout_folder(isolated, monkeypatch, tmp_path):
+    """Without a pyproject.toml beside it, the package is not in a checkout."""
+    forbid_network(monkeypatch)
+    monkeypatch.setattr(reference, "_CHECKOUT", tmp_path / "site-packages")
+    with pytest.raises(ValidationError) as info:
+        reference_paths()
+    assert "site-packages" not in str(info.value)
+
+
+def test_reference_cache_refuses_an_unknown_name():
+    with pytest.raises(ValidationError, match="unknown reference set"):
+        reference_cache("../../etc")
+
+
+def test_provisional_equilibration_times_are_flagged():
+    assert not N20.equilibrated_after_provisional
+    for name in ("kg_N50_k0", "kg_N50_k1.5"):
+        entry = REFERENCE_SETS[name]
+        assert entry.equilibrated_after_provisional
+        assert "MSID" in entry.notes
+        assert "220-frame" in entry.notes
+
+
 # ============================================================
 # PROPERTIES
 # ============================================================
+
+
+@pytest.fixture(scope="module")
+def flip_source(tmp_path_factory):
+    """Two small replica files, written once, and their registry entry."""
+    files = fake_files(tmp_path_factory.mktemp("flip"))
+    return fake_set(files), [p.read_bytes() for p in files]
 
 
 @given(
@@ -357,17 +535,18 @@ def test_download_reports_an_unreachable_url(served):
     mask=st.integers(1, 255),
 )
 @example(which=0, offset=0.0, mask=1)  # the HDF5 signature byte
-def test_any_flipped_byte_is_reported(which, offset, mask):
+def test_any_flipped_byte_is_reported(flip_source, which, offset, mask):
     """One changed byte anywhere in any file raises FormatError naming it."""
+    entry, contents = flip_source
     with tempfile.TemporaryDirectory() as folder:
-        files = fake_files(Path(folder) / "data")
-        entry = fake_set(files)
-        path = files[which]
-        data = bytearray(path.read_bytes())
+        for spec, data in zip(entry.files, contents, strict=True):
+            (Path(folder) / spec.name).write_bytes(data)
+        path = Path(folder) / entry.files[which].name
+        data = bytearray(contents[which])
         data[int(offset * len(data))] ^= mask
         path.write_bytes(bytes(data))
         with pytest.raises(FormatError, match=path.name):
-            reference._verified(entry, Path(folder) / "data")
+            reference._verified(entry, Path(folder))
 
 
 @given(n=st.integers(1, 4), which=st.sampled_from(["root", "env", "sub", "cache"]))

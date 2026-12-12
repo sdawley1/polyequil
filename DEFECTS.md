@@ -969,3 +969,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** an unhelpful failure, and the other sets of one invocation skipped; no wrong number.
 - **Regression test:** `test_regression_D094_an_analysis_failure_names_the_set_and_exits_1` and the property test `test_main_turns_every_package_error_into_exit_1` (the repro's EnsembleError pinned by `@example`), tests/test_artifact_response_driver.py
 - **Fix:** `main` reports any package error (PolyequilError) of a set, as `main_analyse` does, and goes on to the next set.
+
+## D-135 — reference_paths(download=True) raises a raw OSError when the cache folder cannot be made
+- **Found:** 2026-12-12, in the standards review of WP11 (reference-data loader, P5)
+- **Status:** fixed
+- **Where:** src/polyequil/reference.py (`_download`: `cache.mkdir` outside the guarded block)
+- **Symptom:** the docstring of `reference_paths` promises ValidationError when a download fails, but a cache folder that cannot be created (XDG_CACHE_HOME is a file, or a read-only home) raised a bare NotADirectoryError or PermissionError before any URL was opened. A read-only existing cache gave a ValidationError that blamed the URL ("could not fetch ...") for a local write failure.
+- **Repro:** `XDG_CACHE_HOME=/dev/null/x`, a set with a URL found nowhere: `reference_paths(name, download=True)` raises `NotADirectoryError: [Errno 20] Not a directory: '/dev/null/x/polyequil/<name>'` (expected ValidationError naming the cache folder and XDG_CACHE_HOME).
+- **Impact:** an unhelpful error type and message on first download; no wrong data.
+- **Regression test:** tests/test_reference.py::test_regression_D135_unwritable_cache_raises_validation_error; property test `test_any_unwritable_cache_level_raises_validation_error` (a file at each level of the cache path, the repro pinned by `@example`)
+- **Fix:** the folder is made, and each download's temporary file opened, inside one guard that raises ValidationError naming the cache folder and XDG_CACHE_HOME; fetch failures (URLError, HTTPException, OSError while reading) keep their own "could not fetch" message.
