@@ -10,6 +10,21 @@ version and date.
 
 ### Added
 
+- `polyequil.reference`: the registry of reference trajectory sets
+  (`REFERENCE_SETS`: files with SHA-256 and size, and the system's metadata,
+  including from when it is equilibrated), `reference_paths` and
+  `reference_ensemble`. Files are found under an explicit `root`, else
+  `POLYEQUIL_REFERENCE`, the source checkout or the user cache, and every
+  byte is verified; a mismatch raises `FormatError` naming the file.
+  `download=True` fetches a set with a URL into the cache (standard library
+  only). `kg_N20_k0` is `trajectories/ex`, with a URL pinned to a commit; the
+  N = 50 sets are registered with `url=None` (not distributed yet) and a
+  provisional t_eq (`equilibrated_after_provisional`). Downloads use a private
+  temporary file and a timeout, so they are safe to interrupt or run in
+  parallel (WP11, #45).
+- `examples/tutorial.ipynb` and `docs/tutorial.md`: a guided tour on
+  `kg_N20_k0`, committed without outputs and run by `tests/test_tutorial.py`
+  (WP11, #45).
 - `polyequil.power_analysis` and the command `polyequil-power-analysis`: the
   dense continuation of the power analysis. Every finished production of a
   run set (any model; one temperature per invocation) is continued from its
@@ -309,6 +324,10 @@ version and date.
   which catches a slow mode one trajectory cannot show. The rules are in
   `conventions.py`, chosen by a sweep over AR(1) and two-time-scale series;
   check T7 is a test (WP5, #36).
+- `polyequil._run.finite_or_null`: a statistic that can be infinite is
+  written to a strict JSON record as null with a status that keeps its sign
+  and reason (`"+inf: ..."`); used by polyequil-chi and polyequil-kappa-t
+  (WP7, #43).
 
 ### Changed
 
@@ -479,6 +498,24 @@ version and date.
   `polyequil.melts.runset` (`MODELS`, `KG`, `TABLES`, `TDAMP`, the model's
   recorded variables), and the provenance of a replica of a model with a
   switch-on hashes `runset.py` too (WP7, #31).
+- `chi.json` and `kappa_T.json` are strict JSON and record `"schema": 2`. An
+  infinite `isotropy_z` (chi) or entry of `per_age.t_against_last_age`
+  (kappa_T) is written as null, with `isotropy_z_status` or the list
+  `per_age.t_against_last_age_status` beside it (`"+inf: ..."`, `"-inf:
+  ..."`; null for a finite value); every other key, including `pooled`, is
+  unchanged. A null value is never agreement (a null `isotropy_z` is the
+  largest disagreement of the two directions): read its status. A file of
+  before (no `schema`) may hold the token Infinity.
+  polyequil-kappa-t records its options in `OUT/options.json` before the
+  first run, as polyequil-chi does; an output directory made before that is
+  re-run with the options of its `kappa_T.json`. Both commands lock their
+  output directory (`OUT/.lock`); polyequil-kappa-t reports a set whose
+  directory is in use on stderr, goes on to the next set and exits 1, while
+  a refusal of its options (and of the set) still exits 2 and stops, as
+  before. Both remove the `chi.json` or `kappa_T.json` of before when they
+  take a set up. polyequil-kappa-t prints failed runs on stderr.
+  `polyequil.isothermal_compressibility.driver.main` takes `argv` like the
+  other commands (WP7, #43).
 
 ### Fixed
 
@@ -546,6 +583,59 @@ version and date.
   instead of ending with a traceback, and reads one made before the model
   and temperature were recorded as a Kremer-Grest file at T = 1, so that it
   is refused for a set of another model reached with `--out` (WP7, #31).
+- D-011, D-024: the pair-correlation tests compare pair counts through a
+  bracket at each bin edge (exact wherever no pair lies within 1e-12 of an
+  edge), so a bond of 0.97 on an edge at r_max = 0.97 no longer fails them
+  at random and then persistently from the local Hypothesis database;
+  `pair_correlation` is unchanged (WP4, #44).
+- D-055: `melts.volume.linear_strain` has the sign of the volume change to
+  the last bit on every platform, and exactly 0.0 for equal volumes; a ratio
+  that overflows, or is so small that the strain rounds to -1, raises
+  ValidationError instead of returning inf or -1.0 (D-095) (WP7, #44).
+- D-067, D-096: the test helpers `frame_from_unwrapped` and
+  `point_configuration` store positions in [lo, hi), as D-065 does for the
+  artifact operators (WP4, #44).
+- D-069: `SeparableAxes`, `PointSet`, `ObservableResult` and
+  `TimeResolvedResult` compare by value (every field exactly, NaN matching
+  NaN) and are not hashable; `==` raised or compared identity (WP3, #44).
+- D-071: `melts.cell.build_melt.chain_statistics` (and `cell_measurements`)
+  raise ValidationError naming `<R^2> = 0` for chains that all close on
+  themselves, not a bare ZeroDivisionError (WP7, #44).
+- D-072, D-099: `io.lammps.iter_dump` raises FormatError naming the frame
+  when a timestep, atom count, box bound or atom row is not numeric, and
+  `read_data` names the section of a row that is not numeric; both raised a
+  bare ValueError. The all-atom readers of `io.atomistic` share these
+  parsers and gain the same errors (WP7, #44).
+- D-100, D-101: `iter_dump` raises FormatError naming the frame for box
+  bounds that are not finite or have hi <= lo, a missing `id` column, or
+  column names that do not match the rows; `read_data` (and the all-atom
+  reader) for a missing or malformed `xlo xhi` line. They raised
+  ValidationError without the file, KeyError, ValueError or IndexError
+  (WP7, #44).
+- D-084: `chi.json` and `kappa_T.json` no longer write the token Infinity, which
+  strict JSON readers refuse, for a statistic with zero error; see "Changed"
+  (WP7, #43).
+- D-039: `polyequil-kappa-t` records its options before the first run, so the
+  runs an interrupted invocation left are no longer reused and recorded under
+  another `--root-seed`, `--discard` or `--run-time` (WP7, #43).
+- D-040: `polyequil-chi` and `polyequil-kappa-t` refuse a second invocation on
+  an output directory in use, which used to start every run twice (WP7, #43).
+- D-145: `polyequil-kappa-t` reports an analysis that refuses a set's logs (a
+  modulus that is not positive, an unreadable log) on stderr naming the set,
+  goes on to the next set and exits 1, instead of ending with a traceback
+  (WP7, #43).
+- D-146: `polyequil-kappa-t` reports a log without a column the fit reads,
+  and a two-point bulk modulus of 0, naming the set, instead of ending with
+  a KeyError or ZeroDivisionError traceback (WP7, #43).
+- D-147: a set whose `polyequil-kappa-t` output directory is in use no
+  longer stops the command before the sets after it (WP7, #43).
+- D-148: `polyequil-kappa-t` refuses an output directory holding runs that
+  neither `options.json` nor `kappa_T.json` describes, instead of recording
+  the present options as theirs (WP7, #43).
+- D-149: a re-run of `polyequil-chi` or `polyequil-kappa-t` that fails no
+  longer leaves the `chi.json` or `kappa_T.json` of before (WP7, #43).
+- D-150: `polyequil-chi` reports any package error or OSError of a set,
+  naming it, and goes on, instead of ending with a traceback (WP7, #43).
 
 ## [0.1.0] - 2026-11-25
 

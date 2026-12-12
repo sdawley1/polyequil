@@ -76,6 +76,22 @@ def random_walk_frame(
     )
 
 
+def wrapped_with_images(
+    unwrapped: np.ndarray, box: Box
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return positions in ``[lo, hi)`` and the int32 images that unwrap them.
+
+    ``x - n L`` can round a coordinate a hair below a face onto ``hi``, which
+    no image fixes; it is stored as the largest float below ``hi``, one ulp
+    off, as the artifact operators do (D-065, D-067).
+    """
+    images = box.image_flags(unwrapped)
+    wrapped = np.clip(
+        unwrapped - images * box.lengths, box.lo, np.nextafter(box.hi, box.lo)
+    )
+    return wrapped, images.astype(np.int32)
+
+
 def frame_from_unwrapped(
     unwrapped: np.ndarray,
     topology: ChainTopology,
@@ -87,8 +103,7 @@ def frame_from_unwrapped(
     units: str = "lj",
 ) -> ChainConfiguration:
     """Return a frame storing ``unwrapped`` wrapped into the box, with exact images."""
-    images = box.image_flags(unwrapped).astype(np.int32)
-    wrapped = unwrapped - images * box.lengths
+    wrapped, images = wrapped_with_images(unwrapped, box)
     return ChainConfiguration(
         box, wrapped, images, topology, step, step * dt, v, units=units
     )
@@ -167,9 +182,8 @@ def synthetic(tmp_path: Path) -> Path:
 
 def point_configuration(positions: np.ndarray, box: Box) -> ChainConfiguration:
     """Return unbonded points (one-bead chains) stored wrapped with images."""
-    images = box.image_flags(positions).astype(np.int32)
+    wrapped, images = wrapped_with_images(positions, box)
     topology = linear_chains(np.ones(len(positions), dtype=np.int64))
-    wrapped = positions - images * box.lengths
     return ChainConfiguration(box, wrapped, images, topology, 0, 0.0)
 
 
@@ -363,6 +377,11 @@ def write_dcd(
             body += mark + np.asarray(x[:, k], dtype="<f4").tobytes() + mark
     path.write_bytes(head + body)
     return path
+
+
+def strict_json(text: str) -> Any:
+    """Parse JSON as a strict reader does: NaN and Infinity are not JSON."""
+    return json.loads(text, parse_constant=pytest.fail)
 
 
 def frc_msid(n, c, b=1.0):
