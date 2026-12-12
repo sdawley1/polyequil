@@ -1,0 +1,387 @@
+import math
+import pickle
+
+import numpy as np
+import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
+
+from polyequil.conventions import (
+    CROSSING_TIME,
+    END_TO_END_RELAXATION_LEVEL,
+)
+from polyequil.errors import ValidationError
+from polyequil.indices import Estimate
+from polyequil.observables.relaxation import (
+    BEFORE_FIRST_LAG,
+    CROSSED,
+    NOT_REACHED,
+    STATUSES,
+    CrossingTime,
+    crossing_time,
+)
+from tests.strategies import crossing_cases, power_law_cases
+
+LEVEL = END_TO_END_RELAXATION_LEVEL
+H1_LAGS = np.array([0.0, 1.0, 2.0, 4.0])
+H1_CURVES = np.array([[0.0, 1.0, 2.0, 4.0], [0.0, 2.0, 4.0, 8.0]])
+# O1: per-replica diffusion, g3_r = 6 D_r t, crossing the level R_r.
+O1_LAGS = np.geomspace(0.5, 500.0, 12)
+O1_D = np.array([0.010, 0.013, 0.008, 0.011, 0.009])
+O1_LEVEL = np.array([9.0, 8.5, 9.5, 9.2, 8.8])
+O1_CURVES = 6.0 * O1_D[:, None] * O1_LAGS
+
+
+# ============================================================
+# conventions
+# ============================================================
+
+
+def test_end_to_end_level_is_one_over_e():
+    assert math.exp(-1.0) == END_TO_END_RELAXATION_LEVEL
+
+
+# ============================================================
+# crossing_time: exact hand cases
+# ============================================================
+
+
+def test_h1_two_replicas_linear():
+    got = crossing_time(H1_LAGS, H1_CURVES, 3.0, direction="rising")
+    np.testing.assert_allclose(got.per_replica, [3.0, 1.5], rtol=1e-12)
+    assert got.status.tolist() == [CROSSED, CROSSED]
+    np.testing.assert_array_equal(got.lower, [2.0, 1.0])
+    np.testing.assert_array_equal(got.upper, [4.0, 2.0])
+    assert got.crossing_count.tolist() == [1, 1]
+    np.testing.assert_allclose(got.tau.value, 2.25, rtol=1e-12)
+    np.testing.assert_allclose(got.tau.error, 0.75, rtol=1e-12)
+    assert got.tau.value.shape == ()
+    assert got.convention == CROSSING_TIME
+    assert (got.direction, got.interpolation) == ("rising", "linear")
+    np.testing.assert_array_equal(got.level, [3.0, 3.0])
+    assert got.resolved.tolist() == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("interpolation", "expected"), [("log-log", 9.0), ("linear", 10.0)]
+)
+def test_h2_square_root(interpolation, expected):
+    got = crossing_time(
+        [1.0, 4.0, 16.0],
+        [1.0, 2.0, 4.0],
+        3.0,
+        direction="rising",
+        interpolation=interpolation,
+    )
+    np.testing.assert_allclose(got.per_replica, [expected], rtol=1e-12)
+    assert (got.lower[0], got.upper[0]) == (4.0, 16.0)
+
+
+@pytest.mark.parametrize(
+    ("interpolation", "expected", "rtol"),
+    [("log-linear", 2.0, 1e-12), ("linear", 2.244918662403709, 1e-9)],
+)
+def test_h3_one_exponential(interpolation, expected, rtol):
+    lags = np.array([0.0, 1.0, 3.0])
+    got = crossing_time(
+        lags,
+        np.exp(-lags / 2.0),
+        LEVEL,
+        direction="falling",
+        interpolation=interpolation,
+    )
+    np.testing.assert_allclose(got.per_replica, [expected], rtol=rtol)
+    assert (got.lower[0], got.upper[0]) == (1.0, 3.0)
+
+
+def test_h4_not_reached_is_a_lower_bound():
+    got = crossing_time([1.0, 2.0], [0.1, 0.2], 1.0, direction="rising")
+    assert got.status.tolist() == [NOT_REACHED]
+    assert np.isnan(got.per_replica[0])
+    assert (got.lower[0], got.upper[0]) == (2.0, math.inf)
+    assert got.tau is None
+    assert got.lower_bound == 2.0 and got.upper_bound == math.inf
+    assert got.crossing_count.tolist() == [0]
+
+
+def test_h5_before_the_first_lag_is_an_upper_bound():
+    got = crossing_time([1.0, 2.0], [5.0, 6.0], 1.0, direction="rising")
+    assert got.status.tolist() == [BEFORE_FIRST_LAG]
+    assert np.isnan(got.per_replica[0])
+    assert (got.lower[0], got.upper[0]) == (0.0, 1.0)
+    assert got.tau is None
+
+
+def test_h6_exact_hit_gives_the_lag():
+    got = crossing_time([0.0, 1.0, 2.0], [0.0, 1.0, 2.0], 1.0, direction="rising")
+    assert got.per_replica[0] == 1.0
+    assert (got.lower[0], got.upper[0]) == (0.0, 1.0)
+
+
+def test_h7_recrossing_reports_the_first():
+    got = crossing_time(
+        [0.0, 1.0, 2.0, 3.0], [0.0, 2.0, 0.5, 3.0], 1.0, direction="rising"
+    )
+    np.testing.assert_allclose(got.per_replica, [0.5], rtol=1e-12)
+    assert got.crossing_count.tolist() == [3]
+
+
+def test_h8_one_replica_short_gives_bounds_only():
+    curves = np.vstack([H1_CURVES, [0.0, 0.1, 0.2, 0.3]])
+    got = crossing_time(H1_LAGS, curves, 3.0, direction="rising")
+    assert got.status.tolist() == [CROSSED, CROSSED, NOT_REACHED]
+    assert got.tau is None
+    assert got.lower_bound == (3.0 + 1.5 + 4.0) / 3
+    assert got.upper_bound == math.inf
+
+
+def test_h9_one_replica_has_no_error_bar():
+    got = crossing_time(H1_LAGS, H1_CURVES[0], 3.0, direction="rising")
+    np.testing.assert_allclose(got.per_replica, [3.0], rtol=1e-12)
+    assert got.tau is None
+    assert got.lower_bound == got.upper_bound == got.per_replica[0]
+
+
+def test_h10_huge_values_do_not_overflow():
+    got = crossing_time([1.0, 3.0], [-1e308, 1e308], 0.0, direction="rising")
+    np.testing.assert_allclose(got.per_replica, [2.0], rtol=1e-12)
+
+
+@pytest.mark.parametrize("value", [1.0, 1e300])
+def test_h11_adjacent_doubles_cross_at_the_upper_lag(value):
+    """With 1e300 the two logs coincide: the zero-denominator branch."""
+    curve = [value, np.nextafter(value, 2 * value)]
+    got = crossing_time(
+        [1.0, 2.0], curve, curve[1], direction="rising", interpolation="log-log"
+    )
+    assert got.status.tolist() == [CROSSED]
+    assert got.per_replica[0] == 2.0
+
+
+# ============================================================
+# crossing_time: analytic oracles
+# ============================================================
+
+
+@pytest.mark.parametrize("interpolation", ["linear", "log-log"])
+def test_o1_diffusion_per_replica_with_an_exact_error_bar(interpolation):
+    got = crossing_time(
+        O1_LAGS,
+        O1_CURVES,
+        O1_LEVEL,
+        direction="rising",
+        interpolation=interpolation,
+    )
+    exact = O1_LEVEL / (6.0 * O1_D)
+    np.testing.assert_allclose(got.per_replica, exact, rtol=1e-12)
+    np.testing.assert_allclose(got.tau.value, exact.mean(), rtol=1e-12)
+    np.testing.assert_allclose(
+        got.tau.error, exact.std(ddof=1) / np.sqrt(5), rtol=1e-12
+    )
+
+
+@given(power_law_cases())
+@example((np.array([1.0, 4.0, 16.0]), 1.0, 0.5, 2.0))  # level on the grid
+def test_p1_log_log_is_exact_for_a_power_law(case):
+    lags, amplitude, alpha, level = case
+    got = crossing_time(
+        lags,
+        amplitude * lags**alpha,
+        level,
+        direction="rising",
+        interpolation="log-log",
+    )
+    assert got.status.tolist() == [CROSSED]
+    np.testing.assert_allclose(
+        got.per_replica, [(level / amplitude) ** (1 / alpha)], rtol=1e-9
+    )
+
+
+def _first_past(y, level, sign):
+    """Index of the first point at or past the level, or None (a plain loop)."""
+    for j, value in enumerate(y):
+        if (value >= level) if sign > 0 else (value <= level):
+            return j
+    return None
+
+
+@given(crossing_cases())
+@example(
+    (np.array([0.0, 1.0, 2.0, 3.0]), np.array([[0.0, 2.0, 0.5, 3.0]]), [1.0], "rising")
+)
+@example((np.array([1.0, 3.0]), np.array([[-1e308, 1e308]]), [0.0], "rising"))
+def test_p2_statuses_and_brackets_follow_the_data(case):
+    lags, curves, level, direction = case
+    got = crossing_time(lags, curves, level, direction=direction)
+    sign = 1 if direction == "rising" else -1
+    for r, y in enumerate(curves):
+        assert got.status[r] in STATUSES
+        first = _first_past(y, level[r], sign)
+        if first is None:
+            assert got.status[r] == NOT_REACHED
+            assert (got.lower[r], got.upper[r]) == (lags[-1], math.inf)
+        elif first == 0:
+            assert got.status[r] == BEFORE_FIRST_LAG
+            assert (got.lower[r], got.upper[r]) == (0.0, lags[0])
+        else:
+            assert got.status[r] == CROSSED
+            assert (got.lower[r], got.upper[r]) == (lags[first - 1], lags[first])
+            assert got.lower[r] <= got.per_replica[r] <= got.upper[r]
+    every = all(s == CROSSED for s in got.status)
+    assert (got.tau is None) == (len(curves) < 2 or not every)
+
+
+def _same_crossings(a, b, rtol=0.0):
+    assert a.status.tolist() == b.status.tolist()
+    assert a.crossing_count.tolist() == b.crossing_count.tolist()
+    for name in ("per_replica", "lower", "upper"):
+        np.testing.assert_allclose(getattr(a, name), getattr(b, name), rtol=rtol)
+
+
+@given(crossing_cases(), st.sampled_from([0.25, 0.5, 2.0, 4.0, 1024.0]))
+@example(
+    (np.array([0.0, 1.0, 2.0, 4.0]), H1_CURVES, np.array([3.0, 3.0]), "rising"), 4.0
+)
+def test_p3_invariances(case, factor):
+    lags, curves, level, direction = case
+    got = crossing_time(lags, curves, level, direction=direction)
+    stretched = crossing_time(lags * factor, curves, level, direction=direction)
+    assert stretched.status.tolist() == got.status.tolist()
+    for name in ("per_replica", "lower", "upper"):
+        np.testing.assert_allclose(
+            getattr(stretched, name), getattr(got, name) * factor, rtol=1e-12
+        )
+    scaled = crossing_time(lags, curves * factor, level * factor, direction=direction)
+    _same_crossings(scaled, got)
+    other = "falling" if direction == "rising" else "rising"
+    mirrored = crossing_time(lags, -curves, -level, direction=other)
+    _same_crossings(mirrored, got)
+    order = np.arange(len(curves))[::-1]
+    permuted = crossing_time(lags, curves[order], level[order], direction=direction)
+    np.testing.assert_array_equal(permuted.per_replica, got.per_replica[order])
+    if got.tau is not None:
+        np.testing.assert_allclose(permuted.tau.value, got.tau.value, rtol=1e-12)
+        np.testing.assert_allclose(permuted.tau.error, got.tau.error, rtol=1e-12)
+
+
+@given(st.floats(0.5, 50.0), st.floats(1.1, 3.0), st.floats(0.0, 0.99))
+@example(2.0, 2.0, 0.5)
+def test_p4_log_linear_is_exact_for_one_exponential(tau0, ratio, offset):
+    lags = np.concatenate([[0.0], tau0 * ratio ** (np.arange(-4.0, 5.0) + offset)])
+    got = crossing_time(
+        lags,
+        np.exp(-lags / tau0),
+        LEVEL,
+        direction="falling",
+        interpolation="log-linear",
+    )
+    assert got.status.tolist() == [CROSSED]
+    np.testing.assert_allclose(got.per_replica, [tau0], rtol=1e-9)
+
+
+@given(
+    crossing_cases(),
+    st.sampled_from(["lags", "curves", "level"]),
+    st.integers(0, 63),
+    st.sampled_from([math.nan, math.inf, -math.inf]),
+)
+@example(
+    (H1_LAGS, H1_CURVES.copy(), np.array([3.0, 3.0]), "rising"), "curves", 1, math.nan
+)
+def test_p5_a_non_finite_entry_is_refused(case, where, index, bad):
+    lags, curves, level, direction = case
+    arrays = {"lags": lags.copy(), "curves": curves.copy(), "level": level.copy()}
+    flat = arrays[where].reshape(-1)
+    flat[index % flat.size] = bad
+    with pytest.raises(ValidationError, match="finite"):
+        crossing_time(**arrays, direction=direction)
+
+
+# ============================================================
+# crossing_time: error contracts
+# ============================================================
+
+
+@pytest.mark.parametrize(
+    ("lags", "curves", "level", "kwargs", "match"),
+    [
+        ([[0.0, 1.0]], [0.0, 1.0], 0.5, {}, "1-D"),
+        ([0.0], [0.0], 0.5, {}, "at least 2"),
+        ([-1.0, 1.0], [0.0, 1.0], 0.5, {}, "negative"),
+        ([0.0, 1.0, 1.0], [0.0, 1.0, 2.0], 0.5, {}, "strictly increasing"),
+        ([True, False], [0.0, 1.0], 0.5, {}, "lags"),
+        (["0", "1"], [0.0, 1.0], 0.5, {}, "lags"),
+        ([0.0, 1.0], np.zeros((1, 1, 2)), 0.5, {}, "curves"),
+        ([0.0, 1.0], [0.0, 1.0, 2.0], 0.5, {}, "curves"),
+        ([0.0, 1.0], np.zeros((0, 2)), 0.5, {}, "replica"),
+        ([0.0, 1.0], np.zeros((2, 2)), [0.5, 0.5, 0.5], {}, "level"),
+        ([0.0, 1.0], [0.0, 1.0], 0.5, {"direction": "up"}, "up"),
+        ([0.0, 1.0], [0.0, 1.0], 0.5, {"interpolation": "cubic"}, "cubic"),
+        ([0.0, 1.0], [0.0, 1.0], 0.5, {"interpolation": "log-log"}, "lag 0"),
+        (
+            [0.0, 1.0],
+            [1.0, -0.2],
+            LEVEL,
+            {"direction": "falling", "interpolation": "log-linear"},
+            r"-0\.2",
+        ),
+        (
+            [0.0, 1.0],
+            [1.0, -0.2],
+            0.0,
+            {"direction": "falling", "interpolation": "log-linear"},
+            "level",
+        ),
+    ],
+)
+def test_crossing_time_refuses_bad_input(lags, curves, level, kwargs, match):
+    kwargs = {"direction": "rising", **kwargs}
+    with pytest.raises(ValidationError, match=match):
+        crossing_time(lags, curves, level, **kwargs)
+
+
+def _fields(result):
+    return {name: getattr(result, name) for name in CrossingTime.__slots__}
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"lower": [2.0]}, "lower"),
+        ({"status": [CROSSED, "lost"]}, "status"),
+        ({"status": [CROSSED, NOT_REACHED]}, "per_replica"),
+        ({"per_replica": [3.0, 2.5]}, "bracket"),
+        (
+            {
+                "tau": Estimate(np.asarray(2.0), np.asarray(0.5)),
+                "status": [CROSSED, NOT_REACHED],
+                "per_replica": [3.0, np.nan],
+            },
+            "tau",
+        ),
+        ({"direction": "up"}, "direction"),
+        ({"interpolation": "cubic"}, "interpolation"),
+        ({"convention": ""}, "convention"),
+    ],
+)
+def test_crossing_time_type_checks_its_fields(change, match):
+    fields = _fields(crossing_time(H1_LAGS, H1_CURVES, 3.0, direction="rising"))
+    if change.get("status") == [CROSSED, NOT_REACHED] and "tau" not in change:
+        fields["tau"] = None
+    with pytest.raises(ValidationError, match=match):
+        CrossingTime(**{**fields, **change})
+
+
+def test_crossing_time_compares_and_pickles():
+    got = crossing_time(H1_LAGS, H1_CURVES, 3.0, direction="rising")
+    short = crossing_time([1.0, 2.0], [[0.1, 0.2], [0.1, 0.2]], 1.0, direction="rising")
+    assert got == crossing_time(H1_LAGS, H1_CURVES, 3.0, direction="rising")
+    assert short == crossing_time(
+        [1.0, 2.0], [[0.1, 0.2], [0.1, 0.2]], 1.0, direction="rising"
+    )
+    assert got != short
+    for result in (got, short):
+        back = pickle.loads(pickle.dumps(result))
+        assert back == result
+        assert not back.per_replica.flags.writeable
+        assert not back.status.flags.writeable

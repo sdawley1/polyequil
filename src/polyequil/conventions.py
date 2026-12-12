@@ -132,6 +132,69 @@ END_TO_END_AUTOCORRELATION: str = (
     "remove, so not for one or a few chains"
 )
 
+# ----- relaxation times read from the dynamics, and the Rouse check (WP5) -----
+CROSSING_INTERPOLATIONS: dict[str, str] = {
+    "linear": "y linear in t between the two lags",
+    "log-log": (
+        "log y linear in log t, exact for a power law; both lags and both "
+        "values (and the level) must be positive"
+    ),
+    "log-linear": (
+        "log y linear in t, exact for one exponential; both values (and the "
+        "level) must be positive"
+    ),
+}
+CROSSING_TIME: str = (
+    "per replica, the first lag at which the curve is at or past the level "
+    "(rising: y >= level; falling: y <= level), interpolated between that lag "
+    "and the one before it (CROSSING_INTERPOLATIONS), so it lies between those "
+    "two lags; never extrapolated: a curve that does not reach the level within "
+    "the lags gives the last lag as a lower bound (not_reached), and one at or "
+    "past the level at the first lag gives that lag as an upper bound "
+    "(before_first_lag); the estimate is the mean over replicas with standard "
+    "error std(ddof 1) / sqrt M, given only when every replica crossed and "
+    "M >= 2; it is the mean of the replicas' crossings, which differs from the "
+    "crossing of the mean curve at second order in the replica noise; the "
+    "interpolation error is the same in every replica, so it is not in the "
+    "standard error: the bracketing lags bound it"
+)
+END_TO_END_RELAXATION_LEVEL: float = 0.36787944117144233  # exp(-1)
+CHAIN_RELAXATION_TIME: str = (
+    "tau*: g3(tau*) = <R_g^2> (CROSSING_TIME, rising); g3 as msd returns it "
+    "(MSD_KINDS, MSD) and <R_g^2> the same replica's mean over chains and over "
+    "the frames of the same window; with the system's centre of mass subtracted "
+    "g3 is (1 - 1/C) of the chains' own for C independent chains, so tau* is "
+    "longer by about 1/C, not corrected; a Rouse chain of N beads has tau* = "
+    "tau_R (N^2 - 1) sin^2(pi / 2N) / 3, which tends to (pi^2 / 12) tau_R"
+)
+END_TO_END_RELAXATION_TIME: str = (
+    "tau_ee: C_ee(tau_ee) = exp(-1) (CROSSING_TIME, falling), C_ee of "
+    "END_TO_END_AUTOCORRELATION, whose negative bias makes tau_ee slightly "
+    "short; a Rouse chain has tau_ee = 0.8097 tau_R at N = 50 and 0.7902 tau_R "
+    "for long chains (ROUSE_END_TO_END_AUTOCORRELATION)"
+)
+ROUSE_END_TO_END_AUTOCORRELATION: str = (
+    "discrete Rouse chain of N beads with free ends: C_ee(t) = sum over odd "
+    "p < N of cot^2(p pi / 2N) exp(-(t / tau_R) sin^2(p pi / 2N) / sin^2(pi / "
+    "2N)), divided by N (N - 1) / 2 (the sum of the weights); tau_R is the "
+    "longest relaxation time (mode 1), zeta b^2 / (12 k_B T sin^2(pi / 2N)), "
+    "which tends to zeta N^2 b^2 / (3 pi^2 k_B T); for N -> infinity C_ee(t) = "
+    "sum over odd p of (8 / (p^2 pi^2)) exp(-p^2 t / tau_R) (Doi and Edwards, "
+    "The Theory of Polymer Dynamics, section 4.1)"
+)
+ROUSE_TIME_EXPONENT: float = 2.0  # tau ~ N^2 for unentangled chains
+RELAXATION_TIME_SCALING: str = (
+    "tau = A N^nu by weighted least squares of ln tau on ln N over K >= 2 chain "
+    "lengths, weights (tau / se)^2 (first-order error of ln tau); se of nu = "
+    "1 / sqrt(sum w (ln N - weighted mean)^2), propagated from the errors of "
+    "the independent ensembles and not rescaled by chi2; chi2 = sum w "
+    "residual^2 with K - 2 degrees of freedom (none for two lengths); z = (nu - "
+    "expected) / se with expected ROUSE_TIME_EXPONENT, which holds below the "
+    "entanglement length only (about 3.4 above); z is a normal score although "
+    "each tau has M - 1 degrees of freedom, so with few replicas read it "
+    "against a t quantile"
+)
+
 BOND_ANGLES: dict[str, str] = {
     "bond": (
         "angle between consecutive bond vectors b1 = r_j - r_i, b2 = r_k - r_j of "

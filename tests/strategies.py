@@ -514,3 +514,35 @@ def sensitivity_samples(draw: st.DrawFn) -> tuple[np.ndarray, int]:
     t, m, k = draw(st.integers(1, 2)), draw(st.integers(2, 6)), draw(st.integers(2, 4))
     s0 = draw(hnp.arrays(np.float64, (t, m, k), elements=finite))
     return s0, draw(st.integers(0, k - 1))
+
+
+@st.composite
+def crossing_cases(
+    draw: st.DrawFn,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
+    """Curves of M in 1..5 replicas on L in 2..8 increasing lags, a level per
+    replica, and a direction: inputs of crossing_time."""
+    m, n = draw(st.integers(1, 5)), draw(st.integers(2, 8))
+    first = draw(st.floats(0.0, 10.0))
+    steps = draw(hnp.arrays(np.float64, n - 1, elements=st.floats(0.01, 10.0)))
+    lags = first + np.concatenate([[0.0], np.cumsum(steps)])
+    curves = draw(hnp.arrays(np.float64, (m, n), elements=finite))
+    level = draw(hnp.arrays(np.float64, m, elements=finite))
+    return lags, curves, level, draw(st.sampled_from(["rising", "falling"]))
+
+
+@st.composite
+def power_law_cases(
+    draw: st.DrawFn,
+) -> tuple[np.ndarray, float, float, float]:
+    """Positive increasing lags (first >= 0.01), an amplitude, an exponent, and
+    a level between the first and last values of A t^alpha (fraction u in
+    log)."""
+    n = draw(st.integers(2, 8))
+    first = draw(st.floats(0.01, 10.0))
+    steps = draw(hnp.arrays(np.float64, n - 1, elements=st.floats(0.01, 10.0)))
+    lags = first + np.concatenate([[0.0], np.cumsum(steps)])
+    amplitude, alpha = draw(st.floats(0.1, 10.0)), draw(st.floats(0.1, 2.0))
+    u = draw(st.floats(0.01, 0.99))
+    y = amplitude * lags**alpha
+    return lags, amplitude, alpha, float(y[0] ** (1 - u) * y[-1] ** u)

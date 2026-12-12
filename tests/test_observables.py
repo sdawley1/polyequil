@@ -9,6 +9,7 @@ from polyequil.observables import (
     extrapolation,
     number_density,
     pair,
+    relaxation,
     structure,
     window,
 )
@@ -24,6 +25,7 @@ EXPORTED = {
     "msd": dynamics,
     "msid": chain,
     "pair_correlation": pair,
+    "crossing_time": relaxation,
     "radius_of_gyration": chain,
     "small_k_limit": extrapolation,
     "small_k_scan": extrapolation,

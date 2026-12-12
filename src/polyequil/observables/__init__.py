@@ -19,6 +19,7 @@ from polyequil.observables.extrapolation import (
 )
 from polyequil.observables.number_density import density
 from polyequil.observables.pair import pair_correlation
+from polyequil.observables.relaxation import crossing_time
 from polyequil.observables.structure import (
     order_tensor,
     orientational_structure_factor,
@@ -31,6 +32,7 @@ __all__ = [
     "block_average",
     "block_standard_error",
     "bond_angle_distribution",
+    "crossing_time",
     "density",
     "end_to_end_autocorrelation",
     "msd",
