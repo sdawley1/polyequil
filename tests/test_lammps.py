@@ -1,5 +1,9 @@
+import re
+
 import numpy as np
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from polyequil.box import Box
 from polyequil.conventions import IMAGES_FROM_BONDS, IMAGES_FROM_DUMP
@@ -14,6 +18,7 @@ from polyequil.io.lammps import (
 )
 from polyequil.topology import linear_chains
 from tests.conftest import random_walk_frame
+from tests.strategies import finite_or_not, not_numbers
 
 TOPOLOGY = linear_chains([4, 3])
 BOX = Box(lo=np.array([0.0, -1.0, 2.0]), lengths=np.array([5.0, 6.0, 7.0]))
@@ -187,3 +192,183 @@ def test_unsupported_inputs_are_format_errors(tmp_path):
     )
     with pytest.raises(FormatError, match="truncated"):
         list(iter_dump(tmp_path / "cut.dump", TOPOLOGY, dt=0.01))
+
+
+# ----- frame headers and rows that are not numbers (D-072) -----
+
+
+def _corrupted_dump(tmp_path, line, token):
+    """A one-frame dump whose first token on ``line`` is replaced by ``token``."""
+    path = _write_dump(tmp_path / "t.dump", _frames(1))
+    lines = path.read_text().splitlines()
+    lines[line] = " ".join([token, *lines[line].split()[1:]])
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("line", "token"),
+    [
+        (5, "np.float64(0.0)"),
+        (1, "abc"),
+        (3, "7.0"),
+        (9, "1,5"),
+        (1, "1_000"),  # int() takes these; LAMMPS never writes them
+        (1, "-5"),
+    ],
+)
+def test_regression_D072_non_numeric_frame_header_is_a_format_error(
+    tmp_path, line, token
+):
+    """D-072: a bound written as np.float64(0.0) raised a bare ValueError."""
+    path = _corrupted_dump(tmp_path, line, token)
+    with pytest.raises(FormatError, match=rf"t\.dump frame 0: .*{re.escape(token)}"):
+        list(iter_dump(path, TOPOLOGY, dt=0.01))
+
+
+@given(st.sampled_from([1, 3, 5, 6, 7, 9, 12]), not_numbers)
+@example(line=5, token="np.float64(0.0)")  # D-072 repro
+def test_any_non_numeric_header_or_row_token_is_a_format_error(
+    tmp_path_factory, line, token
+):
+    """Timestep (line 1), atom count (3), bounds (5-7) and atom rows (9-)."""
+    path = _corrupted_dump(tmp_path_factory.mktemp("dump"), line, token)
+    with pytest.raises(FormatError, match="frame 0"):
+        list(iter_dump(path, TOPOLOGY, dt=0.01))
+
+
+def test_regression_D099_non_numeric_data_row_is_a_format_error(tmp_path):
+    """D-099: read_data raised a bare ValueError for a non-numeric Atoms row."""
+    data = _write_data(tmp_path / "d.data", _frames(1)[0])
+    text = data.read_text().replace("\n7 8 1 ", "\n7 8 one ")
+    (tmp_path / "bad.data").write_text(text)
+    with pytest.raises(FormatError, match=r"bad\.data Atoms: .*one"):
+        read_data(tmp_path / "bad.data")
+
+
+@given(st.integers(1, 7), st.integers(0, 5), not_numbers)
+@example(atom=7, column=2, token="one")  # D-099 repro
+def test_any_non_numeric_token_in_a_data_atoms_row_is_a_format_error(
+    tmp_path_factory, atom, column, token
+):
+    """Any column of any Atoms row of a data file (angle style: id mol type
+    x y z, then images)."""
+    data = _write_data(tmp_path_factory.mktemp("data") / "d.data", _frames(1)[0])
+    lines = data.read_text().splitlines()
+    row = lines.index("Atoms # angle") + 2 + (TOPOLOGY.n_beads - atom)
+    words = lines[row].split()
+    assert words[0] == str(atom)
+    words[column] = token
+    lines[row] = " ".join(words)
+    data.write_text("\n".join(lines) + "\n")
+    with pytest.raises(FormatError, match=r"d\.data Atoms: .*not numeric"):
+        read_data(data)
+
+
+# ----- malformed box bounds and column lines (D-100, D-101) -----
+
+
+def _dump_with(tmp_path, line, text):
+    """A one-frame dump whose ``line`` is replaced by ``text``."""
+    path = _write_dump(tmp_path / "t.dump", _frames(1))
+    lines = path.read_text().splitlines()
+    lines[line] = text
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def _atoms_line(tmp_path):
+    return _write_dump(tmp_path / "t.dump", _frames(1)).read_text().splitlines()[8]
+
+
+@pytest.mark.parametrize(
+    ("line", "text", "match"),
+    [
+        (5, "nan 10.0", "bounds"),
+        (6, "0.0 inf", "bounds"),
+        (7, "3.0 3.0", "bounds"),
+        (5, "1.0 0.0", "bounds"),
+        (8, "ITEM: ATOMS x y z ix iy iz vx vy vz idx type", "id column"),
+        (8, "ITEM: ATOMS x y z ix iy iz vx vy vz id type q", "column"),
+    ],
+)
+def test_regression_D100_malformed_bounds_and_columns_are_format_errors(
+    tmp_path, line, text, match
+):
+    """D-100: these raised ValidationError, ValueError or IndexError, unnamed."""
+    path = _dump_with(tmp_path, line, text)
+    with pytest.raises(FormatError, match=rf"t\.dump frame 0: .*{match}"):
+        list(iter_dump(path, TOPOLOGY, dt=0.01))
+
+
+@given(
+    st.sampled_from([5, 6, 7]),
+    st.sampled_from(["nan", "inf", "-inf", "1e400"]) | st.floats(-1e3, 1e3),
+    st.booleans(),
+)
+@example(line=5, bound="nan", upper=False)  # D-100 repro
+@example(line=7, bound=9.0, upper=False)  # lo == hi
+def test_any_bound_pair_that_is_no_box_is_a_format_error(
+    tmp_path_factory, line, bound, upper
+):
+    """A non-finite bound, or one that leaves hi <= lo, names the frame."""
+    tmp = tmp_path_factory.mktemp("dump")
+    lo, hi = (
+        float(w)
+        for w in _write_dump(tmp / "t.dump", _frames(1))
+        .read_text()
+        .splitlines()[line]
+        .split()
+    )
+    bound = float(bound)
+    pair = (lo, bound) if upper else (bound, hi)
+    valid = np.all(np.isfinite(pair)) and pair[1] > pair[0]
+    path = _dump_with(tmp, line, f"{pair[0]!r} {pair[1]!r}")
+    if valid:
+        return  # a different, valid box: covered by the round-trip tests
+    with pytest.raises(FormatError, match="frame 0: box bounds"):
+        list(iter_dump(path, TOPOLOGY, dt=0.01))
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        "",
+        "abc 10.0 xlo xhi",
+        "0.0 xlo xhi",
+        "0.0 1.0 2.0 xlo xhi",
+        "nan 5.0 xlo xhi",
+        "5.0 5.0 xlo xhi",
+    ],
+)
+def test_regression_D101_data_file_bounds_line_missing_or_malformed(tmp_path, bounds):
+    """D-101: read_data raised KeyError or IndexError for these x bound lines."""
+    data = _write_data(tmp_path / "d.data", _frames(1)[0])
+    lines = [
+        bounds if line.endswith("xlo xhi") else line
+        for line in data.read_text().splitlines()
+    ]
+    (tmp_path / "bad.data").write_text("\n".join(lines) + "\n")
+    with pytest.raises(FormatError, match=r"bad\.data: .*(xlo xhi|bounds)"):
+        read_data(tmp_path / "bad.data")
+
+
+@given(st.sampled_from("xyz"), st.lists(finite_or_not, max_size=3))
+@example(axis="x", values=[])  # D-101 repro: the line is missing
+@example(axis="z", values=[0.0])
+def test_any_data_bounds_line_that_is_no_box_is_a_format_error(
+    tmp_path_factory, axis, values
+):
+    """Unless the line holds exactly two finite numbers with hi > lo."""
+    tmp = tmp_path_factory.mktemp("data")
+    data = _write_data(tmp / "d.data", _frames(1)[0])
+    text = " ".join(repr(v) for v in values)
+    lines = [
+        f"{text} {axis}lo {axis}hi" if line.endswith(f"{axis}lo {axis}hi") else line
+        for line in data.read_text().splitlines()
+    ]
+    data.write_text("\n".join(lines) + "\n")
+    if len(values) == 2 and np.all(np.isfinite(values)) and values[1] > values[0]:
+        return  # a valid box
+    with pytest.raises(FormatError, match=f"{axis}lo {axis}hi|bounds"):
+        read_data(data)

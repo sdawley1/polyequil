@@ -3,7 +3,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil.box import Box
@@ -25,21 +25,70 @@ binnings = st.tuples(
 )
 
 
+def knife_edge_frame(chain_lengths, seed):
+    """A frame of the ``frames(BOX)`` strategy: bonds of 0.97 from a seeded walk."""
+    return random_walk_frame(
+        linear_chains(chain_lengths), BOX, np.random.default_rng(seed)
+    )
+
+
+# D-011 and D-024: frames with r_max = 0.97, the bond length, so the bonded
+# pairs sit on the last bin edge to rounding (seeds found on macOS arm64).
+D011_PERMUTED = knife_edge_frame([2, 2, 3], 5)
+D024_BRUTE_FORCE = knife_edge_frame([2, 5, 2], 7)
+D011_TRANSLATED = knife_edge_frame([2], 1)
+
+
 def shell_volumes(edges):
     return 4.0 * np.pi / 3.0 * np.diff(edges**3)
 
 
-def brute_force_counts(frame, r_max, n_bins):
-    """Unordered pair counts by a double loop, bins [lo, hi) from the edges."""
+# A pair whose distance equals a bin edge to rounding falls on either side,
+# depending on the order of the arithmetic (D-011, D-024). Counts are compared
+# through this bracket: exact wherever no pair lies within EDGE_TIE of an edge.
+# The width is empirical, not a derived bound: the rounding it must cover is
+# about 1e-15 relative for the bonds here, and at most about 8e-15 absolute
+# after the translations of up to 35 sigma below (measured at the smallest
+# edge drawn, 0.0125, that is a margin of 1.5; everywhere else far more).
+# The edge-correction lines of _pair_counts are tested exactly elsewhere
+# (test_a_pair_on_or_next_to_an_edge_is_binned_by_the_half_open_rule).
+EDGE_TIE = 1e-12
+
+
+def reference_distances(frame):
+    """Every unordered pair distance, by a double loop over minimum images."""
     x, lengths = frame.positions, frame.box.lengths
-    edges = np.linspace(0.0, r_max, n_bins + 1)
-    counts = np.zeros(n_bins, dtype=np.int64)
-    for i, j in itertools.combinations(range(len(x)), 2):
+    r = np.empty(frame.n_beads * (frame.n_beads - 1) // 2)
+    for k, (i, j) in enumerate(itertools.combinations(range(len(x)), 2)):
         d = x[j] - x[i]
-        r = np.linalg.norm(d - lengths * np.round(d / lengths))
-        if r < r_max:
-            counts[np.searchsorted(edges, r, side="right") - 1] += 1
-    return counts
+        r[k] = np.linalg.norm(d - lengths * np.round(d / lengths))
+    return r
+
+
+def assert_counts_bracketed(counts, distances, r_max, n_bins):
+    """Below each bin edge e, the counted pairs are those of ``distances``
+    below e (1 - EDGE_TIE), plus any number of those within e (1 +- EDGE_TIE).
+    """
+    edges = np.linspace(0.0, r_max, n_bins + 1)[1:, None]
+    below = np.cumsum(counts)
+    surely = np.count_nonzero(distances < edges * (1.0 - EDGE_TIE), axis=1)
+    possibly = np.count_nonzero(distances < edges * (1.0 + EDGE_TIE), axis=1)
+    assert np.all(surely <= below), (below, surely)
+    assert np.all(below <= possibly), (below, possibly)
+
+
+def assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins, rtol):
+    """Two results of one pair set agree, except for pairs tied with an edge;
+    g(r) to ``rtol`` in the bins whose counts agree."""
+    got_counts = got.auxiliary["pair_counts"]
+    expected_counts = expected.auxiliary["pair_counts"]
+    distances = reference_distances(frame)
+    assert_counts_bracketed(got_counts, distances, r_max, n_bins)
+    assert_counts_bracketed(expected_counts, distances, r_max, n_bins)
+    same = got_counts == expected_counts
+    np.testing.assert_allclose(
+        got.values[same], expected.values[same], rtol=rtol, atol=1e-12
+    )
 
 
 def uniform_points(n, box, seed):
@@ -51,13 +100,14 @@ def uniform_points(n, box, seed):
 
 
 @given(frames(BOX), binnings)
+@example(D024_BRUTE_FORCE, (0.97, 1))
 def test_histogram_matches_a_brute_force_double_loop(frame, binning):
     r_max, n_bins = binning
     result = pair_correlation(frame, r_max=r_max, n_bins=n_bins)
-    counts = brute_force_counts(frame, r_max, n_bins)
+    counts = result.auxiliary["pair_counts"]
+    assert_counts_bracketed(counts, reference_distances(frame), r_max, n_bins)
     n = frame.n_beads
     edges = result.coordinates.edge_values("r")
-    np.testing.assert_array_equal(result.auxiliary["pair_counts"], counts)
     np.testing.assert_array_equal(edges, np.linspace(0.0, r_max, n_bins + 1))
     np.testing.assert_allclose(
         result.coordinates.axes[0][1], 0.5 * (edges[1:] + edges[:-1]), rtol=1e-15
@@ -70,14 +120,51 @@ def test_histogram_matches_a_brute_force_double_loop(frame, binning):
 
 
 @given(frames(BOX), binnings, st.integers(1, 64))
+@example(D024_BRUTE_FORCE, (0.97, 1), 1)
 def test_counts_do_not_depend_on_the_block_size(frame, binning, block):
     """Small blocks force many row blocks, down to one row each, on small frames."""
     r_max, n_bins = binning
     with mock.patch.object(pair, "PAIR_BLOCK", block):
         result = pair_correlation(frame, r_max=r_max, n_bins=n_bins)
-    np.testing.assert_array_equal(
-        result.auxiliary["pair_counts"], brute_force_counts(frame, r_max, n_bins)
+    assert_counts_bracketed(
+        result.auxiliary["pair_counts"], reference_distances(frame), r_max, n_bins
     )
+
+
+EDGE_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 8.0))
+
+
+@given(
+    st.floats(0.5, 3.0, allow_nan=False, allow_subnormal=False),
+    st.integers(1, 40),
+    st.integers(1, 40),
+    st.sampled_from([-1, 0, 1]),
+)
+@example(0.7, 3, 1, 0)  # a pair exactly on an inexact edge (review P1)
+@example(0.7, 4, 3, 0)
+@example(0.7, 5, 3, 0)
+@example(0.7, 6, 1, 0)
+def test_a_pair_on_or_next_to_an_edge_is_binned_by_the_half_open_rule(
+    r_max, n_bins, edge, step
+):
+    """Two beads ``r`` apart along x from the origin: the separation is exact
+    and sqrt(fl(r * r)) == r, so the bin is fixed by ``[edges[b], edges[b+1])``
+    with no rounding ambiguity, at an edge and one ulp either side of it.
+    Guards the edge correction of ``_pair_counts``, which the edge-tie
+    bracket of the other tests cannot see."""
+    edge = min(edge, n_bins)
+    edges = np.linspace(0.0, r_max, n_bins + 1)
+    r = float(edges[edge])
+    if step:
+        r = float(np.nextafter(r, np.inf if step > 0 else 0.0))
+    frame = point_configuration(np.array([[0.0, 1.0, 1.0], [r, 1.0, 1.0]]), EDGE_BOX)
+    counts = pair_correlation(frame, r_max=r_max, n_bins=n_bins).auxiliary[
+        "pair_counts"
+    ]
+    expected = np.zeros(n_bins, dtype=np.int64)
+    if r < r_max:
+        expected[np.searchsorted(edges, r, side="right") - 1] = 1
+    np.testing.assert_array_equal(counts, expected)
 
 
 def test_two_points_across_the_boundary():
@@ -166,27 +253,27 @@ def test_matches_mdanalysis_interrdf():
     st.lists(st.floats(-20.0, 20.0), min_size=3, max_size=3),
     st.integers(0, 2**32 - 1),
 )
+@example(D011_TRANSLATED, (0.97, 1), [0.0, 0.0, 0.0], 0)
 def test_invariant_under_translation_and_lattice_shifts(frame, binning, shift, seed):
     r_max, n_bins = binning
     cells = np.random.default_rng(seed).integers(-3, 4, size=frame.positions.shape)
+    expected = pair_correlation(frame, r_max=r_max, n_bins=n_bins)
     for moved_x in (frame.positions + shift, frame.positions + cells * BOX.lengths):
         moved = ChainConfiguration(
             BOX, moved_x, frame.images, frame.topology, frame.step, frame.time
         )
-        np.testing.assert_allclose(
-            pair_correlation(moved, r_max=r_max, n_bins=n_bins).values,
-            pair_correlation(frame, r_max=r_max, n_bins=n_bins).values,
-            rtol=1e-9,
-            atol=1e-12,
-        )
+        got = pair_correlation(moved, r_max=r_max, n_bins=n_bins)
+        assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins, 1e-9)
 
 
 @given(frames(BOX), binnings, st.permutations(range(3)), st.integers(-3, 3))
+@example(D011_PERMUTED, (0.97, 1), [0, 2, 1], 0)
 def test_invariant_under_axis_permutation_reversal_and_images(
     frame, binning, axes, image_shift
 ):
     """Lattice symmetries of the box, relabelling of chains and beads, and
-    image flags all leave every pair distance bit-identical."""
+    image flags leave every pair distance unchanged up to the order of the
+    arithmetic, which can move a pair tied with a bin edge (D-011)."""
     r_max, n_bins = binning
     top = frame.topology
     box = Box(lo=BOX.lo[axes], lengths=BOX.lengths[axes])
@@ -204,10 +291,7 @@ def test_invariant_under_axis_permutation_reversal_and_images(
     expected = pair_correlation(frame, r_max=r_max, n_bins=n_bins)
     for other in (permuted, relabelled):
         got = pair_correlation(other, r_max=r_max, n_bins=n_bins)
-        np.testing.assert_array_equal(
-            got.auxiliary["pair_counts"], expected.auxiliary["pair_counts"]
-        )
-        np.testing.assert_allclose(got.values, expected.values, rtol=1e-12)
+        assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins, 1e-12)
 
 
 @given(frames(CUBE), st.integers(1, 40))
@@ -217,6 +301,45 @@ def test_non_negative_and_counts_every_pair_inside_the_inscribed_sphere(frame, n
     inside = np.count_nonzero(np.linalg.norm(d, axis=2) < 3.0) - frame.n_beads
     assert np.all(result.values >= 0.0)
     assert 2 * int(result.auxiliary["pair_counts"].sum()) == inside
+
+
+@pytest.mark.parametrize(
+    ("frame", "transform"),
+    [(D011_PERMUTED, "permute"), (D011_TRANSLATED, "lattice")],
+)
+def test_regression_D011_bonds_on_the_last_bin_edge(frame, transform):
+    """D-011: with r_max equal to the bond length, an exactly invariant
+    transformation moves a bonded pair across the last edge; the results
+    agree once that tie is allowed for."""
+    if transform == "permute":
+        axes = [0, 2, 1]
+        box = Box(lo=BOX.lo[axes], lengths=BOX.lengths[axes])
+        x = frame.positions[:, axes]
+    else:
+        box = BOX
+        cells = np.random.default_rng(0).integers(-3, 4, size=frame.positions.shape)
+        x = frame.positions + cells * BOX.lengths
+    other = ChainConfiguration(box, x, frame.images, frame.topology, 0, 0.0)
+    expected = pair_correlation(frame, r_max=0.97, n_bins=1)
+    got = pair_correlation(other, r_max=0.97, n_bins=1)
+    assert_same_up_to_edge_ties(got, expected, frame, 0.97, 1, 1e-12)
+
+
+def test_regression_D024_a_pair_at_r_max_is_counted_on_either_side():
+    """D-024: two beads 0.97 apart with r_max = 0.97, in random orientations.
+    The count of pair_correlation may differ from the reference's r < r_max
+    (on macOS arm64, about 12 of these 500 orientations do; whether any do
+    depends on the platform's rounding, so that is not asserted), and lies in
+    the bracket for all.
+    """
+    rng = np.random.default_rng(0)
+    for _ in range(500):
+        u = rng.normal(size=3)
+        u /= np.linalg.norm(u)
+        a = BOX.lo + rng.uniform(size=3) * BOX.lengths
+        frame = point_configuration(np.array([a, a + 0.97 * u]), BOX)
+        counts = pair_correlation(frame, r_max=0.97, n_bins=1).auxiliary["pair_counts"]
+        assert_counts_bracketed(counts, reference_distances(frame), 0.97, 1)
 
 
 # ----- conventions and the ensemble -----

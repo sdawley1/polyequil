@@ -91,6 +91,47 @@ WLC_NORMALIZED_MSID: str = (
     "y = 1 - (1 - exp(-2x)) / (2x): worm-like chain with persistence length l_K / 2"
 )
 
+# ----- dynamics: mean-squared displacement and end-to-end autocorrelation -----
+# A lag matches a pair of frames when their time difference is within this
+# fraction of the window's largest |t| (times are step * dt in floating point).
+# Not trajectory.TIME_TOLERANCE_IN_STEPS: a window carries no timestep. A grid
+# whose spacing is not more than twice the tolerance is refused (D-156).
+LAG_RELATIVE_TOLERANCE: float = 1e-9
+MSD_KINDS: dict[str, str] = {
+    "g1": "<|r_i(t0 + t) - r_i(t0)|^2>, equal-weight mean over beads",
+    "g2": (
+        "<|(r_i - r_cm,c)(t0 + t) - (r_i - r_cm,c)(t0)|^2>, equal-weight mean "
+        "over beads; r_cm,c the centre of mass of bead i's whole chain"
+    ),
+    "g3": (
+        "<|r_cm,c(t0 + t) - r_cm,c(t0)|^2>, equal-weight mean over chains, "
+        "whatever their length"
+    ),
+}
+MSD: str = (
+    "positions unwrapped with image flags dumped by the simulation, x + n L, in "
+    "a box of the same lengths in every frame of the window (a box that changes "
+    "adds n dL, which is not motion, so such windows are refused); the system's "
+    "centre of mass (equal bead masses, all beads) subtracted per frame unless "
+    "disabled, which scales g3 of C independent chains by (1 - 1/C) and g1 of n "
+    "beads by (1 - 1/n); for g1 and g2 optionally only the inner beads of each "
+    "chain, the middle block, one bead nearer the chain start when the block "
+    "and the chain differ in parity; equal-weight mean over every pair of "
+    "frames of one window that are t apart (to "
+    f"{LAG_RELATIVE_TOLERANCE:g} of the largest |t|; all time origins, "
+    "overlapping and correlated: an estimate, never an error bar, which comes "
+    "from replicas)"
+)
+END_TO_END_AUTOCORRELATION: str = (
+    "C_ee(t) = sum <R_c(t0 + t) . R_c(t0)> / sum <(|R_c(t0 + t)|^2 + "
+    "|R_c(t0)|^2) / 2>, R_c = last minus first bead, unwrapped; both sums over "
+    "chains and every pair of frames of one window that are t apart (to "
+    f"{LAG_RELATIVE_TOLERANCE:g} of the largest |t|), so |C_ee| <= 1 and "
+    "C_ee(0) = 1; a ratio per replica, with a negative bias of order "
+    "1 / (chains x independent origins) that averaging over replicas does not "
+    "remove, so not for one or a few chains"
+)
+
 BOND_ANGLES: dict[str, str] = {
     "bond": (
         "angle between consecutive bond vectors b1 = r_j - r_i, b2 = r_k - r_j of "

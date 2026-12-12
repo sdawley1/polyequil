@@ -12,6 +12,9 @@ build/
 htmlcov/
 coverage.xml
 
+# Jupyter autosaves (examples/tutorial.ipynb)
+.ipynb_checkpoints/
+
 # Sphinx build output
 docs/_build/
 

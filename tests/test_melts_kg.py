@@ -608,6 +608,27 @@ def test_chain_statistics_references():
     )
 
 
+def test_regression_D071_closed_chains_raise_a_validation_error():
+    """D-071: a cell whose chains all end where they start divided by <R^2> = 0."""
+    closed = np.array([[[0, 0, 0], [1, 0, 0], [0, 0, 0.0]]])
+    with pytest.raises(ValidationError, match=r"<R\^2> = 0"):
+        build_melt.chain_statistics(closed)
+    # nearby edge: one open chain among closed ones is measured
+    open_too = np.concatenate([closed, [[[0, 0, 0], [1, 0, 0], [1, 0, 1.0]]]])
+    assert build_melt.chain_statistics(open_too)["end_to_end_z_fraction"] == 0.5
+
+
+@given(st.integers(0, 2**32 - 1), st.integers(1, 5), st.integers(3, 8))
+@example(seed=0, n_chains=1, n_beads=3)  # D-071 repro shape
+def test_chain_statistics_refuse_every_cell_whose_chains_all_close(
+    seed, n_chains, n_beads
+):
+    x = np.random.default_rng(seed).normal(size=(n_chains, n_beads, 3))
+    x[:, -1] = x[:, 0]
+    with pytest.raises(ValidationError, match=r"<R\^2> = 0"):
+        build_melt.chain_statistics(x)
+
+
 def test_aligned_default_walks_keep_their_size():
     # Independent bonds with <P2> = S have <cos^2 theta_z> = (1 + 2 S) / 3, so
     # <R^2> = n b^2 as without the bias, and <R_z^2> / <R^2> = (1 + 2 S) / 3.

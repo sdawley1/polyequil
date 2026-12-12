@@ -1180,7 +1180,9 @@ def chain_statistics(x: FloatArray) -> dict[str, float | None]:
     Raises
     ------
     ValidationError
-        If x does not have shape (n_chains >= 1, n_beads >= 2, 3).
+        If x does not have shape (n_chains >= 1, n_beads >= 2, 3), or every
+        chain ends where it starts (<R^2> = 0, so the z fraction is
+        undefined).
 
     Examples
     --------
@@ -1199,6 +1201,11 @@ def chain_statistics(x: FloatArray) -> dict[str, float | None]:
         )
     end_to_end = x[:, -1] - x[:, 0]
     r2 = float((end_to_end**2).sum(axis=1).mean())
+    if r2 == 0.0:
+        raise ValidationError(
+            "<R^2> = 0: every chain ends where it starts, so <R_z^2> / <R^2> "
+            "is undefined"
+        )
     bonds = np.diff(x, axis=1)
     u = bonds / np.linalg.norm(bonds, axis=-1, keepdims=True)
     cosine = None

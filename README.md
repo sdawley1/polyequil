@@ -19,7 +19,8 @@ Observables are in `polyequil.observables`, indices in `polyequil.indices`.
 Both indices are zero in equilibrium.
 
 - **Documentation** (user guide and API reference): <https://sdawley1.github.io/polyequil/>
-- **Examples**: [`examples/`](examples/README.md)
+- **Examples**: [`examples/`](examples/README.md); a guided tour in
+  [`examples/tutorial.ipynb`](examples/tutorial.ipynb) ([how to run it](docs/tutorial.md))
 - **Science and design**: [`docs/design.md`](docs/design.md)
 
 ## Install
