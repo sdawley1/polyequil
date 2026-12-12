@@ -76,7 +76,8 @@ def read_data(path: str | Path) -> LammpsData:
     Raises
     ------
     FormatError
-        On a triclinic box, an unsupported atom style, or ids not ``1..n``.
+        On a triclinic box, an unsupported atom style, ids not ``1..n``, or
+        a section row that is not numeric.
 
     Examples
     --------
@@ -187,6 +188,13 @@ def iter_dump(
     ------
     ChainConfiguration
         One frame at a time; memory use is one frame.
+
+    Raises
+    ------
+    FormatError
+        If ``dt`` is not positive, or a frame is malformed, truncated,
+        triclinic, has the wrong atom count or ids not ``1..n``, or has a
+        header or row that is not numeric; the message names the frame.
 
     Examples
     --------
@@ -431,8 +439,30 @@ def _numeric_table(rows: list[str], where: str) -> NDArray[np.float64]:
         raise FormatError(
             f"{where}: rows have differing column counts {sorted(widths)}"
         )
-    flat = np.array(" ".join(rows).split(), dtype=np.float64)
+    try:
+        flat = np.array(" ".join(rows).split(), dtype=np.float64)
+    except ValueError as exc:  # D-099: name the file, not only the token
+        raise FormatError(f"{where}: a row is not numeric ({exc})") from exc
     return flat.reshape(len(rows), widths.pop())
+
+
+def _header_int(line: str, what: str, where: str) -> int:
+    """Return the integer on a dump header line, or name the frame (D-072)."""
+    try:
+        return int(line)
+    except ValueError as exc:
+        raise FormatError(
+            f"{where}: {what} is not an integer: {line.strip()!r}"
+        ) from exc
+
+
+def _header_bounds(lines: list[str], where: str) -> NDArray[np.float64]:
+    """Return the (3, 2) box bounds of a dump header, or name the frame (D-072)."""
+    try:
+        return np.array([line.split() for line in lines], dtype=np.float64)
+    except ValueError as exc:
+        text = " | ".join(line.strip() for line in lines)
+        raise FormatError(f"{where}: box bounds are not numeric: {text!r}") from exc
 
 
 def _id_order(ids: NDArray[np.float64], where: str) -> NDArray[np.int64]:
@@ -484,18 +514,19 @@ def _read_dump_table(
         raise FormatError(f"{where}: malformed frame header")
     if len(lines[4].split()) > 6 or len(lines[5].split()) != 2:
         raise FormatError(f"{where}: triclinic boxes are not supported")
-    n = int(lines[3])
+    step = _header_int(lines[1], "the timestep", where)
+    n = _header_int(lines[3], "the atom count", where)
     if n != n_atoms:
         raise FormatError(f"{where}: {n} atoms but the topology has {n_atoms}")
     rows = [handle.readline() for _ in range(n)]
     if not rows[-1].strip():
         raise FormatError(f"{where}: truncated frame")
-    bounds = np.array([line.split() for line in lines[5:8]], dtype=np.float64)
+    bounds = _header_bounds(lines[5:8], where)
     columns = lines[8].split()[2:]
     table = _numeric_table([row.strip() for row in rows], where)
     table = table[_id_order(table[:, columns.index("id")], where)]
     box = Box.from_bounds(bounds[:, 0], bounds[:, 1])
-    return int(lines[1]), box, table, columns
+    return step, box, table, columns
 
 
 def _read_dump_frame(

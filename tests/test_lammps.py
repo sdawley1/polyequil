@@ -1,5 +1,9 @@
+import re
+
 import numpy as np
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from polyequil.box import Box
 from polyequil.conventions import IMAGES_FROM_BONDS, IMAGES_FROM_DUMP
@@ -187,3 +191,53 @@ def test_unsupported_inputs_are_format_errors(tmp_path):
     )
     with pytest.raises(FormatError, match="truncated"):
         list(iter_dump(tmp_path / "cut.dump", TOPOLOGY, dt=0.01))
+
+
+# ----- frame headers and rows that are not numbers (D-072) -----
+
+# Tokens no reader can take for a number: never inf, nan or a hex float.
+not_numbers = st.sampled_from(["np.float64(0.0)", "abc", "1.0.0", "--"]) | st.text(
+    alphabet="xyz()_#@", min_size=1, max_size=6
+)
+
+
+def _corrupted_dump(tmp_path, line, token):
+    """A one-frame dump whose first token on ``line`` is replaced by ``token``."""
+    path = _write_dump(tmp_path / "t.dump", _frames(1))
+    lines = path.read_text().splitlines()
+    lines[line] = " ".join([token, *lines[line].split()[1:]])
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("line", "token"),
+    [(5, "np.float64(0.0)"), (1, "abc"), (3, "7.0"), (9, "1,5")],
+)
+def test_regression_D072_non_numeric_frame_header_is_a_format_error(
+    tmp_path, line, token
+):
+    """D-072: a bound written as np.float64(0.0) raised a bare ValueError."""
+    path = _corrupted_dump(tmp_path, line, token)
+    with pytest.raises(FormatError, match=rf"t\.dump frame 0: .*{re.escape(token)}"):
+        list(iter_dump(path, TOPOLOGY, dt=0.01))
+
+
+@given(st.sampled_from([1, 3, 5, 6, 7, 9, 12]), not_numbers)
+@example(line=5, token="np.float64(0.0)")  # D-072 repro
+def test_any_non_numeric_header_or_row_token_is_a_format_error(
+    tmp_path_factory, line, token
+):
+    """Timestep (line 1), atom count (3), bounds (5-7) and atom rows (9-)."""
+    path = _corrupted_dump(tmp_path_factory.mktemp("dump"), line, token)
+    with pytest.raises(FormatError, match="frame 0"):
+        list(iter_dump(path, TOPOLOGY, dt=0.01))
+
+
+def test_regression_D099_non_numeric_data_row_is_a_format_error(tmp_path):
+    """D-099: read_data raised a bare ValueError for a non-numeric Atoms row."""
+    data = _write_data(tmp_path / "d.data", _frames(1)[0])
+    text = data.read_text().replace("\n7 8 1 ", "\n7 8 one ")
+    (tmp_path / "bad.data").write_text(text)
+    with pytest.raises(FormatError, match=r"bad\.data Atoms: .*one"):
+        read_data(tmp_path / "bad.data")

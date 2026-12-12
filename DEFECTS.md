@@ -742,13 +742,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-072 — iter_dump raises a bare ValueError for a frame header that is not numeric
 - **Found:** 2026-12-12, while building the WP8 artifact runs (PR C): a stand-in for LAMMPS wrote box bounds as `np.float64(0.0)`
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/io/lammps.py (`_read_dump_table`: `int(lines[3])` and `np.array(..., dtype=np.float64)` of the box bounds)
 - **Symptom:** a dump whose atom count or box bounds are not numbers raises ValueError ("could not convert string to float") instead of the FormatError naming the frame that every other malformed header gets (AGENTS.md rule 5).
 - **Repro:** a one-frame dump with the bound line `np.float64(0.0) 10.0`: `list(iter_dump(path, topology, dt=0.01))` raises ValueError.
 - **Impact:** a malformed file is reported without its name and frame, and escapes callers that catch FormatError (`convert_lammps` and the commands that call it); no wrong number.
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_lammps.py::test_regression_D072_non_numeric_frame_header_is_a_format_error (the repro, and as nearby edges a timestep `abc`, an atom count `7.0` and an atom row `1,5`) and the property test `test_any_non_numeric_header_or_row_token_is_a_format_error` (any non-numeric token in the timestep, atom-count, bounds or an atom row; the repro pinned by `@example`)
+- **Fix:** `_read_dump_table` reads the timestep and atom count through `_header_int` and the bounds through `_header_bounds`, which raise `FormatError("<path> frame <i>: ... is not numeric/an integer: <text>")`; `_numeric_table` (atom rows of dumps and every section of data files) raises FormatError naming the section (D-099). `read_log` already skips rows that are not numbers.
 
 ## D-073 — analyse trusted the manifest's chain length for the long-n MSID
 - **Found:** 2026-12-12, while writing the WP8 analysis of branched artifact runs (PR D); never released
@@ -1009,3 +1009,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** degenerate cells only (a built cell has bonds near 0.97). `amplitude_measure` turns the NaN into a "not finite" ValidationError on the angle scale; on the chain scale the cosine is unused, so raising inside `chain_statistics` would change that function's behaviour, which is why it was left for a decision.
 - **Regression test:** none yet
 - **Fix:** pending (raise ValidationError naming the chain and bond, after checking that no caller measures cells with coincident beads on purpose)
+
+## D-099 — read_data raises a bare ValueError for a section row that is not numeric
+- **Found:** 2026-12-12, while fixing D-072 (P1, WP4 open defects): the same unguarded conversion in `_numeric_table`, shared by data files and dump atom rows
+- **Status:** fixed
+- **Where:** src/polyequil/io/lammps.py (`_numeric_table`: `np.array(..., dtype=np.float64)`)
+- **Symptom:** an Atoms, Bonds or Angles row with a token that is not a number raised ValueError ("could not convert string to float") without the file or section, instead of a FormatError (AGENTS.md rule 5); the same for a dump atom row.
+- **Repro:** a data file whose atom 7 row reads `7 8 one ...`: `read_data(path)` raises ValueError.
+- **Impact:** a malformed file reported without its name, escaping callers that catch FormatError; no wrong number.
+- **Regression test:** tests/test_lammps.py::test_regression_D099_non_numeric_data_row_is_a_format_error, and the atom-row cases of `test_any_non_numeric_header_or_row_token_is_a_format_error`
+- **Fix:** `_numeric_table` raises `FormatError("<where>: a row is not numeric (...)")`, naming the file and section (or frame).
