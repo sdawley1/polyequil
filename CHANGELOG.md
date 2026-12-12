@@ -292,6 +292,10 @@ version and date.
   which catches a slow mode one trajectory cannot show. The rules are in
   `conventions.py`, chosen by a sweep over AR(1) and two-time-scale series;
   check T7 is a test (WP5, #36).
+- `polyequil._run.finite_or_null`: a statistic that can be infinite is
+  written to a strict JSON record as null with a status that keeps its sign
+  and reason (`"+inf: ..."`); used by polyequil-chi and polyequil-kappa-t
+  (WP7, #PR).
 
 ### Changed
 
@@ -462,6 +466,17 @@ version and date.
   `polyequil.melts.runset` (`MODELS`, `KG`, `TABLES`, `TDAMP`, the model's
   recorded variables), and the provenance of a replica of a model with a
   switch-on hashes `runset.py` too (WP7, #31).
+- `chi.json` and `kappa_T.json` are strict JSON and record `"schema": 2`. An
+  infinite `isotropy_z` (chi) or entry of `per_age.t_against_last_age`
+  (kappa_T) is written as null, with `isotropy_z_status` or the list
+  `per_age.t_against_last_age_status` beside it (`"+inf: ..."`, `"-inf:
+  ..."`; null for a finite value); every other key, including `pooled`, is
+  unchanged. A file of before (no `schema`) may hold the token Infinity.
+  polyequil-kappa-t records its options in `OUT/options.json` before the
+  first run, as polyequil-chi does; an output directory made before that is
+  re-run with the options of its `kappa_T.json`. Both commands lock their
+  output directory (`OUT/.lock`). `polyequil.isothermal_compressibility.driver.main`
+  takes `argv` like the other commands (WP7, #PR).
 
 ### Fixed
 
@@ -529,6 +544,18 @@ version and date.
   instead of ending with a traceback, and reads one made before the model
   and temperature were recorded as a Kremer-Grest file at T = 1, so that it
   is refused for a set of another model reached with `--out` (WP7, #31).
+- D-084: `chi.json` and `kappa_T.json` no longer write the token Infinity, which
+  strict JSON readers refuse, for a statistic with zero error; see "Changed"
+  (WP7, #PR).
+- D-039: `polyequil-kappa-t` records its options before the first run, so the
+  runs an interrupted invocation left are no longer reused and recorded under
+  another `--root-seed`, `--discard` or `--run-time` (WP7, #PR).
+- D-040: `polyequil-chi` and `polyequil-kappa-t` refuse a second invocation on
+  an output directory in use, which used to start every run twice (WP7, #PR).
+- D-145: `polyequil-kappa-t` reports an analysis that refuses a set's logs (a
+  modulus that is not positive, an unreadable log) on stderr naming the set,
+  goes on to the next set and exits 1, instead of ending with a traceback
+  (WP7, #PR).
 
 ## [0.1.0] - 2026-11-25
 
