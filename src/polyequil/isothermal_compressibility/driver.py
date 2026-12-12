@@ -81,17 +81,22 @@ temperatures with their offsets from the
 production's temperature, the pressure drift (second half minus first half
 of the kept rows) and the two-point kappa_T at each strain, which must agree
 with the fit. kappa_T.json is strict JSON, schema 2 (KAPPA_T_SCHEMA): a t
-of an age against the last that is infinite (a difference that is the same
-nonzero value in every parent) is written as null, with
+of an age against the last that is infinite (a nonzero difference that is
+the same in every parent to rounding) is written as null, with
 t_against_last_age_status saying "+inf: ..." or "-inf: ..." beside it; a
-kappa_T.json of before (no schema) wrote the token Infinity there.
+null t is never agreement of the ages (ages_consistent is then false), so
+read its status. A kappa_T.json of before (no schema) wrote the token
+Infinity there.
 Re-running skips finished runs and repeats the analysis. A set keeps the
 options of its first invocation: OUT/options.json, written before the first
 run with the model and the temperature, and other options, another model or
 another temperature are refused. A directory made before options.json
 existed takes it from its kappa_T.json, where a file made before the model
-and temperature were recorded is a Kremer-Grest one at T = 1. One
-invocation at a time works in OUT (OUT/.lock); a second one is refused.
+and temperature were recorded is a Kremer-Grest one at T = 1; one with runs
+and neither file is refused. A re-run removes the kappa_T.json of before
+when it starts, so a set that then fails has none. One invocation at a time
+works in OUT (OUT/.lock); a set whose OUT is in use is reported and the
+next set measured.
 
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
 number, the frame's step and the strain (SEED_SCHEME), and for a production
@@ -168,6 +173,8 @@ BEAD_TIME: float = 1.0e7  # bead tau per run after the discard
 MIN_RUN_TIME: float = 200.0  # tau
 THERMO_EVERY: int = 10  # steps between logged pressures
 MAX_STRAIN: float = 0.1
+# The thermo columns of a response run's log that the fit reads (lower case).
+THERMO_COLUMNS: tuple[str, ...] = ("time", "temp", "press", "density")
 # The -var names the driver passes to response.in besides those of the
 # model's force field (polyequil.melts.runset.forcefield_variables).
 LAMMPS_VARIABLES: tuple[str, ...] = (
@@ -194,7 +201,8 @@ SEED_SCHEME = (
 KAPPA_T_SCHEMA = 2  # of kappa_T.json; 1 (unrecorded) could hold Infinity (D-084)
 # The status of an infinite t_against_last_age, after its sign (finite_or_null).
 AGE_T_INFINITE = (
-    "the difference from the last age is the same nonzero value in every parent"
+    "the difference from the last age is nonzero and the same in every parent "
+    "to rounding (spread below estimate.ROUNDING_FLOOR times the largest kappa_T)"
 )
 # What the ages (ages_tau) are counted from: without and with a thermal history.
 AGES_SINCE: dict[bool, str] = {
@@ -422,12 +430,14 @@ def analyse(
     Raises
     ------
     ValidationError
-        If a run is not finished, 0 is not among the strains, or
+        If a run is not finished, 0 is not among the strains, a two-point
+        bulk modulus is 0, or
         :func:`~polyequil.isothermal_compressibility.estimate.run_average`
         or :func:`~polyequil.isothermal_compressibility.estimate.kappa_T_from_response`
         rejects the logged values, or there are fewer than two replicas.
     FormatError
-        If a log has no thermo block.
+        If a log has no thermo block, or lacks a column the fit reads
+        (``THERMO_COLUMNS``).
 
     Examples
     --------
@@ -491,6 +501,11 @@ def _fit_runs(
         if not _finished(run):
             raise ValidationError(f"{run}: the response run is not finished")
         thermo = read_log(run / "log.lammps")
+        missing = [name for name in THERMO_COLUMNS if name not in thermo]
+        if missing:  # D-146
+            raise FormatError(
+                f"{run / 'log.lammps'}: no thermo column {', '.join(missing)}"
+            )
         time, press = thermo["time"], thermo["press"]
         density.append(float(thermo["density"][-1]))
         pressure.append(run_average(time, press, discard=discard))
@@ -503,15 +518,19 @@ def _fit_runs(
     for i, strain in enumerate(strains):
         if strain > 0.0 and -strain in strains:
             pair = [list(strains).index(-strain), i]
-            two_point.append(
-                1.0
-                / bulk_modulus(
-                    [density[j] for j in pair],
-                    [pressure[j] for j in pair],
-                    reference_density=reference,
-                    degree=1,
-                )
+            modulus = bulk_modulus(
+                [density[j] for j in pair],
+                [pressure[j] for j in pair],
+                reference_density=reference,
+                degree=1,
             )
+            if modulus == 0.0:  # D-146
+                raise ValidationError(
+                    f"{runs[i].parent}: the two-point bulk modulus at strain "
+                    f"+-{strain:g} is 0 (the pressure does not change with the "
+                    "density), so kappa_T is not defined"
+                )
+            two_point.append(1.0 / modulus)
     return {
         "density": density,
         "pressure": pressure,
@@ -681,14 +700,23 @@ def _record_options(plan: dict[str, Any]) -> None:
     The record holds ``RECORDED_OPTIONS`` and ``RECORDED_STATE``. In an
     output directory made before options.json existed, the options are first
     compared with those of its kappa_T.json (:func:`_legacy_options`), so
-    that the runs already there are kept only under their own options; a
-    refused invocation writes nothing.
+    that the runs already there are kept only under their own options; one
+    with runs and neither file is refused, since nothing says how its runs
+    were made (D-148). A refused invocation records nothing.
     """
     options = plan["options"] | {name: plan[name] for name in RECORDED_STATE}
     path = plan["out"] / "options.json"
     if not path.exists():
         old = plan["out"] / "kappa_T.json"
-        legacy = _legacy_options(old) or {}
+        legacy = _legacy_options(old)
+        runs = sorted(p.name for p in plan["out"].glob("rep*") if p.is_dir())
+        if legacy is None and runs:
+            raise ValidationError(
+                f"{plan['out']} holds runs ({', '.join(runs)}) of unknown options: "
+                "neither options.json nor kappa_T.json records them; use another "
+                "--out, or remove them"
+            )
+        legacy = legacy or {}
         # an option the old file lacks was not compared then, nor now
         changed = {k: (v, options[k]) for k, v in legacy.items() if v != options[k]}
         if changed:
@@ -777,8 +805,11 @@ def _run_set(
     """Run one set's unfinished runs and analyse it; return whether it succeeded.
 
     A run that failed or an analysis that refuses the logs is reported on
-    stderr, naming the set (D-145), and the next set is still measured.
+    stderr, naming the set (D-145), and the next set is still measured. The
+    kappa_T.json of an earlier invocation is removed first, so that it does
+    not outlive a failure to replace it (D-149).
     """
+    (plan["out"] / "kappa_T.json").unlink(missing_ok=True)
     if plan["unfinished"]:
         print(plan["unfinished"], flush=True)
     total = len(plan["productions"]) * len(plan["steps"])
@@ -793,7 +824,11 @@ def _run_set(
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         done = list(pool.map(_run, todo))
     if not all(done):
-        print(f"{set_dir}: {done.count(False)} run(s) FAILED", flush=True)
+        print(
+            f"{set_dir}: {done.count(False)} run(s) FAILED",
+            file=sys.stderr,
+            flush=True,
+        )
         return False
     try:
         _report(plan)
@@ -918,8 +953,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         with ExitStack() as held:
             try:
                 plan = _plan(a, set_dir)
-                # the lock first: a second invocation changes nothing (D-040)
+            except (ValidationError, FormatError, OSError) as exc:
+                ap.error(str(exc))
+            try:
+                # the lock first: a second invocation records nothing (D-040)
                 held.enter_context(output_lock(plan["out"]))
+            except ValidationError as exc:
+                # a folder in use is not a usage error: go on (D-147)
+                print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
+                failed = True
+                continue
+            try:
                 _record_options(plan)
             except (ValidationError, FormatError, OSError) as exc:
                 ap.error(str(exc))
