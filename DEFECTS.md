@@ -2,6 +2,8 @@
 
 Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-002, ...) and never reused; entries are updated, never deleted.
 
+On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs).
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -357,7 +359,6 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a test that fails on one platform; the potentials are not wrong, and nothing in the package relies on bit-identical array and scalar values.
 - **Regression test:** the test itself, which now compares to a relative tolerance of 1e-12; CI on Linux is where it is seen.
 - **Fix:** `pytest.approx(..., rel=1e-12)` for the energies and the forces in that test.
-
 
 ## D-034 — the provenance of a replica does not hash polyequil/_run.py
 - **Found:** 2026-12-10, in the review of the step that made one driver of the two (WP7); introduced by the move to `polyequil.melts`, never merged
@@ -1246,13 +1247,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-126 — polyequil-kappa-t's main takes no argument list
 - **Found:** 2026-12-12, while checking the commands' parsers for the study driver (WP10); not a regression
-- **Status:** open (no code of the study depends on it: it uses the parser)
-- **Where:** src/polyequil/isothermal_compressibility/driver.py:831 (`main()` reads `sys.argv` only)
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`main()` read `sys.argv` only)
 - **Symptom:** every other command's entry point is `main(argv: Sequence[str] | None = None)`; `polyequil-kappa-t`'s cannot be called in-process with an argument list, so tests and drivers must patch `sys.argv` or use the private `_parser`.
 - **Repro:** `from polyequil.isothermal_compressibility.driver import main; main(["--help"])`: TypeError.
 - **Impact:** an inconsistent public contract; no wrong result.
-- **Regression test:** none yet
-- **Fix:** pending in PR #43 (`main(argv=None)`)
+- **Regression test:** `test_regression_D126_kappa_t_main_takes_an_argument_list` (`main(["--help"])` exits 0, `main([])` exits 2) and the property test `test_every_command_parses_the_argument_list_it_is_given` over every command of `[project.scripts]` (the repro's command pinned by `@example`), tests/test_console_scripts.py; both fail on the code before #43 (added in the docs sync, WP11, #50)
+- **Fix:** `main(argv: Sequence[str] | None = None)` parses its argument, as the other commands do (0833a06, #43).
 
 ## D-127 — the study accepts chi's and the artifacts' piloted defaults for stiffer chains
 - **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S1); never released
@@ -1443,6 +1444,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** for chain-scale diagnostics the window and M can be planned only from a measured sigma_d (`--detection`, the zero1 - zero0 control of WP8), not from the model. Building it needs: HDF5 of the parent productions (the melt commands leave a text dump, traj.lammpstrj, which is not converted), their equilibrated window (t_eq, a per-set choice), the slow, uniform part of the production's two-rate frame grid (autocorrelation_time refuses a non-uniform grid), and a check that each production's root_seed is its continuation's parent's. An option such as `--parents-from DIR --parent-window T0 T1` would then measure these diagnostics there.
 - **Regression test:** none yet; `tests/test_power_analysis_analysis.py::test_chain_scale_diagnostics_say_where_tau_must_come_from` pins the note.
 - **Fix:** —
+
 ## D-166 — a non-finite number in detection.json is reported as one in the manifest
 - **Found:** 2026-12-12, standards review of polyequil-power-analyse (WP9, P8, S2); never released
 - **Status:** fixed
@@ -1532,6 +1534,35 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a corrupted manifest crashed the process instead of being refused; a misordered one paired the pressure with the wrong replica.
 - **Regression test:** `test_regression_D174_absurd_sizes_and_misplaced_logs_are_refused` (count, thermo_every, reversed, repeated) and the property test `test_any_frame_count_but_the_files_is_refused` (pinned by `@example(count=10**13)`), tests/test_power_analysis_analysis.py
 - **Fix:** each file's frame count and each log's row count are compared with the manifest before a grid of that size is built; each log must be in its trajectory's run directory.
+## D-175 — the module docstring of polyequil.artifact_response.driver breaks the Sphinx build
+- **Found:** 2026-12-12, while adding the `polyequil-artifacts` driver to the API reference (WP11, docs sync); present since the command was added (WP8, #41)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py:117 (module docstring, `Usage:` block)
+- **Symptom:** two usage lines continued on a deeper-indented second line are invalid reStructuredText: with the module in `docs/api.md`, `sphinx-build -W` stops with "Unexpected indentation" (line 119 of the docstring), so the module was left out of the API reference and the command's user's guide (its `--help` text) was missing from the docs site.
+- **Repro:** add `.. automodule:: polyequil.artifact_response.driver` to docs/api.md on main e7036b6 and run `uv run --group docs sphinx-build -W --keep-going docs <out>`: "ERROR: Unexpected indentation", then two warnings.
+- **Impact:** documentation only; no run or number affected.
+- **Regression test:** `test_regression_D175_artifacts_usage_is_one_command_per_line` and its generalization over every module of the API reference, `test_documented_usage_blocks_hold_one_command_per_line`, tests/test_docstrings.py; the CI docs job builds the docstring.
+- **Fix:** one command per usage line (the two long examples take a glob over the sets, as `polyequil-kappa-t`'s do; `--jobs 8 --delete-dump` is its own example); the module and the package are in `docs/api.md`.
+
+## D-176 — the docstrings of polyequil.melts.cell are not valid reStructuredText
+- **Found:** 2026-12-12, while checking that every public module is in the API reference (WP11, docs sync)
+- **Status:** open
+- **Where:** src/polyequil/melts/cell/build_melt.py, prepack.py, affine.py, make_protocol.py (module docstrings, which are the `--help` texts, and the docstrings of `kuhn_length`, `bare_kuhn_ratio`, `random_walks`, `sample_bond_cosines`, `shell_structure_factor`, `stretch_factors`, `isotropic_bond_order`)
+- **Symptom:** with the package `polyequil.melts.cell` and its four modules in `docs/api.md`, `sphinx-build -W --keep-going` reports 36 errors and warnings: absolute values written `|q|`, `|n|^2`, `|kappa|`, `|stretch|` are read as undefined substitutions; continued lines indented deeper than their paragraph give "Unexpected indentation"; `msid_matching_` is read as a link target. The modules are therefore not in the API reference, although the README runs `python -m polyequil.melts.cell.build_melt --dry-run`.
+- **Repro:** add `.. automodule:: polyequil.melts.cell.build_melt` (and `.prepack`, `.affine`, `.make_protocol`) to docs/api.md on main e7036b6 and run `uv run --group docs sphinx-build -W --keep-going docs <out>`.
+- **Impact:** documentation only: the preparation steps' functions and guides are missing from the docs site; their `--help` is unaffected.
+- **Regression test:** none yet
+- **Fix:** none yet. Proposed: write absolute values as inline literals (``|q|``) and make continued lines paragraphs or literal blocks, then add the modules after `polyequil.melts.runset` in docs/api.md; this changes the `--help` texts, so it was left out of the docs sync.
+
+## D-177 — the module docstring of polyequil.orientational_susceptibility.driver breaks the Sphinx build
+- **Found:** 2026-12-12, in the standards review of the docs sync (WP11, P9): the D-175 defect again; present since the example was added to the docstring
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/driver.py:114 (module docstring, `Usage:` block)
+- **Symptom:** the usage line `polyequil-chi kg_runs/grest_N50_k1.5_fjc_stepwise_T0.6_P0 --temperature 0.8` was continued by `--discard 30000` on a deeper-indented line, which reStructuredText refuses: with the module in `docs/api.md`, `sphinx-build -W` stops with "Unexpected indentation" (docstring line 117). The D-175 tests did not see it because they read only the modules `docs/api.md` lists, and this one is not listed.
+- **Repro:** add `.. automodule:: polyequil.orientational_susceptibility.driver` to docs/api.md on main e7036b6 and run `uv run --group docs sphinx-build -W --keep-going docs <out>`.
+- **Impact:** documentation only: `polyequil-chi`'s guide cannot be in the API reference; no run or number affected.
+- **Regression test:** `test_regression_D177_chi_usage_is_one_command_per_line` and `test_usage_blocks_hold_one_command_per_line`, now over every public module with a `Usage:` block (melts.cell excluded by name until D-176 is fixed), tests/test_docstrings.py
+- **Fix:** the example is one line, `polyequil-chi kg_runs/grest_N50_*_T0.6_P0 --temperature 0.8 --discard 30000`, the same line as open PR #39 (which logs this fix as its D-095), so #39 merges without a conflict in the driver and its automodule entries build.
 
 ## D-185 — unbalanced quotes in the LAMMPS flags or launcher end plan in a traceback
 - **Found:** 2026-12-12, standards review of polyequil-study (WP10, P4, S1); never released

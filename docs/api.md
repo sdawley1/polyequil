@@ -29,6 +29,11 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.artifacts
 
+.. automodule:: polyequil.artifact_response
+   :no-members:
+
+.. automodule:: polyequil.artifact_response.driver
+
 .. automodule:: polyequil.artifact_response.estimate
 
 .. automodule:: polyequil.artifact_response.analysis
