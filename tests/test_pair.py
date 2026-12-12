@@ -46,6 +46,12 @@ def shell_volumes(edges):
 # A pair whose distance equals a bin edge to rounding falls on either side,
 # depending on the order of the arithmetic (D-011, D-024). Counts are compared
 # through this bracket: exact wherever no pair lies within EDGE_TIE of an edge.
+# The width is empirical, not a derived bound: the rounding it must cover is
+# about 1e-15 relative for the bonds here, and at most about 8e-15 absolute
+# after the translations of up to 35 sigma below (measured at the smallest
+# edge drawn, 0.0125, that is a margin of 1.5; everywhere else far more).
+# The edge-correction lines of _pair_counts are tested exactly elsewhere
+# (test_a_pair_on_or_next_to_an_edge_is_binned_by_the_half_open_rule).
 EDGE_TIE = 1e-12
 
 
@@ -71,8 +77,9 @@ def assert_counts_bracketed(counts, distances, r_max, n_bins):
     assert np.all(below <= possibly), (below, possibly)
 
 
-def assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins):
-    """Two results of one pair set agree, except for pairs tied with an edge."""
+def assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins, rtol):
+    """Two results of one pair set agree, except for pairs tied with an edge;
+    g(r) to ``rtol`` in the bins whose counts agree."""
     got_counts = got.auxiliary["pair_counts"]
     expected_counts = expected.auxiliary["pair_counts"]
     distances = reference_distances(frame)
@@ -80,7 +87,7 @@ def assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins):
     assert_counts_bracketed(expected_counts, distances, r_max, n_bins)
     same = got_counts == expected_counts
     np.testing.assert_allclose(
-        got.values[same], expected.values[same], rtol=1e-9, atol=1e-12
+        got.values[same], expected.values[same], rtol=rtol, atol=1e-12
     )
 
 
@@ -122,6 +129,42 @@ def test_counts_do_not_depend_on_the_block_size(frame, binning, block):
     assert_counts_bracketed(
         result.auxiliary["pair_counts"], reference_distances(frame), r_max, n_bins
     )
+
+
+EDGE_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 8.0))
+
+
+@given(
+    st.floats(0.5, 3.0, allow_nan=False, allow_subnormal=False),
+    st.integers(1, 40),
+    st.integers(1, 40),
+    st.sampled_from([-1, 0, 1]),
+)
+@example(0.7, 3, 1, 0)  # a pair exactly on an inexact edge (review P1)
+@example(0.7, 4, 3, 0)
+@example(0.7, 5, 3, 0)
+@example(0.7, 6, 1, 0)
+def test_a_pair_on_or_next_to_an_edge_is_binned_by_the_half_open_rule(
+    r_max, n_bins, edge, step
+):
+    """Two beads ``r`` apart along x from the origin: the separation is exact
+    and sqrt(fl(r * r)) == r, so the bin is fixed by ``[edges[b], edges[b+1])``
+    with no rounding ambiguity, at an edge and one ulp either side of it.
+    Guards the edge correction of ``_pair_counts``, which the edge-tie
+    bracket of the other tests cannot see."""
+    edge = min(edge, n_bins)
+    edges = np.linspace(0.0, r_max, n_bins + 1)
+    r = float(edges[edge])
+    if step:
+        r = float(np.nextafter(r, np.inf if step > 0 else 0.0))
+    frame = point_configuration(np.array([[0.0, 1.0, 1.0], [r, 1.0, 1.0]]), EDGE_BOX)
+    counts = pair_correlation(frame, r_max=r_max, n_bins=n_bins).auxiliary[
+        "pair_counts"
+    ]
+    expected = np.zeros(n_bins, dtype=np.int64)
+    if r < r_max:
+        expected[np.searchsorted(edges, r, side="right") - 1] = 1
+    np.testing.assert_array_equal(counts, expected)
 
 
 def test_two_points_across_the_boundary():
@@ -220,7 +263,7 @@ def test_invariant_under_translation_and_lattice_shifts(frame, binning, shift, s
             BOX, moved_x, frame.images, frame.topology, frame.step, frame.time
         )
         got = pair_correlation(moved, r_max=r_max, n_bins=n_bins)
-        assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins)
+        assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins, 1e-9)
 
 
 @given(frames(BOX), binnings, st.permutations(range(3)), st.integers(-3, 3))
@@ -248,7 +291,7 @@ def test_invariant_under_axis_permutation_reversal_and_images(
     expected = pair_correlation(frame, r_max=r_max, n_bins=n_bins)
     for other in (permuted, relabelled):
         got = pair_correlation(other, r_max=r_max, n_bins=n_bins)
-        assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins)
+        assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins, 1e-12)
 
 
 @given(frames(CUBE), st.integers(1, 40))
@@ -279,25 +322,24 @@ def test_regression_D011_bonds_on_the_last_bin_edge(frame, transform):
     other = ChainConfiguration(box, x, frame.images, frame.topology, 0, 0.0)
     expected = pair_correlation(frame, r_max=0.97, n_bins=1)
     got = pair_correlation(other, r_max=0.97, n_bins=1)
-    assert_same_up_to_edge_ties(got, expected, frame, 0.97, 1)
+    assert_same_up_to_edge_ties(got, expected, frame, 0.97, 1, 1e-12)
 
 
 def test_regression_D024_a_pair_at_r_max_is_counted_on_either_side():
     """D-024: two beads 0.97 apart with r_max = 0.97, in random orientations.
-    The count of pair_correlation differs from the reference's r < r_max for
-    some orientations (the knife edge is real), and lies in the bracket for all.
+    The count of pair_correlation may differ from the reference's r < r_max
+    (on macOS arm64, about 12 of these 500 orientations do; whether any do
+    depends on the platform's rounding, so that is not asserted), and lies in
+    the bracket for all.
     """
-    rng, disagreements = np.random.default_rng(0), 0
+    rng = np.random.default_rng(0)
     for _ in range(500):
         u = rng.normal(size=3)
         u /= np.linalg.norm(u)
         a = BOX.lo + rng.uniform(size=3) * BOX.lengths
         frame = point_configuration(np.array([a, a + 0.97 * u]), BOX)
         counts = pair_correlation(frame, r_max=0.97, n_bins=1).auxiliary["pair_counts"]
-        distances = reference_distances(frame)
-        assert_counts_bracketed(counts, distances, 0.97, 1)
-        disagreements += int(counts[0]) != int(distances[0] < 0.97)
-    assert disagreements > 0
+        assert_counts_bracketed(counts, reference_distances(frame), 0.97, 1)
 
 
 # ----- conventions and the ensemble -----
