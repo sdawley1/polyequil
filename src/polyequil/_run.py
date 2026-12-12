@@ -355,8 +355,8 @@ def record_options(
     ...     try:
     ...         record_options(Path(tmp) / "options.json", {"dt": 0.02})
     ...     except ValidationError as exc:
-    ...         print(str(exc).split(" (")[1])
-    recorded, now): {'dt': (0.01, 0.02)}; use another --out
+    ...         print(str(exc).split("(recorded, now): ")[1])
+    {'dt': (0.01, 0.02)}; use another --out
     """
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
