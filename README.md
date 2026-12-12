@@ -1,12 +1,45 @@
 # polyequil
-Polymer equilibration
 
-Equilibration diagnostics for simulated polymer melts. See `docs/design.md`
-for the science and architecture, and `AGENTS.md` for contributor rules.
+[![CI](https://github.com/sdawley1/polyequil/actions/workflows/ci.yml/badge.svg)](https://github.com/sdawley1/polyequil/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://sdawley1.github.io/polyequil/)
+
+Equilibration diagnostics for simulated polymer melts. `polyequil` tests
+whether a Kremer–Grest melt (or an all-atom melt mapped to beads) has reached
+equilibrium, with error bars across independent replicas.
+
+| Diagnostic | Tests | Function |
+|---|---|---|
+| $R_g$, MSID $\langle R^2(n)\rangle$, bond angles | chain conformations have relaxed | `radius_of_gyration`, `msid`, `bond_angle_distribution` |
+| density, $g(r)$, $S(k)$ | local packing, density fluctuations | `density`, `pair_correlation`, `structure_factor` |
+| $X_\rho = S(0)/(\rho T \kappa_T) - 1$ | density fluctuation–response relation | `density_index` |
+| $X_Q = S_Q(0)/(T\chi) - 1$ | orientational fluctuation–response relation | `orientational_index` |
+
+Observables are in `polyequil.observables`, indices in `polyequil.indices`.
+
+Both indices are zero in equilibrium.
+
+- **Documentation** (user guide and API reference): <https://sdawley1.github.io/polyequil/>
+- **Examples**: [`examples/`](examples/README.md)
+- **Science and design**: [`docs/design.md`](docs/design.md)
+
+## Install
+
+Requires Python 3.11+.
 
 ```bash
-uv sync && uv run pytest        # set up and run the test suite
+git clone https://github.com/sdawley1/polyequil.git
+cd polyequil
+uv sync                           # with uv (recommended)
+pip install -e . --group dev      # or with pip >= 25.1
 ```
+
+Optional extras: `plot` (matplotlib) and `atomistic` (RDKit), e.g.
+`uv sync --extra plot`.
+
+## Quick start
+
+Three reference replicas ship in `trajectories/ex/`. $R_g^2$ at every time,
+averaged across replicas:
 
 ```python
 >>> from pathlib import Path
@@ -19,47 +52,100 @@ True
 
 ```
 
-Structure factors and the equilibrium indices (κ_T and χ come from response
-runs):
+$S(k \to 0)$ over a late window, the fluctuation side of $X_\rho$:
 
 ```python
->>> from polyequil.indices import Estimate, density_index, estimate_from
+>>> from polyequil.indices import estimate_from
 >>> from polyequil.observables.extrapolation import small_k_limit
 >>> from polyequil.observables.structure import structure_factor
 >>> s0 = ensemble.evaluate_windows(
 ...     small_k_limit, windows=[(4000.0, 5000.0)],
 ...     frame_observable=structure_factor, k_fit=1.5,
 ... )
->>> kappa, kappa_error = 0.06, 0.005  # placeholder: measure κ_T in a response run
->>> x_rho = density_index(estimate_from(s0, (0,)), density=0.85, temperature=1.0,
-...                       kappa_t=Estimate(kappa, kappa_error))
+>>> s0_estimate = estimate_from(s0, (0,))
 
 ```
 
-The examples above are run as doctests by `uv run pytest`, so they stay in
-sync with the code.
+The response side, $\kappa_T$, comes from a simulation of the same melt:
+`polyequil-kappa-t` (below) writes it to `kappa_T.json`. For a run set of
+your own, with `s0_estimate` computed as above from that set's trajectories:
 
-For a complete, runnable example with a figure, see
-[`examples/`](examples/README.md):
+```python
+import json
+from pathlib import Path
+from polyequil.indices import Estimate, density_index
 
-```bash
-uv run python examples/check_equilibration.py
+pooled = json.loads(Path("kg_runs/N50_k0.0_fjc/kappa_T/kappa_T.json").read_text())["pooled"]
+x_rho = density_index(s0_estimate, density=0.85, temperature=1.0,
+                      kappa_t=Estimate(pooled["kappa_t"], pooled["standard_error"]))
 ```
 
-LAMMPS output converts with
-`polyequil.io.lammps.convert_lammps(data, dump, out, log=log)`.
+From your own response data, use
+`polyequil.isothermal_compressibility.estimate.kappa_T_from_response`.
+$X_Q$ works the same way: `orientational_structure_factor`, $\chi$ from
+`polyequil-chi` or `chi_from_response`, then `orientational_index`.
 
-All-atom trajectories (DCD + PDB from OpenMM/GAMERS, or LAMMPS `full` data +
-dump) convert to one bead per monomer with `polyequil.io.atomistic`. The
-repeat unit is a SMILES with two `*` attachment points; atom-map numbers pick
-the bead atoms (here the polystyrene backbone, ring left out), and end groups
-are recorded and excluded. Results are in `real` units (angstrom, fs). The
-mapping needs RDKit, an optional extra: `pip install "polyequil[atomistic]"`
-(or `uv sync --extra atomistic`).
+A full script with a figure: `uv run python examples/check_equilibration.py`.
+
+## Your own trajectories
+
+- **LAMMPS**: `polyequil.io.lammps.convert_lammps(data, dump, out, log=log)`
+  writes the package's HDF5 format.
+- **All-atom** (OpenMM DCD + PDB, or LAMMPS `full`): `polyequil.io.atomistic`
+  maps atoms to one bead per monomer from a repeat-unit SMILES (needs the
+  `atomistic` extra):
 
 ```python
 from polyequil.io.atomistic import MonomerMapping, convert_dcd
 
-backbone = MonomerMapping("*[CH2:1][CH:1](*)c1ccccc1", end_groups=("[H]*",))
+backbone = MonomerMapping("*[CH2:1][CH:1](*)c1ccccc1", end_groups=("[H]*",))  # polystyrene backbone
 convert_dcd("sys.pdb", "npt.dcd", "ps_backbone.h5", backbone)
 ```
+
+## Running your own simulations (needs LAMMPS)
+
+These commands run LAMMPS (`--lammps`, default `lmp`). Each command's
+`--help` is its full guide.
+
+| Command | Does |
+|---|---|
+| `polyequil-kg` | Build and run Kremer–Grest melts (six preparation protocols, `--protocol`) |
+| `polyequil-grest` | Grest's attractive model (2016), with a thermal history (`--history`) |
+| `polyequil-hsu-kremer` | Hsu–Kremer attractive model (2019), same options |
+| `polyequil-kappa-t` | $\kappa_T$ of finished run sets → `kappa_T.json` |
+| `polyequil-chi` | $\chi$ of finished run sets → `chi.json` |
+
+```bash
+uv run python -m polyequil.melts.cell.build_melt --n-beads 50 --dry-run   # system size, no LAMMPS needed
+uv run polyequil-kg --replicas 8 --kappa 0.0              # -> kg_runs/N50_k0.0_fjc/rep000, ...
+uv run polyequil-kappa-t kg_runs/N50_k0.0_fjc --jobs 8    # -> .../kappa_T/kappa_T.json
+uv run polyequil-chi kg_runs/N50_k0.0_fjc                 # -> .../chi/chi.json
+uv run polyequil-grest --history isothermal --temperature 0.5 --switch-time 500
+```
+
+Re-running a command picks up where it stopped. The code is in
+`polyequil.melts`; see the [API reference](https://sdawley1.github.io/polyequil/api.html).
+
+## Testing and CI
+
+```bash
+uv run pytest                              # unit, property (Hypothesis), doctest and example tests
+uv run pytest -m "slow or gpu or lammps"   # extended suite, where available
+uv run ruff format . && uv run ruff check . && uv run mypy
+```
+
+The README's `>>>` examples are tests too. [CI](.github/workflows/ci.yml)
+runs lint, `mypy --strict` and the tests with coverage on Ubuntu
+(Python 3.11–3.13) and macOS, and builds the docs (warnings as errors) on
+every pull request; merges to `main` publish the docs.
+
+## Contributing
+
+See [`AGENTS.md`](AGENTS.md): one branch per work package (`wp<N>-<slug>`),
+tests first, a pull request with green CI, and a line in
+[`CHANGELOG.md`](CHANGELOG.md). Log defects in [`DEFECTS.md`](DEFECTS.md).
+
+## Team and license
+
+Andrea Aude, Sam Dawley, Hong-Ye Wang.
+Released under the [MIT License](LICENSE).
