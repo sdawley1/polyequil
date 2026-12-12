@@ -787,3 +787,27 @@ def test_scaling_exponent_type_checks_compares_and_pickles():
     )
     back = pickle.loads(pickle.dumps(got))
     assert back == got and not back.chain_lengths.flags.writeable
+
+
+def test_regression_D203_narrow_numpy_n_beads_gives_the_int_result():
+    """D-203: N (N - 1) overflowed in an int16 or int32 n_beads."""
+    lags = [0.0, 0.5, 2.0]
+    for n, kind in ((200, np.int16), (50000, np.int32), (20, np.uint8)):
+        np.testing.assert_array_equal(
+            rouse_end_to_end_autocorrelation(lags, tau_rouse=1.0, n_beads=kind(n)),
+            rouse_end_to_end_autocorrelation(lags, tau_rouse=1.0, n_beads=n),
+        )
+
+
+@given(
+    st.sampled_from([np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16]),
+    st.integers(2, 127),
+)
+@example(np.int8, 100)
+def test_rouse_curve_of_any_integer_type_is_the_int_result(kind, n_beads):
+    """D-203: the type of a valid n_beads does not change the curve."""
+    lags = [0.0, 0.5, 2.0]
+    np.testing.assert_array_equal(
+        rouse_end_to_end_autocorrelation(lags, tau_rouse=1.0, n_beads=kind(n_beads)),
+        rouse_end_to_end_autocorrelation(lags, tau_rouse=1.0, n_beads=n_beads),
+    )

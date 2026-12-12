@@ -639,6 +639,7 @@ def rouse_end_to_end_autocorrelation(
         raise ValidationError(f"n_beads must be an int, got {n_beads!r}")
     if n_beads < 2:
         raise ValidationError(f"n_beads must be at least 2, got {n_beads}")
+    n_beads = int(n_beads)  # D-203: N (N - 1) overflows in a narrow NumPy int
     angle = np.arange(1, n_beads, 2) * math.pi / (2 * n_beads)
     weights = 1.0 / np.tan(angle) ** 2
     rates = np.sin(angle) ** 2 / math.sin(math.pi / (2 * n_beads)) ** 2

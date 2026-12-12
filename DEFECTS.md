@@ -1525,3 +1525,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** every shell observable (`structure_factor`, `orientational_structure_factor`) and `small_k_limit` at a `k_max` written as a multiple of 2 pi / L: the last shell averaged over part of its modes, a slightly wrong number with no error. heteromorph: not checked; its source (`point_patterns.py`, `_validated_mode_limits`) is not on this machine, so whether it has the same floor is open.
 - **Regression test:** tests/test_reciprocal.py::test_regression_D202_k_max_on_an_axis_shell_keeps_the_whole_shell and tests/test_extrapolation.py::test_regression_D202_scan_row_on_a_shell_is_the_single_fit; the property test `test_a_k_max_spelled_as_an_axis_shell_keeps_every_mode_of_it` (pinned by `@example(36.84, 5, "n * (2 pi / L)")`)
 - **Fix:** one slack, `reciprocal.K_MAX_RELATIVE_SLACK = 1e-12`, applied to `n_max` and to the filter alike; `extrapolation.K_FIT_RELATIVE_SLACK` is that constant.
+
+## D-203 — `rouse_end_to_end_autocorrelation` overflows on a narrow NumPy integer `n_beads`
+- **Found:** 2026-12-12, SWE review of the relaxation times (WP5, P10, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`rouse_end_to_end_autocorrelation`: `n_beads` accepted as `np.integer` and then used in `n_beads * (n_beads - 1)` and `2 * n_beads`, which keep the scalar's width)
+- **Symptom:** `np.int16(200)`, `np.int32(50000)` and `np.uint8(20)` raised `AssertionError: weights`; under `python -O` (assert stripped) `np.int8(100)` gave a wrong curve, `[1, 0.50842]` at lags `[0, 0.5]` instead of `[1, 0.49753]`.
+- **Repro:** `rouse_end_to_end_autocorrelation([0.0, 0.5], tau_rouse=1.0, n_beads=np.int16(200))` → `AssertionError: weights`.
+- **Impact:** a chain length read from an int32 topology array or an HDF5 attribute: a crash, or a silently wrong reference curve under `-O`. Not ported code; no heteromorph counterpart.
+- **Regression test:** tests/test_relaxation.py::test_regression_D203_narrow_numpy_n_beads_gives_the_int_result and the property test `test_rouse_curve_of_any_integer_type_is_the_int_result` (pinned by `@example(np.int8, 100)`)
+- **Fix:** `n_beads = int(n_beads)` after the type check.
