@@ -6,6 +6,7 @@ that writes what relax.in would leave. The test marked ``lammps`` runs a
 tiny Kremer-Grest set end to end and needs ``lmp`` on PATH.
 """
 
+import ast
 import hashlib
 import json
 import math
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -21,7 +23,8 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil._run import output_lock, response_seed
-from polyequil.artifact_response import driver
+from polyequil.artifact_response import analysis, driver
+from polyequil.artifact_response.analysis import analyse
 from polyequil.artifacts import align, stiffen
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
@@ -33,10 +36,11 @@ from polyequil.conventions import (
     ARTIFACT_END_Z,
     ARTIFACT_FREE_TIME,
     ARTIFACT_RELAXATION,
+    ARTIFACT_SHORT_SEPARATION,
 )
 from polyequil.ensemble import TrajectoryEnsemble
-from polyequil.errors import FormatError, ValidationError
-from polyequil.io.lammps import read_data
+from polyequil.errors import EnsembleError, FormatError, PolyequilError, ValidationError
+from polyequil.io.lammps import read_data, read_log
 from polyequil.melts import runset
 from polyequil.melts.cell.affine import stretch_factors
 from polyequil.melts.cell.build_melt import write_data
@@ -67,9 +71,13 @@ BRANCHES = ["zero0", "zero1", "align+0.0500", "stiffen+0.1000"]
 # peak temperature of 1.25 and a lowest of 0.5, the free stage ends at the
 # mean T 0.84 and P 5.1 / 3 + 10 / 3. Where $FAKE_LONG_BOND names a part of
 # its directory, the first bond of every frame is 1.35 sigma.
+# $FAKE_JITTER (sigma) moves every bead of every frame and the production
+# pressure by Gaussian noise from the run's velocity seed, so that branches
+# differ, as the paired scores of the analysis need.
 FAKE_LAMMPS = """#!{python}
 import os, sys
 from pathlib import Path
+import numpy as np
 from polyequil.io.lammps import read_data
 args = sys.argv[1:]
 if "-h" in args:
@@ -110,8 +118,11 @@ for stage, peak in (("capped stage", 1.25), ("free stage", 1.02)):
     log += [warn] * (fene == stage) + ["Loop time of 1 on 1 procs"]
 log += ["polyequil-artifacts: production", "Step Time Temp Press Pxx Pyy Pzz "
         "Pxy Pxz Pyz PotEng KinEng E_bond E_angle Density"]
+jitter = float(os.environ.get("FAKE_JITTER", "0"))
+rng = np.random.default_rng(int(v["vseed"]))
 for step in range(0, nprod + 1, every):
-    log.append(f"{{step}} {{step * dt}} 1.0 5.0 5 5 5 0 0 0 1 1.5 1 1 0.85")
+    press = 5.0 + jitter * rng.normal()
+    log.append(f"{{step}} {{step * dt}} 1.0 {{press!r}} 5 5 5 0 0 0 1 1.5 1 1 0.85")
 log += [warn] * (fene == "production")
 log += ["Loop time of 1 on 1 procs", "Total wall time: 0:00:00", ""]
 Path("log.lammps").write_text("\\n".join(log))
@@ -121,15 +132,23 @@ steps = sorted(set(range(0, fast + 1, int(v["dumpevery"])))
 lo, hi = data.box.lo, data.box.hi
 head = "ITEM: BOX BOUNDS pp pp pp\\n" + "".join(
     f"{{float(a)!r}} {{float(b)!r}}\\n" for a, b in zip(lo, hi))
-rows = "".join(
-    f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
-    + " ".join(repr(float(c)) for c in pos[i]) + " "
-    + " ".join(str(int(c)) for c in img[i]) + "\\n" for i in range(n))
+def rows(positions, images):
+    return "".join(
+        f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
+        + " ".join(repr(float(c)) for c in positions[i]) + " "
+        + " ".join(str(int(c)) for c in images[i]) + "\\n" for i in range(n))
+unwrapped = pos + img * data.box.lengths
+positions, images = pos, img
 with open("traj.lammpstrj", "w") as dump:
     for step in steps:
+        if jitter:
+            moved = unwrapped + jitter * rng.normal(size=unwrapped.shape)
+            images = np.floor((moved - lo) / data.box.lengths)
+            positions = moved - images * data.box.lengths
         dump.write(f"ITEM: TIMESTEP\\n{{step}}\\nITEM: NUMBER OF ATOMS\\n{{n}}\\n"
                    + head
-                   + "ITEM: ATOMS id mol type x y z ix iy iz\\n" + rows)
+                   + "ITEM: ATOMS id mol type x y z ix iy iz\\n"
+                   + rows(positions, images))
 Path("final.data").write_text(Path(v["datafile"]).read_text())
 Path("final.restart").write_text("restart")
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
@@ -676,6 +695,46 @@ def test_main_reports_an_os_error_and_exits_1(monkeypatch, capsys):
     assert "some_set: [Errno 28] No space left" in capsys.readouterr().err
 
 
+def test_regression_D094_an_analysis_failure_names_the_set_and_exits_1(
+    tmp_path, monkeypatch, capsys
+):
+    """D-094: an EnsembleError of the analysis (an observable failing on a
+    frame) ended the command in a traceback, and the next set was not run.
+    It names the set and exits 1; the nearby edge: the next set still runs."""
+    first, fake = fake_set(tmp_path)
+    second, _ = fake_set(tmp_path / "second")
+
+    def fail(out, **options):
+        raise EnsembleError("task 3: fewer than two shells with 0 < k <= 0.31")
+
+    monkeypatch.setattr(driver, "analyse", fail)
+    with pytest.raises(SystemExit) as exit_:
+        driver.main(
+            [str(first), str(second), "--lammps", str(fake), *LEVELS, *SHORT,
+             *ANALYSIS]
+        )  # fmt: skip
+    assert exit_.value.code == 1
+    err = capsys.readouterr().err
+    assert f"{first}: task 3: fewer than two shells" in err
+    assert f"{second}: task 3" in err
+    assert (second / "artifacts" / "artifacts.json").exists()
+
+
+@example(error=EnsembleError)
+@given(st.sampled_from([EnsembleError, FormatError, ValidationError, PolyequilError]))
+def test_main_turns_every_package_error_into_exit_1(error):
+    def refuse(a, set_dir):
+        raise error("refused")
+
+    with (
+        mock.patch.object(driver, "_run_set", refuse),
+        mock.patch.object(driver, "_check_values", return_value=None),
+        pytest.raises(SystemExit) as exit_,
+    ):
+        driver.main(["some_set"])
+    assert exit_.value.code == 1
+
+
 def test_regression_D074_a_finished_run_of_another_parent_is_not_reused(tmp_path):
     """D-074: a re-run reused every finished run without checking it was made
     from this set's parent with these seeds; after a parent's production was
@@ -954,6 +1013,318 @@ def test_one_operator_can_be_run_alone(tmp_path):
 
 
 # ============================================================
+# the analysis (PR D) of what the command writes
+# ============================================================
+
+WINDOWS = [(0.5, 1.0), (2.0, 3.0)]  # after t = 0 on the SHORT grid 0, 0.5, 1, 2, 3
+ANALYSIS = ["--window", "0.5", "1", "--window", "2", "3", "--k-fit", "1.5"]
+JITTER = {"FAKE_JITTER": "0.02"}  # branches must differ for a paired score
+
+
+def window_pressure(log, t0, t1):
+    """Mean production pressure of one log over [t0, t1], from its last block."""
+    thermo = read_log(log)
+    inside = (thermo["time"] >= t0 - 1e-9) & (thermo["time"] <= t1 + 1e-9)
+    return float(thermo["press"][inside].mean())
+
+
+def test_analyse_reads_the_manifest_the_command_writes(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    done = run(set_dir, fake, env=env_with(**JITTER))
+    assert done.returncode == 0, done.stderr
+    out = set_dir / "artifacts"
+    record = manifest(out)
+    assert {"axis", "options", "conventions"} <= set(record)
+    assert {"end_temperature", "end_pressure"} <= set(record["relaxation"]["zero0"])
+    report = analyse(out, windows=WINDOWS, k_fit=1.5)
+    text = (out / "detection.json").read_text()
+    written = json.loads(text, parse_constant=pytest.fail)
+    assert written == json.loads(json.dumps(report))
+    assert written["parents"] == record["parents"]
+    assert written["retained"] == record["retained"]
+    # the relaxation checks of C's driver (lowest T, longest bonds in parent
+    # order) and zero0's end against its parents travel with the scores
+    assert written["relaxation"] == record["relaxation"]
+    assert set(written["relaxation"]["zero0"]["longest_bond"]) == {"t0", "final"}
+    assert written["parent_check"] == record["parent_check"]
+    assert written["operators"]["align"]["branches"] == ["zero1", "align+0.0500"]
+    assert written["operators"]["stiffen"]["branches"] == ["zero1", "stiffen+0.1000"]
+    for entry in written["operators"].values():
+        assert set(entry["diagnostics"]) == {
+            "s0", "centred_s_q0", "axial_order", "msid_short", "msid_long",
+            "rg2", "pressure",
+        }  # fmt: skip
+    assert "pressure" not in written["not_scored"]
+    # the pressure is the production's (the last thermo block), paired by parent
+    pressure = written["operators"]["align"]["diagnostics"]["pressure"]
+    for w, (t0, t1) in enumerate(WINDOWS):
+        differences = [
+            window_pressure(out / "zero1" / p / "log.lammps", t0, t1)
+            - window_pressure(out / "zero0" / p / "log.lammps", t0, t1)
+            for p in record["parents"]
+        ]
+        assert pressure["difference"]["value"][0][w] == pytest.approx(
+            np.mean(differences), rel=1e-12, abs=1e-12
+        )
+
+
+def test_analyse_copies_a_null_retained_amplitude_and_its_status(tmp_path, monkeypatch):
+    """A lambda_eff the driver cannot estimate is null with a status; it passes."""
+    set_dir, fake = fake_set(tmp_path)
+    monkeypatch.setenv("FAKE_JITTER", JITTER["FAKE_JITTER"])
+    estimate = driver.retained_amplitude
+
+    def refuse_bond(level, base, operator, scale, amplitude):
+        if scale == "bond":
+            raise ValidationError("no estimate on the bond scale")
+        return estimate(level, base, operator, scale, amplitude)
+
+    monkeypatch.setattr(driver, "retained_amplitude", refuse_bond)
+    driver.main([str(set_dir), "--lammps", str(fake), *LEVELS, *SHORT])
+    out = set_dir / "artifacts"
+    retained = manifest(out)["retained"]
+    assert retained["align+0.0500"]["bond"] == {
+        "t0": None, "final": None,
+        "status": {
+            "t0": "no estimate on the bond scale",
+            "final": "no estimate on the bond scale",
+        },
+    }  # fmt: skip
+    report = analyse(out, windows=WINDOWS, k_fit=1.5)
+    assert report["retained"] == retained
+    written = json.loads(
+        (out / "detection.json").read_text(), parse_constant=pytest.fail
+    )
+    assert written["retained"] == retained
+
+
+def test_the_driver_uses_only_public_names_of_the_analysis():
+    """The driver imports no private helper of the analysis (SWE N5, standards
+    N1), and the short MSID separation is the convention's, not an alias."""
+    tree = ast.parse(Path(driver.__file__).read_text())
+    imported = [
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == analysis.__name__
+        for alias in node.names
+    ]
+    assert imported and not [name for name in imported if name.startswith("_")]
+    assert not hasattr(analysis, "SHORT_SEPARATION")
+    a = driver._parser().parse_args(["set", "--window", "1", "2", "--k-fit", "1"])
+    assert a.short_separation is None  # filled in from the convention
+    assert f"default {ARTIFACT_SHORT_SEPARATION}" in driver._parser().format_help()
+
+
+def test_command_analyses_the_set_after_the_manifest(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    extra = ["--short-separation", "3", "--z", "2.5"]
+    done = run(set_dir, fake, *ANALYSIS, *extra, env=env_with(**JITTER))
+    assert done.returncode == 0, done.stderr
+    out = set_dir / "artifacts"
+    written = json.loads(
+        (out / "detection.json").read_text(), parse_constant=pytest.fail
+    )
+    assert written["windows"] == [[0.5, 1.0], [2.0, 3.0]]
+    assert written["options"]["short_separation"] == 3
+    assert written["options"]["z"] == 2.5 and written["options"]["k_fit"] == 1.5
+    assert written["retained"] == manifest(out)["retained"]
+    again = analyse(out, windows=WINDOWS, k_fit=1.5, short_separation=3, z=2.5)
+    assert written == json.loads(json.dumps(again))
+    assert "detection.json" in done.stdout
+    assert "align s0: lambda* = " in done.stdout
+
+
+def test_without_window_and_k_fit_the_command_does_not_analyse(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    assert run(set_dir, fake, env=env_with(**JITTER)).returncode == 0
+    out = set_dir / "artifacts"
+    assert "analysis" not in json.loads((out / "options.json").read_text())
+    assert (out / "artifacts.json").exists()
+    assert not (out / "detection.json").exists()
+
+
+def test_regression_D092_analysis_options_are_not_part_of_the_run_identity(tmp_path):
+    """D-092: the analysis options were recorded with the run options, so a
+    set run without --window could not be analysed by a re-run with it. They
+    are not part of the runs' identity; the nearby edges: another window on a
+    later re-run is analysed too, and another run option is still refused,
+    naming polyequil-artifacts-analyse."""
+    set_dir, fake = fake_set(tmp_path)
+    env = env_with(**JITTER)
+    assert run(set_dir, fake, env=env).returncode == 0
+    out = set_dir / "artifacts"
+    again = run(set_dir, fake, *ANALYSIS, env=env)
+    assert again.returncode == 0, again.stderr
+    assert "0 runs to do" in again.stdout
+    assert "analysis" not in json.loads((out / "options.json").read_text())
+    written = json.loads((out / "detection.json").read_text())
+    assert written["windows"] == [[0.5, 1.0], [2.0, 3.0]]
+    other = run(set_dir, fake, "--window", "2", "3", "--k-fit", "2", env=env)
+    assert other.returncode == 0, other.stderr
+    written = json.loads((out / "detection.json").read_text())
+    assert written["windows"] == [[2.0, 3.0]] and written["options"]["k_fit"] == 2.0
+    refused = run(set_dir, fake, "--cap-speed", "3", *ANALYSIS, env=env)
+    assert refused.returncode == 1 and "other options" in refused.stderr
+    assert "polyequil-artifacts-analyse" in refused.stderr
+
+
+@pytest.fixture(scope="module")
+def planned_set(tmp_path_factory):
+    return fake_set(tmp_path_factory.mktemp("planned"))
+
+
+@example(windows=[(0.5, 1.0), (2.0, 3.0)], k_fit=1.5, short=None, z=None)
+@given(
+    # windows of the SHORT grid 0, 0.5, 1, 2, 3 that share no frame
+    st.lists(
+        st.sampled_from([(0.5, 0.5), (1.0, 1.0), (2.0, 3.0)]),
+        min_size=1,
+        max_size=3,
+        unique=True,
+    ),
+    st.sampled_from([1.5, 2.0, 4.0]),
+    st.sampled_from([None, 1, 3]),
+    st.sampled_from([None, 2.0, 3.0]),
+)
+@settings(max_examples=10, deadline=None)
+def test_the_recorded_options_do_not_depend_on_the_analysis_options(
+    planned_set, windows, k_fit, short, z
+):
+    set_dir, fake = planned_set
+    base = [str(set_dir), "--lammps", str(fake), *LEVELS, *SHORT]
+    analysis = [w for t0, t1 in windows for w in ("--window", str(t0), str(t1))]
+    analysis += ["--k-fit", str(k_fit)]
+    analysis += [] if short is None else ["--short-separation", str(short)]
+    analysis += [] if z is None else ["--z", str(z)]
+    plans = []
+    for argv in (base, [*base, *analysis]):
+        ap = driver._parser()
+        a = ap.parse_args(argv)
+        driver._check_values(ap, a)
+        plans.append(driver._plan(a, set_dir.resolve())["options"])
+    assert plans[0] == plans[1]
+    assert "analysis" not in plans[0]
+
+
+def test_regression_D088_a_rerun_of_the_set_leaves_no_stale_detection_json(tmp_path):
+    """D-088 (the driver's side): a re-run deleted the manifest but kept
+    detection.json, so a re-run that failed left old scores beside no
+    manifest. The nearby edge: a re-run that succeeds without --window
+    leaves none either."""
+    set_dir, fake = fake_set(tmp_path)
+    out = set_dir / "artifacts"
+    assert run(set_dir, fake, *ANALYSIS, env=env_with(**JITTER)).returncode == 0
+    assert (out / "detection.json").exists()
+    (out / "zero0" / "rep001" / "final.restart").unlink()
+    failed = run(set_dir, fake, env=env_with(FAKE_FAIL="zero0/rep001", **JITTER))
+    assert failed.returncode == 1
+    assert not (out / "artifacts.json").exists()
+    assert not (out / "detection.json").exists()
+    (out / "detection.json").write_text("{}")
+    assert run(set_dir, fake, env=env_with(**JITTER)).returncode == 0
+    assert (out / "artifacts.json").exists()
+    assert not (out / "detection.json").exists()
+
+
+@pytest.fixture(scope="module")
+def rerun_set(tmp_path_factory):
+    set_dir, fake = fake_set(tmp_path_factory.mktemp("rerun"))
+    assert run(set_dir, fake, env=env_with(**JITTER)).returncode == 0
+    return set_dir, fake
+
+
+@example(analysed=False, fails=True)
+@given(st.booleans(), st.booleans())
+@settings(max_examples=6, deadline=None)
+def test_detection_json_exists_exactly_after_a_rerun_that_analysed(
+    rerun_set, analysed, fails
+):
+    set_dir, fake = rerun_set
+    out = set_dir / "artifacts"
+    (out / "detection.json").write_text("{}")  # what an earlier analysis left
+    (out / "zero1" / "rep002" / "final.restart").unlink(missing_ok=True)
+    env = env_with(**JITTER, **({"FAKE_FAIL": "zero1/rep002"} if fails else {}))
+    done = run(set_dir, fake, *(ANALYSIS if analysed else []), env=env)
+    assert done.returncode == int(fails), done.stderr
+    assert (out / "detection.json").exists() == (analysed and not fails)
+
+
+def test_a_failed_analysis_exits_1_and_keeps_the_manifest(tmp_path):
+    """Without jitter zero1 is zero0 bit for bit: the paired score has no spread."""
+    set_dir, fake = fake_set(tmp_path)
+    done = run(set_dir, fake, *ANALYSIS)
+    assert done.returncode == 1 and "standard error" in done.stderr
+    assert (set_dir / "artifacts" / "artifacts.json").exists()
+    assert not (set_dir / "artifacts" / "detection.json").exists()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--window", "0.5", "1"],
+        ["--k-fit", "1.5"],
+        ["--short-separation", "3"],
+        ["--z", "2.5"],
+        ["--window", "0.5", "1", "--k-fit", "0"],
+        ["--window", "0.5", "1", "--k-fit", "nan"],
+        ["--window", "2", "1", "--k-fit", "1.5"],
+        [*ANALYSIS, "--short-separation", "0"],
+        [*ANALYSIS, "--z", "-1"],
+    ],
+)
+def test_command_refuses_bad_analysis_options(tmp_path, arguments):
+    set_dir, fake = fake_set(tmp_path)
+    done = run(set_dir, fake, *arguments)
+    assert done.returncode == 2, done.stderr
+    assert not (set_dir / "artifacts").exists()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "match"),
+    [
+        (["--window", "1e-9", "1"], "t = 0"),  # the repro: 1e-9 is t = 0
+        (["--window", "0", "1"], "t = 0"),
+        (["--window", "2", "4"], "after the production"),
+        (["--window", "0.6", "0.9"], "no frame"),
+        (["--window", "0.5", "1", "--window", "1", "2"], "share"),
+        ([*ANALYSIS[:-2], "--short-separation", "5"], "short_separation"),
+        ([*ANALYSIS[:-2], "--segment-bonds", "6"], "segment_bonds"),
+    ],
+)
+def test_regression_D093_analysis_options_the_set_refuses_are_refused_before_any_run(
+    tmp_path, arguments, match
+):
+    """D-093: the driver checked only what needs no set, so these were refused
+    by the analysis after every run (and t = 0 had two tolerances). The grid
+    of SHORT is 0, 0.5, 1, 2, 3; N = 6; the nearby edges: each refusal."""
+    set_dir, fake = fake_set(tmp_path)
+    calls = tmp_path / "calls.txt"
+    k_fit = [] if "--k-fit" in arguments else ["--k-fit", "1.5"]
+    done = run(set_dir, fake, *arguments, *k_fit, env=env_with(FAKE_CALLS=str(calls)))
+    assert done.returncode == 1, done.stdout
+    assert re.search(match, done.stderr), done.stderr
+    assert not calls.exists() and not (set_dir / "artifacts").exists()
+
+
+def test_a_k_fit_below_two_shells_is_refused_before_any_run(tmp_path):
+    """The S0 fit needs two shells of the parents' cubic box (L = SET_BOX), at
+    2 pi / L and sqrt(2) 2 pi / L: below the first or the second, refused;
+    the edge, at the second, analysed."""
+    set_dir, fake = fake_set(tmp_path)
+    first = 2.0 * math.pi / SET_BOX
+    for k_fit in (0.99 * first, first, 0.99 * math.sqrt(2.0) * first):
+        done = run(set_dir, fake, "--window", "0.5", "1", "--k-fit", repr(k_fit))
+        assert done.returncode == 1 and "k_fit" in done.stderr, done.stderr
+        assert "2 pi / L" in done.stderr
+        assert not (set_dir / "artifacts").exists()
+    k_fit = repr(math.sqrt(2.0) * first)
+    edge = run(
+        set_dir, fake, "--window", "0.5", "1", "--k-fit", k_fit, env=env_with(**JITTER)
+    )
+    assert edge.returncode == 0, edge.stderr
+
+
+# ============================================================
 # LAMMPS
 # ============================================================
 
@@ -973,6 +1344,7 @@ def test_polyequil_artifacts_runs_a_small_kremer_grest_set(tmp_path):
     command = [sys.executable, "-m", "polyequil.artifact_response.driver", str(set_dir)]
     command += ["--align-amplitudes", "0.1", "--stiffen-amplitudes", "0.1"]
     command += ["--production", "20", "--fast-until", "5", "--slow-every", "5"]
+    command += ["--window", "1", "5", "--window", "10", "20", "--k-fit", "1.5"]
     done = subprocess.run(command, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     record = manifest(set_dir / "artifacts")
@@ -994,3 +1366,15 @@ def test_polyequil_artifacts_runs_a_small_kremer_grest_set(tmp_path):
         for path in paths
     ]
     assert len(set(times)) == 1 and times[0][0] == 0.0
+    # the analysis read what LAMMPS wrote: every diagnostic, the retained copied
+    detection = json.loads(
+        (set_dir / "artifacts" / "detection.json").read_text(),
+        parse_constant=pytest.fail,
+    )
+    assert detection["retained"] == record["retained"]
+    assert detection["windows"] == [[1.0, 5.0], [10.0, 20.0]]
+    for entry in detection["operators"].values():
+        assert set(entry["diagnostics"]) == {
+            "s0", "centred_s_q0", "axial_order", "msid_short", "msid_long",
+            "rg2", "pressure",
+        }  # fmt: skip

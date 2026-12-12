@@ -8,7 +8,7 @@ import signal
 import struct
 import subprocess
 import sys
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -420,6 +420,216 @@ def rod_order(a: float) -> tuple[float, float]:
     norm = np.trapezoid(weight, x)
     mean = float(np.trapezoid(p2 * weight, x) / norm)
     return mean, float(np.trapezoid(p2 * p2 * weight, x) / norm) - mean * mean
+
+
+# ----- branched artifact runs (WP8) -----
+
+
+def planted_branches(
+    rng: np.random.Generator,
+    times: np.ndarray,
+    amplitudes: Sequence[float],
+    *,
+    parents: int = 16,
+    gain: float = 50.0,
+    tau: float = 10.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return levels, base and control of a planted artifact, no LAMMPS needed.
+
+    Every branch of parent i at time t is ``p_i + e`` with a parent component
+    ``p_i`` (sd 3, shared by the branches of one parent, so only a paired
+    score cancels it) and independent unit noise ``e``; each level adds
+    ``lambda g exp(-t / tau)``. Shapes ``(L, T, M)``, ``(T, M)``, ``(T, M)``.
+    """
+    shape = (times.size, parents)
+    parent = rng.normal(0.0, 3.0, shape)
+    decay = np.exp(-times / tau)[:, None]
+    levels = np.stack(
+        [parent + a * gain * decay + rng.normal(size=shape) for a in amplitudes]
+    )
+    return levels, parent + rng.normal(size=shape), parent + rng.normal(size=shape)
+
+
+def shared_chi_indices(
+    rng: np.random.Generator, slices: int, parents: int, *, chi_error: float = 0.02
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return per-parent X_Q of two lambda = 0 branches and one far level (D-060).
+
+    S_Q(0) of each parent is 1 with sd ``0.05 sqrt(M)``, a 5 % standard error
+    of the mean; every slice divides all its branches by one measured chi
+    with a relative error ``chi_error``, so ``X_i = S_i / chi - 1`` (T = 1).
+    Shapes ``(T, M)`` for the two branches and ``(1, T, M)`` for the level.
+    """
+    spread = 0.05 * np.sqrt(parents)
+    chi = rng.normal(1.0, chi_error, (slices, 1))
+    s = rng.normal(1.0, spread, (3, slices, parents))
+    s[2] += 1.0
+    x = s / chi - 1.0
+    return x[2][None], x[0], x[1]
+
+
+def centred_contributions(
+    rng: np.random.Generator, windows: int, frames: int, parents: int
+) -> np.ndarray:
+    """Return window-mean centred S_Q(0) contributions of three null branches.
+
+    Each frame's order tensor of each parent is five independent unit normal
+    components in the orthonormal basis ``conventions.Q_BASIS`` (so |q|^2 is
+    their sum of squares), and each branch's contribution of parent i is
+    ``M / (M - 1) |q_i - <q>|^2`` (``conventions.S_Q_CENTRED`` without its
+    constant prefactor, to which a paired score is blind), averaged over a
+    window of ``frames`` frames. No branch has an artifact, so all three
+    are lambda = 0 branches. Shape ``(3, windows, parents)``; drawn in chunks.
+    """
+    out = np.empty((3, windows, parents))
+    chunk = 5_000
+    for start in range(0, windows, chunk):
+        size = min(chunk, windows - start)
+        q = rng.normal(size=(3, size, frames, parents, 5))
+        q -= q.mean(axis=3, keepdims=True)
+        contribution = parents / (parents - 1) * np.sum(q * q, axis=-1)
+        out[:, start : start + size] = contribution.mean(axis=2)
+    return out
+
+
+ARTIFACT_FRAMES = 5  # frames of every branch, at t = 0, 0.1, ..., 0.4
+ARTIFACT_THERMO_EVERY = 5  # steps between log rows; frames are 10 steps apart
+
+
+def branch_name(operator: str, amplitude: float) -> str:
+    """Return the directory of a branch, as the WP8 contract names it."""
+    return f"{operator}{amplitude:+.4f}"
+
+
+def write_artifact_set(
+    out: Path,
+    *,
+    parents: int = 4,
+    levels: Sequence[tuple[str, float]] = (("align", 0.05), ("align", 0.1)),
+    logs: bool = True,
+) -> dict[str, Any]:
+    """Write a branched artifact set (no LAMMPS) and its artifacts.json.
+
+    The parents are :func:`write_trajectory` files (three chains of six
+    beads, one ``root_seed`` each). Every branch of a parent keeps its root
+    seed and frame grid; the lambda = 0 branches are the parent's frames and
+    a level is its operator (``align`` along z, or ``stiffen``) of them, each
+    with its own Gaussian jitter (sd 0.03) so that no two branches are
+    identical. With ``logs``, each run also has a log.lammps of random
+    pressures every ARTIFACT_THERMO_EVERY steps. Returns the manifest, plus
+    ``pressure[branch]`` of shape (parents, rows) and ``log_times`` (not part
+    of the manifest).
+    """
+    rng = np.random.default_rng(80)
+    names = [f"rep{i:03d}" for i in range(parents)]
+    sources = _artifact_parents(out, names)
+    manifest = _artifact_manifest(out, names, levels)
+    steps = np.arange(0, 10 * (ARTIFACT_FRAMES - 1) + 1, ARTIFACT_THERMO_EVERY)
+    pressure: dict[str, np.ndarray] = {}
+    for branch in manifest["branches"]:
+        name = branch["name"]
+        manifest["trajectories"][name] = [
+            _write_branch_run(out / name / replica, source, branch, rng)
+            .relative_to(out)
+            .as_posix()
+            for source, replica in zip(sources, names, strict=True)
+        ]
+        pressure[name] = rng.normal(5.0, 0.3, (parents, steps.size))
+        if logs:
+            manifest.setdefault("logs", {})[name] = [
+                f"{name}/{replica}/log.lammps" for replica in names
+            ]
+            for replica, row in zip(names, pressure[name], strict=True):
+                _write_log(out / name / replica / "log.lammps", steps, row)
+    (out / "artifacts.json").write_text(json.dumps(manifest, indent=2))
+    return manifest | {"pressure": pressure, "log_times": 0.01 * steps}
+
+
+def _artifact_parents(out: Path, names: Sequence[str]) -> list[Any]:
+    """Write and open the parent trajectories of an artifact set."""
+    from polyequil.trajectory import Trajectory
+
+    (out / "parents").mkdir(parents=True)
+    return [
+        Trajectory(
+            write_trajectory(
+                out / "parents" / f"{name}.h5",
+                chain_lengths=(6, 6, 6),
+                n_frames=ARTIFACT_FRAMES,
+                seed=i,
+                root_seed=1000 + i,
+            )
+        )
+        for i, name in enumerate(names)
+    ]
+
+
+def _artifact_manifest(
+    out: Path, names: Sequence[str], levels: Sequence[tuple[str, float]]
+) -> dict[str, Any]:
+    """Return the manifest of an artifact set, without its file lists."""
+    branches: list[dict[str, Any]] = [
+        {"name": "zero0", "operator": "none", "amplitude": 0.0, "role": "reference"},
+        {"name": "zero1", "operator": "none", "amplitude": 0.0, "role": "control"},
+    ] + [
+        {"name": branch_name(op, a), "operator": op, "amplitude": a, "role": "level"}
+        for op, a in levels
+    ]
+    return {
+        "schema": 1,
+        "set": str(out.parent),
+        "model": "kg",
+        "temperature": 1.0,
+        "timestep": 0.01,
+        "parents": list(names),
+        "chain_length": 6,
+        "n_chains": 3,
+        "segment_bonds": 1,
+        "axis": 2,
+        "branches": branches,
+        "trajectories": {},
+        "retained": {
+            branch_name(op, a): {
+                "chain": {"t0": [a, 0.001], "final": [0.5 * a, 0.002]},
+                "bond": {"t0": [0.1 * a, 0.001], "final": [0.0, 0.001]},
+            }
+            for op, a in levels
+        },
+        "relaxation": {b["name"]: {"peak_temperature": 1.2} for b in branches},
+    }
+
+
+def _write_branch_run(
+    run: Path, source: Any, branch: dict[str, Any], rng: np.random.Generator
+) -> Path:
+    """Write one run of a branch, its parent's frames moved, as run/traj.h5."""
+    from polyequil.artifacts import align, stiffen
+
+    operators: dict[str, Callable[[ChainConfiguration, float], ChainConfiguration]]
+    operators = {"align": align, "stiffen": stiffen}
+    run.mkdir(parents=True)
+    attrs = {"dt": 0.01, "root_seed": source.attrs["root_seed"]}
+    with TrajectoryWriter(run / "traj.h5", source.topology, attrs) as writer:
+        for index in range(len(source)):
+            frame = source.frame(index)
+            if branch["amplitude"] > 0.0:
+                frame = operators[branch["operator"]](frame, branch["amplitude"])
+            moved = frame.unwrapped() + rng.normal(0.0, 0.03, (18, 3))
+            writer.append(
+                frame_from_unwrapped(moved, frame.topology, frame.box, step=frame.step)
+            )
+    return run / "traj.h5"
+
+
+def _write_log(path: Path, steps: np.ndarray, pressure: np.ndarray) -> None:
+    """Write a LAMMPS log: a relaxation block, then the production block."""
+    head = "Step Time Temp Press Pxx Pyy Pzz\n"
+    relax = head + "0 0 1.4 9.0 9 9 9\n100 1.0 1.0 6.0 6 6 6\nLoop time of 1\n"
+    rows = "".join(
+        f"{s} {0.01 * s:.2f} 1.0 {float(p)!r} {float(p)!r} {float(p)!r} {float(p)!r}\n"
+        for s, p in zip(steps, pressure, strict=True)
+    )
+    path.write_text("LAMMPS (fake)\n" + relax + head + rows + "Loop time of 2\n")
 
 
 # ----- LAMMPS input files -----

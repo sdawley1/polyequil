@@ -33,6 +33,8 @@ polyequil-grest = "polyequil.melts.models.grest:main"  # Grest's attractive melt
 polyequil-hsu-kremer = "polyequil.melts.models.hsu_kremer:main"  # the Hsu-Kremer model
 # WP8: branch finished run sets with artifacts, relax and produce them
 polyequil-artifacts = "polyequil.artifact_response.driver:main"
+# WP8: score the branched runs, lambda* per diagnostic (detection.json)
+polyequil-artifacts-analyse = "polyequil.artifact_response.analysis:main_analyse"
 
 [project.optional-dependencies]
 # polyequil.io.atomistic: map all-atom trajectories to monomer beads by SMILES

@@ -92,9 +92,20 @@ relative to OUT), the retained amplitudes, the relaxation checks (with
 each run's longest bond at t = 0 and at the end, in parent order) and the
 parent check. A re-run reuses a finished run only if its seeds.json
 records this set's parent (SHA-256) and seeds, and refuses the set
-otherwise; it writes the manifest again, and a failed run leaves none. A
+otherwise; it writes the manifest again, and a failed run leaves none
+(nor the detection.json of an earlier analysis, deleted with it). A
 run started again loses whatever an earlier attempt wrote. One invocation
 at a time may use an output directory.
+
+Analysis. With --window (repeated) and --k-fit, the command also scores the
+set once the manifest is written (polyequil.artifact_response.analysis,
+the same as polyequil-artifacts-analyse OUT): every level and zero1 against
+zero0 by paired per-parent differences, per window, into OUT/detection.json;
+--short-separation and --z go with them. The analysis options are checked
+before any run but are not part of the run options in options.json: a
+re-run with other analysis options reuses every run and analyses again, and
+detection.json records them. A failed analysis keeps the manifest, so
+polyequil-artifacts-analyse can be run on it again.
 
 Seeds. A run's velocity and Langevin seeds follow from --root-seed, the
 parent's replica number, the operator, round(1e4 lambda), the control
@@ -107,6 +118,8 @@ Usage:
     polyequil-artifacts kg_runs/N50_k1.5_fjc
     polyequil-artifacts kg_runs/N50_k1.5_fjc --operators align
         --align-amplitudes 0.05 0.1 --jobs 8 --delete-dump
+    polyequil-artifacts kg_runs/N50_k1.5_fjc --window 100 1000
+        --window 1010 3000 --k-fit 1.5
     polyequil-artifacts --help
 
 Andrea Aude
@@ -161,6 +174,13 @@ from polyequil.artifact_response._manifest import (
     amplitude_key,
     branch_name,
 )
+from polyequil.artifact_response.analysis import (
+    DETECTION,
+    AnalysedSet,
+    analyse,
+    check_analysis_options,
+    print_lambda_star,
+)
 from polyequil.artifact_response.estimate import (
     SCALES,
     amplitude_measure,
@@ -178,9 +198,11 @@ from polyequil.conventions import (
     ARTIFACT_END_Z,
     ARTIFACT_FREE_TIME,
     ARTIFACT_RELAXATION,
+    ARTIFACT_SHORT_SEPARATION,
+    DETECTION_Z,
     RETAINED_AMPLITUDE,
 )
-from polyequil.errors import FormatError, ValidationError
+from polyequil.errors import FormatError, PolyequilError, ValidationError
 from polyequil.io.lammps import convert_lammps, read_log
 from polyequil.melts import runset
 from polyequil.melts.cell._data import read_cell
@@ -724,9 +746,10 @@ def end_offset(value: float, parent: Mapping[str, float]) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> None:
     """Branch, relax and produce every set; write each set's manifest.
 
-    A set that is refused, or whose files cannot be read or written (an
-    OSError), is reported on stderr and the others still run; the command
-    then exits with status 1.
+    A set that is refused, whose analysis fails (any package error, an
+    EnsembleError included; D-094), or whose files cannot be read or written
+    (an OSError), is reported on stderr and the others still run; the
+    command then exits with status 1.
     """
     ap = _parser()
     a = ap.parse_args(argv)
@@ -735,7 +758,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     for set_dir in a.sets:
         try:
             _run_set(a, set_dir.resolve())
-        except (ValidationError, FormatError, OSError) as exc:
+        except (PolyequilError, OSError) as exc:
             print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
             failed = True
     if failed:
@@ -781,6 +804,7 @@ def _parser() -> argparse.ArgumentParser:
         help="stretch axis of align (default: 2, z)",
     )  # fmt: skip
     _add_run_arguments(ap)
+    _add_analysis_arguments(ap)
     return ap
 
 
@@ -825,11 +849,59 @@ def _add_run_arguments(ap: argparse.ArgumentParser) -> None:
     )  # fmt: skip
 
 
+def _add_analysis_arguments(ap: argparse.ArgumentParser) -> None:
+    """Add the options of the analysis that follows the manifest (optional)."""
+    ap.add_argument(
+        "--window", dest="windows", nargs=2, type=float, action="append",
+        metavar=("T0", "T1"),
+        help="analyse the set in this window of the production, tau, both ends "
+        "inclusive and after t = 0; repeat for more; needs --k-fit",
+    )  # fmt: skip
+    ap.add_argument(
+        "--k-fit", type=float, help="largest k of the S0 fit; needs --window"
+    )
+    ap.add_argument(
+        "--short-separation", type=int, metavar="N",
+        help=f"bonds of the short-n MSID (default {ARTIFACT_SHORT_SEPARATION})",
+    )  # fmt: skip
+    ap.add_argument(
+        "--z", type=float, help=f"detection threshold z (default {DETECTION_Z})"
+    )
+
+
+def _check_analysis(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    """Set ``a.analysis``, the options of analyse or None; refuse half of them."""
+    a.analysis = None
+    if (a.windows is None) != (a.k_fit is None):
+        ap.error("--window and --k-fit go together: give both to analyse, or neither")
+    if a.windows is None:
+        if a.short_separation is not None or a.z is not None:
+            ap.error("--short-separation and --z need --window and --k-fit")
+        return
+    a.analysis = {
+        "windows": [list(window) for window in a.windows],
+        "k_fit": a.k_fit,
+        "short_separation": (
+            ARTIFACT_SHORT_SEPARATION
+            if a.short_separation is None
+            else a.short_separation
+        ),
+        "z": DETECTION_Z if a.z is None else a.z,
+    }
+    try:  # what needs no set; _plan checks the rest against the set (D-093)
+        check_analysis_options(
+            a.windows, a.k_fit, a.analysis["short_separation"], a.analysis["z"]
+        )
+    except ValidationError as exc:
+        ap.error(str(exc))
+
+
 def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Exit with a usage error on a bad option or a missing LAMMPS."""
     a.amplitudes = _sorted_amplitudes(
         {op: getattr(a, f"{op}_amplitudes") for op in a.operators}
     )
+    _check_analysis(ap, a)
     try:
         branches(a.amplitudes)
     except ValidationError as exc:
@@ -877,6 +949,18 @@ def _steps(a: argparse.Namespace, dt: float) -> dict[str, int]:
                 f"whole number of {part} = {steps[part]} steps (at dt = {dt:g})"
             )
     return steps
+
+
+def _frame_times(steps: Mapping[str, int], dt: float) -> tuple[float, ...]:
+    """Return the times of the frames relax.in dumps (its stride2 grid), tau.
+
+    Every dumpevery steps up to fastuntil (cut back to nprod), then every
+    slowevery steps up to nprod, t = 0 included.
+    """
+    nprod = steps["nprod"]
+    fast = set(range(0, min(steps["fastuntil"], nprod) + 1, steps["dumpevery"]))
+    slow = set(range(0, nprod + 1, steps["slowevery"]))
+    return tuple(step * dt for step in sorted(fast | slow))
 
 
 def _parents(found: Sequence[runset.Production]) -> list[Parent]:
@@ -968,6 +1052,21 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     ]
     todo = branches(a.amplitudes)
     parents = _parents(found)
+    steps = _steps(a, timestep)
+    if a.analysis is not None:  # what analyse would refuse, before any run
+        topology = parents[0].frame.topology
+        analysed = AnalysedSet(
+            times=_frame_times(steps, timestep),
+            timestep=timestep,
+            chain_length=topology.n_beads // topology.n_chains,
+            segment_bonds=a.segment_bonds,
+            box_lengths=tuple(float(x) for x in parents[0].frame.box.lengths),
+        )
+        options = a.analysis
+        check_analysis_options(
+            options["windows"], options["k_fit"], options["short_separation"],
+            options["z"], analysed=analysed,
+        )  # fmt: skip
     options = {
         "amplitudes": a.amplitudes, "axis": a.axis, "cap_speed": a.cap_speed,
         "capped_time": a.capped_time, "free_time": a.free_time,
@@ -986,7 +1085,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
         "branches": todo,
         "frames": _preflight(parents, todo, a.axis),
         "forcefield": forcefield,
-        "steps": _steps(a, timestep),
+        "steps": steps,
         "options": options,
         "unfinished": runset.unfinished_note(set_dir, a.temperature),
     }
@@ -1006,8 +1105,10 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
             flush=True,
         )
     with output_lock(out):
-        record_options(out / "options.json", plan["options"])
-        (out / MANIFEST).unlink(missing_ok=True)
+        _record_options(out, plan["options"])
+        # the scores of an earlier analysis go with the manifest they read (D-088)
+        for stale in (MANIFEST, DETECTION):
+            (out / stale).unlink(missing_ok=True)
         todo = _start_runs(a, plan)
         print(
             f"{set_dir}: {count} parents x {len(plan['branches'])} branches, "
@@ -1024,10 +1125,39 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
                 + "\n  ".join(failed)
             )
         record = _manifest(plan, a.delete_dump)
-        # PR D: analysis (analysis.analyse(out)) is called here, after the
-        # manifest is complete and before it is written.
         write_json(out / MANIFEST, record, strict=True)
-    _print_report(set_dir, record)
+        _print_report(set_dir, record)
+        if a.analysis is not None:  # analyse reads the manifest just written
+            _analyse(set_dir, out, a.analysis)
+
+
+def _record_options(out: Path, options: dict[str, Any]) -> None:
+    """Record the run options, or refuse others, naming the analysis command.
+
+    The analysis options are not among them (D-092): they change no run, and
+    a finished set can be analysed again with any.
+    """
+    try:
+        record_options(out / "options.json", options)
+    except ValidationError as exc:
+        raise ValidationError(
+            f"{exc}. The analysis options (--window, --k-fit, "
+            "--short-separation, --z) are not among them: to analyse the "
+            f"finished set with others, run polyequil-artifacts-analyse {out}"
+        ) from None
+
+
+def _analyse(set_dir: Path, out: Path, options: Mapping[str, Any]) -> None:
+    """Score a set whose manifest is written; print lambda*."""
+    report = analyse(
+        out,
+        windows=[(t0, t1) for t0, t1 in options["windows"]],
+        k_fit=options["k_fit"],
+        short_separation=options["short_separation"],
+        z=options["z"],
+    )
+    print(f"{set_dir}: wrote {DETECTION}", flush=True)
+    print_lambda_star(report)
 
 
 def _run_directory(out: Path, branch: Branch, parent: Parent) -> Path:

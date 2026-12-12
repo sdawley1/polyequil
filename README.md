@@ -102,10 +102,11 @@ backbone = MonomerMapping("*[CH2:1][CH:1](*)c1ccccc1", end_groups=("[H]*",))  # 
 convert_dcd("sys.pdb", "npt.dcd", "ps_backbone.h5", backbone)
 ```
 
-## Running your own simulations (needs LAMMPS)
+## Running your own simulations (LAMMPS)
 
-These commands run LAMMPS (`--lammps`, default `lmp`). Each command's
-`--help` is its full guide.
+These commands run LAMMPS (`--lammps`, default `lmp`), except
+`polyequil-artifacts-analyse`, which only reads their output. Each
+command's `--help` is its full guide.
 
 | Command | Does |
 |---|---|
@@ -114,7 +115,8 @@ These commands run LAMMPS (`--lammps`, default `lmp`). Each command's
 | `polyequil-hsu-kremer` | Hsu–Kremer attractive model (2019), same options |
 | `polyequil-kappa-t` | $\kappa_T$ of finished run sets → `kappa_T.json` |
 | `polyequil-chi` | $\chi$ of finished run sets → `chi.json` |
-| `polyequil-artifacts` | Branch finished run sets with artifacts (WP8), relax and produce → `artifacts.json` |
+| `polyequil-artifacts` | Branch finished run sets with artifacts (WP8), relax and produce → `artifacts.json` (and `detection.json` with `--window` and `--k-fit`) |
+| `polyequil-artifacts-analyse` | Score a branched artifact set: paired scores and $\lambda^*$ per diagnostic → `detection.json` |
 
 ```bash
 uv run python -m polyequil.melts.cell.build_melt --n-beads 50 --dry-run   # system size, no LAMMPS needed
@@ -122,6 +124,7 @@ uv run polyequil-kg --replicas 8 --kappa 0.0              # -> kg_runs/N50_k0.0_
 uv run polyequil-kappa-t kg_runs/N50_k0.0_fjc --jobs 8    # -> .../kappa_T/kappa_T.json
 uv run polyequil-chi kg_runs/N50_k0.0_fjc                 # -> .../chi/chi.json
 uv run polyequil-artifacts kg_runs/N50_k0.0_fjc --jobs 8  # -> .../artifacts/artifacts.json
+uv run polyequil-artifacts-analyse kg_runs/N50_k0.0_fjc/artifacts --window 100 1000 --k-fit 1.5  # -> .../detection.json
 uv run polyequil-grest --history isothermal --temperature 0.5 --switch-time 500
 ```
 

@@ -745,9 +745,13 @@ def detection_threshold(
     -----
     Each slice is a separate comparison: over T slices about ``alpha * T``
     controls fire by chance, so a summary of lambda*(t) must report how many
-    slices are NaN and ``inf`` rather than drop them. When the diagnostics are
-    indices sharing one measured response (kappa_T or chi), its error is
-    counted twice (D-060); compare the fluctuation side instead.
+    slices are NaN and ``inf`` rather than drop them. The score is unpaired:
+    an error that the diagnostic and the reference share, such as that of one
+    measured response (kappa_T or chi) in indices, or a parent's conformation
+    in branches of the same parent frames, would be counted twice (D-060).
+    Score such branches by :func:`paired_estimate` against an exact zero
+    reference instead (``conventions.DETECTION_PAIRED_SCORE``), as
+    :func:`polyequil.artifact_response.analysis.paired_detection` does.
 
     Examples
     --------

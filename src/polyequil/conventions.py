@@ -161,10 +161,18 @@ INDEX_ERROR_PROPAGATION: str = (
 # ----- detection of preparation artifacts (docs/design.md section 2) -----
 DETECTION_Z: float = 3.0  # normal standard errors; sets alpha = erfc(z / sqrt 2)
 DETECTION_SCORE: str = (
-    "t = |d(lambda) - d_ref| / sqrt(se^2 + se_ref^2), the artifact and reference "
-    "replica sets independent; detected when t exceeds the two-sided Student t "
-    "quantile at alpha with Welch-Satterthwaite degrees of freedom from the "
-    "replica counts"
+    "t = |d(lambda) - d_ref| / sqrt(se^2 + se_ref^2); detected when t exceeds the "
+    "two-sided Student t quantile at alpha with Welch-Satterthwaite degrees of "
+    "freedom from the replica counts; valid as an unpaired test only when the "
+    "two estimates share no error (independent replicas, no common response)"
+)
+DETECTION_PAIRED_SCORE: str = (
+    "branches of the same M parents are scored by DETECTION_SCORE applied to "
+    "PAIRED_ESTIMATE against the first lambda = 0 branch, with an exact zero "
+    "reference and M replicas on both sides: the paired t with M - 1 degrees of "
+    "freedom; the second lambda = 0 branch is scored the same way, as the "
+    "control; a factor or offset shared by every branch of a parent (e.g. one "
+    "measured kappa_T or chi) cancels"
 )
 DETECTION_THRESHOLD: str = (
     "lambda* = smallest tested lambda > 0 from which every larger tested lambda "
@@ -271,6 +279,39 @@ PAIRED_ESTIMATE: str = (
     "mean and standard error (ddof = 1, / sqrt M) over parents i of "
     "d_i(lambda) - d_i(0), replica i of both branches from parent i, one value "
     "per parent; a Student t with M - 1 degrees of freedom"
+)
+
+# ----- analysis of the branched artifact runs (WP8, analysis.analyse) -----
+# [PILOT] Bonds n of the short-n MSID scored beside n = N - 1: our choice, a
+# separation local enough to answer within the relaxation.
+ARTIFACT_SHORT_SEPARATION: int = 2
+# The centred S_Q(0) contribution of parent i, (3/10) N_seg M/(M-1)|q_i - <q>|^2,
+# depends on every parent through <q>. Per-parent paired differences of two
+# branches are then correlated pairwise by 1/(M-1)^2, which leaves the sample
+# variance low and the variance of the mean high: their ratio (1 + (M-1) rho) /
+# (1 - rho) is (M - 1) / (M - 2). At M = 2 the two differences are equal and
+# their spread is zero (DEFECTS.md D-085, D-086).
+S_Q_CENTRED_MIN_PARENTS: int = 3
+S_Q_CENTRED_PAIRED: str = (
+    "PAIRED_ESTIMATE of the window-mean per-parent centred S_Q(0) contributions "
+    "(S_Q_CENTRED), its standard error multiplied by sqrt((M - 1) / (M - 2)) "
+    "because the contributions share <q>; not scored below M = 3"
+)
+AXIAL_ORDER: str = (
+    "q_aa = <(u.e_a)^2> - 1/3 = (2/3) <P2(u.e_a)> of the order tensor q = Q / "
+    "N_seg (order_tensor, segment_bonds), a the align axis of the manifest; per "
+    "parent, the mean over a window's frames; signed and first order in the "
+    "align lambda; scored for align only (stiffen has no axis)"
+)
+# The jackknife variance of a symmetric statistic is high in expectation
+# (Efron and Stein, Ann. Stat. 9, 586, 1981): by about 4 % at M = 4 when <q> is
+# resolved, up to a factor 3 to 4 when <q> = 0 at M = 3 or 4 (our simulation),
+# so the error bar is conservative. Reported, never scored.
+MEAN_ORDER_SQUARED: str = (
+    "|<q>|^2 estimated by |q_bar|^2 - tr Cov(q) / M of the window-mean q of M "
+    "parents (Cov with M - 1), equal to sum_{i != j} q_i:q_j / (M (M - 1)), "
+    "unbiased; standard error by the jackknife over parents (leave one out, "
+    "variance (M - 1) / M sum_i (D_(i) - D_mean)^2), from M = 3; conservative"
 )
 
 # ----- responses measured on finished productions -----

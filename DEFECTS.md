@@ -622,13 +622,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-060 — a response measured once is counted twice in the detection score
 - **Found:** 2026-12-11, in the scientific review of detection_threshold (WP8, #37)
-- **Status:** open (deferred to the WP8 artifact-operator PR, by decision of the maintainer)
+- **Status:** fixed (WP8 PR D, #42; deferred there from the artifact-operator PR by decision of the maintainer)
 - **Where:** src/polyequil/indices.py (`detection_threshold`, `_score`), when the diagnostics are indices (`density_index`, `orientational_index`) sharing one kappa_T or chi
 - **Symptom:** the shared response's error cancels in d(lambda) - d_ref but enters the combined standard error of both, so the score is too small.
 - **Repro:** S with 5 % error, a shared chi with 2 % error: control rate 0.12 % (5 % error: 0.004 %) instead of 0.27 % (reviewer's simulation).
 - **Impact:** a conservative test and lambda* biased high, wherever indices with one shared response are compared. Comparing the fluctuation side (S0, S_Q(0)) instead avoids it. Whether the artifact replicas are disjoint from the reference ones is also open: if the operators act on the reference configurations, the lambda = 0 control is the reference itself.
-- **Regression test:** to be written with the fix
-- **Fix:** to be decided with the artifact operators
+- **Regression test:** `test_regression_D060_a_shared_response_does_not_enter_the_score` (200 000 slices at M = 16; the naive route, index estimates with the shared chi's error propagated and scored by unpaired Welch, fired at 0.0995 % against 0.27 %) and the property test `test_paired_detection_ignores_parent_offsets_and_a_common_response` (the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** branches of the same parents are never scored unpaired. `polyequil.artifact_response.analysis.paired_detection` scores every level and the second lambda = 0 branch by `paired_estimate` against the first lambda = 0 branch, with an exact zero reference and M replicas on both sides (`conventions.DETECTION_PAIRED_SCORE`): a factor or offset shared by every branch of a parent, one measured response included, cancels from the paired difference, so it is not in the error either. The artifact levels branch from the same parent frames as the control (design section 4), which settles the second question. `detection_threshold` is unchanged; its note and `conventions.DETECTION_SCORE` now say when an unpaired score is valid.
 
 ## D-061 — Estimate compares by identity and comes back writable from a pickle
 - **Found:** 2026-12-11, in the standards review of detection_threshold (WP8, #37); present since `Estimate` was added (WP5)
@@ -726,7 +726,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Where:** src/polyequil/_run.py (`write_json`: `json.dumps` with its default `allow_nan=True`)
 - **Symptom:** a non-finite float is written as the bare tokens `NaN`, `Infinity` or `-Infinity`, which strict JSON readers (jq, JavaScript, many other languages) refuse; Python's own reader takes them back, so the round trip hides it.
 - **Repro:** `write_json(path, {"z": float("nan")})` writes `"z": NaN`; `jq . path` fails.
-- **Impact:** chi.json (e.g. `isotropy_z` when the two directions' errors are zero) and kappa_T.json may not be readable outside Python. The manifest of polyequil-artifacts is not affected: it encodes a non-finite value as null with a status and is written with non-finite numbers refused.
+- **Impact:** chi.json (e.g. `isotropy_z` when the two directions' errors are zero) and kappa_T.json may not be readable outside Python. The manifest of polyequil-artifacts is not affected: it encodes a non-finite value as null with a status and is written with non-finite numbers refused. Nor is detection.json of the WP8 analysis (`artifact_response.analysis.analyse`), which writes null with a status and refuses a manifest holding a non-finite number.
 - **Regression test:** `test_regression_D070_strict_json_refuses_non_finite_numbers` and the property test `test_strict_json_is_written_exactly_when_every_number_is_finite`, tests/test_run.py
 - **Fix:** `write_json(..., strict=True)` refuses a non-finite number with a ValidationError naming the file and writes nothing; the manifest of polyequil-artifacts is written with it, replacing the driver's own check (one strict writer). The default stays non-strict, conservatively: chi.json (`isotropy_z`) and kappa_T.json (`t_against_last_age`) can hold an infinity that means "exactly zero error", and making the default strict would make those commands stop after their runs. Their encoding is D-084.
 
@@ -749,6 +749,16 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a malformed file is reported without its name and frame, and escapes callers that catch FormatError (`convert_lammps` and the commands that call it); no wrong number.
 - **Regression test:** none yet
 - **Fix:** pending
+
+## D-073 — analyse trusted the manifest's chain length for the long-n MSID
+- **Found:** 2026-12-12, while writing the WP8 analysis of branched artifact runs (PR D); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`, `_ensembles`)
+- **Symptom:** the long MSID is taken at n = `chain_length` - 1 from artifacts.json; a manifest whose `chain_length` is below the chains in the files gave the MSID at a smaller n, labelled N - 1, with no error. A larger one failed inside the ensemble as an `EnsembleError`, not a `ValidationError` naming the field; `segment_bonds` 0 and a separation equal to N - 1 likewise failed late or not at all.
+- **Repro:** the test set of `write_artifact_set` (chains of 6 beads) with `"chain_length": 5` in artifacts.json: `analyse` scored `msid_long` at n = 4.
+- **Impact:** a wrong separation in detection.json for a manifest inconsistent with its files; no released result.
+- **Regression test:** `test_regression_D073_a_chain_length_the_files_do_not_have_is_refused` and the property test `test_analyse_refuses_any_chain_length_but_the_files` (the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** every branch's chain lengths must equal the manifest's `chain_length`; `chain_length` (at least 3), `segment_bonds` (at least 1) and `timestep` (positive) are checked with the manifest, and `short_separation` must be below N - 1, all before anything is computed.
 
 ## D-074 — a re-run reuses finished runs of another parent or set
 - **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S1); present since the driver was added (PR C)
@@ -859,3 +869,103 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** those records may not be readable outside Python, in edge cases only; the numbers are right.
 - **Regression test:** none yet
 - **Fix:** pending; each command must encode its infinity as null with a status (as the artifact manifest does) and then write strict, which changes the records' format, so it is left to the owner of those commands.
+
+## D-085 — the paired error of the centred S_Q(0) is too small
+- **Found:** 2026-12-12, in the science review of the WP8 analysis (PR D, F1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_operator_report`, scoring `centred_s_q0` with the plain `paired_estimate`)
+- **Symptom:** parent i's centred S_Q(0) contribution, (3/10) N_seg M/(M-1)|q_i - <q>|^2, depends on every parent through <q>, so the per-parent paired differences of two branches are correlated pairwise by 1/(M-1)^2. Their sample spread is then too small and the spread of their mean too large, by the ratio (M - 1)/(M - 2) in variance: the false-positive control fired too often.
+- **Repro:** `tests.conftest.centred_contributions(np.random.default_rng(85), 100_000, 10, 4)` (three null branches, windows of ten frames, M = 4) scored by `paired_detection`: the control fires at 0.475 % against the nominal 0.27 % (1.76 times); M = 3 (seed 86): 0.487 %. The review found 1.79, 1.45 and 1.26 times nominal at M = 4, 8 and 16.
+- **Impact:** lambda* of the centred S_Q(0), and of its alias X_Q, too low (too sensitive) and its control firing too often; no other diagnostic.
+- **Regression test:** `test_regression_D085_the_centred_s_q0_control_fires_at_the_nominal_rate` and the property test `test_centred_s_q0_is_the_paired_t_with_its_error_corrected` (scipy's paired t as oracle, the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** the paired standard error of `centred_s_q0` is multiplied by sqrt((M - 1)/(M - 2)) (`conventions.S_Q_CENTRED_PAIRED`); the reviewer's simulation gave 0.60 to 1.05 times nominal with it for M = 3 to 16, and the regression test is within 4 sigma of nominal at M = 3 and 4.
+
+## D-086 — one diagnostic without spread aborts the whole analysis, always at M = 2
+- **Found:** 2026-12-12, in the science and SWE reviews of the WP8 analysis (PR D, F1 and S4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`, `_operator_report`)
+- **Symptom:** at M = 2, both parents' centred contributions are equal (|q_1 - <q>| = |q_2 - <q>|), so every paired difference has zero spread and `detection_threshold` raised; `analyse` then wrote nothing for any diagnostic, though polyequil-artifacts accepts two parents. Any other diagnostic whose paired differences had exactly no spread did the same.
+- **Repro:** `write_artifact_set(out, parents=2, levels=(("align", 0.05),))`, then `analyse(out, windows=[(0.1, 0.2), (0.3, 0.4)], k_fit=1.5)`: ValidationError "the combined standard error at amplitude 0.0 is zero".
+- **Impact:** no detection.json at all for the smallest accepted set.
+- **Regression test:** `test_regression_D086_two_parents_are_analysed_without_the_centred_s_q0` and the property test `test_one_diagnostic_never_aborts_the_others` (the repro, M = 2, pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** the centred S_Q(0) is not scored below M = 3 (`conventions.S_Q_CENTRED_MIN_PARENTS`), and a diagnostic whose paired differences have exactly zero spread in some window is reported with the status `not_scored` and a reason naming the level and the windows; the other diagnostics are scored. A set in which no diagnostic of any operator can be scored (as when zero1 is a copy of zero0) is still refused, a ValidationError, with no detection.json (`test_analyse_refuses_a_set_where_nothing_can_be_scored`). `paired_detection` itself still refuses zero spread.
+
+## D-087 — analyse follows manifest paths out of the set and pairs logs by position only
+- **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, S5); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_read_manifest`, `_ensembles`, `_pressure`)
+- **Symptom:** a trajectory was checked only by the name of its directory, and a log not at all: an absolute path, a path through '..', another branch's file in the same parent directory name, and logs listed in another parent order were all read, the last silently pairing each branch's pressure with another parent's.
+- **Repro:** the set of `write_artifact_set`, with `logs["align+0.0500"][2:4]` swapped in artifacts.json: `analyse` scored the pressure with parents 2 and 3 exchanged in one branch; `trajectories["zero1"][0]` made absolute or `"zero1/rep001/../rep001/traj.h5"` was accepted.
+- **Impact:** a wrongly paired score (the pressure) or files from outside the set, for a manifest not written by polyequil-artifacts; no released result.
+- **Regression test:** `test_regression_D087_manifest_paths_are_confined_and_paired` and the property test `test_analyse_refuses_any_file_out_of_its_place` (the swapped logs pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** every trajectory and log path must be relative, free of '..', and start with the directories `<branch>/<parents[i]>`; checked with the manifest, before any file is read.
+
+## D-088 — a failed analysis leaves the detection.json of an earlier one
+- **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, S7); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`)
+- **Symptom:** `analyse` wrote detection.json only on success and never removed an old one, so after a failed re-analysis (or a redone set) the directory held a detection.json that no longer described its manifest. polyequil-artifacts deleted the manifest before re-running a set but kept detection.json, so a re-run that failed, or ran without --window, left the old scores beside no manifest or a new one.
+- **Repro:** analyse a set, then set `"chain_length": 5` in artifacts.json and analyse again: ValidationError, and the first detection.json is still there.
+- **Impact:** a stale result read as current; no wrong number in a fresh one.
+- **Regression test:** `test_regression_D088_a_failed_analysis_leaves_no_detection_json` (the repro and a window with no frame) and the property test `test_no_failure_after_the_manifest_leaves_detection_json` (the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** `analyse` deletes detection.json as soon as the manifest is read, before anything that can fail on the set's files; polyequil-artifacts deletes it with the manifest, before any run, so a re-run that fails or does not analyse leaves none either (`test_regression_D088_a_rerun_of_the_set_leaves_no_stale_detection_json` and the property test `test_detection_json_exists_exactly_after_a_rerun_that_analysed`, tests/test_artifact_response_driver.py).
+
+## D-089 — trajectories without root_seed pass the parent check
+- **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, N8); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_ensembles`: `attrs.get("root_seed")` compared across branches)
+- **Symptom:** files with no `root_seed` attribute compared equal (None == None), so nothing tied a run to its parent, and `TrajectoryEnsemble` could not refuse two branches of one parent in one ensemble.
+- **Repro:** delete `root_seed` from `zero0/rep000/traj.h5`, `zero1/rep000/traj.h5` and `align+0.0500/rep000/traj.h5` of the test set: `analyse` scored the set.
+- **Impact:** a mispaired set from files not written by `convert_lammps` would be scored; no released result.
+- **Regression test:** `test_regression_D089_a_trajectory_without_root_seed_is_refused` and the property test `test_analyse_refuses_any_file_without_root_seed` (the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** every trajectory must carry `root_seed`; its absence is a ValidationError naming the file.
+
+## D-090 — a missing or corrupt run file ends analyse in a bare OSError
+- **Found:** 2026-12-12, in the standards and SWE reviews of the WP8 analysis (PR D, standards S8, SWE S6); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_ensembles`, `_pressure`, `main_analyse`)
+- **Symptom:** a listed traj.h5 that is missing raised FileNotFoundError, a corrupt one h5py's OSError ("file signature not found"), a missing log FileNotFoundError, and an `EnsembleError` from an observable escaped too: `main_analyse` (polyequil-artifacts-analyse) ended in a traceback instead of the documented message and exit code 1 (AGENTS.md rule 5).
+- **Repro:** delete `zero1/rep001/traj.h5` of the test set, or overwrite it with `b"not an HDF5 file"`: `analyse` raises OSError; `main_analyse([out, "--window", "0.1", "0.2", "--k-fit", "1.5"])` prints a traceback.
+- **Impact:** an unhelpful failure; no wrong number.
+- **Regression test:** `test_regression_D090_a_missing_or_corrupt_file_is_refused_by_name` (also a missing log) and the property test `test_analyse_names_any_unreadable_trajectory` (the repro pinned by `@example`), plus `test_main_analyse_exits_one_when_the_ensemble_fails`, tests/test_artifact_response_analysis.py
+- **Fix:** a missing trajectory or log is a ValidationError and an unreadable trajectory a FormatError, each naming the file; `main_analyse` turns any package error and any OSError into its message and exit code 1.
+
+## D-091 — some refusals of the WP8 analysis do not name the bad value
+- **Found:** 2026-12-12, in the standards review of the WP8 analysis (PR D, N2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_real`, `_read_manifest`, `_check_grid`, `_write_strict`, `_ensembles`)
+- **Symptom:** "base must be finite", "a paired score needs at least 2 parents", "the time grid must start at t = 0", "would hold a non-finite number" and "has another root_seed" said what was wrong but not the value or where, against AGENTS.md rule 5.
+- **Repro:** `paired_detection(np.ones((1, 2, 3)), base, np.ones((2, 3)), [0.1])` with `base[1, 2] = nan` raises "base must be finite".
+- **Impact:** harder diagnosis of a bad input; no wrong number.
+- **Regression test:** `test_regression_D091_errors_name_the_bad_value` (NaN and, the nearby edge, -inf; also the grid start and the report) and the property test `test_a_non_finite_input_is_named_with_its_index` (the repro pinned by `@example`), plus `test_too_few_parents_are_named`, tests/test_artifact_response_analysis.py
+- **Fix:** each message names the value and its index or JSON path (one walker, `_non_finite`, serves the manifest check and the report), the number of parents, the first time of the grid and both root seeds. The grid's time tolerance is now TIME_TOLERANCE_IN_STEPS times the manifest's timestep, the tolerance the pressure windows use, instead of a bare 1e-9.
+
+## D-092 — the analysis options are part of a run set's identity, so a bad window cannot be corrected
+- **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_plan` recorded `analysis` among the options of options.json; `_run_set`)
+- **Symptom:** polyequil-artifacts recorded --window, --k-fit, --short-separation and --z with the run options and refused any other value on a re-run. A set run without them could not be analysed by a re-run with them, and a set run with a bad window could not be re-run with a good one, though the analysis changes no run.
+- **Repro:** run a set without --window; run it again with `--window 0.5 1 --window 2 3 --k-fit 1.5`: exit 1, "was made with other options ... {'analysis': (None, {...})}".
+- **Impact:** a needless refusal; the only way out was another --out (every run done again) or polyequil-artifacts-analyse, which the message did not name. No wrong number.
+- **Regression test:** `test_regression_D092_analysis_options_are_not_part_of_the_run_identity` and the property test `test_the_recorded_options_do_not_depend_on_the_analysis_options` (the repro pinned by `@example`), tests/test_artifact_response_driver.py. `test_analysis_options_are_recorded_before_the_first_run` asserted the refusal, the defect itself, and is replaced by the regression test.
+- **Fix:** options.json no longer holds the analysis options (a record of an earlier version that holds them is still read: only the present options are compared); detection.json records them (`windows` and `options`). A refusal of other run options names polyequil-artifacts-analyse, which analyses a finished set with any options.
+
+## D-093 — polyequil-artifacts accepts analysis options that the analysis refuses only after every run
+- **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, S3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_check_analysis`: only the shape of the options and `t_start <= 0.0`); src/polyequil/artifact_response/analysis.py (`analyse`, `_window_frames`: t = 0 within 1e-6 timesteps)
+- **Symptom:** with --window and --k-fit, the driver checked only what needs no set, so a window with no frame of the planned grid, two windows sharing a frame, a window ending after the production, --short-separation of N - 1 or more, --segment-bonds of N or more and a --k-fit below the smallest wavevector 2 pi / L of the box (or below the second shell, which the S0 fit also needs) were refused by the analysis only after every LAMMPS run, and the two places used different t = 0 tolerances: the driver refused `t_start <= 0`, the analysis a frame within 1e-6 timesteps of an end, so `--window 1e-9 1` passed the one and failed the other.
+- **Repro:** the fake-LAMMPS set of tests/test_artifact_response_driver.py with `--window 1e-9 1 --k-fit 1.5`: all 16 runs, then exit 1, "window [1e-09, 1] contains t = 0".
+- **Impact:** hours of runs before a refusal that needed none of them; no wrong number.
+- **Regression test:** `test_regression_D093_analysis_options_the_set_refuses_are_refused_before_any_run` (the repro and, as nearby edges, each other refusal) and `test_a_k_fit_below_two_shells_is_refused_before_any_run`, tests/test_artifact_response_driver.py; the property test `test_the_analysis_options_are_accepted_exactly_as_a_brute_force_check_says` (a frame-by-frame oracle, the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** one public check, `analysis.check_analysis_options`, given the set (`AnalysedSet`: the frame grid, timestep, chain length, segment and box) refuses all of these, k_fit below two shells of the box included, with the tolerance of `Trajectory.window` (TIME_TOLERANCE_IN_STEPS timesteps); the driver runs it on the planned frame grid (relax.in's) and the parents before anything is written, and `analyse` on the files. The driver's own `t_start <= 0` check is gone, so `--window 0 1` is now refused by the set check (exit 1, nothing written) rather than as a usage error (exit 2).
+
+## D-094 — polyequil-artifacts ends in a traceback when the analysis fails in an observable
+- **Found:** 2026-12-12, while adding the pre-run checks of the analysis options to polyequil-artifacts (D-093, PR D); present since the command ran the analysis (PR D)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`main` catches ValidationError, FormatError and OSError only)
+- **Symptom:** `analyse` documents an EnsembleError when an observable fails on a frame (e.g. `small_k_limit` finding fewer than two shells below k_fit in an aligned cell); polyequil-artifacts, which runs it after the manifest, did not catch it, so the command ended in a traceback instead of naming the set and exiting 1 (AGENTS.md rule 5), and the sets after it were not run.
+- **Repro:** before D-093, `--window 0.5 1 --k-fit 0.3141592653589793` (2 pi / L of the test set's box: one shell) on the fake-LAMMPS set: a traceback ending in "fewer than two shells with 0 < k <= 0.314...; raise k_fit".
+- **Impact:** an unhelpful failure, and the other sets of one invocation skipped; no wrong number.
+- **Regression test:** `test_regression_D094_an_analysis_failure_names_the_set_and_exits_1` and the property test `test_main_turns_every_package_error_into_exit_1` (the repro's EnsembleError pinned by `@example`), tests/test_artifact_response_driver.py
+- **Fix:** `main` reports any package error (PolyequilError) of a set, as `main_analyse` does, and goes on to the next set.

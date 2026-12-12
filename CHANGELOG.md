@@ -42,7 +42,33 @@ version and date.
 - `polyequil._run.write_json(..., strict=True)`: refuses a non-finite number
   instead of writing a NaN or Infinity token (D-070); `output_lock` reports a
   filesystem that refuses the lock as a ValidationError (D-075) (WP8, #41).
-
+- `polyequil.artifact_response.analysis`: the analysis of the branched WP8
+  artifact runs. `paired_detection` scores the second lambda = 0 branch and
+  every artifact level by per-parent differences from the first
+  (`paired_estimate` against an exact zero reference, the paired t with
+  M - 1 degrees of freedom; `conventions.DETECTION_PAIRED_SCORE`).
+  `analyse` reads the run driver's `artifacts.json`, checks the parent order,
+  the frame grids and that no window contains t = 0 or shares a frame, and
+  writes `detection.json` with, per operator, window and diagnostic (S0,
+  centred S_Q(0), MSID at a short n and at N - 1, R_g^2, pressure from the
+  logs), the paired differences, scores, lambda* (a number, or null with a
+  status) and the control's false positives, beside the manifest's retained
+  amplitudes, relaxation checks and parent check (`DETECTION_SCHEMA`). The
+  command `polyequil-artifacts-analyse` (`main_analyse`) runs it alone, and
+  `polyequil-artifacts --window T0 T1 --k-fit K` (with `--short-separation`
+  and `--z`) runs it once the manifest is written. `check_analysis_options`
+  (with an `AnalysedSet`: the frame grid, chain length, segment and box) is
+  the one check of the analysis options, which polyequil-artifacts runs on
+  its planned grid before any run; `print_lambda_star` prints the result
+  (WP8, #42).
+- The WP8 analysis also scores the signed order q_aa along the align axis
+  (`axial_order`, align only: the one diagnostic first order in the align
+  lambda; `conventions.AXIAL_ORDER`), reports the debiased |<q>|^2 with a
+  jackknife error over parents (`conventions.MEAN_ORDER_SQUARED`), reports a
+  diagnostic it cannot score with the status `not_scored` and a reason
+  instead of failing, and `polyequil-artifacts-analyse --jobs J` evaluates in
+  J worker processes. The short MSID separation is
+  `conventions.ARTIFACT_SHORT_SEPARATION` (WP8, #42).
 - `polyequil.indices.paired_estimate`: the mean and standard error of
   per-parent differences between two branches grown from the same parent
   frames (`conventions.PAIRED_ESTIMATE`). Fed to `detection_threshold` with an
@@ -274,7 +300,6 @@ version and date.
   from the branch point (zero0 the paired reference, zero1 the control), and
   t = 0, the end of the relaxation, is dumped and excluded from scoring; it
   is no longer where the two controls are identical (WP8, #41).
-
 - README rewritten for users: what the package diagnoses, install (uv or pip), a
   doctested quick start, examples, own trajectories, a section on running
   simulations with LAMMPS (the five commands and `build_melt --dry-run`),
@@ -440,6 +465,30 @@ version and date.
 
 ### Fixed
 
+- D-060: the WP8 artifact levels are no longer compared with an unpaired
+  score, which counted a response measured once (kappa_T, chi) twice and made
+  the test conservative; `paired_detection` scores them by paired per-parent
+  differences, where it cancels. `conventions.DETECTION_SCORE` and the note
+  of `detection_threshold` say when an unpaired score is valid (WP8, #42).
+- The WP8 analysis (`artifact_response.analysis`): the paired error of the
+  centred S_Q(0) is corrected by sqrt((M - 1)/(M - 2)) for the shared <q>,
+  whose omission made its control fire at 1.8 times nominal at M = 4
+  (D-085); two parents, or one diagnostic without spread, no longer abort the
+  whole analysis (D-086); manifest paths must lie under `<branch>/<parent>/`
+  of the set, which pairs the logs (D-087); a failed analysis leaves no stale
+  detection.json (D-088); a trajectory needs its root_seed (D-089); a
+  missing or corrupt run file is refused by name and
+  polyequil-artifacts-analyse exits 1 on any package error (D-090); refusals
+  name the bad value (D-091) (WP8, #42).
+- polyequil-artifacts: the analysis options are no longer part of a run
+  set's identity, so a set can be re-run to analyse it with other windows
+  (D-092); every analysis option the set would refuse (a window without a
+  frame, sharing one, holding t = 0 or after the production, a separation or
+  segment too long, k_fit below two shells) is refused before any run, with
+  the analysis's own t = 0 tolerance (D-093); an analysis failure in an
+  observable names the set and exits 1 instead of a traceback (D-094); a
+  re-run deletes the detection.json of an earlier analysis with the manifest
+  (D-088) (WP8, #42).
 - `Estimate` compares by value (NaN equal to NaN) and comes back read-only from
   a pickle (D-061), and refuses booleans, strings and complex numbers with a
   `ValidationError` instead of coercing them or raising a bare error (D-068)

@@ -58,3 +58,13 @@ def test_branch_name_refuses_what_is_not_a_level(operator, amplitude):
 def test_amplitude_key_refuses_what_is_not_an_amplitude(amplitude):
     with pytest.raises(ValidationError, match="amplitude"):
         _manifest.amplitude_key(amplitude)
+
+
+def test_the_analysis_takes_the_contract_from_here():
+    """One definition (standards review S5): the analysis does not restate
+    the manifest's name, schema or roles."""
+    from polyequil.artifact_response import analysis
+
+    for name in ("MANIFEST", "MANIFEST_SCHEMA", "ROLES"):
+        assert getattr(analysis, name) is getattr(_manifest, name), name
+    assert analysis.DETECTION_SCHEMA == 1
