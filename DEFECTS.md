@@ -1463,3 +1463,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a run set prepared without what that key was meant to say, unnoticed.
 - **Regression test:** `test_regression_D187_an_unknown_key_of_a_preparation_is_refused` and the property test `test_a_preparation_takes_only_its_options` (pinned by `@example(key="x")`), tests/test_study_matrix.py
 - **Fix:** a preparation table may hold only `options`; any other key is refused, named.
+
+## D-165 — polyequil-power-analyse cannot take a chain-scale tau_int from the parent productions
+- **Found:** 2026-12-12, while building polyequil-power-analyse (WP9, P8)
+- **Status:** open
+- **Where:** src/polyequil/power_analysis/analysis.py (`analyse`, `CHAIN_NOTE`)
+- **Symptom:** R_g^2, the MSID at N - 1 and the order tensor (q_aa, the centred S_Q(0)) decorrelate over the Rouse time, about 1e3 tau at N = 50, but the command reads only the 500 tau dense continuations. Their tau_int is then `window_open`, `too_short` or `no_plateau`, and power.json writes null for it and for its whole Ornstein-Uhlenbeck model (with the note that it must come from the parents). It does not report a wrong number, but it gives no model for these diagnostics.
+- **Repro:** `polyequil-power-analyse` on an N = 50 set after `polyequil-power-analysis` with the defaults: `diagnostics.rg2.tau.status` is not `resolved` and `diagnostics.rg2.model.sigma_d` is null.
+- **Impact:** for chain-scale diagnostics the window and M can be planned only from a measured sigma_d (`--detection`, the zero1 - zero0 control of WP8), not from the model. Building it needs: HDF5 of the parent productions (the melt commands leave a text dump, traj.lammpstrj, which is not converted), their equilibrated window (t_eq, a per-set choice), the slow, uniform part of the production's two-rate frame grid (autocorrelation_time refuses a non-uniform grid), and a check that each production's root_seed is its continuation's parent's. An option such as `--parents-from DIR --parent-window T0 T1` would then measure these diagnostics there.
+- **Regression test:** none yet; `tests/test_power_analysis_analysis.py::test_chain_scale_diagnostics_say_where_tau_must_come_from` pins the note.
+- **Fix:** —
