@@ -33,8 +33,8 @@ of the set's timesteps (0.01 for Kremer-Grest, the history's --timestep
 otherwise, e.g. 0.005), and the run a whole number of both intervals, so
 that the last frame is the end of the run; anything else is refused before
 anything is written. The sound period at the smallest wave number of a
-5000-bead Kremer-Grest melt is about 3.5 tau, and |rho_k|^2 oscillates at
-half of it, 1.76 tau: 0.5 tau resolves the lowest shell of S(k); give
+5000-bead Kremer-Grest melt is about 3.5 tau, and the squared density mode
+oscillates at half of it, 1.76 tau: 0.5 tau resolves the lowest shell of S(k); give
 --dump-every 0.25 to resolve the next. 500 tau at 0.5 tau is 1001 frames,
 about 275 MB of text dump and 120 MB of HDF5 for 5000 beads.
 
@@ -69,7 +69,8 @@ seed of a polyequil-chi or polyequil-kappa-t run of the same replica.
 
 Needs a LAMMPS executable with the MOLECULE package.
 
-Usage:
+Usage::
+
     polyequil-power-analysis kg_runs/N50_k0.0_fjc --ktheta 0.0 --jobs 2
     polyequil-power-analysis kg_runs/N50_k1.5_fjc --dump-every 0.25 --delete-dump
     polyequil-power-analysis kg_runs/grest_N50_k1.5_fjc_stepwise_T0.6_P0

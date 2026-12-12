@@ -969,3 +969,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** an unhelpful failure, and the other sets of one invocation skipped; no wrong number.
 - **Regression test:** `test_regression_D094_an_analysis_failure_names_the_set_and_exits_1` and the property test `test_main_turns_every_package_error_into_exit_1` (the repro's EnsembleError pinned by `@example`), tests/test_artifact_response_driver.py
 - **Fix:** `main` reports any package error (PolyequilError) of a set, as `main_analyse` does, and goes on to the next set.
+
+## D-105 — tests.conftest.make_set cannot make a Kremer-Grest set
+- **Found:** 2026-12-12, while writing the `@lammps` test of polyequil-power-analysis (WP7, P2)
+- **Status:** open
+- **Where:** tests/conftest.py (`make_set`, `SMALL_MELT`)
+- **Symptom:** `make_set` says it runs "a model's command" on SMALL_MELT, but SMALL_MELT holds `--switch-time 20`, which only the models with a switch-on take; `make_set("kg", ...)` ends in `polyequil-kg: error: unrecognized arguments: --switch-time 20` (exit 2, CalledProcessError).
+- **Repro:** `make_set("kg", tmp_path, "--replicas", "2", "--kappa", "1.5")` with `lmp` on PATH.
+- **Impact:** no `@lammps` test could make a Kremer-Grest set with the shared helper; none did until now (they all use grest or hsu_kremer). No package code affected.
+- **Regression test:** none yet; tests/test_power_analysis_driver.py runs `polyequil.melts.models.kg` itself with `SMALL_MELT` minus `--switch-time` (`small_kg_set`).
+- **Fix:** none yet. Proposed: `make_set` drops `--switch-time` for `module == "kg"`; left to the package that owns tests/conftest.py tonight (P1 edits it), to keep the shared file single-writer.

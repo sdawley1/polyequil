@@ -39,10 +39,10 @@ from polyequil.power_analysis import driver
 from polyequil.trajectory import Trajectory
 from tests.conftest import (
     MELT_MODELS,
+    SMALL_MELT,
     STAGES,
     lammps_settings,
     make_run_set,
-    make_set,
     passed_variables,
     with_kg_forcefield,
     with_model_forcefield,
@@ -701,13 +701,26 @@ def test_the_cli_signature_is_the_contract_of_the_study_driver():
 # ============================================================
 
 
+def small_kg_set(runs, *arguments):
+    """Make one small Kremer-Grest set in LAMMPS (SMALL_MELT without the
+    switch-on, which polyequil-kg does not take: DEFECTS.md D-105)."""
+    if shutil.which("lmp") is None:
+        pytest.skip("no lmp on PATH")
+    at = SMALL_MELT.index("--switch-time")
+    small = SMALL_MELT[:at] + SMALL_MELT[at + 2 :]
+    command = [sys.executable, "-m", "polyequil.melts.models.kg", "--runs", str(runs)]
+    subprocess.run([*command, *small, *arguments], check=True, capture_output=True)
+    (set_dir,) = runs.iterdir()
+    return set_dir
+
+
 @pytest.mark.lammps
 @pytest.mark.slow
 def test_polyequil_power_analysis_continues_a_small_kremer_grest_set(tmp_path):
     """polyequil-kg makes two short replicas; the continuation starts exactly
     at their last state and keeps their temperature."""
     small = ["--replicas", "2", "--production-steps", "2000", "--kappa", "1.5"]
-    set_dir = make_set("kg", tmp_path, *small)
+    set_dir = small_kg_set(tmp_path, *small, "--jobs", "1")  # one LAMMPS at a time
     command = [sys.executable, "-m", "polyequil.power_analysis.driver", str(set_dir)]
     command += ["--run-time", "5", "--ktheta", "1.5", "--jobs", "1"]
     done = subprocess.run(command, capture_output=True, text=True)
@@ -724,6 +737,6 @@ def test_polyequil_power_analysis_continues_a_small_kremer_grest_set(tmp_path):
         np.testing.assert_allclose(first.positions, parent.positions, rtol=1e-11)
         assert record["parents"][k]["step"] == 2000
         thermo = read_log(set_dir / f"rep{k:03d}" / "power_analysis" / "log.lammps")
-        assert {"pxy", "pe", "density"} <= set(thermo)
+        assert {"pxy", "poteng", "density"} <= set(thermo)
         assert thermo["step"][-1] == 500
     assert TrajectoryEnsemble([set_dir / n for n in record["trajectories"]])
