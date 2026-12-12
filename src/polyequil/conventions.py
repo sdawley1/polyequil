@@ -282,6 +282,9 @@ PAIRED_ESTIMATE: str = (
 )
 
 # ----- analysis of the branched artifact runs (WP8, analysis.analyse) -----
+# [PILOT] Bonds n of the short-n MSID scored beside n = N - 1: our choice, a
+# separation local enough to answer within the relaxation.
+ARTIFACT_SHORT_SEPARATION: int = 2
 # The centred S_Q(0) contribution of parent i, (3/10) N_seg M/(M-1)|q_i - <q>|^2,
 # depends on every parent through <q>. Per-parent paired differences of two
 # branches are then correlated pairwise by 1/(M-1)^2, which leaves the sample

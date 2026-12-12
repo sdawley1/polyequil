@@ -51,6 +51,7 @@ from numpy.typing import ArrayLike, NDArray
 from polyequil._run import read_json, write_json
 from polyequil.conventions import (
     ARTIFACT_CONTROL,
+    ARTIFACT_SHORT_SEPARATION,
     AXIAL_ORDER,
     DETECTION_PAIRED_SCORE,
     DETECTION_THRESHOLD,
@@ -90,7 +91,8 @@ MANIFEST = "artifacts.json"  # written by the run driver
 DETECTION = "detection.json"  # written by analyse
 MANIFEST_SCHEMA = 1
 ROLES = ("reference", "control", "level")
-SHORT_SEPARATION = 2  # [PILOT] bonds of the short-n MSID
+# the default of analyse and of polyequil-artifacts, which imports it from here
+SHORT_SEPARATION = ARTIFACT_SHORT_SEPARATION
 ALIASES = {"X_rho": "s0", "X_Q": "centred_s_q0"}
 NOT_SCORED = {
     "density": "not scored: constant by construction",
@@ -228,7 +230,8 @@ def analyse(
         reciprocal lattice (an aligned cell has its own).
     short_separation : int, optional
         Bonds n of the short-n MSID, ``1 <= n < N - 1`` (default
-        ``SHORT_SEPARATION``, [PILOT]); the long one is N - 1.
+        ``conventions.ARTIFACT_SHORT_SEPARATION``, [PILOT]); the long one is
+        N - 1.
     z : float, optional
         As in :func:`~polyequil.indices.detection_threshold`.
     execution : ExecutionPolicy or None, optional
