@@ -1499,7 +1499,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Found:** 2026-12-12, science review of polyequil-power-analyse (WP9, P8, S1); never released
 - **Status:** fixed
 - **Where:** src/polyequil/power_analysis/analysis.py (`POWER_BOUND`, now `MODEL_ACCURACY`); src/polyequil/conventions.py (`WINDOW_VARIANCE`); src/polyequil/power_analysis/estimate.py (docstrings)
-- **Symptom:** every diagnostic carried `power_bound: "upper: ... sigma_d is a lower bound for an observable with several modes in a window shorter than tau_int"`, and `WINDOW_VARIANCE` said the same. For a sum of two OU modes the single-tau sigma_d falls on either side of the true one: equal modes of 1 and 20 tau in [1, 10] give a model 1.2x too large, modes of 10 and 1000 tau a model 2x too small.
+- **Symptom:** every diagnostic carried `power_bound: "upper: ... sigma_d is a lower bound for an observable with several modes in a window shorter than tau_int"`, and `WINDOW_VARIANCE` said the same. For a sum of two OU modes the single-tau sigma_d falls on either side of the true one: equal modes of 1 and 20 tau in [1, 10] give a model 1.3x too large, equal modes of 10 and 1000 tau one 3.6x too small.
 - **Repro:** `frame_paired_sd(1, tau_int, t) / two_mode_paired_sd((0.5, 0.5), (1, 20), t)` > 1.2 for t in [1, 10] (every 0.01).
 - **Impact:** the report claimed a guaranteed direction that does not hold, so a reader could take a model power as a safe upper bound.
 - **Regression test:** `test_regression_D171_the_model_is_approximate_not_a_bound` and the property test `test_the_model_is_close_long_after_the_branch_in_a_long_window` (pinned by `@example(0.5, 1.0, 20.0)`), tests/test_power_analysis_analysis.py
