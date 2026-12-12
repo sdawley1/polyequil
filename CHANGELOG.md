@@ -595,6 +595,8 @@ version and date.
 - `small_k_limit` and `fit_small_k` accept a `k_fit` of a NumPy integer or
   float32 type, which they refused as not positive and finite (D-200; WP5,
   #PR).
+- `reciprocal_shells` accepts a NumPy integer or float32 `k_max` and refuses
+  a bool, which it took as 1 (D-201; WP5, #PR).
 - D-060: the WP8 artifact levels are no longer compared with an unpaired
   score, which counted a response measured once (kappa_T, chi) twice and made
   the test conservative; `paired_detection` scores them by paired per-parent

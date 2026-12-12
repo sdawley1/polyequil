@@ -1505,3 +1505,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** refused, never a wrong number; any caller taking k_fit from an integer or float32 array (a scan over `np.arange(...)`). heteromorph: not ported code, no counterpart.
 - **Regression test:** tests/test_extrapolation.py::test_regression_D200_numpy_scalar_k_fit_is_accepted and the property test `test_k_fit_of_any_real_scalar_type_gives_the_float_result` (pinned by `@example(np.int64, 2)`)
 - **Fix:** `_fit_mask` accepts `np.integer` and `np.floating` and refuses `np.bool_` as well as `bool`; `small_k_limit` passes `float(k_fit)` to the observable, so `reciprocal_shells` (D-201) sees a float.
+
+## D-201 — `reciprocal_shells` refuses a NumPy integer `k_max` and accepts `True`
+- **Found:** 2026-12-12, while fixing D-200 (WP5, P10): the regression test through `structure_factor` still failed after `_fit_mask` was fixed
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py:139 (`reciprocal_shells`, the `isinstance(k_max, (int, float))` test)
+- **Symptom:** `k_max = np.int64(1)` (or `np.float32`) was refused with "k_max must be positive and finite"; `k_max = True` was accepted as 1 (bool subclasses int), against the package rule that a bool is not a number.
+- **Repro:** `reciprocal_shells(chain_frame(0, box_length=20.0).box, np.int64(1), include_zero=False)` → `ValidationError: k_max must be positive and finite, got np.int64(1)`; with `True` it returns the 9 shells up to k = 1.
+- **Impact:** refused, never a wrong number, for NumPy scalars; every observable on shells (`structure_factor`, `orientational_structure_factor`) and callers taking k_max from an array. `True` gave the k_max = 1 result silently. heteromorph: the shell enumeration is a port of its `structure_factor`; not checked there.
+- **Regression test:** tests/test_reciprocal.py::test_regression_D201_numpy_scalar_k_max_is_accepted_and_bool_refused and the property test `test_k_max_of_any_real_scalar_type_gives_the_float_shells` (pinned by `@example(np.int64, 2)`)
+- **Fix:** accept `np.integer` and `np.floating`, refuse `bool` and `np.bool_`, and work with `float(k_max)`.

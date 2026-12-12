@@ -60,6 +60,41 @@ def test_invalid_k_max_raises():
         reciprocal_shells(CUBE, 0.5, include_zero=False)
 
 
+def _same_shells(a, b):
+    return all(
+        np.array_equal(getattr(a, name), getattr(b, name))
+        for name in ("modes", "shell_index", "shell_k", "shell_counts")
+    )
+
+
+def test_regression_D201_numpy_scalar_k_max_is_accepted_and_bool_refused():
+    """D-201: np.int64(2) was refused as not positive; True passed as k_max = 1."""
+    assert _same_shells(
+        reciprocal_shells(CUBE, np.int64(2), include_zero=False),
+        reciprocal_shells(CUBE, 2.0, include_zero=False),
+    )
+    assert _same_shells(
+        reciprocal_shells(CUBE, np.float32(1.5), include_zero=True),
+        reciprocal_shells(CUBE, float(np.float32(1.5)), include_zero=True),
+    )
+    for flag in (True, np.True_):
+        with pytest.raises(ValidationError, match="k_max"):
+            reciprocal_shells(CUBE, flag, include_zero=False)
+
+
+@given(
+    st.sampled_from([int, float, np.int32, np.int64, np.float32, np.float64]),
+    st.sampled_from([2, 3]),
+)
+@example(np.int64, 2)
+def test_k_max_of_any_real_scalar_type_gives_the_float_shells(kind, value):
+    """D-201: the type of a valid k_max does not change the shells."""
+    assert _same_shells(
+        reciprocal_shells(BRICK, kind(value), include_zero=False),
+        reciprocal_shells(BRICK, float(value), include_zero=False),
+    )
+
+
 def test_zero_only_when_k_max_is_below_the_first_shell():
     shells = reciprocal_shells(CUBE, 0.0, include_zero=True)
     np.testing.assert_array_equal(shells.modes, [[0, 0, 0]])

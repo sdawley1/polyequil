@@ -118,8 +118,9 @@ def reciprocal_shells(
     Raises
     ------
     ValidationError
-        If ``k_max`` is negative or not finite, no mode qualifies, or the mode
-        count exceeds ``MAX_DIRECT_MODES``.
+        If ``k_max`` is not a real number (a bool is refused), negative or not
+        finite, no mode qualifies, or the mode count exceeds
+        ``MAX_DIRECT_MODES``.
 
     Examples
     --------
@@ -136,9 +137,12 @@ def reciprocal_shells(
     >>> shells.shell_counts.tolist()
     [3, 6]
     """
-    valid = isinstance(k_max, (int, float)) and np.isfinite(k_max)
+    # D-201: NumPy real scalars are accepted, booleans (True is 1) are not.
+    real = isinstance(k_max, (int, float, np.integer, np.floating))
+    valid = real and not isinstance(k_max, (bool, np.bool_)) and np.isfinite(k_max)
     if not valid or k_max < 0 or (k_max == 0 and not include_zero):
         raise ValidationError(f"k_max must be positive and finite, got {k_max!r}")
+    k_max = float(k_max)
     n_max = np.floor(k_max * box.lengths / (2.0 * np.pi)).astype(np.int64)
     estimate = int(np.prod(2 * n_max + 1))
     if estimate > 2 * MAX_DIRECT_MODES:
