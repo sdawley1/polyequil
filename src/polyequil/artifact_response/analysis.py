@@ -214,6 +214,13 @@ def analyse(
     the manifest's ``axis`` is scored for ``align`` only and reported as not
     scored for ``stiffen``, which has no axis.
 
+    Every level and the control are paired against the same ``zero0``, so
+    the tests of one diagnostic in one window share its noise and are
+    positively correlated, not independent. Within a window every frame has
+    equal weight, whatever the time between frames: a window that straddles
+    the change from the fast to the slow frame spacing weights its fast part
+    more per unit time, so keep each window within one spacing.
+
     Parameters
     ----------
     out : str | Path

@@ -102,10 +102,11 @@ backbone = MonomerMapping("*[CH2:1][CH:1](*)c1ccccc1", end_groups=("[H]*",))  # 
 convert_dcd("sys.pdb", "npt.dcd", "ps_backbone.h5", backbone)
 ```
 
-## Running your own simulations (needs LAMMPS)
+## Running your own simulations (LAMMPS)
 
-These commands run LAMMPS (`--lammps`, default `lmp`). Each command's
-`--help` is its full guide.
+These commands run LAMMPS (`--lammps`, default `lmp`), except
+`polyequil-artifacts-analyse`, which only reads their output. Each
+command's `--help` is its full guide.
 
 | Command | Does |
 |---|---|

@@ -57,7 +57,14 @@ version and date.
   `polyequil-artifacts --window T0 T1 --k-fit K` (with `--short-separation`
   and `--z`) runs it once the manifest is written, its options recorded with
   the others before any run (WP8, #42).
-
+- The WP8 analysis also scores the signed order q_aa along the align axis
+  (`axial_order`, align only: the one diagnostic first order in the align
+  lambda; `conventions.AXIAL_ORDER`), reports the debiased |<q>|^2 with a
+  jackknife error over parents (`conventions.MEAN_ORDER_SQUARED`), reports a
+  diagnostic it cannot score with the status `not_scored` and a reason
+  instead of failing, and `polyequil-artifacts-analyse --jobs J` evaluates in
+  J worker processes. The short MSID separation is
+  `conventions.ARTIFACT_SHORT_SEPARATION` (WP8, #42).
 - `polyequil.indices.paired_estimate`: the mean and standard error of
   per-parent differences between two branches grown from the same parent
   frames (`conventions.PAIRED_ESTIMATE`). Fed to `detection_threshold` with an
@@ -289,7 +296,6 @@ version and date.
   from the branch point (zero0 the paired reference, zero1 the control), and
   t = 0, the end of the relaxation, is dumped and excluded from scoring; it
   is no longer where the two controls are identical (WP8, #41).
-
 - README rewritten for users: what the package diagnoses, install (uv or pip), a
   doctested quick start, examples, own trajectories, a section on running
   simulations with LAMMPS (the five commands and `build_melt --dry-run`),
@@ -460,6 +466,16 @@ version and date.
   the test conservative; `paired_detection` scores them by paired per-parent
   differences, where it cancels. `conventions.DETECTION_SCORE` and the note
   of `detection_threshold` say when an unpaired score is valid (WP8, #42).
+- The WP8 analysis (`artifact_response.analysis`): the paired error of the
+  centred S_Q(0) is corrected by sqrt((M - 1)/(M - 2)) for the shared <q>,
+  whose omission made its control fire at 1.8 times nominal at M = 4
+  (D-085); two parents, or one diagnostic without spread, no longer abort the
+  whole analysis (D-086); manifest paths must lie under `<branch>/<parent>/`
+  of the set, which pairs the logs (D-087); a failed analysis leaves no stale
+  detection.json (D-088); a trajectory needs its root_seed (D-089); a
+  missing or corrupt run file is refused by name and
+  polyequil-artifacts-analyse exits 1 on any package error (D-090); refusals
+  name the bad value (D-091) (WP8, #42).
 - `Estimate` compares by value (NaN equal to NaN) and comes back read-only from
   a pickle (D-061), and refuses booleans, strings and complex numbers with a
   `ValidationError` instead of coercing them or raising a bare error (D-068)
