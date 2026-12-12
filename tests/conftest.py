@@ -468,6 +468,30 @@ def shared_chi_indices(
     return x[2][None], x[0], x[1]
 
 
+def centred_contributions(
+    rng: np.random.Generator, windows: int, frames: int, parents: int
+) -> np.ndarray:
+    """Return window-mean centred S_Q(0) contributions of three null branches.
+
+    Each frame's order tensor of each parent is five independent unit normal
+    components in the orthonormal basis ``conventions.Q_BASIS`` (so |q|^2 is
+    their sum of squares), and each branch's contribution of parent i is
+    ``M / (M - 1) |q_i - <q>|^2`` (``conventions.S_Q_CENTRED`` without its
+    constant prefactor, to which a paired score is blind), averaged over a
+    window of ``frames`` frames. No branch has an artifact, so all three
+    are lambda = 0 branches. Shape ``(3, windows, parents)``; drawn in chunks.
+    """
+    out = np.empty((3, windows, parents))
+    chunk = 5_000
+    for start in range(0, windows, chunk):
+        size = min(chunk, windows - start)
+        q = rng.normal(size=(3, size, frames, parents, 5))
+        q -= q.mean(axis=3, keepdims=True)
+        contribution = parents / (parents - 1) * np.sum(q * q, axis=-1)
+        out[:, start : start + size] = contribution.mean(axis=2)
+    return out
+
+
 ARTIFACT_FRAMES = 5  # frames of every branch, at t = 0, 0.1, ..., 0.4
 ARTIFACT_THERMO_EVERY = 5  # steps between log rows; frames are 10 steps apart
 

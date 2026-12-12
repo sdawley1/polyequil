@@ -281,6 +281,20 @@ PAIRED_ESTIMATE: str = (
     "per parent; a Student t with M - 1 degrees of freedom"
 )
 
+# ----- analysis of the branched artifact runs (WP8, analysis.analyse) -----
+# The centred S_Q(0) contribution of parent i, (3/10) N_seg M/(M-1)|q_i - <q>|^2,
+# depends on every parent through <q>. Per-parent paired differences of two
+# branches are then correlated pairwise by 1/(M-1)^2, which leaves the sample
+# variance low and the variance of the mean high: their ratio (1 + (M-1) rho) /
+# (1 - rho) is (M - 1) / (M - 2). At M = 2 the two differences are equal and
+# their spread is zero (DEFECTS.md D-085, D-086).
+S_Q_CENTRED_MIN_PARENTS: int = 3
+S_Q_CENTRED_PAIRED: str = (
+    "PAIRED_ESTIMATE of the window-mean per-parent centred S_Q(0) contributions "
+    "(S_Q_CENTRED), its standard error multiplied by sqrt((M - 1) / (M - 2)) "
+    "because the contributions share <q>; not scored below M = 3"
+)
+
 # ----- responses measured on finished productions -----
 # A response run has the thermostat of the production it branches from. The
 # kinetic temperature averaged over all runs of a set may differ from the

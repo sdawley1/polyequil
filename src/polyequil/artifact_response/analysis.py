@@ -53,6 +53,8 @@ from polyequil.conventions import (
     DETECTION_Z,
     PAIRED_ESTIMATE,
     S_Q_CENTRED,
+    S_Q_CENTRED_MIN_PARENTS,
+    S_Q_CENTRED_PAIRED,
 )
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import FormatError, ValidationError
@@ -220,14 +222,17 @@ def analyse(
     Returns
     -------
     dict[str, Any]
-        The content of ``detection.json``: per operator and diagnostic, the
-        amplitudes, windows, paired difference and error of the control and
-        each level, scores, critical values, detections, lambda* per window
-        (a number, or null with the status ``undetected`` or
-        ``control_fired``), the control's count of detections, and the
-        across-parent standard deviation of ``zero0`` (the lambda = 0
-        spread). Also the aliases, what is not scored, the debiased squared
-        mean order tensor of every branch (reported, not scored), and
+        The content of ``detection.json``: per operator and diagnostic, a
+        status, ``scored`` or ``not_scored`` with a reason (the centred S_Q(0)
+        below three parents, or paired differences with exactly no spread in
+        some window), and when scored the amplitudes, windows, paired
+        difference and error of the control and each level, scores, critical
+        values, detections, lambda* per window (a number, or null with the
+        status ``undetected`` or ``control_fired``), the control's count of
+        detections, and the across-parent standard deviation of ``zero0``
+        (the lambda = 0 spread). Also the aliases, what is not scored, the
+        debiased squared mean order tensor of every branch (reported, not
+        scored), and
         ``retained`` copied from the manifest.
 
     Raises
@@ -235,9 +240,8 @@ def analyse(
     ValidationError
         If the manifest is missing or inconsistent as above (including a
         ``chain_length`` other than the files'), a window is invalid as
-        above, ``k_fit``, ``short_separation`` or ``z`` is out of range, a
-        log has no thermo row in a window, or a branch's paired differences
-        have no spread.
+        above, ``k_fit``, ``short_separation`` or ``z`` is out of range, or a
+        log has no thermo row in a window.
     FormatError
         If a log has no thermo block or no ``time`` or ``press`` column.
 
@@ -728,6 +732,7 @@ def _report(
             "threshold": DETECTION_THRESHOLD,
             "control": ARTIFACT_CONTROL,
             "centred_s_q0": S_Q_CENTRED,
+            "centred_s_q0_paired": S_Q_CENTRED_PAIRED,
             "mean_order_squared": "|q_bar|^2 - tr Cov(q) / M of window-mean q",
         },
         "aliases": dict(ALIASES),
@@ -749,11 +754,68 @@ def _operator_report(
     diagnostics = {}
     for key, base in samples[reference].items():
         levels = np.stack([samples[name][key] for name in names])
-        spare = samples[control][key]
-        detection = paired_detection(levels, base, spare, amplitudes, z=z)
-        estimates = _paired_estimates(levels, base, spare)
-        diagnostics[key] = _diagnostic_report(detection, estimates, base)
+        diagnostics[key] = _score_diagnostic(
+            key, levels, base, samples[control][key], amplitudes, z
+        )
     return {"branches": [control, *names], "diagnostics": diagnostics}
+
+
+def _score_diagnostic(
+    key: str,
+    levels: FloatArray,
+    base: FloatArray,
+    control: FloatArray,
+    amplitudes: Sequence[float],
+    z: float,
+) -> dict[str, Any]:
+    """Return one diagnostic's detection, (L, W, M) levels, as JSON values.
+
+    A diagnostic that cannot be scored is reported with the status
+    ``not_scored`` and a reason, so that it never stops the others: the
+    centred S_Q(0) below ``S_Q_CENTRED_MIN_PARENTS`` parents, and any
+    diagnostic whose paired differences from ``base`` have exactly no spread
+    in some window (every parent moved by one amount, as a copied file
+    would). The centred S_Q(0) error is corrected for its shared <q>
+    (``conventions.S_Q_CENTRED_PAIRED``).
+    """
+    parents = base.shape[1]
+    if key == "centred_s_q0" and parents < S_Q_CENTRED_MIN_PARENTS:
+        return {
+            "status": "not_scored",
+            "reason": f"not scored below M = {S_Q_CENTRED_MIN_PARENTS} parents "
+            f"(M = {parents}): the contributions share <q>, so their paired "
+            "differences are equal at M = 2",
+        }
+    estimates = _paired_estimates(levels, base, control)
+    if key == "centred_s_q0":
+        factor = math.sqrt((parents - 1) / (parents - 2))
+        estimates = [Estimate(e.value, factor * e.error) for e in estimates]
+    flat = _no_spread(estimates, amplitudes)
+    if flat is not None:
+        return {"status": "not_scored", "reason": flat}
+    detection = detection_threshold(
+        estimates,
+        np.concatenate([[0.0], amplitudes]),
+        reference=Estimate(np.zeros(()), np.zeros(())),
+        replicas=parents,
+        reference_replicas=parents,
+        z=z,
+    )
+    return {"status": "scored", **_diagnostic_report(detection, estimates, base)}
+
+
+def _no_spread(
+    estimates: Sequence[Estimate], amplitudes: Sequence[float]
+) -> str | None:
+    """Return why a branch's paired differences cannot be scored, or None."""
+    for amplitude, estimate in zip([0.0, *amplitudes], estimates, strict=True):
+        windows = np.flatnonzero(np.asarray(estimate.error).reshape(-1) == 0.0)
+        if windows.size:
+            return (
+                f"no spread: the paired differences at lambda = {amplitude:g} "
+                f"have a zero standard error in windows {windows.tolist()}"
+            )
+    return None
 
 
 def _diagnostic_report(
@@ -800,6 +862,9 @@ def _print_lambda_star(report: Mapping[str, Any]) -> None:
     """Print lambda* of every operator and diagnostic, one line each."""
     for operator, entry in report["operators"].items():
         for name, diagnostic in entry["diagnostics"].items():
+            if diagnostic["status"] != "scored":
+                print(f"{operator} {name}: {diagnostic['reason']}", flush=True)
+                continue
             stars = ", ".join(_star_text(s) for s in diagnostic["lambda_star"])
             print(f"{operator} {name}: lambda* = {stars}", flush=True)
 

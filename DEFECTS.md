@@ -869,3 +869,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** those records may not be readable outside Python, in edge cases only; the numbers are right.
 - **Regression test:** none yet
 - **Fix:** pending; each command must encode its infinity as null with a status (as the artifact manifest does) and then write strict, which changes the records' format, so it is left to the owner of those commands.
+
+## D-085 — the paired error of the centred S_Q(0) is too small
+- **Found:** 2026-12-12, in the science review of the WP8 analysis (PR D, F1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_operator_report`, scoring `centred_s_q0` with the plain `paired_estimate`)
+- **Symptom:** parent i's centred S_Q(0) contribution, (3/10) N_seg M/(M-1)|q_i - <q>|^2, depends on every parent through <q>, so the per-parent paired differences of two branches are correlated pairwise by 1/(M-1)^2. Their sample spread is then too small and the spread of their mean too large, by the ratio (M - 1)/(M - 2) in variance: the false-positive control fired too often.
+- **Repro:** `tests.conftest.centred_contributions(np.random.default_rng(85), 100_000, 10, 4)` (three null branches, windows of ten frames, M = 4) scored by `paired_detection`: the control fires at 0.475 % against the nominal 0.27 % (1.76 times); M = 3 (seed 86): 0.487 %. The review found 1.79, 1.45 and 1.26 times nominal at M = 4, 8 and 16.
+- **Impact:** lambda* of the centred S_Q(0), and of its alias X_Q, too low (too sensitive) and its control firing too often; no other diagnostic.
+- **Regression test:** `test_regression_D085_the_centred_s_q0_control_fires_at_the_nominal_rate` and the property test `test_centred_s_q0_is_the_paired_t_with_its_error_corrected` (scipy's paired t as oracle, the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** the paired standard error of `centred_s_q0` is multiplied by sqrt((M - 1)/(M - 2)) (`conventions.S_Q_CENTRED_PAIRED`); the reviewer's simulation gave 0.60 to 1.05 times nominal with it for M = 3 to 16, and the regression test is within 4 sigma of nominal at M = 3 and 4.
+
+## D-086 — one diagnostic without spread aborts the whole analysis, always at M = 2
+- **Found:** 2026-12-12, in the science and SWE reviews of the WP8 analysis (PR D, F1 and S4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`, `_operator_report`)
+- **Symptom:** at M = 2, both parents' centred contributions are equal (|q_1 - <q>| = |q_2 - <q>|), so every paired difference has zero spread and `detection_threshold` raised; `analyse` then wrote nothing for any diagnostic, though polyequil-artifacts accepts two parents. Any other diagnostic whose paired differences had exactly no spread did the same.
+- **Repro:** `write_artifact_set(out, parents=2, levels=(("align", 0.05),))`, then `analyse(out, windows=[(0.1, 0.2), (0.3, 0.4)], k_fit=1.5)`: ValidationError "the combined standard error at amplitude 0.0 is zero".
+- **Impact:** no detection.json at all for the smallest accepted set.
+- **Regression test:** `test_regression_D086_two_parents_are_analysed_without_the_centred_s_q0` and the property test `test_one_diagnostic_never_aborts_the_others` (the repro, M = 2, pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** the centred S_Q(0) is not scored below M = 3 (`conventions.S_Q_CENTRED_MIN_PARENTS`), and a diagnostic whose paired differences have exactly zero spread in some window is reported with the status `not_scored` and a reason naming the level and the windows; the other diagnostics are scored. `paired_detection` itself still refuses zero spread.

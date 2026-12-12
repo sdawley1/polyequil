@@ -12,6 +12,7 @@ from scipy.stats import ttest_rel
 from polyequil.artifact_response.analysis import (
     _diagnostic_report,
     _mean_order_squared,
+    _score_diagnostic,
     analyse,
     main_analyse,
     paired_detection,
@@ -28,6 +29,7 @@ from polyequil.observables import (
 )
 from polyequil.trajectory import Trajectory
 from tests.conftest import (
+    centred_contributions,
     planted_branches,
     shared_chi_indices,
     write_artifact_set,
@@ -190,6 +192,98 @@ def test_paired_detection_refuses_a_level_identical_to_the_reference_branch():
         paired_detection((base + 1.0)[None], base, control, [0.1])
 
 
+# ----- one diagnostic of analyse: the centred S_Q(0) and zero spread -----
+
+
+def test_regression_D085_the_centred_s_q0_control_fires_at_the_nominal_rate():
+    """D-085: per-parent centred S_Q(0) contributions share <q>.
+
+    100 000 windows of ten frames of three null branches at M = 4: scored
+    with the plain paired error, the control fired at about 1.8 times the
+    nominal 0.27 % (review, fpr.py; 0.48 % here before the fix). The nearby
+    edge M = 3, where the error is low by sqrt(2), is checked as well.
+    """
+    for parents, seed in ((4, 85), (3, 86)):
+        rng = np.random.default_rng(seed)
+        windows = 100_000
+        level, base, control = centred_contributions(rng, windows, 10, parents)
+        entry = _score_diagnostic(
+            "centred_s_q0", level[None], base, control, [0.5], DETECTION_Z
+        )
+        rate = entry["control"]["fired"] / windows
+        assert abs(rate - NOMINAL) < 4.0 * _rate_sigma(windows), (parents, rate)
+
+
+@given(st.integers(3, 8), st.integers(0, 2**32 - 1))
+@example(4, 85)
+def test_centred_s_q0_is_the_paired_t_with_its_error_corrected(parents, seed):
+    """Oracle: scipy's paired t, divided by sqrt((M - 1) / (M - 2)) (D-085)."""
+    rng = np.random.default_rng(seed)
+    level, base, control = centred_contributions(rng, 2, 3, parents)
+    factor = math.sqrt((parents - 1) / (parents - 2))
+    for key, scale in (("centred_s_q0", factor), ("rg2", 1.0)):
+        entry = _score_diagnostic(key, level[None], base, control, [0.5], 3.0)
+        expected = [
+            np.abs(ttest_rel(b, base, axis=1).statistic) / scale
+            for b in (control, level)
+        ]
+        assert entry["status"] == "scored"
+        np.testing.assert_allclose(entry["score"], expected, rtol=1e-10)
+        critical = student_t.isf(entry["alpha"] / 2.0, parents - 1)
+        np.testing.assert_allclose(entry["critical"], critical, rtol=1e-12)
+
+
+def test_regression_D086_two_parents_are_analysed_without_the_centred_s_q0(
+    tmp_path, capsys
+):
+    """D-086: at M = 2 the centred contributions of both parents are equal.
+
+    Their paired differences had no spread, and analyse aborted for every
+    diagnostic. The smallest accepted set, two parents, is now analysed, with
+    the centred S_Q(0) reported as not scored.
+    """
+    out = tmp_path / "artifacts"
+    write_artifact_set(out, parents=2, levels=(("align", 0.05),))
+    report = analyse(out, windows=WINDOWS, k_fit=K_FIT)
+    diagnostics = report["operators"]["align"]["diagnostics"]
+    assert diagnostics["centred_s_q0"]["status"] == "not_scored"
+    assert "M = 2" in diagnostics["centred_s_q0"]["reason"]
+    for key in set(DIAGNOSTICS) - {"centred_s_q0"}:
+        assert diagnostics[key]["status"] == "scored", key
+        assert np.shape(diagnostics[key]["score"]) == (2, 2)
+    _strict((out / "detection.json").read_text())
+    main_analyse([str(out), "--window", "0.1", "0.2", "--k-fit", str(K_FIT)])
+    assert "centred_s_q0: not scored below M = 3" in capsys.readouterr().out
+
+
+@given(
+    st.integers(2, 6),
+    st.integers(0, 2**32 - 1),
+    st.sampled_from(["centred_s_q0", "rg2"]),
+    st.booleans(),
+)
+@example(2, 0, "centred_s_q0", False)
+@example(4, 0, "rg2", True)
+def test_one_diagnostic_never_aborts_the_others(parents, seed, key, flat):
+    """D-086: below M = 3 or with no spread, a diagnostic gets a status."""
+    rng = np.random.default_rng(seed)
+    if key == "centred_s_q0":
+        level, base, control = centred_contributions(rng, 2, 3, parents)
+    else:  # at M = 2 centred contributions are equal, so every spread is zero
+        level, base, control = rng.normal(size=(3, 2, parents))
+    if flat:  # the level is a copy of zero0: every difference is exactly 0
+        level = base.copy()
+    entry = _score_diagnostic(key, level[None], base, control, [0.5], 3.0)
+    skipped = key == "centred_s_q0" and parents < 3
+    assert entry["status"] == ("not_scored" if skipped or flat else "scored")
+    if skipped:
+        assert entry["reason"].startswith("not scored below M = 3")
+    elif flat:
+        assert "no spread" in entry["reason"]
+        assert "lambda = 0.5" in entry["reason"]
+    _strict(json.dumps(entry))
+
+
 # ============================================================
 # analyse: branched runs on disk
 # ============================================================
@@ -235,6 +329,7 @@ def test_analyse_writes_every_diagnostic_as_strict_json(artifact_set):
     assert align["branches"] == ["zero1", "align+0.0500", "align+0.1000"]
     assert set(align["diagnostics"]) == set(DIAGNOSTICS)
     for entry in align["diagnostics"].values():
+        assert entry["status"] == "scored"
         assert entry["amplitudes"] == [0.0, 0.05, 0.1]
         assert np.shape(entry["difference"]["value"]) == (3, 2)
         assert np.shape(entry["score"]) == np.shape(entry["detected"]) == (3, 2)
@@ -261,11 +356,15 @@ def test_analyse_matches_frame_by_frame_references(artifact_set):
     names = ["zero0", "zero1", "align+0.0500", "align+0.1000"]
     references = _frame_references(out, manifest, names)
     for key, samples in references.items():
+        # the centred S_Q(0) contributions share <q> (D-085)
+        factor = math.sqrt(3.0 / 2.0) if key == "centred_s_q0" else 1.0
         for row, name in enumerate(names[1:]):
             expected = paired_estimate(samples[name], samples["zero0"])
             got = diagnostics[key]["difference"]
             np.testing.assert_allclose(got["value"][row], expected.value, rtol=1e-9)
-            np.testing.assert_allclose(got["error"][row], expected.error, rtol=1e-9)
+            np.testing.assert_allclose(
+                got["error"][row], factor * expected.error, rtol=1e-9
+            )
         spread = samples["zero0"].std(axis=1, ddof=1)
         np.testing.assert_allclose(diagnostics[key]["zero_spread"], spread, rtol=1e-9)
 
