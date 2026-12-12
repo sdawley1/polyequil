@@ -539,9 +539,13 @@ def _sokal(rho: FloatArray, c: float) -> tuple[FloatArray, IntArray, BoolArray]:
     partial = 0.5 + np.cumsum(rho[1:], axis=0)  # tau(W) for W = 1 .. lag
     lags = np.arange(1, lag + 1, dtype=np.float64)[:, None]
     ok = lags >= c * partial
-    closed = ok.any(axis=0)
-    w = np.where(closed, np.argmax(ok, axis=0) + 1, lag).astype(np.int64)
-    tau = partial[w - 1, np.arange(rho.shape[1])]
+    closed: BoolArray = np.asarray(ok.any(axis=0), dtype=np.bool_)
+    w: IntArray = np.asarray(
+        np.where(closed, np.argmax(ok, axis=0) + 1, lag), dtype=np.int64
+    )
+    tau: FloatArray = np.asarray(
+        partial[w - 1, np.arange(rho.shape[1])], dtype=np.float64
+    )
     return tau, w, closed
 
 
@@ -708,7 +712,7 @@ def _drift_z(x: FloatArray) -> FloatArray:
     d = x[n - half :].mean(axis=0) - x[:half].mean(axis=0)
     mean = d.mean(axis=0)
     se = d.std(axis=0, ddof=1) / np.sqrt(replicas)
-    z = np.copysign(np.inf, mean)
+    z: FloatArray = np.asarray(np.copysign(np.inf, mean), dtype=np.float64)
     z[mean == 0.0] = 0.0
     np.divide(mean, se, out=z, where=se > 0.0)
     return z
@@ -735,9 +739,12 @@ def _block_tau(
             taus[i, k] = 0.5 * n * se**2 / variance[k]
             counts[i, k] = scan.block_counts[scan.plateau_level]
             plateaus[i, k] = scan.converged
-    value = taus.mean(axis=0)
+    value: FloatArray = np.asarray(taus.mean(axis=0), dtype=np.float64)
     if replicas > 1:
-        error = taus.std(axis=0, ddof=1) / np.sqrt(replicas)
+        spread = taus.std(axis=0, ddof=1) / np.sqrt(replicas)
     else:  # se^2 has relative error 2 / sqrt(2 (m - 1)) at m blocks
-        error = value * np.sqrt(2.0 / (counts[0] - 1.0))
-    return (value, error), plateaus.all(axis=0), plateaus.any(axis=0)
+        spread = value * np.sqrt(2.0 / (counts[0] - 1.0))
+    error: FloatArray = np.asarray(spread, dtype=np.float64)
+    every: BoolArray = np.asarray(plateaus.all(axis=0), dtype=np.bool_)
+    some: BoolArray = np.asarray(plateaus.any(axis=0), dtype=np.bool_)
+    return (value, error), every, some
