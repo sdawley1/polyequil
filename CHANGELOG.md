@@ -10,6 +10,18 @@ version and date.
 
 ### Added
 
+- `polyequil.reference`: the registry of reference trajectory sets
+  (`REFERENCE_SETS`: files with SHA-256 and size, and the system's metadata,
+  including from when it is equilibrated), `reference_paths` and
+  `reference_ensemble`. Files are found under an explicit `root`, else
+  `POLYEQUIL_REFERENCE`, the source checkout or the user cache, and every
+  byte is verified; a mismatch raises `FormatError` naming the file.
+  `download=True` fetches a set with a URL into the cache (standard library
+  only). `kg_N20_k0` is `trajectories/ex`, with a URL pinned to a commit; the
+  N = 50 sets are registered with `url=None` (not distributed yet).
+  `examples/tutorial.ipynb` and `docs/tutorial.md`: a guided tour on
+  `kg_N20_k0`, committed without outputs and run by `tests/test_tutorial.py`
+  (WP11, #PR).
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)
   is branched twice at lambda = 0 (zero0, the reference, and zero1, the

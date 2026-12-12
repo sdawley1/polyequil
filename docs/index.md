@@ -42,6 +42,7 @@ uv run sphinx-build -W docs docs/_build/html
 :caption: Contents
 
 api
+tutorial
 design
 dev/style
 dev/testing
