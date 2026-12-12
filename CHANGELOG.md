@@ -536,8 +536,8 @@ version and date.
   `pair_correlation` is unchanged (WP4, #PR).
 - D-055: `melts.volume.linear_strain` has the sign of the volume change to
   the last bit on every platform, and exactly 0.0 for equal volumes; a ratio
-  that overflows raises ValidationError instead of returning inf (D-095)
-  (WP7, #PR).
+  that overflows, or is so small that the strain rounds to -1, raises
+  ValidationError instead of returning inf or -1.0 (D-095) (WP7, #PR).
 - D-067, D-096: the test helpers `frame_from_unwrapped` and
   `point_configuration` store positions in [lo, hi), as D-065 does for the
   artifact operators (WP4, #PR).
@@ -550,7 +550,14 @@ version and date.
 - D-072, D-099: `io.lammps.iter_dump` raises FormatError naming the frame
   when a timestep, atom count, box bound or atom row is not numeric, and
   `read_data` names the section of a row that is not numeric; both raised a
-  bare ValueError (WP7, #PR).
+  bare ValueError. The all-atom readers of `io.atomistic` share these
+  parsers and gain the same errors (WP7, #PR).
+- D-100, D-101: `iter_dump` raises FormatError naming the frame for box
+  bounds that are not finite or have hi <= lo, a missing `id` column, or
+  column names that do not match the rows; `read_data` (and the all-atom
+  reader) for a missing or malformed `xlo xhi` line. They raised
+  ValidationError without the file, KeyError, ValueError or IndexError
+  (WP7, #PR).
 
 ## [0.1.0] - 2026-11-25
 

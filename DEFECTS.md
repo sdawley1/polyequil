@@ -697,7 +697,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Symptom:** an unwrapped coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
 - **Repro:** as D-065, through `frame_from_unwrapped`.
 - **Impact:** test inputs only; `unwrapped()` is right, so no test result changes unless it checks [lo, hi).
-- **Regression test:** tests/test_configuration.py::test_regression_D067_helpers_store_positions_below_the_upper_face (the D-065 repro, and box lo = 3, L = 6.5 with x = the float below 3, stored as 9.5 = hi before), and the property test `test_helpers_store_positions_in_the_half_open_box` with both pinned by `@example`
+- **Regression test:** tests/test_configuration.py::test_regression_D067_D096_helpers_store_positions_below_the_upper_face (the D-065 repro, and box lo = 3, L = 6.5 with x = the float below 3, stored as 9.5 = hi before), and the property test `test_helpers_store_positions_in_the_half_open_box` with both pinned by `@example`
 - **Fix:** a shared helper `tests.conftest.wrapped_with_images` clips the wrapped coordinate to [lo, the largest float below hi], as `artifacts._with_positions` does (D-065); `frame_from_unwrapped` and `point_configuration` (D-096) use it. Where the clip moves a coordinate, `unwrapped()` differs from the input by one ulp of hi.
 
 ## D-068 — Estimate takes True as 1.0 and raises bare errors for strings and complex numbers
@@ -748,7 +748,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Repro:** a one-frame dump with the bound line `np.float64(0.0) 10.0`: `list(iter_dump(path, topology, dt=0.01))` raises ValueError.
 - **Impact:** a malformed file is reported without its name and frame, and escapes callers that catch FormatError (`convert_lammps` and the commands that call it); no wrong number.
 - **Regression test:** tests/test_lammps.py::test_regression_D072_non_numeric_frame_header_is_a_format_error (the repro, and as nearby edges a timestep `abc`, an atom count `7.0` and an atom row `1,5`) and the property test `test_any_non_numeric_header_or_row_token_is_a_format_error` (any non-numeric token in the timestep, atom-count, bounds or an atom row; the repro pinned by `@example`)
-- **Fix:** `_read_dump_table` reads the timestep and atom count through `_header_int` and the bounds through `_header_bounds`, which raise `FormatError("<path> frame <i>: ... is not numeric/an integer: <text>")`; `_numeric_table` (atom rows of dumps and every section of data files) raises FormatError naming the section (D-099). `read_log` already skips rows that are not numbers.
+- **Fix:** `_read_dump_table` reads the timestep and atom count through `_header_int` and the bounds through `_header_bounds`, which raise `FormatError("<path> frame <i>: ... is not numeric/an integer: <text>")`; `_numeric_table` (atom rows of dumps and every section of data files) raises FormatError naming the section (D-099). `read_log` already skips rows that are not numbers. `io.atomistic` (`_read_lammps_atoms`, `_iter_atom_dump`, so `convert_lammps_atomistic`) shares `_numeric_table` and `_read_dump_table` and gets the same FormatErrors.
 
 ## D-073 — analyse trusted the manifest's chain length for the long-n MSID
 - **Found:** 2026-12-12, while writing the WP8 analysis of branched artifact runs (PR D); never released
@@ -987,7 +987,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Symptom:** as D-067: a coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
 - **Repro:** box lo = 3, L = 6.5, a point with x = 2.9999999999999996 (the float below lo): stored x = 9.5 = hi.
 - **Impact:** test inputs only (the pair-correlation and structure-factor tests use it); `unwrapped()` is right.
-- **Regression test:** tests/test_configuration.py::test_regression_D067_helpers_store_positions_below_the_upper_face (parametrized over both helpers) and `test_helpers_store_positions_in_the_half_open_box`
+- **Regression test:** tests/test_configuration.py::test_regression_D067_D096_helpers_store_positions_below_the_upper_face (parametrized over both helpers) and `test_helpers_store_positions_in_the_half_open_box`
 - **Fix:** `point_configuration` stores through `wrapped_with_images`, the one clipped wrap of both helpers.
 
 ## D-097 — Box.wrap can return a coordinate equal to the upper face
@@ -1017,7 +1017,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Symptom:** an Atoms, Bonds or Angles row with a token that is not a number raised ValueError ("could not convert string to float") without the file or section, instead of a FormatError (AGENTS.md rule 5); the same for a dump atom row.
 - **Repro:** a data file whose atom 7 row reads `7 8 one ...`: `read_data(path)` raises ValueError.
 - **Impact:** a malformed file reported without its name, escaping callers that catch FormatError; no wrong number.
-- **Regression test:** tests/test_lammps.py::test_regression_D099_non_numeric_data_row_is_a_format_error, and the atom-row cases of `test_any_non_numeric_header_or_row_token_is_a_format_error`
+- **Regression test:** tests/test_lammps.py::test_regression_D099_non_numeric_data_row_is_a_format_error and the property test `test_any_non_numeric_token_in_a_data_atoms_row_is_a_format_error` (the repro pinned by `@example`), and the atom-row cases of `test_any_non_numeric_header_or_row_token_is_a_format_error`
 - **Fix:** `_numeric_table` raises `FormatError("<where>: a row is not numeric (...)")`, naming the file and section (or frame).
 
 ## D-100 — iter_dump lets bad box bounds and column lines escape as unnamed errors

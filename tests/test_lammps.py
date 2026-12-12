@@ -18,6 +18,7 @@ from polyequil.io.lammps import (
 )
 from polyequil.topology import linear_chains
 from tests.conftest import random_walk_frame
+from tests.strategies import finite_or_not, not_numbers
 
 TOPOLOGY = linear_chains([4, 3])
 BOX = Box(lo=np.array([0.0, -1.0, 2.0]), lengths=np.array([5.0, 6.0, 7.0]))
@@ -195,12 +196,6 @@ def test_unsupported_inputs_are_format_errors(tmp_path):
 
 # ----- frame headers and rows that are not numbers (D-072) -----
 
-finite_or_not = st.floats(-1e3, 1e3) | st.sampled_from([np.nan, np.inf, -np.inf])
-# Tokens no reader can take for a number: never inf, nan or a hex float.
-not_numbers = st.sampled_from(["np.float64(0.0)", "abc", "1.0.0", "--"]) | st.text(
-    alphabet="xyz()_#@", min_size=1, max_size=6
-)
-
 
 def _corrupted_dump(tmp_path, line, token):
     """A one-frame dump whose first token on ``line`` is replaced by ``token``."""
@@ -242,6 +237,25 @@ def test_regression_D099_non_numeric_data_row_is_a_format_error(tmp_path):
     (tmp_path / "bad.data").write_text(text)
     with pytest.raises(FormatError, match=r"bad\.data Atoms: .*one"):
         read_data(tmp_path / "bad.data")
+
+
+@given(st.integers(1, 7), st.integers(0, 5), not_numbers)
+@example(atom=7, column=2, token="one")  # D-099 repro
+def test_any_non_numeric_token_in_a_data_atoms_row_is_a_format_error(
+    tmp_path_factory, atom, column, token
+):
+    """Any column of any Atoms row of a data file (angle style: id mol type
+    x y z, then images)."""
+    data = _write_data(tmp_path_factory.mktemp("data") / "d.data", _frames(1)[0])
+    lines = data.read_text().splitlines()
+    row = lines.index("Atoms # angle") + 2 + (TOPOLOGY.n_beads - atom)
+    words = lines[row].split()
+    assert words[0] == str(atom)
+    words[column] = token
+    lines[row] = " ".join(words)
+    data.write_text("\n".join(lines) + "\n")
+    with pytest.raises(FormatError, match=r"d\.data Atoms: .*not numeric"):
+        read_data(data)
 
 
 # ----- malformed box bounds and column lines (D-100, D-101) -----

@@ -393,3 +393,27 @@ def time_resolved_results(draw: st.DrawFn) -> TimeResolvedResult:
         metadata=draw(result_metadata),
         samples=samples if draw(st.booleans()) else None,
     )
+
+
+# ----- points at the box faces (D-067) -----
+
+# Cells, a fraction of the box and a nudge: points on and a hair off the faces.
+face_offsets = hnp.arrays(
+    np.float64,
+    (4, 3),
+    elements=st.sampled_from([0.0, 1.0, 0.5, 0.999999999]) | st.floats(0.0, 1.0),
+)
+nudges = hnp.arrays(
+    np.float64, (4, 3), elements=st.floats(-1e-12, 1e-12, allow_subnormal=False)
+)
+
+
+# ----- malformed LAMMPS files (D-072, D-100, D-101) -----
+
+# A bound or coordinate: finite, or not.
+finite_or_not = st.floats(-1e3, 1e3) | st.sampled_from([np.nan, np.inf, -np.inf])
+# Tokens no reader can take for a number: never inf, nan or a hex float, and
+# no "#", which starts a comment in a data file.
+not_numbers = st.sampled_from(["np.float64(0.0)", "abc", "1.0.0", "--"]) | st.text(
+    alphabet="xyz()_@", min_size=1, max_size=6
+)
