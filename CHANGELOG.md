@@ -10,6 +10,16 @@ version and date.
 
 ### Added
 
+- `polyequil.indices.paired_estimate`: the mean and standard error of
+  per-parent differences between two branches grown from the same parent
+  frames (`conventions.PAIRED_ESTIMATE`). Fed to `detection_threshold` with an
+  exact zero reference it is the paired t test with M - 1 degrees of freedom,
+  which WP8 needs because branches of one parent are correlated (WP8, #40).
+- `polyequil.indices.centred_orientational_fluctuation`: S_Q(0) about the
+  ensemble mean order tensor, per time slice, from `order_tensor` samples; the
+  numerator of X_Q when the mean order is nonzero. Unbiased (the replica
+  covariance with M - 1), with per-replica contributions as samples
+  (`conventions.S_Q_CENTRED`) (WP8, #40).
 - `polyequil.indices.detection_threshold` and `Detection`: the sensitivity
   lambda*, the smallest tested artifact amplitude from which every larger
   one departs from the equilibrium reference, per time slice. Each score is
@@ -390,6 +400,11 @@ version and date.
   switch-on hashes `runset.py` too (WP7, #31).
 
 ### Fixed
+
+- `Estimate` compares by value (NaN equal to NaN) and comes back read-only from
+  a pickle (D-061), and refuses booleans, strings and complex numbers with a
+  `ValidationError` instead of coercing them or raising a bare error (D-068)
+  (WP8, #40).
 
 - D-007: `density_index`, `orientational_index`, and `normalized_msid` raise
   `ValidationError` (not a bare `ValueError`/`TypeError`) for a length or

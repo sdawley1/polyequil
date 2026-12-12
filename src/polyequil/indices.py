@@ -14,7 +14,10 @@ The module also holds the normalized MSID and its worm-like-chain reference
 which, like the indices, act on results rather than on frames, and
 :func:`detection_threshold`, the smallest artifact amplitude lambda* at which a
 diagnostic departs from its equilibrium reference (``docs/design.md``
-section 2; ``conventions.DETECTION_THRESHOLD``).
+section 2; ``conventions.DETECTION_THRESHOLD``), with its two WP8 inputs:
+:func:`paired_estimate`, the per-parent difference between two branches of
+the same parent frames, and :func:`centred_orientational_fluctuation`,
+S_Q(0) about the ensemble mean order.
 
 Sam Dawley
 10/2026
