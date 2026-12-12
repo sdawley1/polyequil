@@ -76,8 +76,9 @@ class Estimate:
     Raises
     ------
     ValidationError
-        If ``value`` and ``error`` do not broadcast, or any error is negative
-        or not finite.
+        If either is not real numbers (booleans, complex numbers, and strings
+        are refused), ``value`` and ``error`` do not broadcast, or any error
+        is negative or not finite.
 
     Examples
     --------
@@ -85,6 +86,10 @@ class Estimate:
     >>> s0 = Estimate([0.30, 0.26], 0.01)
     >>> s0.value.tolist(), float(s0.error)
     ([0.3, 0.26], 0.01)
+    >>> s0 == Estimate([0.30, 0.26], [0.01, 0.01])
+    False
+    >>> s0 == Estimate([0.30, 0.26], 0.01)
+    True
     >>> Estimate(0.30, -0.01)
     Traceback (most recent call last):
     ...
@@ -95,8 +100,9 @@ class Estimate:
     error: FloatArray
 
     def __post_init__(self) -> None:
-        value = np.array(self.value, dtype=np.float64)
-        error = np.array(self.error, dtype=np.float64)
+        # D-068: through _numeric, so True is not 1.0 and "x" is not a bare error.
+        value = np.array(_numeric(self.value, "value"))
+        error = np.array(_numeric(self.error, "error"))
         try:
             np.broadcast_shapes(value.shape, error.shape)
         except ValueError as exc:
@@ -108,6 +114,21 @@ class Estimate:
         for name, array in (("value", value), ("error", error)):
             array.setflags(write=False)
             object.__setattr__(self, name, array)
+
+    def __eq__(self, other: object) -> bool:
+        """Return whether values and errors are equal, NaN matching NaN."""
+        if not isinstance(other, Estimate):
+            return NotImplemented
+        return bool(
+            np.array_equal(self.value, other.value, equal_nan=True)
+            and np.array_equal(self.error, other.error)
+        )
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Rebuild through the constructor so arrays come back read-only."""
+        return (type(self), (self.value, self.error))
 
 
 @dataclass(frozen=True, slots=True, eq=False)

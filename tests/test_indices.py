@@ -27,6 +27,7 @@ from tests.conftest import chain_frame, frc_msid, per_chain_msid
 from tests.strategies import (
     contours,
     detection_grids,
+    estimate_arrays,
     not_real_numbers,
     small_contours,
 )
@@ -728,3 +729,52 @@ def test_detection_refuses_inconsistent_fields(change, match):
     fields = _detection_fields(_grid([0.0, 0.1], [0.0, 5.0])) | change
     with pytest.raises(ValidationError, match=match):
         Detection(**fields)
+
+
+# ----- D-061 -----
+
+
+def test_regression_D061_estimate_compares_by_value_and_pickles_read_only():
+    """D-061: Estimate compared by identity and came back writable from a pickle."""
+    copy = pickle.loads(pickle.dumps(Estimate(1.0, 0.1)))
+    assert not copy.value.flags.writeable
+    assert not copy.error.flags.writeable
+    assert Estimate(1, 0) == Estimate(1, 0)
+    assert Estimate(np.nan, 0.1) == Estimate(np.nan, 0.1)
+    assert Estimate(1.0, 0.1) != Estimate(1.0, 0.2)
+    assert Estimate([1.0, 1.0], 0.1) != Estimate(1.0, 0.1)
+    assert Estimate(1.0, 0.1) != (1.0, 0.1)
+
+
+@given(estimate_arrays())
+@example(arrays=(np.array(1.0), np.array(0.1)))  # D-061 repro
+def test_estimate_survives_pickling_equal_and_read_only(arrays):
+    estimate = Estimate(*arrays)
+    copy = pickle.loads(pickle.dumps(estimate))
+    assert copy == estimate
+    assert not copy.value.flags.writeable
+    assert not copy.error.flags.writeable
+    assert Estimate(np.array(estimate.value), np.array(estimate.error)) == estimate
+
+
+# ----- D-068 -----
+
+
+def test_regression_D068_estimate_refuses_values_that_are_not_real_numbers():
+    """D-068: Estimate took True as 1.0 and raised bare ValueError/TypeError."""
+    for bad in ("x", 1 + 2j, True):
+        with pytest.raises(ValidationError, match="value must be real numbers"):
+            Estimate(bad, 0.1)
+        with pytest.raises(ValidationError, match="error must be real numbers"):
+            Estimate(1.0, bad)
+
+
+@given(not_real_numbers, st.booleans())
+@example(value=True, as_error=False)  # D-068 repro
+@example(value="x", as_error=False)
+def test_estimate_refuses_anything_but_real_numbers(value, as_error):
+    if isinstance(value, list):  # a list of real numbers is a valid array
+        return
+    args = (1.0, value) if as_error else (value, 0.1)
+    with pytest.raises(ValidationError, match="must be real numbers"):
+        Estimate(*args)

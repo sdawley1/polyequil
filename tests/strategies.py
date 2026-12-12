@@ -169,6 +169,18 @@ def detection_grids(draw: st.DrawFn) -> dict[str, Any]:
 
 
 @st.composite
+def estimate_arrays(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray]:
+    """A value array, NaN allowed, and a same-shape non-negative error array."""
+    shape = draw(hnp.array_shapes(min_dims=0, max_dims=2, max_side=3))
+    value = st.floats(-1e3, 1e3, allow_infinity=False, allow_subnormal=False)
+    error = st.floats(0.0, 1e3, allow_subnormal=False)
+    return (
+        draw(hnp.arrays(np.float64, shape, elements=value)),
+        draw(hnp.arrays(np.float64, shape, elements=error)),
+    )
+
+
+@st.composite
 def equal_chain_frames(draw: st.DrawFn, min_beads: int = 3) -> ChainConfiguration:
     """Random-walk chains of one length (bond 0.97) in a drawn box, with velocities.
 
