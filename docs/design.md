@@ -185,6 +185,27 @@ Written to be dispatched to agents. Each lists dependencies and an acceptance te
 
 WPs 1–2, 4, and 7 can start in parallel once WP0 merges; 3 and 5 follow; 6 and 8 follow those. Suggested ownership: Sam — 0, 3, 5, 8, reference trajectories; Andrea — 7, 9, 10; Hong-Ye — 2, 6, CI/docs; 1 and 4 shared. WPs 0–9, 11, and 12 do not need the reference trajectories. WP12 (Andrea) lets atomistic trajectories, such as GAMERS output, be compared at the monomer level.
 
+**Status on `main`** (12/2026; pull request numbers in brackets). This table is the record of what is built; the "(implemented ...)" notes elsewhere in this document give the detail. Code is listed only once it is merged.
+
+| WP | Built on `main` | Not built |
+|---|---|---|
+| 0 | `uv` project, CI (lint, types, tests with coverage, docs build), heteromorph logic rewritten (#1, #3, #4) | — |
+| 1 | `ChainTopology`, `ChainConfiguration`, unwrapping (#1) | — |
+| 2 | `polyequil.io.hdf5`, `polyequil.io.lammps`, `FrameRef`, `Trajectory` (#1) | — |
+| 3 | `TrajectoryWindow`, `TrajectoryEnsemble`, `TimeResolvedResult` (#1); value equality of the result types (#44) | — |
+| 4 | `radius_of_gyration` (#1), `msid` (#11), `normalized_msid` and `wlc_normalized_msid` (#13, #14), `pair_correlation` (#16), `density` and `bond_angle_distribution` (#34) | — |
+| 5 | `structure_factor`, `orientational_structure_factor` (every shell, $k=0$ included), `order_tensor`, `small_k_limit`, the indices (#2); `block_average`, `block_standard_error`, `replica_consistency` (#36) | — |
+| 6 | — | the whole package: no array-namespace switch and no CuPy kernel exist |
+| 7 | the melt driver and its three models, `polyequil-kg`, `polyequil-grest`, `polyequil-hsu-kremer` (#20, #21, #24–#26, #28–#30); $\kappa_T$ as a response, `polyequil-kappa-t` and `kappa_T_from_response` (#22, #31, #33); $\chi$ as a response with the C++ aligning-field `fix` and its Python counterpart, `polyequil-chi` (#23, #32); strict JSON records and output locks (#43) | SLURM templates; separate relaxed and glassy $\kappa_T$ below $T_g$ and the NPT volume-fluctuation cross-check (§3 item 3) |
+| 8 | `detection_threshold` (#37), `align` and `stiffen` (#38), `paired_estimate` and `centred_orientational_fluctuation` (#40), `polyequil-artifacts` (#41), `paired_detection`, `analyse` and `polyequil-artifacts-analyse` (#42) | $g(r)$ in the analysis of the branched runs (deferred, §5.3) |
+| 9 | — | the **[PILOT]** values, decorrelation times, the power analysis for $M$ and window length, the report |
+| 10 | — | the production matrix, the evaluation of H1–H3 and its figures, the packaged reference dataset |
+| 11 | Sphinx site published to GitHub Pages (#3, #15), docstrings with doctests (#6, #17), examples (#18, #27), README (#35), `polyequil.reference` and the tutorial notebook (#45) | distribution of the $N=50$ reference sets (registered, `url=None`) |
+| 12 | `polyequil.io.atomistic` (#12) | — |
+| 13 | `polyequil.plotting` (#19) | — |
+
+Outside the work packages: $\chi(N)$ extrapolated from the short-chain series (§3 item 8) and the dilute WCA fluid against its virial equation of state (§7.1) are not built. Of the stretch goals (§8), (1) on-the-fly evaluation and (2) MSD and time-correlation observables are not built; (3) $S_Q(q)$ at $q>0$ is built: `orientational_structure_factor` returns every shell (#2). §5.4 is stale in two places: the aligning-field `fix` is built (#23), and SciPy and numba are runtime dependencies (the tooling as built is `docs/dev/style.md` §6).
+
 ## 7. Validation
 
 ### 7.1 Analytic tests

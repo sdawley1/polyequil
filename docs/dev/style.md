@@ -178,10 +178,13 @@ def msid(
 ## 6. Tooling contract (implemented in `pyproject.toml`)
 
 - Build with `uv` (hatchling backend); Python `>=3.11`; runtime
-  dependencies NumPy `>=2`, `h5py`, `threadpoolctl`; SciPy and a `cuda`
-  extra (CuPy) are added when first used; dev group: `pytest`,
-  `hypothesis`, `ruff`, `mypy`. `uv.lock` is committed; CI uses
-  `uv sync --locked`.
+  dependencies NumPy `>=2`, `h5py`, `threadpoolctl`, SciPy and numba (each
+  with a comment naming the module that needs it); optional extras `plot`
+  (matplotlib) and `atomistic` (RDKit); a `cuda` extra (CuPy) is added when
+  first used; dev group: `pytest`, `pytest-cov`, `hypothesis`, `ruff`,
+  `mypy`, and the test oracles and optional packages the suite always runs
+  (MDAnalysis, matplotlib, RDKit); docs group: Sphinx, MyST, furo.
+  `uv.lock` is committed; CI uses `uv sync --locked`.
 - `ruff`: `line-length = 88`, `target-version = "py311"`, rule sets
   `E, W, F, I, UP, B, SIM, N, D, ANN, NPY, PT, RUF, EXE`, pydocstyle
   convention `numpy` (D105, D203, D213, ANN401 ignored); `D`, `ANN`, and
@@ -192,9 +195,12 @@ def msid(
 - `pytest`: markers `slow`, `gpu`, `lammps`; default
   `addopts = "-m 'not slow and not gpu and not lammps'"`; `.hypothesis/` in
   `.gitignore`.
+- `coverage`: branch coverage of `polyequil`, `fail_under = 85`.
 - CI (GitHub Actions): `ruff format --check`, `ruff check`, `mypy`, the
-  default `pytest` run with `--hypothesis-profile=ci`, on Ubuntu (Python
-  3.11–3.13) and macOS (spawn start method).
+  default `pytest` run with `--hypothesis-profile=ci` and coverage, on
+  Ubuntu (Python 3.11–3.13) and macOS (spawn start method); a docs job runs
+  `sphinx-build -W --keep-going` and, on `main`, publishes the site to
+  GitHub Pages.
 
 ## 7. Scripts and `__main__`
 
