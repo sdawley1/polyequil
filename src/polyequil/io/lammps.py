@@ -76,8 +76,10 @@ def read_data(path: str | Path) -> LammpsData:
     Raises
     ------
     FormatError
-        On a triclinic box, an unsupported atom style, ids not ``1..n``, or
-        a section row that is not numeric.
+        On a triclinic box, an unsupported atom style, ids not ``1..n``, a
+        section row that is not numeric, or a missing or malformed
+        ``xlo xhi`` (``ylo yhi``, ``zlo zhi``) line: not two finite numbers
+        with hi > lo.
 
     Examples
     --------
@@ -120,10 +122,7 @@ def read_data(path: str | Path) -> LammpsData:
     header, sections = _data_sections(Path(path).read_text().splitlines())
     if "xy xz yz" in header:
         raise FormatError(f"{path}: triclinic boxes are not supported")
-    box = Box.from_bounds(
-        [header[f"{a}lo {a}hi"][0] for a in "xyz"],
-        [header[f"{a}lo {a}hi"][1] for a in "xyz"],
-    )
+    box = _bounds_box(_data_bounds(header, path), str(path))
     style, rows = sections.get("Atoms", ("", []))
     if style not in ATOM_STYLE_COLUMNS:
         raise FormatError(
@@ -193,8 +192,10 @@ def iter_dump(
     ------
     FormatError
         If ``dt`` is not positive, or a frame is malformed, truncated,
-        triclinic, has the wrong atom count or ids not ``1..n``, or has a
-        header or row that is not numeric; the message names the frame.
+        triclinic, has the wrong atom count or ids not ``1..n``, a header or
+        row that is not numeric, box bounds that are not finite or have
+        hi <= lo, no ``id`` column, or column names that do not match its
+        rows; the message names the frame.
 
     Examples
     --------
@@ -465,6 +466,36 @@ def _header_bounds(lines: list[str], where: str) -> NDArray[np.float64]:
         raise FormatError(f"{where}: box bounds are not numeric: {text!r}") from exc
 
 
+def _data_bounds(
+    header: dict[str, tuple[float, ...]], path: str | Path
+) -> NDArray[np.float64]:
+    """Return the (3, 2) bounds of a data file's header (D-101)."""
+    bounds = np.empty((3, 2))
+    for axis, a in enumerate("xyz"):
+        values = header.get(f"{a}lo {a}hi")
+        if values is None or len(values) != 2:
+            raise FormatError(
+                f"{path}: need a line of two numbers then '{a}lo {a}hi', got {values}"
+            )
+        bounds[axis] = values
+    return bounds
+
+
+def _bounds_box(bounds: NDArray[np.float64], where: str) -> Box:
+    """Return the box of (3, 2) bounds: finite, with hi > lo in every axis (D-100)."""
+    lo, hi = bounds[:, 0], bounds[:, 1]
+    with np.errstate(over="ignore", invalid="ignore"):  # checked just below
+        lengths = hi - lo
+    if not (np.all(np.isfinite(bounds)) and np.all(np.isfinite(lengths))) or np.any(
+        lengths <= 0.0
+    ):
+        raise FormatError(
+            f"{where}: box bounds must be finite with hi > lo, got lo "
+            f"{lo.tolist()} and hi {hi.tolist()}"
+        )
+    return Box(lo=lo, lengths=lengths)
+
+
 def _id_order(ids: NDArray[np.float64], where: str) -> NDArray[np.int64]:
     """Return the permutation sorting atoms by id; ids must be exactly 1..n."""
     order = np.argsort(ids, kind="stable")
@@ -521,11 +552,16 @@ def _read_dump_table(
     rows = [handle.readline() for _ in range(n)]
     if not rows[-1].strip():
         raise FormatError(f"{where}: truncated frame")
-    bounds = _header_bounds(lines[5:8], where)
+    box = _bounds_box(_header_bounds(lines[5:8], where), where)
     columns = lines[8].split()[2:]
+    if "id" not in columns:  # D-100
+        raise FormatError(f"{where}: no id column in {lines[8].strip()!r}")
     table = _numeric_table([row.strip() for row in rows], where)
+    if table.shape[1] != len(columns):
+        raise FormatError(
+            f"{where}: {len(columns)} column names but rows of {table.shape[1]} numbers"
+        )
     table = table[_id_order(table[:, columns.index("id")], where)]
-    box = Box.from_bounds(bounds[:, 0], bounds[:, 1])
     return step, box, table, columns
 
 

@@ -1019,3 +1019,37 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a malformed file reported without its name, escaping callers that catch FormatError; no wrong number.
 - **Regression test:** tests/test_lammps.py::test_regression_D099_non_numeric_data_row_is_a_format_error, and the atom-row cases of `test_any_non_numeric_header_or_row_token_is_a_format_error`
 - **Fix:** `_numeric_table` raises `FormatError("<where>: a row is not numeric (...)")`, naming the file and section (or frame).
+
+## D-100 — iter_dump lets bad box bounds and column lines escape as unnamed errors
+- **Found:** 2026-12-12, in the standards and software reviews of the P1 open-defect fixes (WP4 open defects, P1)
+- **Status:** fixed
+- **Where:** src/polyequil/io/lammps.py (`_read_dump_table`: `Box.from_bounds` of the bounds, `columns.index("id")`, the column lookup of `_frame_coordinates`)
+- **Symptom:** a bound line `nan 10`, `0 inf` or one with hi <= lo raised ValidationError from `Box` without the file or frame; an `ITEM: ATOMS` line without an `id` column raised a bare `ValueError: 'id' is not in list`; more column names than numbers per row raised IndexError. The `iter_dump` Raises section promises a FormatError naming the frame (AGENTS.md rule 5).
+- **Repro:** a one-frame dump with the bound line `nan 10.0`: `list(iter_dump(path, topology, dt=0.01))` raises "ValidationError: box lo must contain only finite values"; with `ITEM: ATOMS x y z ix iy iz vx vy vz idx type`, ValueError.
+- **Impact:** a malformed file reported without its name and frame, escaping callers that catch FormatError only (`melts/driver.py`); `io.atomistic._iter_atom_dump` shares the reader. No wrong number.
+- **Regression test:** tests/test_lammps.py::test_regression_D100_malformed_bounds_and_columns_are_format_errors (the repro, inf, lo == hi, hi < lo, no id column, a column name too many) and the property test `test_any_bound_pair_that_is_no_box_is_a_format_error` (the repro and lo == hi pinned by `@example`)
+- **Fix:** `_bounds_box` turns (3, 2) bounds into a Box and raises `FormatError("<where>: box bounds must be finite with hi > lo, ...")`; `_read_dump_table` raises FormatError for a missing `id` column and for column names that do not match the rows.
+
+## D-101 — read_data raises KeyError or IndexError for a missing or malformed bound line
+- **Found:** 2026-12-12, in the standards and software reviews of the P1 open-defect fixes (WP4 open defects, P1)
+- **Status:** fixed
+- **Where:** src/polyequil/io/lammps.py (`read_data`: `header[f"{a}lo {a}hi"][0]`); the same copy in src/polyequil/io/atomistic.py (`_read_lammps_atoms`)
+- **Symptom:** a data file without an `xlo xhi` line, or whose line reads `abc 10 xlo xhi` (the D-072 repro moved to a data file), raised `KeyError: 'xlo xhi'`; `0.0 xlo xhi` raised IndexError; non-finite bounds or hi <= lo raised ValidationError without the path.
+- **Repro:** the data file of tests/test_lammps.py with its x bound line deleted: `read_data(path)` raises KeyError.
+- **Impact:** a malformed data file reported as a bare exception, escaping callers that catch FormatError; no wrong number.
+- **Regression test:** tests/test_lammps.py::test_regression_D101_data_file_bounds_line_missing_or_malformed (missing, `abc 10.0`, one number, three numbers, nan, lo == hi) and the property test `test_any_data_bounds_line_that_is_no_box_is_a_format_error` (the missing line pinned by `@example`)
+- **Fix:** `_data_bounds` requires exactly two numbers before each `alo ahi` keyword and raises FormatError naming the file; the box goes through `_bounds_box` (D-100). `io.atomistic` uses the same two helpers.
+
+## D-102 — the LAMMPS readers still let other malformed inputs through as bare errors or silent casts
+- **Found:** 2026-12-12, in the software review of the P1 open-defect fixes (WP4 open defects, P1); not fixed there
+- **Status:** open
+- **Where:** src/polyequil/io/lammps.py (`_frame_coordinates`, `read_data`, `_index_rows`, `read_log`), and `io.atomistic`, which shares them
+- **Symptom:** none of these give a FormatError naming the file (AGENTS.md rule 5):
+  - a position `nan` (dump or data file without images): `AssertionError: image reconstruction stayed finite` from `make_whole`, an assert tripped by user input; `inf` gives a RuntimeWarning, then the same;
+  - an image column `0.5`, `nan` or `1e30`, a bond index `nan`, a log step `nan`: cast to int silently (a RuntimeWarning only);
+  - Atoms rows with 2 columns: IndexError; with 5 columns: ValidationError without the path;
+  - non-UTF-8 bytes in a dump, data or log file: UnicodeDecodeError.
+- **Repro:** `read_data` of a data file without image flags whose first atom row has x = `nan` raises AssertionError; an image column `0.5` in a dump is read as image 0.
+- **Impact:** malformed files only; a silently truncated image flag would put a bead one box away in `unwrapped()` (a wrong number); the rest are unnamed failures.
+- **Regression test:** none yet
+- **Fix:** pending (validate positions finite and image/index columns integral before casting; check the Atoms row width against the style; open text files with an explicit encoding and turn UnicodeDecodeError into FormatError)
