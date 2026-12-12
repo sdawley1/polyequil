@@ -26,6 +26,7 @@ EXPORTED = {
     "pair_correlation": pair,
     "radius_of_gyration": chain,
     "small_k_limit": extrapolation,
+    "small_k_scan": extrapolation,
     "order_tensor": structure,
     "orientational_structure_factor": structure,
     "structure_factor": structure,

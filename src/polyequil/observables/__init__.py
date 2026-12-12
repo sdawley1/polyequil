@@ -12,7 +12,7 @@ from polyequil.observables.chain import (
     radius_of_gyration,
 )
 from polyequil.observables.dynamics import end_to_end_autocorrelation, msd
-from polyequil.observables.extrapolation import small_k_limit
+from polyequil.observables.extrapolation import small_k_limit, small_k_scan
 from polyequil.observables.number_density import density
 from polyequil.observables.pair import pair_correlation
 from polyequil.observables.structure import (
@@ -37,6 +37,7 @@ __all__ = [
     "radius_of_gyration",
     "replica_consistency",
     "small_k_limit",
+    "small_k_scan",
     "structure_factor",
     "window_mean",
 ]

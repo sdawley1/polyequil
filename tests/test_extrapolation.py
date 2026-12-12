@@ -8,7 +8,11 @@ from hypothesis.extra import numpy as hnp
 
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
-from polyequil.observables.extrapolation import fit_small_k, small_k_limit
+from polyequil.observables.extrapolation import (
+    fit_small_k,
+    small_k_limit,
+    small_k_scan,
+)
 from polyequil.observables.structure import (
     orientational_structure_factor,
     structure_factor,
@@ -180,3 +184,100 @@ def test_k_fit_of_any_real_scalar_type_gives_the_float_result(kind, value):
         )
 
     assert fit(kind(value)) == fit(float(value))
+
+
+# ----- small_k_scan -----
+
+K_FITS = [0.7, 1.0, 1.2, 1.5]
+
+
+def _scan(item=CONFIG, k_fits=K_FITS, **parameters):
+    parameters = {"frame_observable": fx.quadratic_shells, **parameters}
+    if parameters["frame_observable"] is fx.quadratic_shells:
+        parameters = {"s0": 0.27, "a": 1.3, **parameters}
+    return small_k_scan(item, k_fits=k_fits, **parameters)
+
+
+def test_scan_of_a_noiseless_quadratic_recovers_it_at_every_k_fit():
+    result = _scan()
+    assert result.values.shape == (4, 2)
+    np.testing.assert_allclose(result.values, np.tile([0.27, 1.3], (4, 1)), rtol=1e-10)
+    assert result.coordinates.names() == ("k_fit", "parameter")
+    np.testing.assert_array_equal(result.coordinates.axes[0][1], K_FITS)
+    assert result.convention["fit_shell_counts"].tolist() == [4, 9, 13, 20]
+    assert result.convention["quantity"] == "small-k limit scan"
+
+
+def test_each_scan_row_is_the_single_fit_at_that_k_fit():
+    """Finding 6 of the plan: equal to round-off, not bit for bit."""
+    result = _scan(frame_observable=structure_factor)
+    for row, k_fit in zip(result.values, K_FITS, strict=True):
+        single = small_k_limit(CONFIG, frame_observable=structure_factor, k_fit=k_fit)
+        np.testing.assert_allclose(row, single.values, rtol=1e-10)
+
+
+def test_each_scan_row_of_a_window_is_the_single_fit(ex_files):
+    data = Trajectory(ex_files[0]).window(1000.0, 1100.0).load()
+    assert data.n_frames >= 2
+    result = _scan(data, [0.7, 1.0, 1.5], frame_observable=structure_factor)
+    for row, k_fit in zip(result.values, [0.7, 1.0, 1.5], strict=True):
+        single = small_k_limit(data, frame_observable=structure_factor, k_fit=k_fit)
+        np.testing.assert_allclose(row, single.values, rtol=1e-10)
+
+
+def test_scan_with_a_quartic_term_matches_numpy_polyfit():
+    """Independent reference: NumPy's weighted polyfit in k^2, shell by shell."""
+    result = _scan(quartic=0.5)
+    shells = reciprocal_shells(CONFIG.box, K_FITS[-1], include_zero=False)
+    k, counts = shells.shell_k, shells.shell_counts
+    s = 0.27 + 1.3 * k**2 + 0.5 * k**4
+    for row, k_fit in zip(result.values, K_FITS, strict=True):
+        inside = k <= k_fit * (1 + 1e-12)
+        c0, c1 = np.polynomial.polynomial.polyfit(
+            k[inside] ** 2, s[inside], 1, w=np.sqrt(counts[inside])
+        )
+        np.testing.assert_allclose(row, [c0, c1], rtol=1e-9)
+    # a positive k^4 term pulls the intercept down as the range grows
+    assert np.all(np.diff(result.values[:, 0]) < 0)
+
+
+@given(
+    st.floats(0.01, 10.0),
+    st.floats(-2.0, 2.0),
+    st.lists(st.sampled_from(K_FITS), min_size=2, max_size=4, unique=True),
+)
+@example(0.27, 1.3, [0.7, 1.5])
+def test_scan_recovers_any_noiseless_quadratic(s0, a, k_fits):
+    k_fits = sorted(k_fits)
+    result = _scan(k_fits=k_fits, s0=s0, a=a)
+    expected = np.tile([s0, a], (len(k_fits), 1))
+    np.testing.assert_allclose(result.values, expected, rtol=1e-8, atol=1e-8 * s0)
+
+
+@pytest.mark.parametrize(
+    ("k_fits", "match"),
+    [
+        ("1.0", "sequence"),
+        (1.0, "sequence"),
+        ([1.0], "at least two"),
+        ([1.0, 1.0], "strictly increasing"),
+        ([1.2, 1.0], r"1\.2.*1\.0"),
+        ([1.0, float("nan")], "k_fit"),
+        ([True, 1.0], "k_fit"),
+        ([1.0, 1.0001], "same 9 shells"),
+        ([0.35, 1.0], "0.35"),
+        ([[0.7, 1.0]], "1-D"),
+    ],
+)
+def test_scan_refuses_bad_k_fits(k_fits, match):
+    with pytest.raises(ValidationError, match=match):
+        _scan(k_fits=k_fits)
+
+
+def test_scan_refuses_k_fit_and_k_max_and_non_frames():
+    with pytest.raises(ValidationError, match="pass k_fits, not k_fit"):
+        _scan(k_fit=1.0)
+    with pytest.raises(ValidationError, match="k_max"):
+        _scan(k_max=2.0)
+    with pytest.raises(ValidationError, match="cannot fit"):
+        _scan(object())

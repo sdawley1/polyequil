@@ -245,6 +245,11 @@ PAIR_CORRELATION_NORMALIZATION: str = (
 # ----- small-k extrapolation -----
 SMALL_K_FORM: str = "S(k) = S0 + a k^2, weighted least squares over 0 < k <= k_fit"
 SMALL_K_WEIGHTS: str = "shell mode counts (geometry only, so the fit is linear in S)"
+SMALL_K_SCAN: str = (
+    "S0 and a by SMALL_K_FORM for each of several k_fit, from one evaluation of "
+    "the shells at the largest; k_fit strictly increasing, each adding at least "
+    "one shell; each row equals the fit at that k_fit alone"
+)
 
 # ----- equilibrium indices (k_B = 1, LJ units) -----
 DENSITY_INDEX: str = "X_rho = S0 / (rho T kappa_T) - 1"
