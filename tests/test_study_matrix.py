@@ -1,0 +1,454 @@
+"""Tests of the study matrix (polyequil.study.matrix): reading, expansion, checks.
+
+No SLURM and no LAMMPS: the jobs are compared with the commands' own parsers
+and with the melt driver's set names.
+"""
+
+import copy
+import shlex
+import tomllib
+from importlib.metadata import entry_points
+from pathlib import Path
+
+import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
+
+from polyequil.artifact_response import analysis as artifacts_analysis
+from polyequil.artifact_response import driver as artifacts_driver
+from polyequil.errors import FormatError, ValidationError
+from polyequil.isothermal_compressibility import driver as kappa_t_driver
+from polyequil.melts import driver as melt_driver
+from polyequil.melts.models import grest, hsu_kremer, kg
+from polyequil.orientational_susceptibility import driver as chi_driver
+from polyequil.power_analysis import driver as power_driver
+from polyequil.study import matrix
+from tests.conftest import STUDY_STAGES, make_run_set, study_table
+
+RUNS = Path("/scratch/gpfs/someone/study")
+MODELS = {"kg": kg.MODEL, "grest": grest.MODEL, "hsu_kremer": hsu_kremer.MODEL}
+PARSERS = {
+    "polyequil-kappa-t": kappa_t_driver._parser,
+    "polyequil-chi": chi_driver._parser,
+    "polyequil-power-analysis": power_driver._parser,
+    "polyequil-artifacts": artifacts_driver._parser,
+    "polyequil-artifacts-analyse": artifacts_analysis._analyse_parser,
+}
+GREST_CELL = {
+    "model": "grest",
+    "kappa": [1.5],
+    "n_beads": 50,
+    "n_chains": 100,
+    "preparation": ["crude"],
+    "temperatures": [0.6],
+    "options": {
+        "melt": [
+            "--history",
+            "isothermal",
+            "--temperature",
+            "0.6",
+            "--switch-time",
+            "1000",
+            "--hold-time",
+            "1000",
+        ],
+        "chi": ["--discard", "6000"],
+        "artifacts": ["--production", "3000"],
+    },
+}
+
+
+def study(**sections):
+    return matrix.study_from_table(study_table(RUNS, **sections))
+
+
+def edited(path, value, **sections):
+    """A study table with one entry (a tuple of keys) set, or removed (None)."""
+    root = copy.deepcopy(study_table(RUNS, **sections))
+    table = root
+    *parents, last = path
+    for key in parents:
+        table = table[key]
+    if value is None:
+        del table[last]
+    else:
+        table[last] = value
+    return root
+
+
+# ============================================================
+# expansion
+# ============================================================
+
+
+def test_the_default_study_has_one_melt_and_four_branches_per_set():
+    jobs = matrix.jobs(study())
+    assert [job.name for job in jobs] == [
+        "N50_k0.0_fjc-melt",
+        "N50_k0.0_fjc-kappa-t",
+        "N50_k0.0_fjc-chi",
+        "N50_k0.0_fjc-power-analysis",
+        "N50_k0.0_fjc-artifacts",
+        "N50_k1.5_fjc-melt",
+        "N50_k1.5_fjc-kappa-t",
+        "N50_k1.5_fjc-chi",
+        "N50_k1.5_fjc-power-analysis",
+        "N50_k1.5_fjc-artifacts",
+    ]
+    melt, kappa_t = jobs[5], jobs[6]
+    lammps = "/opt/lammps/bin/lmp -sf omp -pk omp 1"
+    assert list(melt.command) == [
+        "polyequil-kg", "--runs", str(RUNS), "--kappa", "1.5", "--replicas", "16",
+        "--n-beads", "50", "--n-chains", "100", "--lammps", lammps, "--jobs", "16",
+    ]  # fmt: skip
+    assert list(kappa_t.command) == [
+        "polyequil-kappa-t", str(RUNS / "N50_k1.5_fjc"),
+        "--lammps", lammps, "--jobs", "16",
+    ]  # fmt: skip
+    assert melt.depends == () and kappa_t.depends == (melt.name,)
+    assert kappa_t.script == Path("N50_k1.5_fjc/kappa-t.slurm")
+
+
+def test_a_model_with_a_switch_on_gets_one_branch_job_per_temperature():
+    cell = copy.deepcopy(GREST_CELL)
+    cell["temperatures"] = [0.8, 0.6]
+    cell["options"]["melt"] = ["--history", "stepwise", "--temperature", "0.6"]
+    cell["options"]["melt"] += ["--temperature-step", "0.2", "--step-time", "100"]
+    cell["options"]["melt"] += ["--switch-time", "1000"]
+    jobs = matrix.jobs(study(cell=[cell]))
+    name = "grest_N50_k1.5_fjc_stepwise_T0.6_P0"
+    chi = [job for job in jobs if job.stage == "chi"]
+    assert [job.name for job in chi] == [f"{name}-chi-T0.8", f"{name}-chi-T0.6"]
+    assert [job.command[2:4] for job in chi] == [
+        ("--temperature", "0.8"),
+        ("--temperature", "0.6"),
+    ]
+    assert chi[1].script == Path(name, "chi-T0.6.slurm")
+    (melt,) = [job for job in jobs if job.stage == "melt"]
+    assert melt.temperatures == (0.8, 0.6)
+
+
+def test_the_analysis_of_the_artifacts_depends_on_them():
+    stages = [*STUDY_STAGES, "artifacts-analyse"]
+    cell = study_table(RUNS)["cell"][0] | {
+        "kappa": [0.0],
+        "options": {"artifacts-analyse": ["--window", "100", "1000", "--k-fit", "1.5"]},
+    }
+    jobs = matrix.jobs(study(cell=[cell], study={"runs": str(RUNS), "stages": stages}))
+    analyse = jobs[-1]
+    assert analyse.stage == "artifacts-analyse"
+    assert analyse.depends == ("N50_k0.0_fjc-artifacts",)
+    assert list(analyse.command) == [
+        "polyequil-artifacts-analyse", str(RUNS / "N50_k0.0_fjc" / "artifacts"),
+        "--window", "100", "1000", "--k-fit", "1.5", "--jobs", "16",
+    ]  # fmt: skip
+
+
+def test_without_the_melt_stage_the_branches_read_existing_sets():
+    jobs = matrix.jobs(study(study={"runs": str(RUNS), "stages": ["kappa-t"]}))
+    assert [job.depends for job in jobs] == [(), ()]
+    assert [job.stage for job in jobs] == ["kappa-t", "kappa-t"]
+
+
+def test_the_root_seed_goes_to_the_melts_only():
+    jobs = matrix.jobs(study(study={"runs": str(RUNS), "stages": STUDY_STAGES,
+                                    "root_seed": 7}))  # fmt: skip
+    for job in jobs:
+        assert ("--root-seed" in job.command) == (job.stage == "melt")
+
+
+def test_a_cell_may_run_fewer_stages_than_the_study():
+    cell = study_table(RUNS)["cell"][0] | {"stages": ["melt", "kappa-t"]}
+    jobs = matrix.jobs(study(cell=[cell]))
+    assert [job.stage for job in jobs] == ["melt", "kappa-t"] * 2
+
+
+def test_jobs_parallel_inside_a_job_are_its_cores_over_the_cores_of_a_run():
+    lammps = {"binary": "/l/lmp", "launcher": "srun --exact -n 4", "cores_per_run": 4}
+    (melt, *_) = matrix.jobs(study(lammps=lammps))
+    i = melt.command.index("--lammps")
+    assert melt.command[i + 1 : i + 4] == ("srun --exact -n 4 /l/lmp", "--jobs", "4")
+
+
+# ============================================================
+# properties of every matrix
+# ============================================================
+
+
+@st.composite
+def study_tables(draw):
+    """Random valid studies of Kremer-Grest and Grest cells."""
+    stages = draw(st.lists(st.sampled_from(STUDY_STAGES[1:]), unique=True))
+    with_melt = draw(st.booleans())
+    stages = (["melt"] if with_melt else []) + stages
+    cells = []
+    for _ in range(draw(st.integers(1, 3))):
+        kappas = draw(st.lists(st.sampled_from([0.0, 0.5, 1.5, 2.5]), min_size=1,
+                               max_size=3, unique=True))  # fmt: skip
+        n_beads = draw(st.sampled_from([20, 50]))
+        preparations = draw(st.lists(st.sampled_from(["crude", "auhl2003"]),
+                                     min_size=1, unique=True))  # fmt: skip
+        cell = copy.deepcopy(GREST_CELL) if draw(st.booleans()) else {"model": "kg"}
+        cell |= {"kappa": kappas, "n_beads": n_beads, "n_chains": 100}
+        cell |= {"preparation": preparations}
+        cell.setdefault("options", {})
+        cell["options"] |= {"chi": ["--discard", "10"]}
+        cell["options"] |= {"artifacts": ["--production", "10"]}
+        cells.append(cell)
+    # one cell per (model, n_beads): two would make the same run sets
+    cells = list({(c["model"], c["n_beads"]): c for c in cells}.values())
+    return study_table(RUNS, cell=cells, study={"runs": str(RUNS), "stages": stages})
+
+
+def expected_count(table):
+    stages = table["study"]["stages"]
+    total = 0
+    for cell in table["cell"]:
+        temperatures = len(cell.get("temperatures", [None]))
+        per_set = ("melt" in stages) + temperatures * (len(stages) - ("melt" in stages))
+        total += len(cell["kappa"]) * len(cell["preparation"]) * per_set
+    return total
+
+
+@given(table=study_tables())
+def test_the_matrix_has_the_product_of_its_level_counts(table):
+    assert len(matrix.jobs(matrix.study_from_table(table))) == expected_count(table)
+
+
+@given(table=study_tables())
+def test_the_job_graph_is_ordered_unique_and_closed(table):
+    jobs = matrix.jobs(matrix.study_from_table(table))
+    names = [job.name for job in jobs]
+    assert len(set(names)) == len(names)
+    assert len({job.script for job in jobs}) == len(jobs)
+    for position, job in enumerate(jobs):
+        assert set(job.depends) <= set(names[:position])  # acyclic, parents first
+        for parent in job.depends:
+            assert jobs[names.index(parent)].set_dir == job.set_dir
+    melts = [job.set_dir for job in jobs if job.stage == "melt"]
+    assert len(set(melts)) == len(melts)
+    if "melt" in table["study"]["stages"]:
+        assert set(melts) == {job.set_dir for job in jobs}
+        assert all(job.depends for job in jobs if job.stage != "melt")
+
+
+@given(table=study_tables())
+def test_every_command_is_a_console_script_its_parser_accepts(table):
+    """The test that keeps the job scripts from rotting: a renamed or removed
+    option of any command fails here, not on the cluster."""
+    scripts = {entry.name for entry in entry_points(group="console_scripts")}
+    for job in matrix.jobs(matrix.study_from_table(table)):
+        program, *argv = job.command
+        assert program in scripts
+        if job.stage == "melt":
+            model = MODELS[program.removeprefix("polyequil-").replace("-", "_")]
+            a = melt_driver._parser(model).parse_args(argv)
+            assert melt_driver.set_directories(model, argv) == [job.set_dir]
+            assert a.replicas == 16 and a.runs == RUNS
+        else:
+            a = PARSERS[program]().parse_args(argv)
+        assert shlex.split(a.lammps)[:2] == ["/opt/lammps/bin/lmp", "-sf"]
+
+
+@given(table=study_tables())
+def test_expansion_is_deterministic(table):
+    once = matrix.jobs(matrix.study_from_table(table))
+    assert once == matrix.jobs(matrix.study_from_table(copy.deepcopy(table)))
+
+
+# ============================================================
+# refused studies
+# ============================================================
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "message"),
+    [
+        (("site", "acount"), "x", r"unknown key.*acount.*\[site\]"),
+        (("lammps", "binary"), "", r"lammps\.binary"),
+        (("lammps", "binary"), None, r"lammps\.binary"),
+        (("lammps", "cores_per_run"), 0, r"cores_per_run"),
+        (("lammps", "cores_per_run"), 32, r"cores_per_run 32"),
+        (("study", "runs"), "relative/runs", r"absolute"),
+        (("study", "runs"), "/scratch/my runs", r"white space"),
+        (("study", "replicas"), True, r"study\.replicas"),
+        (("study", "stages"), ["melt", "anneal"], r"anneal"),
+        (("resources", "chi"), None, r"\[resources\.chi\]"),
+        (("resources", "melt", "time"), "25 hours", r"25 hours"),
+        (("resources", "melt", "cpus_per_task"), 0, r"cpus_per_task"),
+        (("cell", 0, "model"), "lj", r"cell 1.*lj"),
+        (("cell", 0, "n_chains"), None, r"cell 1.*n_chains"),
+        (("cell", 0, "kappa"), [], r"cell 1.*kappa"),
+        (("cell", 0, "preparation"), ["gentle"], r"cell 1.*gentle"),
+        (("cell", 0, "temperatures"), [0.5], r"cell 1.*temperatures"),
+        (("cell", 0, "options"), {"chi": ["--jobs", "2"]}, r"--jobs"),
+        (("cell", 0, "options"), {"chi": ["--out=x"]}, r"--out"),
+        (("cell", 0, "options"), {"melt": ["--protocl", "x"]}, r"protocl"),
+        (("cell", 0, "options"), {"anneal": []}, r"anneal"),
+    ],
+)
+def test_a_bad_study_is_refused_naming_the_key(path, value, message):
+    with pytest.raises(ValidationError, match=message):
+        matrix.jobs(matrix.study_from_table(edited(path, value)))
+
+
+def test_two_cells_that_make_one_set_are_refused():
+    cell = study_table(RUNS)["cell"][0]
+    with pytest.raises(ValidationError, match=r"N50_k1.5_fjc.*cells 1 and 2"):
+        matrix.jobs(study(cell=[cell, cell | {"kappa": [1.5]}]))
+
+
+def test_chi_needs_four_parents():
+    table = edited(("study", "replicas"), 3)
+    with pytest.raises(ValidationError, match=r"chi.*4 replicas"):
+        matrix.study_from_table(table)
+
+
+def test_a_model_with_a_switch_on_needs_its_temperatures():
+    cell = copy.deepcopy(GREST_CELL)
+    del cell["temperatures"]
+    with pytest.raises(ValidationError, match=r"cell 1.*temperatures"):
+        study(cell=[cell])
+
+
+PILOT = [("chi", "--discard"), ("artifacts", "--production")]
+
+
+@pytest.mark.parametrize(("stage", "flag"), PILOT)
+def test_no_pilot_default_is_used_outside_the_pilot_cell(stage, flag):
+    """The defaults of --discard and --production hold for N = 50 Kremer-Grest
+    at T = 1 only; any other cell must give them (no invented physics)."""
+    cell = copy.deepcopy(GREST_CELL)
+    cell["options"][stage] = []
+    with pytest.raises(ValidationError, match=rf"cell 1.*{stage}.*{flag}"):
+        study(cell=[cell])
+    (other_stage, other_flag), *_ = [i for i in PILOT if i[0] != stage]
+    other = study_table(RUNS)["cell"][0] | {"n_beads": 100}
+    other["options"] = {other_stage: [other_flag, "10"]}
+    with pytest.raises(ValidationError, match=rf"cell 1.*{stage}.*{flag}"):
+        study(cell=[other])
+    assert matrix.jobs(study())  # N = 50 Kremer-Grest: the defaults hold
+
+
+@pytest.mark.parametrize("flags", ["-sf kk", "-k on t 4 -sf kk", "-sf gpu -pk gpu 1"])
+def test_chi_refuses_accelerator_flags_without_the_plugin(flags):
+    table = edited(("lammps", "flags"), flags)
+    with pytest.raises(ValidationError, match=r"chi.*plugin"):
+        matrix.study_from_table(table)
+    table["lammps"]["plugin"] = "/home/someone/orient_field_plugin.so"
+    jobs = matrix.jobs(matrix.study_from_table(table))
+    chi = next(job for job in jobs if job.stage == "chi")
+    assert chi.command[-2:] == ("--plugin", "/home/someone/orient_field_plugin.so")
+
+
+def test_the_analysis_needs_the_artifacts():
+    table = edited(("study", "stages"), ["melt", "artifacts-analyse"])
+    with pytest.raises(ValidationError, match=r"artifacts-analyse.*artifacts"):
+        matrix.study_from_table(table)
+
+
+def test_a_file_that_is_not_toml_is_a_format_error(tmp_path):
+    path = tmp_path / "study.toml"
+    path.write_text("[site\n")
+    with pytest.raises(FormatError, match=str(path)):
+        matrix.read_study(path)
+
+
+def test_read_study_reads_a_toml_file(tmp_path):
+    path = tmp_path / "study.toml"
+    path.write_text(
+        '[site]\naccount = "a"\n[lammps]\nbinary = "/l/lmp"\n'
+        f'[study]\nruns = "{RUNS}"\nstages = ["melt"]\n'
+        '[resources.melt]\ntime = "10:00"\ncpus_per_task = 4\n'
+        "[preparation.crude]\noptions = []\n"
+        '[[cell]]\nmodel = "kg"\nkappa = [0.0]\nn_beads = 50\nn_chains = 100\n'
+        'preparation = ["crude"]\n'
+    )
+    assert tomllib.loads(path.read_text())  # the file is valid TOML
+    (melt,) = matrix.jobs(matrix.read_study(path))
+    assert melt.command[-1] == "4" and melt.resources.time == "10:00"
+
+
+# ============================================================
+# done, and the estimate of the wall time
+# ============================================================
+
+
+def test_a_melt_is_done_when_every_replica_finished(tmp_path):
+    jobs = matrix.jobs(study_table_at(tmp_path, replicas=4))
+    melt = jobs[0]
+    assert not matrix.is_done(melt, 4)  # no set yet
+    make_run_set(melt.set_dir, finished=[(0, 1.0), (1, 1.0), (2, 1.0)])
+    assert not matrix.is_done(melt, 4)
+    (melt.set_dir / "rep003" / "final.restart").write_bytes(b"")
+    assert matrix.is_done(melt, 4)
+
+
+def test_a_branch_is_done_when_its_record_is_written(tmp_path):
+    jobs = matrix.jobs(study_table_at(tmp_path, replicas=4))
+    records = {
+        "kappa-t": "kappa_T/kappa_T.json",
+        "chi": "chi/chi.json",
+        "power-analysis": "power_analysis/power_analysis.json",
+        "artifacts": "artifacts/artifacts.json",
+    }
+    for job in jobs[1:5]:
+        path = job.set_dir / records[job.stage]
+        assert matrix.output_file(job) == path
+        assert not matrix.is_done(job, 4)
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+        assert matrix.is_done(job, 4)
+
+
+def test_the_record_of_a_branch_at_a_temperature_is_in_its_folder():
+    jobs = matrix.jobs(study(cell=[GREST_CELL]))
+    (chi,) = [job for job in jobs if job.stage == "chi"]
+    assert matrix.output_file(chi) == chi.set_dir / "chi" / "T0.6" / "chi.json"
+
+
+def study_table_at(tmp_path, replicas):
+    table = study_table(tmp_path / "runs")
+    table["study"]["replicas"] = replicas
+    return matrix.study_from_table(table)
+
+
+def test_the_estimate_reproduces_the_measured_kremer_grest_replica():
+    """One N = 50 replica of 100 chains, 2e6 steps, serial: LAMMPS's loop time
+    was 1700 s on the Mac (about 29 min)."""
+    assert matrix.estimate_seconds(5000, 2_000_000) == pytest.approx(1700.0)
+
+
+@given(
+    beads=st.integers(1, 10**6),
+    steps=st.integers(0, 10**8),
+    cores=st.integers(1, 64),
+    factor=st.integers(1, 8),
+)
+@example(beads=5000, steps=2_000_000, cores=1, factor=2)
+def test_the_estimate_is_linear_in_work_and_inverse_in_cores(
+    beads, steps, cores, factor
+):
+    one = matrix.estimate_seconds(beads, steps, cores)
+    assert one >= 0.0
+    assert matrix.estimate_seconds(factor * beads, steps, cores) == pytest.approx(
+        factor * one
+    )
+    assert matrix.estimate_seconds(beads, steps, factor * cores) == pytest.approx(
+        one / factor
+    )
+
+
+def test_the_estimate_refuses_nonsense():
+    with pytest.raises(ValidationError, match="cores"):
+        matrix.estimate_seconds(10, 10, 0)
+
+
+def test_the_estimate_of_a_melt_job_counts_its_waves():
+    """16 replicas on 16 cores: one wave of one replica's production."""
+    melt = matrix.jobs(study())[0]
+    assert melt.estimate == pytest.approx(1700.0)
+    table = edited(("resources", "melt", "cpus_per_task"), 8)
+    assert matrix.jobs(matrix.study_from_table(table))[0].estimate == pytest.approx(
+        3400.0
+    )

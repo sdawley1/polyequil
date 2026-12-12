@@ -905,3 +905,86 @@ def lammps_variables(command: Sequence[str]) -> dict[str, str]:
         for i, word in enumerate(command)
         if word == "-var"
     }
+
+
+# ----- study files of polyequil-study (no SLURM anywhere) -----
+
+STUDY_STAGES = ["melt", "kappa-t", "chi", "power-analysis", "artifacts"]
+
+
+def study_table(runs: Path, **sections: Any) -> dict[str, Any]:
+    """Return a small valid study (the parsed TOML of polyequil-study).
+
+    One Kremer-Grest cell, N = 50 with 100 chains, k_theta 0 and 1.5, the
+    crude preparation; every stage of STUDY_STAGES with a resources table.
+    Keyword arguments replace whole top-level tables (``cell=[...]``).
+    """
+    table: dict[str, Any] = {
+        "site": {"account": "acct", "partition": "", "modules": [], "setup": []},
+        "lammps": {"binary": "/opt/lammps/bin/lmp", "flags": "-sf omp -pk omp 1"},
+        "study": {"runs": str(runs), "replicas": 16, "stages": list(STUDY_STAGES)},
+        "resources": {
+            stage: {"time": "1-00:00:00", "cpus_per_task": 16}
+            for stage in [*STUDY_STAGES, "artifacts-analyse"]
+        },
+        "preparation": {
+            "crude": {"options": []},
+            "auhl2003": {"options": ["--start-kuhn-length", "--protocol", "auhl2003"]},
+        },
+        "cell": [
+            {
+                "model": "kg",
+                "kappa": [0.0, 1.5],
+                "n_beads": 50,
+                "n_chains": 100,
+                "preparation": ["crude"],
+            }
+        ],
+    }
+    table.update(sections)
+    return table
+
+
+# Stands in for sbatch: logs its arguments to $FAKE_SBATCH_LOG, one JSON
+# list per call, and prints the next job id (counted in $FAKE_SBATCH_LOG.n,
+# from 1000), as `sbatch --parsable` does; exits $FAKE_SBATCH_EXIT if set.
+FAKE_SBATCH = """\
+#!{python}
+import json, os, sys
+from pathlib import Path
+
+log = Path(os.environ["FAKE_SBATCH_LOG"])
+with log.open("a") as calls:
+    calls.write(json.dumps(sys.argv[1:]) + "\\n")
+if os.environ.get("FAKE_SBATCH_EXIT"):
+    print("sbatch: error: refused", file=sys.stderr)
+    sys.exit(int(os.environ["FAKE_SBATCH_EXIT"]))
+counter = Path(str(log) + ".n")
+number = int(counter.read_text()) + 1 if counter.exists() else 1000
+counter.write_text(str(number))
+print(number if "--parsable" in sys.argv else f"Submitted batch job {{number}}")
+"""
+
+# Stands in for squeue: prints $FAKE_SQUEUE_JOBS ("<id> <state>" lines, ";"
+# between them) whatever it is asked; exits 1 if $FAKE_SQUEUE_FAIL is set.
+FAKE_SQUEUE = """\
+#!/bin/sh
+[ -n "$FAKE_SQUEUE_FAIL" ] && { echo "squeue: error: no controller" >&2; exit 1; }
+printf '%s' "$FAKE_SQUEUE_JOBS" | tr ';' '\\n'
+"""
+
+
+def fake_sbatch(directory: Path) -> Path:
+    """Write stand-ins for sbatch and squeue into directory; return it.
+
+    Put it first on PATH; sbatch logs to $FAKE_SBATCH_LOG (FAKE_SBATCH),
+    squeue prints $FAKE_SQUEUE_JOBS (FAKE_SQUEUE).
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, text in (("sbatch", FAKE_SBATCH), ("squeue", FAKE_SQUEUE)):
+        path = directory / name
+        path.write_text(
+            text.format(python=sys.executable) if name == "sbatch" else text
+        )
+        path.chmod(0o755)
+    return directory
