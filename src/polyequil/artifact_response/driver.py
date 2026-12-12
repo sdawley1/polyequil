@@ -367,10 +367,30 @@ def apply_operator(
 ) -> ChainConfiguration:
     """Return a parent frame with a branch's artifact; the frame itself at 0.
 
-    ``"none"`` and amplitude 0 return ``frame`` itself, as both operators do
-    at lambda = 0. ``align`` stretches along ``axis`` about the box corner;
-    ``stiffen`` ignores ``axis``. Raises ValidationError as the operator does
-    (:mod:`polyequil.artifacts`), or for an unknown operator.
+    Parameters
+    ----------
+    frame : ChainConfiguration
+        A parent's last production frame: chains of one length, LJ units.
+    operator : str
+        ``"none"`` (a lambda = 0 branch) or one of ``_manifest.OPERATORS``.
+    amplitude : float
+        lambda; exactly 0.0 for ``"none"``.
+    axis : int, optional
+        The stretch axis of ``align``, about the box corner (default z);
+        ``stiffen`` ignores it.
+
+    Returns
+    -------
+    ChainConfiguration
+        The operator's output (:mod:`polyequil.artifacts`); ``frame`` itself
+        for ``"none"``, as both operators return it at lambda = 0.
+
+    Raises
+    ------
+    ValidationError
+        If the operator is unknown, ``"none"`` is given an amplitude other
+        than 0, or the operator refuses the frame or the amplitude (e.g.
+        align stretching a bond past the FENE limit).
 
     Examples
     --------
@@ -386,13 +406,20 @@ def apply_operator(
     >>> round(float(apply_operator(frame, "align", 0.1).box.lengths[2]), 6)
     4.420684
     """
-    if operator == "none":
+    if operator == NONE:
+        if amplitude != 0.0:
+            raise ValidationError(
+                f"operator {NONE!r} is the lambda = 0 branch; got amplitude "
+                f"{amplitude!r}"
+            )
         return frame
     if operator == "align":
         return align(frame, amplitude, axis=axis)
     if operator == "stiffen":
         return stiffen(frame, amplitude)
-    raise ValidationError(f"unknown operator {operator!r}")
+    raise ValidationError(
+        f"unknown operator {operator!r}; known: {', '.join((NONE, *OPERATORS))}"
+    )
 
 
 def largest_admissible(
@@ -400,8 +427,32 @@ def largest_admissible(
 ) -> float:
     """Return the largest lambda up to ``amplitude`` that an operator accepts.
 
-    Bisection between 0, which every operator accepts, and ``amplitude``,
-    rounded down to four decimals; ``amplitude`` itself if it is accepted.
+    Parameters
+    ----------
+    frame : ChainConfiguration
+        The parent frame, as for :func:`apply_operator`.
+    operator : str
+        One of ``_manifest.OPERATORS``.
+    amplitude : float
+        The level asked for: positive and finite.
+    axis : int, optional
+        The stretch axis of ``align`` (default z).
+
+    Returns
+    -------
+    float
+        ``amplitude`` if the operator accepts it; otherwise the largest
+        accepted lambda, found by bisection between 0 and ``amplitude`` and
+        rounded down to DECIMALS decimals (0.0 if only lambda = 0 is
+        accepted). The operators refuse an interval of large lambda (align:
+        every bond length is convex in lambda), so bisection finds its edge.
+
+    Raises
+    ------
+    ValidationError
+        If the operator is not one of OPERATORS, the amplitude is not
+        positive and finite, or the operator refuses the frame itself (at
+        lambda = 0).
 
     Examples
     --------
@@ -418,12 +469,22 @@ def largest_admissible(
     >>> largest_admissible(frame, "align", 0.9)
     0.4054
     """
+    if operator not in OPERATORS:
+        raise ValidationError(
+            f"unknown operator {operator!r}; known: {', '.join(OPERATORS)}"
+        )
+    number = isinstance(amplitude, float | int) and not isinstance(amplitude, bool)
+    if not (number and 0.0 < amplitude < math.inf):
+        raise ValidationError(
+            f"amplitude must be positive and finite, got {amplitude!r}"
+        )
     try:
         apply_operator(frame, operator, amplitude, axis=axis)
     except ValidationError:
         pass
     else:
         return amplitude
+    apply_operator(frame, operator, 0.0, axis=axis)  # raises if the frame is refused
     low, high = 0.0, amplitude
     for _ in range(60):  # halves the bracket to far below 1e-4
         middle = 0.5 * (low + high)

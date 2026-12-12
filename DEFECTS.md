@@ -769,3 +769,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** those records may not be readable outside Python, in edge cases only; the numbers are right.
 - **Regression test:** none yet
 - **Fix:** pending; each command must encode its infinity as null with a status (as the artifact manifest does) and then write strict, which changes the records' format, so it is left to the owner of those commands.
+
+## D-078 — largest_admissible and apply_operator return placeholders for bad input
+- **Found:** 2026-12-12, in the standards review of the WP8 artifact runs (PR C, S1); present since they were added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`largest_admissible`, `apply_operator`)
+- **Symptom:** `largest_admissible` returned 0.0 for an unknown operator and for NaN, and -0.3 for -0.3; `apply_operator(frame, "none", 0.3)` returned the frame unchanged (AGENTS.md rule 5: no placeholder for an undefined result).
+- **Repro:** `largest_admissible(frame, "shear", 0.3)` gives 0.0; `largest_admissible(frame, "align", nan)` gives 0.0; `apply_operator(frame, "none", 0.3) is frame`.
+- **Impact:** the pre-flight message could name a wrong limit for a bad call; the driver itself only passed valid levels, so no run was affected.
+- **Regression test:** `test_regression_D078_bad_operator_inputs_are_refused_not_placeholders` and the property test `test_largest_admissible_is_accepted_and_the_next_step_is_not`, tests/test_artifact_response_driver.py
+- **Fix:** `largest_admissible` refuses an operator outside OPERATORS and an amplitude that is not positive and finite, and raises the operator's own error if it refuses the frame at lambda = 0; `apply_operator` refuses `"none"` with an amplitude other than 0. Both have full Parameters/Returns/Raises sections.

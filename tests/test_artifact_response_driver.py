@@ -17,16 +17,20 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil._run import output_lock, response_seed
 from polyequil.artifact_response import driver
+from polyequil.artifacts import align, stiffen
+from polyequil.box import Box
+from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import ARTIFACT_DEFAULT_AMPLITUDES
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.io.lammps import read_data
 from polyequil.melts.cell.affine import stretch_factors
+from polyequil.topology import linear_chains
 from polyequil.trajectory import Trajectory
 from tests.conftest import (
     SET_BOX,
@@ -34,6 +38,7 @@ from tests.conftest import (
     make_run_set,
     passed_variables,
 )
+from tests.strategies import equal_chain_frames
 
 HERE = Path(driver.__file__).resolve().parent
 LEVELS = ["--align-amplitudes", "0.05", "--stiffen-amplitudes", "0.1"]
@@ -309,6 +314,73 @@ def test_default_amplitudes_are_the_conventions(tmp_path):
     expected = [f"{op}{a:+.4f}" for op, levels in ARTIFACT_DEFAULT_AMPLITUDES.items()
                 for a in levels]  # fmt: skip
     assert names == ["zero0", "zero1", *expected]
+
+
+# ----- apply_operator, largest_admissible -----
+
+
+def rod(bond=1.0):
+    """Two beads ``bond`` apart along z, in a box of 4."""
+    return ChainConfiguration(
+        Box(lo=[0, 0, 0], lengths=[4, 4, 4]), [[1, 1, 1], [1, 1, 1 + bond]],
+        [[0, 0, 0], [0, 0, 0]], linear_chains([2]), step=0, time=0.0,
+    )  # fmt: skip
+
+
+def test_largest_admissible_of_a_rod_is_the_closed_form():
+    """align takes a z bond b to b e^lambda and refuses beyond 1.5 sigma, so the
+    limit is ln(1.5 / b), rounded down to four decimals."""
+    for bond in (1.0, 0.97, 1.2):
+        expected = math.floor(math.log(1.5 / bond) * 1e4) / 1e4
+        assert driver.largest_admissible(rod(bond), "align", 2.0) == expected
+    assert driver.largest_admissible(rod(), "align", 0.3) == 0.3  # accepted
+
+
+def test_regression_D078_bad_operator_inputs_are_refused_not_placeholders():
+    """D-078: largest_admissible returned 0.0 for an unknown operator and for
+    NaN, and -0.3 for -0.3; apply_operator("none", 0.3) returned the frame.
+    Each is refused; the nearby edges: zero and infinity."""
+    frame = rod()
+    for operator, amplitude in [("shear", 0.3), ("none", 0.3), ("align", math.nan),
+                                ("align", -0.3), ("align", 0.0),
+                                ("stiffen", math.inf)]:  # fmt: skip
+        with pytest.raises(ValidationError, match=operator + "|amplitude"):
+            driver.largest_admissible(frame, operator, amplitude)
+    for operator, amplitude in [("none", 0.3), ("shear", 0.1), ("none", -0.0001)]:
+        with pytest.raises(ValidationError, match="none|shear"):
+            driver.apply_operator(frame, operator, amplitude)
+    assert driver.apply_operator(frame, "none", 0.0) is frame
+
+
+@example(frame=rod(), operator="align", amplitude=0.9)
+@settings(max_examples=30, deadline=None)
+@given(
+    equal_chain_frames(),
+    st.sampled_from(["align", "stiffen"]),
+    st.floats(0.01, 2.0, allow_nan=False),
+)
+def test_largest_admissible_is_accepted_and_the_next_step_is_not(
+    frame, operator, amplitude
+):
+    """The result is accepted by the operator, at most the asked amplitude, on
+    the four-decimal grid, and one grid step more is refused."""
+    apply = {"align": align, "stiffen": stiffen}[operator]
+    try:
+        apply(frame, 0.0)
+    except ValidationError:  # the frame itself is refused: so is every level
+        with pytest.raises(ValidationError):
+            driver.largest_admissible(frame, operator, amplitude)
+        return
+    limit = driver.largest_admissible(frame, operator, amplitude)
+    assert 0.0 <= limit <= amplitude
+    if limit == amplitude:
+        apply(frame, amplitude)
+        return
+    assert limit == round(limit, 4)
+    if limit > 0.0:
+        apply(frame, limit)
+    with pytest.raises(ValidationError):
+        apply(frame, limit + 1e-4)
 
 
 # ============================================================
