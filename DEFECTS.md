@@ -1545,3 +1545,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** the Rouse check on tau_ee at the study's chain lengths (the N = 20 and N = 50 sets), a false rejection near the DETECTION_Z threshold. Not ported code; no heteromorph counterpart.
 - **Regression test:** tests/test_relaxation.py::test_regression_D204_exact_rouse_tau_ee_is_not_rejected and the property test `test_exact_rouse_tau_ee_matches_its_finite_n_reference` (pinned by `@example([20, 50])`)
 - **Fix:** `expected="rouse_ee"` (`relaxation.ROUSE_END_TO_END`) compares with the same weighted fit of the exact discrete Rouse tau_ee at the given N (`conventions.ROUSE_END_TO_END_EXPONENT`); 2 stays the default, the reference for tau*. The convention and docstring say which reference goes with which time, and that a real melt deviates below the entanglement length too when the friction depends on N.
+
+## D-205 — extreme inputs to the scaling fit and the Rouse curve raise AssertionError or OverflowError
+- **Found:** 2026-12-12, SWE review of the relaxation times (WP5, P10, N1 and N4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`relaxation_time_scaling`: weights `(tau / se)^2` and the `assert spread > 0`; `_checked_lengths`; `rouse_end_to_end_autocorrelation`: `math.isfinite(tau_rouse)`)
+- **Symptom:** errors of 1e-200 or 1e200 (weights over- or underflow), or lengths `10**15` and `10**15 + 1` (equal in ln N), ended in `AssertionError: distinct chain lengths` (and NumPy overflow warnings); lengths `[10, 2**70]` and `tau_rouse=10**400` raised `OverflowError`. Under `python -O` the assertion is gone and the fit returned NaN.
+- **Repro:** `relaxation_time_scaling([10, 20], Estimate([1.0, 4.0], 1e-200))` → `AssertionError: distinct chain lengths`; `rouse_end_to_end_autocorrelation([1.0], tau_rouse=10**400, n_beads=8)` → `OverflowError`.
+- **Impact:** unrealistic inputs only; a bare exception (or NaN under -O) instead of a `ValidationError` naming the value. Not ported code; no heteromorph counterpart.
+- **Regression test:** tests/test_relaxation.py::test_regression_D205_extreme_inputs_raise_validation_errors and the property test `test_scaling_gives_a_finite_result_or_a_validation_error` (pinned by `@example(-200, 20)`)
+- **Fix:** the fit runs under `np.errstate` and refuses a spread, slope or chi2 that is not finite and positive with a `ValidationError` naming the weights; lengths that do not fit int64 and a `tau_rouse` beyond the float range are refused by name; t / tau_R overflowing to inf gives C_ee = 0 without a warning.

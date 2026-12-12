@@ -846,3 +846,52 @@ def test_exact_rouse_tau_ee_matches_its_finite_n_reference(lengths):
         lengths, Estimate(tau, 0.01 * tau), expected=ROUSE_END_TO_END
     )
     assert abs(got.z) < 1e-6
+
+
+@pytest.mark.parametrize(
+    ("call", "match"),
+    [
+        (
+            lambda: relaxation_time_scaling([10, 20], _estimate([1.0, 4.0], 1e-200)),
+            "error",
+        ),
+        (
+            lambda: relaxation_time_scaling([10, 20], _estimate([1.0, 4.0], 1e200)),
+            "error",
+        ),
+        (
+            lambda: relaxation_time_scaling(
+                [10**15, 10**15 + 1], _estimate([1.0, 4.0], 0.1)
+            ),
+            "distinct",
+        ),
+        (
+            lambda: relaxation_time_scaling([10, 2**70], _estimate([1.0, 4.0], 0.1)),
+            "chain_lengths",
+        ),
+        (
+            lambda: rouse_end_to_end_autocorrelation(
+                [1.0], tau_rouse=10**400, n_beads=8
+            ),
+            "tau_rouse",
+        ),
+    ],
+)
+def test_regression_D205_extreme_inputs_raise_validation_errors(call, match):
+    """D-205: these raised AssertionError or OverflowError."""
+    with pytest.raises(ValidationError, match=match):
+        call()
+
+
+@given(st.integers(-300, 300), st.integers(2, 10**20))
+@example(-200, 20)
+def test_scaling_gives_a_finite_result_or_a_validation_error(decade, second):
+    """D-205: no input of real numbers escapes the ValidationError contract."""
+    times = _estimate([1.0, 4.0], [10.0**decade, 10.0**decade])
+    lengths = [10, 10 + second]
+    try:
+        got = relaxation_time_scaling(lengths, times)
+    except ValidationError:
+        return
+    assert math.isfinite(got.z) and math.isfinite(got.chi2)
+    assert math.isfinite(float(got.exponent.value))

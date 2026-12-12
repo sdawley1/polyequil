@@ -632,11 +632,12 @@ def rouse_end_to_end_autocorrelation(
     if np.any(t < 0.0):
         raise ValidationError(f"lags must not be negative, got {t.tolist()}")
     real = isinstance(tau_rouse, int | float | np.integer | np.floating)
-    if (
-        not real
-        or isinstance(tau_rouse, bool | np.bool_)
-        or not (math.isfinite(tau_rouse) and tau_rouse > 0)
-    ):
+    real = real and not isinstance(tau_rouse, bool | np.bool_)
+    try:  # D-205: an int beyond the float range is not finite
+        value = float(tau_rouse) if real else math.nan
+    except OverflowError:
+        value = math.inf
+    if not (math.isfinite(value) and value > 0):
         raise ValidationError(
             f"tau_rouse must be positive and finite, got {tau_rouse!r}"
         )
@@ -650,7 +651,8 @@ def rouse_end_to_end_autocorrelation(
     rates = np.sin(angle) ** 2 / math.sin(math.pi / (2 * n_beads)) ** 2
     total = float(weights.sum())
     assert math.isclose(total, n_beads * (n_beads - 1) / 2, rel_tol=1e-9), "weights"
-    decay = np.exp(-np.multiply.outer(t / float(tau_rouse), rates))
+    with np.errstate(over="ignore"):  # t / tau_R beyond the float range: C = 0
+        decay = np.exp(-np.multiply.outer(t / value, rates))
     return np.asarray(decay @ weights / total, dtype=np.float64)
 
 
@@ -723,7 +725,9 @@ def relaxation_time_scaling(
     """
     lengths = _checked_lengths(chain_lengths)
     tau, se = _checked_times(times, lengths)
-    x, w = np.log(lengths.astype(np.float64)), (tau / se) ** 2
+    with np.errstate(over="ignore", under="ignore"):
+        w = (tau / se) ** 2  # out-of-range weights are refused by the fit
+    x = np.log(lengths.astype(np.float64))
     nu, error, chi2 = _weighted_slope(x, np.log(tau), w)
     reference, convention = _reference_exponent(expected, lengths, w)
     return ScalingExponent(
@@ -1036,7 +1040,12 @@ def _checked_lengths(chain_lengths: Sequence[int]) -> IntArray:
         )
     if len(set(entries)) != len(entries):
         raise ValidationError(f"chain lengths are repeated: {entries}")
-    return np.array(entries, dtype=np.int64)
+    try:
+        return np.array(entries, dtype=np.int64)
+    except OverflowError as exc:  # D-205
+        raise ValidationError(
+            f"chain_lengths must fit in int64, got {entries}"
+        ) from exc
 
 
 def _checked_times(times: Estimate, lengths: IntArray) -> tuple[FloatArray, FloatArray]:
@@ -1064,14 +1073,25 @@ def _weighted_slope(
     x: FloatArray, y: FloatArray, w: FloatArray
 ) -> tuple[float, float, float]:
     """Return the slope of y on x, its error 1 / sqrt(S), and chi2."""
-    x_mean = float(np.sum(w * x) / np.sum(w))
-    y_mean = float(np.sum(w * y) / np.sum(w))
-    spread = float(np.sum(w * (x - x_mean) ** 2))
-    assert spread > 0.0, "distinct chain lengths"
-    # y centred too: the same slope, without the cancellation of a large mean.
-    slope = float(np.sum(w * (x - x_mean) * (y - y_mean)) / spread)
-    intercept = y_mean - slope * x_mean
-    chi2 = float(np.sum(w * (y - intercept - slope * x) ** 2))
+    # D-205: extreme weights over- or underflow; refused below, not warned.
+    with np.errstate(all="ignore"):
+        x_mean = float(np.sum(w * x) / np.sum(w))
+        y_mean = float(np.sum(w * y) / np.sum(w))
+        spread = float(np.sum(w * (x - x_mean) ** 2))
+        # y centred too: the same slope, without the cancellation of a large mean.
+        slope = float(np.sum(w * (x - x_mean) * (y - y_mean)) / spread)
+        intercept = y_mean - slope * x_mean
+        chi2 = float(np.sum(w * (y - intercept - slope * x) ** 2))
+    if not (math.isfinite(spread) and spread > 0.0):
+        raise ValidationError(
+            f"the chain lengths are not distinct in ln N, or the weights (tau / "
+            f"se)^2 = {w.tolist()} over- or underflow: relative errors out of range"
+        )
+    if not (math.isfinite(slope) and math.isfinite(chi2)):
+        raise ValidationError(
+            f"the fit is not finite with weights (tau / se)^2 = {w.tolist()}: "
+            f"relative errors out of range"
+        )
     return slope, 1.0 / math.sqrt(spread), chi2
 
 
