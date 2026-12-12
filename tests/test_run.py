@@ -16,7 +16,8 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil import _run, conventions
-from polyequil.errors import ValidationError
+from polyequil.errors import FormatError, ValidationError
+from tests.conftest import strict_json
 from tests.strategies import json_records as records
 from tests.strategies import temperatures
 
@@ -31,11 +32,6 @@ def script(path: Path, body: str) -> list[str]:
     return [str(path)]
 
 
-def _strict(text):
-    """Parse JSON as a strict reader does: NaN and Infinity are not JSON."""
-    return json.loads(text, parse_constant=pytest.fail)
-
-
 def test_regression_D070_strict_json_refuses_non_finite_numbers(tmp_path):
     """D-070: write_json wrote NaN and Infinity, which strict readers refuse.
 
@@ -47,7 +43,7 @@ def test_regression_D070_strict_json_refuses_non_finite_numbers(tmp_path):
             _run.write_json(path, bad, strict=True)
         assert not path.exists() and not list(tmp_path.iterdir())
     _run.write_json(path, {"a": {"b": [1.0, -2.5]}}, strict=True)
-    assert _strict(path.read_text()) == {"a": {"b": [1.0, -2.5]}}
+    assert strict_json(path.read_text()) == {"a": {"b": [1.0, -2.5]}}
 
 
 @example({"z": [0.5, float("nan")]})
@@ -65,7 +61,7 @@ def test_strict_json_is_written_exactly_when_every_number_is_finite(
     finite = all(np.isfinite(v).all() for v in data.values())
     if finite:
         _run.write_json(path, data, strict=True)
-        assert _strict(path.read_text()) == data
+        assert strict_json(path.read_text()) == data
     else:
         with pytest.raises(ValidationError, match="not finite"):
             _run.write_json(path, data, strict=True)
@@ -336,7 +332,7 @@ def test_output_lock_refuses_a_second_holder(tmp_path):
         # a second process, as a second invocation would be
         code = (
             "import sys; from pathlib import Path; from polyequil import _run\n"
-            "from polyequil.errors import ValidationError\n"
+            "from polyequil.errors import FormatError, ValidationError\n"
             "try:\n"
             f"    with _run.output_lock(Path({str(out)!r})): sys.exit(0)\n"
             "except ValidationError as exc:\n"
@@ -396,3 +392,40 @@ def test_output_lock_raises_only_validation_errors(tmp_path_factory, code):
             pass
     finally:
         fcntl.flock = original
+
+
+# ============================================================
+# finite_or_null: a non-finite statistic in a strict record (D-084)
+# ============================================================
+
+
+def test_finite_or_null_keeps_a_number_and_names_an_infinity():
+    assert _run.finite_or_null(-2.5, "why") == (-2.5, None)
+    assert _run.finite_or_null(float("inf"), "zero error") == (None, "+inf: zero error")
+    assert _run.finite_or_null(-np.inf, "zero error") == (None, "-inf: zero error")
+    with pytest.raises(ValidationError, match="nan"):
+        _run.finite_or_null(float("nan"), "zero error")
+
+
+@given(st.floats(allow_nan=False), st.text(min_size=1, max_size=20))
+@example(float("inf"), "zero error")
+@example(-0.0, "zero error")
+def test_finite_or_null_writes_strict_json_and_keeps_the_sign(value, reason):
+    """The pair is strict JSON, and the value or the status's sign gives the
+    number back."""
+    number, status = _run.finite_or_null(value, reason)
+    pair = strict_json(json.dumps([number, status], allow_nan=False))
+    if np.isfinite(value):
+        assert pair == [value, None]
+    else:
+        assert pair[0] is None and pair[1] == f"{value:+}: {reason}"
+    assert _run.from_finite_or_null(*pair) == value  # the inverse
+
+
+def test_from_finite_or_null_refuses_a_pair_no_record_holds():
+    """A null without a signed status, or a number with one, is a FormatError
+    that names the pair."""
+    assert _run.from_finite_or_null(None, "-inf: zero error") == -np.inf
+    for pair in [(None, None), (None, "inf: why"), (None, "zero"), (1.0, "+inf: x")]:
+        with pytest.raises(FormatError, match=re.escape(repr(pair[1]))):
+            _run.from_finite_or_null(*pair)

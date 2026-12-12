@@ -239,7 +239,14 @@ def _arrays_equal(left: Any, right: Any) -> bool:
         return False
     if left.dtype != right.dtype or left.shape != right.shape:
         return False
-    if left.dtype.kind in "fc":
+    if left.dtype.kind == "c":
+        # Component-wise, as _numbers_equal: NumPy's equal_nan treats any
+        # complex with a NaN part as one NaN.
+        return bool(
+            np.array_equal(left.real, right.real, equal_nan=True)
+            and np.array_equal(left.imag, right.imag, equal_nan=True)
+        )
+    if left.dtype.kind == "f":
         return bool(np.array_equal(left, right, equal_nan=True))
     return bool(np.array_equal(left, right))
 

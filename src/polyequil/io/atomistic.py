@@ -48,6 +48,8 @@ from polyequil.io.lammps import (
     ATOM_STYLE_COLUMNS,
     IMAGE_COLUMNS,
     POSITION_COLUMNS,
+    _bounds_box,
+    _data_bounds,
     _data_sections,
     _dt_from_thermo,
     _id_order,
@@ -830,10 +832,7 @@ def _read_lammps_atoms(
     header, sections = _data_sections(Path(path).read_text().splitlines())
     if "xy xz yz" in header:
         raise FormatError(f"{path}: triclinic boxes are not supported")
-    box = Box.from_bounds(
-        [header[f"{a}lo {a}hi"][0] for a in "xyz"],
-        [header[f"{a}lo {a}hi"][1] for a in "xyz"],
-    )
+    box = _bounds_box(_data_bounds(header, path), str(path))  # D-101
     style, rows = sections.get("Atoms", ("", []))
     if style not in ATOM_STYLE_COLUMNS:
         raise FormatError(

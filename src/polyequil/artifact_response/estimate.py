@@ -103,7 +103,8 @@ def amplitude_measure(
         If the operator, the scale or the axis is unknown, ``chains`` is not
         finite or not of shape (n_chains >= 1, n_beads >= 2, 3), the angle
         scale has chains of fewer than three beads, or the measure is not
-        finite (e.g. no transverse extent, or every angle straight).
+        finite (e.g. no transverse extent, every angle straight, or every
+        chain closed on itself).
 
     Examples
     --------
@@ -137,9 +138,12 @@ def amplitude_measure(
     last = [i for i in range(3) if i != axis] + [axis]
     try:
         stats = chain_statistics(x[:, :, last])
-        value = _measure(x, operator, scale, axis, stats)
-    except ZeroDivisionError:  # chain_statistics where every chain closes (D-071)
-        value = math.nan
+    except ValidationError as exc:  # every chain closes: <R^2> = 0 (D-071)
+        raise ValidationError(
+            f"the {operator} measure on the {scale} scale is not finite for "
+            f"these chains ({exc})"
+        ) from exc
+    value = _measure(x, operator, scale, axis, stats)
     if not math.isfinite(value):
         raise ValidationError(
             f"the {operator} measure on the {scale} scale is not finite for "
@@ -243,4 +247,5 @@ def _measure(
         c = stats["mean_bond_cosine"]
         assert c is not None, "checked: three beads"
         return math.log((1.0 + c) / (1.0 - c)) if -1.0 < c < 1.0 else math.nan
-    return math.log(r2) if r2 > 0.0 else math.nan
+    assert r2 > 0.0, "chain_statistics refuses <R^2> = 0"
+    return math.log(r2)
