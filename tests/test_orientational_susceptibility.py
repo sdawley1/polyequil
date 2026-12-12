@@ -20,7 +20,13 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
-from polyequil._run import MAX_SEED, SEED_STAGE, lammps_info
+from polyequil._run import (
+    MAX_SEED,
+    SEED_STAGE,
+    finite_or_null,
+    lammps_info,
+    output_lock,
+)
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
@@ -940,6 +946,86 @@ def test_a_chi_folder_made_before_the_other_models_is_kremer_grest(tmp_path):
     grest = make_run_set(tmp_path / "grest", model="grest", temperatures=[1.0])
     refused = run_chi(grest, fake, "--out", str(set_dir / "chi"), "--dt", "0.005")
     assert refused.returncode == 1 and "'model': ('kg', 'grest')" in refused.stderr
+
+
+def test_regression_D084_chi_json_is_strict_json(tmp_path):
+    """D-084: two directions whose difference has zero error wrote
+    "isotropy_z": -Infinity, which strict readers refuse.
+
+    The stand-in gives every parent the same order, so chi_axis - chi_diagonal
+    = -0.1 with zero standard error: z is -inf, written as null with its
+    status. The nearby edge: a finite z (one noisy parent) has a null status.
+    """
+    set_dir, fake = fake_set(tmp_path)
+    done = run_chi(set_dir, fake)
+    assert done.returncode == 0, done.stderr
+    text = (set_dir / "chi" / "chi.json").read_text()
+    report = json.loads(text, parse_constant=pytest.fail)
+    assert report["schema"] == driver.CHI_SCHEMA == 2
+    assert report["isotropy_z"] is None
+    assert report["isotropy_z_status"] == f"-inf: {driver.ISOTROPY_INFINITE}"
+    assert "z = -inf" in done.stdout
+    noisy = fake.read_text().replace(
+        "p = (0.2", "p = (0.21 if v['lseed'] == SEED else 0.2"
+    )
+    root = driver._parser().get_default("root_seed")
+    seed = driver.langevin_seed(root, 0, 1)  # rep000 at the second field
+    fake.write_text(noisy.replace("import os, sys", f"import os, sys\nSEED = '{seed}'"))
+    done = run_chi(set_dir, fake, "--out", str(tmp_path / "noisy"))
+    assert done.returncode == 0, done.stderr
+    text = (tmp_path / "noisy" / "chi.json").read_text()
+    report = json.loads(text, parse_constant=pytest.fail)
+    assert np.isfinite(report["isotropy_z"]) and report["isotropy_z_status"] is None
+
+
+@given(
+    st.lists(st.sampled_from([0.19, 0.2, 0.21]), min_size=2, max_size=4),
+    st.lists(st.sampled_from([0.2, 0.3, 0.31]), min_size=2, max_size=4),
+)
+@example([0.2, 0.2], [0.3, 0.3])  # the repro: no spread, z = -inf
+@example([0.2, 0.2], [0.2, 0.2])  # nothing differs: z = 0
+def test_the_isotropy_z_of_any_parents_is_strict_json(axis, diagonal):
+    """However the parents' chi tie, z is written as strict JSON and the
+    value or the status's sign gives it back."""
+    h = np.array([-0.1, 0.0, 0.1])
+    result = chi_from_response(h, [c * h for c in axis], [c * h for c in diagonal])
+    z, status = finite_or_null(result.isotropy_z, driver.ISOTROPY_INFINITE)
+    text = json.dumps({"isotropy_z": z, "isotropy_z_status": status}, allow_nan=False)
+    pair = json.loads(text, parse_constant=pytest.fail)
+    if np.isfinite(result.isotropy_z):
+        assert pair == {"isotropy_z": result.isotropy_z, "isotropy_z_status": None}
+    else:
+        assert float(pair["isotropy_z_status"].split(":")[0]) == result.isotropy_z
+
+
+def test_an_old_chi_folder_with_infinity_in_chi_json_is_run_again(tmp_path):
+    """A folder of before D-084 (chi.json with -Infinity, no schema) is
+    accepted on a re-run, which rewrites chi.json as strict JSON."""
+    set_dir, fake = fake_set(tmp_path)
+    assert run_chi(set_dir, fake).returncode == 0
+    path = set_dir / "chi" / "chi.json"
+    old = json.loads(path.read_text())
+    del old["schema"], old["isotropy_z_status"]
+    old["isotropy_z"] = -np.inf
+    path.write_text(json.dumps(old))
+    assert "-Infinity" in path.read_text()
+    again = run_chi(set_dir, fake)
+    assert again.returncode == 0 and "0 runs to do" in again.stdout
+    assert json.loads(path.read_text(), parse_constant=pytest.fail)["schema"] == 2
+
+
+def test_regression_D040_a_chi_folder_in_use_is_refused(tmp_path):
+    """D-040: two invocations on one folder both ran every run.
+
+    The test holds the folder's lock as a first invocation would: the second
+    is refused before it starts a run or records its options."""
+    set_dir, fake = fake_set(tmp_path)
+    out = set_dir / "chi"
+    with output_lock(out):
+        refused = run_chi(set_dir, fake)
+    assert refused.returncode == 1 and "in use" in refused.stderr
+    assert sorted(path.name for path in out.iterdir()) == [".lock"]
+    assert run_chi(set_dir, fake).returncode == 0  # released at the end
 
 
 def test_a_temperature_off_the_sets_is_reported_and_changes_nothing(tmp_path):

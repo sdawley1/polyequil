@@ -93,10 +93,16 @@ fits and per-parent values, and the checks: isotropy (axis against
 diagonal), nonlinearity, plateau, the order at h = 0, the part of the order
 tensor the field does not drive, as its mean and as its slope against h
 (both zero by symmetry), and the kinetic temperatures with their offset
-from the production's. Re-running skips finished runs and repeats the
+from the production's. chi.json is strict JSON, schema 2 (CHI_SCHEMA): an
+isotropy z that is infinite (the two directions differ and the difference
+has zero standard error, as for parents without noise) is written as null,
+with isotropy_z_status saying "+inf: ..." or "-inf: ..."; a chi.json of
+before (no schema) wrote the token -Infinity or Infinity there and is
+simply replaced. Re-running skips finished runs and repeats the
 analysis; a set keeps the options of its first invocation (OUT/options.json,
 written before the first run, with the model and the temperature; the
-timestep is its dt), and other options are refused.
+timestep is its dt), and other options are refused. One invocation at a
+time works in OUT (OUT/.lock); a second one is refused.
 
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
 number and the index of the field (SEED_SCHEME), and for a production of a
@@ -137,8 +143,10 @@ from numpy.typing import NDArray
 from polyequil._run import (
     SEED_STAGE,
     default_jobs,
+    finite_or_null,
     lammps_command,
     lammps_info,
+    output_lock,
     record_options,
     response_seed,
     temperature_check,
@@ -207,6 +215,9 @@ OPTIONS_ADDED_LATER: dict[str, Any] = {
     "model": runset.KG,
     "temperature": runset.KG_TEMPERATURE,
 }
+CHI_SCHEMA = 2  # of chi.json; 1 (unrecorded) could hold Infinity (D-084)
+# The status of an infinite isotropy_z, after its sign (finite_or_null).
+ISOTROPY_INFINITE = "chi_axis - chi_diagonal is not zero and has zero standard error"
 SEED_SCHEME = (
     "numpy SeedSequence(root_seed, spawn_key=(replica number, field index))"
     + SEED_STAGE
@@ -422,6 +433,9 @@ def run_summary(
 def analyse(plan: dict[str, Any]) -> dict[str, Any]:
     """Return the content of chi.json for a set whose runs are all finished.
 
+    The content is strict JSON: an infinite isotropy z is null, with its
+    sign and reason under ``isotropy_z_status``.
+
     ``plan`` is what :func:`main` planned for the set (``out``,
     ``productions``, ``fields``, ``options``, with the production's
     ``temperature`` among the options). A log that cannot be read raises
@@ -447,9 +461,12 @@ def analyse(plan: dict[str, Any]) -> dict[str, Any]:
         residual[name].append([run["residual"] for run in runs])
         temperatures += [run["temperature"] for run in runs]
     result = chi_from_response(fields, order["axis"], order["diagonal"])
+    z, z_status = finite_or_null(result.isotropy_z, ISOTROPY_INFINITE)
     report: dict[str, Any] = {
+        "schema": CHI_SCHEMA,
         "chi": _json(result.chi),
-        "isotropy_z": result.isotropy_z,
+        "isotropy_z": z,
+        "isotropy_z_status": z_status,
         "temperature": temperature_check(temperatures, options["temperature"]),
     }
     for name, fit in (("axis", result.axis), ("diagonal", result.diagonal)):
@@ -484,29 +501,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     failed = False
     for set_dir in a.sets:
         try:
-            plan = _plan(a, set_dir.resolve())
-            todo = _commands(a, plan)
-            if plan["unfinished"]:
-                print(plan["unfinished"], flush=True)
-            print(
-                f"{set_dir}: {len(plan['productions'])} parents x "
-                f"{len(plan['fields'])} "
-                f"fields, {len(todo)} runs to do, {plan['nsteps']} steps each",
-                flush=True,
-            )
-            with ThreadPoolExecutor(max_workers=a.jobs or default_jobs()) as pool:
-                done = list(pool.map(_run, todo))
-            if not all(done):
-                raise ValidationError(
-                    f"{done.count(False)} runs failed; see their logs"
-                )
-            report = analyse(plan)
+            _run_set(a, set_dir)
         except (ValidationError, FormatError) as exc:
             print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
             failed = True
-            continue
-        write_json(plan["out"] / "chi.json", report)
-        _print_report(set_dir, report)
     if failed:
         raise SystemExit(1)
 
@@ -514,6 +512,34 @@ def main(argv: Sequence[str] | None = None) -> None:
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
+
+
+def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
+    """Plan, lock, record the options, run, analyse and write one set's chi.json.
+
+    The lock is taken before the options are recorded, so that a second
+    invocation on the same output directory is refused before it changes
+    anything (D-040).
+    """
+    plan = _plan(a, set_dir.resolve())
+    with output_lock(plan["out"]):
+        _record_options(plan["out"] / "options.json", plan["options"])
+        todo = _commands(a, plan)
+        if plan["unfinished"]:
+            print(plan["unfinished"], flush=True)
+        print(
+            f"{set_dir}: {len(plan['productions'])} parents x "
+            f"{len(plan['fields'])} "
+            f"fields, {len(todo)} runs to do, {plan['nsteps']} steps each",
+            flush=True,
+        )
+        with ThreadPoolExecutor(max_workers=a.jobs or default_jobs()) as pool:
+            done = list(pool.map(_run, todo))
+        if not all(done):
+            raise ValidationError(f"{done.count(False)} runs failed; see their logs")
+        report = analyse(plan)
+        write_json(plan["out"] / "chi.json", report, strict=True)
+    _print_report(set_dir, report)
 
 
 def _json(estimate: Estimate | None) -> dict[str, float] | None:
@@ -754,7 +780,11 @@ def _strengths(a: argparse.Namespace, temperature: float) -> list[float]:
 
 
 def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
-    """Return what to run for one set; record its options or refuse other ones."""
+    """Return what to run for one set; refuse a set that cannot be run.
+
+    Nothing is written: the caller records the options (``options``) under
+    the output directory's lock.
+    """
     found = _productions(a, set_dir)
     first = found[0]
     timestep = runset.timestep(found, a.dt)
@@ -775,7 +805,6 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     ]
     restarts = [runset.lammps_path(p.directory / runset.RESTART) for p in found]
     unfinished = runset.unfinished_note(set_dir, a.temperature)
-    _record_options(out / "options.json", options)
     return {
         "out": out,
         "productions": found,
@@ -917,8 +946,10 @@ def _print_report(set_dir: Path, report: dict[str, Any]) -> None:
             flush=True,
         )
     t = report["temperature"]
+    z = report["isotropy_z"]
+    z_text = report["isotropy_z_status"].split(":")[0] if z is None else f"{z:.2f}"
     print(
-        f"  axis minus diagonal: z = {report['isotropy_z']:.2f}; kinetic temperature "
+        f"  axis minus diagonal: z = {z_text}; kinetic temperature "
         f"{t['mean']:.4f} (runs: {t['min']:.4f} to {t['max']:.4f})",
         flush=True,
     )
