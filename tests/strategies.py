@@ -321,8 +321,9 @@ def diffusing_windows(
     One to five chains of ``min_length`` to ``max_length`` beads in a drawn
     box; two to seven frames at strictly increasing steps times a timestep, so
     the grid may be non-uniform; steps with a standard deviation of up to three
-    sigma per component, so beads cross the box. Keys: window, unwrapped (F, n, 3), times, box, lags (distinct
-    time differences that exist on the grid, 0 included possibly).
+    sigma per component, so beads cross the box. Keys: window, unwrapped
+    (F, n, 3), times, box, lags (distinct time differences that exist on the
+    grid, possibly 0).
     """
     topology = draw(
         topologies(max_chains=5, max_length=max_length, min_length=min_length)

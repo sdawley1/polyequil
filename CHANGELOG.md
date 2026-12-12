@@ -10,7 +10,7 @@ version and date.
 
 ### Added
 
-- `polyequil.observables.msd`: the window observables `msd` (g1 of the
+- `polyequil.observables.dynamics`: the window observables `msd` (g1 of the
   monomers, g2 relative to their chain's centre of mass, g3 of the chain
   centres; optionally the inner beads of each chain) and
   `end_to_end_autocorrelation` (C_ee), at lags on the window's frame grid,
