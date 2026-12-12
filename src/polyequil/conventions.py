@@ -380,3 +380,21 @@ CHI_COMBINATION: str = (
     "chi = (2 chi_axis + 3 chi_diagonal) / 5, the response that S_Q(0) = T chi "
     "holds for in a cubic periodic box; errors of the two added in quadrature"
 )
+
+# ----- power analysis: the dense continuation (WP7) -----
+# polyequil-power-analysis continues a finished production to resolve the
+# time correlation of the fast collective observables. It must sample the
+# production's own ensemble, so nothing is perturbed and nothing but the
+# random force's seed is new; t = 0 is the parent's last state, which is
+# frame 0, so every replica has one time grid whatever its production length.
+POWER_ANALYSIS_STAGE: str = (
+    "equilibrium continuation of a finished production from its final.restart: "
+    "the production's force field, neighbour settings, box, timestep and "
+    "Langevin thermostat (temperature, damping time), a new Langevin seed; "
+    "step counter reset to 0 at the parent's last state (frame 0); positions "
+    "and image flags only, no velocities; the trajectory keeps the parent's "
+    "root_seed, so it is never an independent replica of its parent"
+)
+POWER_ANALYSIS_TIME_ORIGIN: str = (
+    "t = 0 at the end of the parent production (its last state is frame 0)"
+)

@@ -1054,6 +1054,86 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** none yet
 - **Fix:** pending (validate positions finite and image/index columns integral before casting; check the Atoms row width against the style; open text files with an explicit encoding and turn UnicodeDecodeError into FormatError)
 
+## D-105 — tests.conftest.make_set cannot make a Kremer-Grest set
+- **Found:** 2026-12-12, while writing the `@lammps` test of polyequil-power-analysis (WP7, P2)
+- **Status:** open
+- **Where:** tests/conftest.py (`make_set`, `SMALL_MELT`)
+- **Symptom:** `make_set` says it runs "a model's command" on SMALL_MELT, but SMALL_MELT holds `--switch-time 20`, which only the models with a switch-on take; `make_set("kg", ...)` ends in `polyequil-kg: error: unrecognized arguments: --switch-time 20` (exit 2, CalledProcessError).
+- **Repro:** `make_set("kg", tmp_path, "--replicas", "2", "--kappa", "1.5")` with `lmp` on PATH.
+- **Impact:** no `@lammps` test could make a Kremer-Grest set with the shared helper; none did until now (they all use grest or hsu_kremer). No package code affected.
+- **Regression test:** none yet; tests/test_power_analysis_driver.py runs `polyequil.melts.models.kg` itself with `SMALL_MELT` minus `--switch-time` (`small_kg_set`).
+- **Fix:** none yet. Proposed: `make_set` drops `--switch-time` for `module == "kg"`; left to the package that owns tests/conftest.py tonight (P1 edits it), to keep the shared file single-writer.
+
+## D-106 — the run-and-check helpers of the LAMMPS commands are copied between drivers
+- **Found:** 2026-12-12, standards review of polyequil-power-analysis (WP7, P2, S1)
+- **Status:** open
+- **Where:** src/polyequil/power_analysis/driver.py (`_finished`, `_reuse_mismatch`, `_execute`, `_convert`/`_write_trajectory`, the clear loop of `_start_runs`); src/polyequil/artifact_response/driver.py (`_finished`, `_reuse_mismatch`, `_execute`, `_convert`, `_clear_outputs`); src/polyequil/orientational_susceptibility/driver.py (`_finished`, `_run`, `LOG_TAIL`); src/polyequil/isothermal_compressibility/driver.py (`_finished`); and the velocity-free dump text built by the stand-ins of tests/test_power_analysis_driver.py and tests/test_artifact_response_driver.py
+- **Symptom:** `_reuse_mismatch` exists twice, the finished-run check four times with four criteria (log tail; final files and stages; exit status), the convert-to-.tmp-then-replace sequence twice, and the dump text of the test stand-ins twice (AGENTS.md §5, "the second copy is the signal").
+- **Repro:** compare the bodies of `_reuse_mismatch` in the power-analysis and artifact drivers: the same.
+- **Impact:** a fix to one copy (D-015, D-077, D-109, D-112) does not reach the others; no wrong number today.
+- **Regression test:** none yet.
+- **Fix:** none yet. Proposed: one follow-up package factors them into `polyequil._run` (and the dump text into tests/conftest.py); `_run.py` and conftest were single-writer tonight.
+
+## D-107 — a relative --lammps with a directory part passes the check, then every run fails
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #4)
+- **Status:** fixed in polyequil-power-analysis; open in polyequil-chi, polyequil-kappa-t and polyequil-artifacts, which have the same lines
+- **Where:** src/polyequil/power_analysis/driver.py (`_check_values`: `shutil.which` relative to the caller's directory; `_execute` runs in the run directory)
+- **Symptom:** `--lammps ./lmp` or `build/lmp` is found by the check, then every run, started in its own directory, fails with "cannot start LAMMPS: No such file or directory", after options.json and the run directories were written.
+- **Repro:** `polyequil-power-analysis SET --lammps ./fake_lammps` from the directory holding fake_lammps: "1 runs failed", exit 1.
+- **Impact:** a failed invocation; no wrong number.
+- **Regression test:** `test_regression_D107_a_relative_lammps_path_is_made_absolute` and the property test `test_a_lammps_command_with_a_directory_becomes_absolute` (the repro pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** `_absolute_command` replaces a program with a directory part by its resolved absolute path once the check has found it; a bare name is left to PATH.
+
+## D-108 — polyequil-power-analysis reuses a run made on another time grid
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_start_runs`: a finished run was compared only on the parent's SHA-256 and the seed)
+- **Symptom:** after options.json was removed (the only way the refusal of other options could be met), a run made with --dump-every 0.5 was reused for --dump-every 0.25: "0 runs to do", and the manifest recorded frames every 0.25 tau over files holding frames every 0.5 tau; with other counts the set was stuck on "N frames, planned M". The refusal said "use another --out", an option this command does not have. A time typed off the step grid within the tolerance (500.0000001) was recorded as typed and then refused against 500.
+- **Repro:** run with `--run-time 2 --dump-every 0.5`; remove `<set>/power_analysis`; run with `--dump-every 0.25`: exit 0, no run made.
+- **Impact:** decorrelation times read from such a manifest are wrong by the ratio of the two grids, silently.
+- **Regression test:** `test_regression_D108_a_run_on_another_time_grid_is_not_reused` and the property test `test_reuse_compares_every_expected_field` (the repro pinned by `@example`), tests/test_power_analysis_driver.py; `test_other_options_name_what_to_remove`, `test_times_are_recorded_as_whole_steps`
+- **Fix:** each run's seeds.json records dt, nsteps, dumpevery and thermoevery, and reuse compares them; the refusals name the run directories, and options.json with the runs, to remove; the recorded times are the whole steps times dt.
+
+## D-109 — a run redone keeps the HDF5 of the run before it
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`RUN_OUTPUTS` lacked the HDF5 and its .tmp; `_convert` trusted any file of that name)
+- **Symptom:** a run redone after its parent changed (or after its final.restart was lost) kept the earlier HDF5, continued from the old production; the manifest recorded the new parent.
+- **Repro:** run; rewrite `rep000/final.restart`; remove the run's final.restart, seeds.json and log.lammps; run again: the HDF5's `power_analysis_parent_step` is the old one.
+- **Impact:** a trajectory of another parent under this parent's name.
+- **Regression test:** `test_regression_D109_a_redone_run_does_not_keep_the_old_trajectory` and the property test `test_a_trajectory_differs_in_exactly_the_attributes_that_differ` (pinned by `@example`), plus `test_a_trajectory_from_another_run_is_refused`, tests/test_power_analysis_driver.py
+- **Fix:** the HDF5 and its .tmp are removed before a run starts; an HDF5 that is reused must record this run's seed, parent SHA-256 (new attribute `power_analysis_restart_sha256`) and timestep, or the set is refused, naming the run to remove.
+
+## D-110 — a log without a Temp column ends polyequil-power-analysis in a traceback
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_manifest`: `read_log(log)["temp"]`)
+- **Symptom:** a KeyError traceback, and the sets after it in one invocation were never run (AGENTS.md rule 5).
+- **Repro:** two sets, the first with a log whose Temp column is renamed: `KeyError: 'temp'`, no manifest for the second.
+- **Impact:** an unhelpful failure and skipped sets; no wrong number.
+- **Regression test:** `test_regression_D110_a_log_without_temp_names_it_and_other_sets_run` and the property test `test_every_column_a_run_is_checked_on_is_required` (the repro pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** `run_thermo` reads every column it needs and raises FormatError naming the log and the missing columns.
+
+## D-111 — a wrong --ktheta continues another model, unnoticed
+- **Found:** 2026-12-12, science review of polyequil-power-analysis (WP7, P2, #1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_plan`: `runset.kappa` can only confirm a recorded kappa; nothing compared the continuation with its parent)
+- **Symptom:** on a set whose seeds.json records no kappa (both existing N = 50 Kremer-Grest sets), `--ktheta 0.0` on the k_theta = 1.5 set ran and wrote the manifest; at step 0 E_angle was 0 against the parent's 0.73832, PotEng 20.767538 against 21.505859, Pxx 4.6844291 against 4.687048 (Press, E_bond, Temp unchanged).
+- **Repro:** `polyequil-power-analysis <copy of N50_k1.5_fjc> --ktheta 0.0 --run-time 2`: exit 0.
+- **Impact:** a stiff melt relaxing towards flexible statistics; decorrelation times of another model.
+- **Regression test:** `test_regression_D111_a_continuation_off_its_parents_state_is_refused` and the property test `test_the_parent_state_differs_where_a_value_moves_beyond_the_tolerance` (the review's numbers pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** step 0 of each continuation is compared with the last line of the parent's log.production.lammps (step; PotEng, E_bond, E_angle, Pxx, Pyy, Pzz to STATE_TOLERANCE); a mismatch refuses the set, naming the runs and the remedy; the comparison is in the manifest, and a parent without that log is recorded and printed as not checked.
+
+## D-112 — a run that exited non-zero is taken as finished by the next invocation
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #8); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_finished` read only the files; the exit status was not kept)
+- **Symptom:** a run that wrote every file and then exited 3 failed the invocation, and the next one said "0 runs to do" and wrote the manifest, though the docstring requires exit status 0.
+- **Repro:** the stand-in with `FAKE_EXIT=3`, then without.
+- **Impact:** a run LAMMPS reported as failed used as data.
+- **Regression test:** `test_regression_D112_a_run_that_exited_non_zero_is_run_again` and the property test `test_a_run_is_finished_only_with_exit_status_0` (pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** `_execute` records the exit status in the run's seeds.json; a run is finished only with status 0.
+
 ## D-135 — reference_paths(download=True) raises a raw OSError when the cache folder cannot be made
 - **Found:** 2026-12-12, in the standards review of WP11 (reference-data loader, P5)
 - **Status:** fixed
