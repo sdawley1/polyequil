@@ -111,7 +111,6 @@ Andrea Aude
 # ----- standard library -----
 import argparse
 import math
-import shlex
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -126,6 +125,7 @@ import numpy as np
 from polyequil._run import (
     SEED_STAGE,
     default_jobs,
+    lammps_command,
     read_json,
     response_seed,
     temperature_check,
@@ -716,10 +716,9 @@ def _commands(
                     "tdamp": repr(production.damping),
                 }  # fmt: skip
                 assert tuple(values) == LAMMPS_VARIABLES, "one value per variable"
-                command = [*shlex.split(a.lammps), "-in", str(HERE / "response.in")]
-                command += ["-nocite", "-screen", "none", "-log", "log.lammps"]
-                for name, value in (values | forcefield).items():
-                    command += ["-var", name, str(value)]
+                command = lammps_command(
+                    a.lammps, HERE / "response.in", values | forcefield
+                )
                 todo.append((run, command))
     return todo
 

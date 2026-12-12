@@ -7,7 +7,10 @@ draw LAMMPS seeds, ask how many cores they may use, question a LAMMPS
 executable, and read and write the JSON records of a run set. The response
 protocols also share the seed of a response run (response_seed), and the
 comparison of the kinetic temperature their runs logged with the
-production's (temperature_offset, temperature_check, temperature_warning).
+production's (temperature_offset, temperature_check, temperature_warning),
+the LAMMPS command line of a run (lammps_command), the record of the options
+a set's output directory was first made with (record_options), and a lock
+that keeps two invocations out of one output directory (output_lock).
 Each piece is defined here once; a command imports the ones it needs.
 
 Andrea Aude
@@ -19,11 +22,14 @@ Andrea Aude
 # ============================================================
 
 # ----- standard library -----
+import fcntl
 import json
 import math
 import os
+import shlex
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +51,7 @@ SEED_STAGE = (
     ", with the index of the stage in the thermal history appended for a model "
     "with a switch-on; first uint32 mod MAX_SEED, plus 1"
 )
+LOCK = ".lock"  # in an output directory: the file output_lock holds
 
 # ============================================================
 # PUBLIC API
@@ -266,3 +273,148 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(data, indent=2) + "\n")
     os.replace(temporary, path)
+
+
+def lammps_command(
+    lammps: str, script: Path, variables: Mapping[str, object]
+) -> list[str]:
+    """Return the command line that runs a LAMMPS input with its variables.
+
+    Parameters
+    ----------
+    lammps : str
+        The LAMMPS command (--lammps), split as a shell would; it may include
+        a launcher, e.g. ``mpirun -np 4 lmp``.
+    script : Path
+        The input file.
+    variables : Mapping[str, object]
+        Passed as ``-var NAME VALUE``, in order, each value as ``str``.
+
+    Returns
+    -------
+    list[str]
+        The command; the run writes log.lammps in its working directory and
+        nothing to the screen.
+
+    Raises
+    ------
+    ValidationError
+        If ``lammps`` names no command.
+
+    Examples
+    --------
+    >>> lammps_command("lmp", Path("relax.in"), {"dt": 0.01})[-3:]
+    ['-var', 'dt', '0.01']
+    """
+    words = shlex.split(lammps)
+    if not words:
+        raise ValidationError(f"the LAMMPS command is empty: {lammps!r}")
+    command = [*words, "-in", str(script), "-nocite", "-screen", "none"]
+    command += ["-log", "log.lammps"]
+    for name, value in variables.items():
+        command += ["-var", name, str(value)]
+    return command
+
+
+def record_options(
+    path: Path,
+    options: dict[str, Any],
+    *,
+    defaults: Mapping[str, Any] | None = None,
+    normalise: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> None:
+    """Write the options of an output directory's first invocation, or refuse others.
+
+    Written before any run starts, so that the runs of an invocation that
+    failed or was stopped are never reused under other options (D-016).
+
+    Parameters
+    ----------
+    path : Path
+        The record, options.json in the output directory (made if missing).
+    options : dict[str, Any]
+        The present invocation's options, JSON values.
+    defaults : Mapping[str, Any], optional
+        What a record made before an option existed stands for.
+    normalise : Callable, optional
+        Applied to the recorded options before they are compared, e.g. to
+        round them as the present ones are; it may raise ValidationError.
+
+    Raises
+    ------
+    ValidationError
+        If the record exists and is not a readable JSON object, or it records
+        other options (the message lists them, recorded and present).
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     record_options(Path(tmp) / "options.json", {"dt": 0.01})
+    ...     record_options(Path(tmp) / "options.json", {"dt": 0.01})
+    ...     try:
+    ...         record_options(Path(tmp) / "options.json", {"dt": 0.02})
+    ...     except ValidationError as exc:
+    ...         print(str(exc).split(" (")[1])
+    recorded, now): {'dt': (0.01, 0.02)}; use another --out
+    """
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, options)
+        return
+    recorded = read_json(path)
+    if recorded is None:
+        raise ValidationError(
+            f"{path} is not a readable JSON object; use another --out"
+        )
+    recorded = {**(defaults or {}), **recorded}
+    if normalise is not None:
+        recorded = normalise(recorded)
+    changed = {
+        k: (recorded.get(k), v) for k, v in options.items() if recorded.get(k) != v
+    }
+    if changed:
+        raise ValidationError(
+            f"{path} was made with other options (recorded, now): {changed}; "
+            "use another --out"
+        )
+
+
+@contextmanager
+def output_lock(out: Path) -> Iterator[None]:
+    """Hold an output directory for one invocation; refuse a second one.
+
+    The lock is an advisory lock (``fcntl.flock``) on ``out/.lock``, which
+    the operating system releases when the process ends, however it ends:
+    a killed invocation leaves no stale lock.
+
+    Parameters
+    ----------
+    out : Path
+        The output directory; made if missing.
+
+    Raises
+    ------
+    ValidationError
+        If another process holds the directory.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     with output_lock(Path(tmp) / "out"):
+    ...         (Path(tmp) / "out").is_dir()
+    True
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / LOCK).open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValidationError(
+                f"{out} is in use by another invocation; wait for it to end"
+            ) from None
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
