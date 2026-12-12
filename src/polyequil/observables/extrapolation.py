@@ -180,6 +180,7 @@ def small_k_limit(
     if "k_max" in parameters:
         raise ValidationError("k_max is set to k_fit; do not pass it")
     _fit_mask(np.zeros(1), k_fit, require_two=False)
+    k_fit = float(k_fit)  # D-200: the observable sees the float, whatever came in
     if isinstance(item, WindowData):
         source = window_mean(
             item,
@@ -219,7 +220,10 @@ def _fit_mask(
     k: NDArray[np.float64], k_fit: float, *, require_two: bool = True
 ) -> NDArray[np.bool_]:
     """Return the shells with 0 < k <= k_fit; validate k_fit and the count."""
-    valid = isinstance(k_fit, (int, float)) and not isinstance(k_fit, bool)
+    # D-200: NumPy scalars (from an array of k_fit) are real numbers too.
+    valid = isinstance(k_fit, (int, float, np.integer, np.floating)) and not (
+        isinstance(k_fit, (bool, np.bool_))
+    )
     if not valid or not np.isfinite(k_fit) or k_fit <= 0:
         raise ValidationError(f"k_fit must be positive and finite, got {k_fit!r}")
     inside: NDArray[np.bool_] = (k > 0.0) & (k <= k_fit * (1.0 + K_FIT_RELATIVE_SLACK))

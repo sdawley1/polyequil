@@ -1495,3 +1495,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a run set prepared without what that key was meant to say, unnoticed.
 - **Regression test:** `test_regression_D187_an_unknown_key_of_a_preparation_is_refused` and the property test `test_a_preparation_takes_only_its_options` (pinned by `@example(key="x")`), tests/test_study_matrix.py
 - **Fix:** a preparation table may hold only `options`; any other key is refused, named.
+
+## D-200 — `small_k_limit` and `fit_small_k` refuse a NumPy integer or float32 `k_fit`
+- **Found:** 2026-12-12, while planning the S0 sensitivity to k_fit (WP5, P10)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/extrapolation.py:222 (`_fit_mask`, the `isinstance(k_fit, (int, float))` test), and `small_k_limit`, which passed `k_fit` on to the observable as `k_max` unchanged
+- **Symptom:** a valid `k_fit` of a NumPy integer or float32 type was refused with a message saying it is not positive and finite; `np.float64` passed only because it subclasses `float`.
+- **Repro:** `small_k_limit(chain_frame(0, box_length=20.0), frame_observable=structure_factor, k_fit=np.int64(2))` → `ValidationError: k_fit must be positive and finite, got np.int64(2)`; the same for `np.float32(1.5)`.
+- **Impact:** refused, never a wrong number; any caller taking k_fit from an integer or float32 array (a scan over `np.arange(...)`). heteromorph: not ported code, no counterpart.
+- **Regression test:** tests/test_extrapolation.py::test_regression_D200_numpy_scalar_k_fit_is_accepted and the property test `test_k_fit_of_any_real_scalar_type_gives_the_float_result` (pinned by `@example(np.int64, 2)`)
+- **Fix:** `_fit_mask` accepts `np.integer` and `np.floating` and refuses `np.bool_` as well as `bool`; `small_k_limit` passes `float(k_fit)` to the observable, so `reciprocal_shells` (D-201) sees a float.

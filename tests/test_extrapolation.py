@@ -2,7 +2,7 @@ import functools
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
@@ -138,3 +138,45 @@ def test_non_positive_shell_counts_raise():
     counts[0] = 0
     with pytest.raises(ValidationError, match="positive"):
         fit_small_k(shells.shell_k, np.ones(counts.size), counts, k_fit=1.0)
+
+
+# ----- D-200: NumPy scalar k_fit -----
+
+
+def test_regression_D200_numpy_scalar_k_fit_is_accepted():
+    """D-200: a NumPy integer or float32 k_fit was refused as not positive."""
+
+    def fit(k_fit):
+        return small_k_limit(
+            CONFIG, frame_observable=fx.quadratic_shells, k_fit=k_fit, s0=0.27, a=1.3
+        )
+
+    assert fit(np.int64(1)) == fit(1.0)
+    assert fit(np.float32(1.5)) == fit(1.5)
+    repro = small_k_limit(CONFIG, frame_observable=structure_factor, k_fit=np.int64(2))
+    assert repro == small_k_limit(CONFIG, frame_observable=structure_factor, k_fit=2.0)
+    shells = reciprocal_shells(CONFIG.box, 2.0, include_zero=False)
+    values = 0.27 + 1.3 * shells.shell_k**2
+    np.testing.assert_array_equal(
+        fit_small_k(shells.shell_k, values, shells.shell_counts, k_fit=np.int64(2)),
+        fit_small_k(shells.shell_k, values, shells.shell_counts, k_fit=2.0),
+    )
+    for flag in (True, np.True_):
+        with pytest.raises(ValidationError, match="k_fit"):
+            fit(flag)
+
+
+@given(
+    st.sampled_from([int, float, np.int32, np.int64, np.float32, np.float64]),
+    st.sampled_from([1, 2]),
+)
+@example(np.int64, 2)
+def test_k_fit_of_any_real_scalar_type_gives_the_float_result(kind, value):
+    """D-200: the type of a valid k_fit does not change the fit."""
+
+    def fit(k_fit):
+        return small_k_limit(
+            CONFIG, frame_observable=fx.quadratic_shells, k_fit=k_fit, s0=0.27, a=1.3
+        )
+
+    assert fit(kind(value)) == fit(float(value))
