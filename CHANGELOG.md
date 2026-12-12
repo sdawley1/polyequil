@@ -77,6 +77,24 @@ version and date.
   windows whose box changes between frames (D-155) and time grids too fine
   for the lag tolerance (D-156). Conventions `MSD`, `MSD_KINDS`,
   `END_TO_END_AUTOCORRELATION` and `LAG_RELATIVE_TOLERANCE`. (WP5, #47)
+- `polyequil.observables.relaxation`: `crossing_time` (where each replica's
+  curve first reaches a level, interpolated inside its bracketing lags,
+  never extrapolated; the statuses `crossed`, `not_reached` and
+  `before_first_lag` with bounds, and an error bar from the replicas only
+  when every one crossed), `chain_relaxation_time` (tau*: g3 reaches
+  <R_g^2>) and `end_to_end_relaxation_time` (tau_ee: C_ee falls to 1/e) on
+  `evaluate_windows` results, and the Rouse check: `relaxation_time_scaling`
+  (nu of tau ~ N^nu against 2) and `rouse_end_to_end_autocorrelation` (the
+  exact C_ee of a discrete Rouse chain). Types `CrossingTime` and
+  `ScalingExponent`; conventions `CROSSING_INTERPOLATIONS`, `CROSSING_TIME`,
+  `END_TO_END_RELAXATION_LEVEL`, `CHAIN_RELAXATION_TIME`,
+  `END_TO_END_RELAXATION_TIME`, `ROUSE_END_TO_END_AUTOCORRELATION`,
+  `ROUSE_TIME_EXPONENT` and `RELAXATION_TIME_SCALING` (WP5, #PR).
+- `small_k_scan` fits S0 and a at several k_fit from one evaluation of the
+  shells, and `small_k_sensitivity` (type `SmallKSensitivity`) reports S0 per
+  k_fit with its across-replica error and the paired shift from the smallest
+  k_fit, flagged where it exceeds the t_(M-1) quantile at `DETECTION_Z`;
+  conventions `SMALL_K_SCAN` and `SMALL_K_SENSITIVITY` (WP5, #PR).
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)
   is branched twice at lambda = 0 (zero0, the reference, and zero1, the
