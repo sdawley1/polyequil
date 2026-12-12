@@ -10,6 +10,21 @@ version and date.
 
 ### Added
 
+- `polyequil.power_analysis` and the command `polyequil-power-analysis`: the
+  dense continuation of the power analysis. Every finished production of a
+  run set (any model; one temperature per invocation) is continued from its
+  final.restart with the production's force field, neighbour settings,
+  thermostat and timestep and a new Langevin seed
+  (`conventions.POWER_ANALYSIS_STAGE`), the step counter reset at the
+  parent's last state; frames `id mol type x y z ix iy iz` every
+  `--dump-every` (0.5 tau) for `--run-time` (500 tau), thermo every
+  `--thermo-every` (1 tau), each a whole number of the set's timesteps. Runs
+  go to `rep*/[T*/]power_analysis/` as `<set>_rep<NNN>[_T<T>]_power_analysis.h5`,
+  keeping the parent's root_seed and step; `options.json` (before any run),
+  the lock and the strict manifest `power_analysis.json` go to
+  `<set>/power_analysis[/T<T>]/`. A finished run is reused only if it was
+  made from this parent's final.restart (SHA-256) with this seed
+  (WP7, #PR).
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)
   is branched twice at lambda = 0 (zero0, the reference, and zero1, the
