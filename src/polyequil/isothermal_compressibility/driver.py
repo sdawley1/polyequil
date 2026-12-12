@@ -150,6 +150,7 @@ from polyequil.melts import runset
 # ============================================================
 
 HERE = Path(__file__).resolve().parent  # this directory: response.in
+RECORD = ("kappa_T", "kappa_T.json")  # a set's output folder and its last record
 DEFAULT_AGES: tuple[str, ...] = ("first", "mid", "last")
 DEFAULT_STRAINS: tuple[float, ...] = (0.01, 0.02)
 DISCARD: float = 50.0  # tau dropped after the density step

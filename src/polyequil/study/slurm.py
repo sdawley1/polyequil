@@ -168,6 +168,11 @@ def submission_script(jobs: Sequence[Job], out: Path) -> str:
     The plain way: it submits everything, done or not. ``polyequil-study
     submit`` is the way that skips what is done or queued.
 
+    Raises
+    ------
+    ValidationError
+        If a job depends on one that is not in jobs, or comes before it.
+
     Examples
     --------
     >>> from polyequil.study.matrix import Resources
@@ -183,6 +188,12 @@ def submission_script(jobs: Sequence[Job], out: Path) -> str:
              "set -euo pipefail"]  # fmt: skip
     for number, job in enumerate(jobs):
         flags = "--parsable"
+        missing = [name for name in job.depends if index.get(name, number) >= number]
+        if missing:
+            raise ValidationError(
+                f"job {job.name} depends on {', '.join(missing)}, which is not "
+                "among the jobs before it"
+            )
         if job.depends:
             ids = ":".join(f"$id_{index[name]}" for name in job.depends)
             flags += f" --dependency=afterok:{ids}"
@@ -223,14 +234,13 @@ def sbatch(
     Off a cluster there is no sbatch to run:
 
     >>> import os
-    >>> before = os.environ.get("PATH", "")
-    >>> os.environ["PATH"] = ""
-    >>> try:
-    ...     sbatch(Path("melt.slurm"))
-    ... except ValidationError as error:
-    ...     print(str(error).split(":")[0])
+    >>> from unittest import mock
+    >>> with mock.patch.dict(os.environ, {"PATH": ""}):  # no SLURM here
+    ...     try:
+    ...         sbatch(Path("melt.slurm"))
+    ...     except ValidationError as error:
+    ...         print(str(error).split(":")[0])
     cannot run sbatch for melt.slurm
-    >>> os.environ["PATH"] = before
     """
     command = ["sbatch", "--test-only" if test_only else "--parsable"]
     if depends:
@@ -266,14 +276,13 @@ def queued(user: str | None = None) -> dict[str, str]:
     Examples
     --------
     >>> import os
-    >>> before = os.environ.get("PATH", "")
-    >>> os.environ["PATH"] = ""
-    >>> try:
-    ...     queued("someone")
-    ... except ValidationError as error:
-    ...     print(str(error).split(":")[0])
+    >>> from unittest import mock
+    >>> with mock.patch.dict(os.environ, {"PATH": ""}):  # no SLURM here
+    ...     try:
+    ...         queued("someone")
+    ...     except ValidationError as error:
+    ...         print(str(error).split(":")[0])
     cannot run squeue
-    >>> os.environ["PATH"] = before
     """
     command = ["squeue", "-h", "-u", user or getpass.getuser(), "-o", "%i %T"]
     try:
@@ -301,14 +310,13 @@ def scancel(job_id: str) -> None:
     Examples
     --------
     >>> import os
-    >>> before = os.environ.get("PATH", "")
-    >>> os.environ["PATH"] = ""
-    >>> try:
-    ...     scancel("1000")
-    ... except ValidationError as error:
-    ...     print(str(error).split(":")[0])
+    >>> from unittest import mock
+    >>> with mock.patch.dict(os.environ, {"PATH": ""}):  # no SLURM here
+    ...     try:
+    ...         scancel("1000")
+    ...     except ValidationError as error:
+    ...         print(str(error).split(":")[0])
     cannot run scancel for job 1000
-    >>> os.environ["PATH"] = before
     """
     try:
         done = subprocess.run(

@@ -64,9 +64,9 @@ Andrea Aude
 import argparse
 import hashlib
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
-from typing import Any
 
 # ----- local -----
 from polyequil._run import read_json, write_json
@@ -363,9 +363,7 @@ def _submit(
     done = {job.name for job in jobs if matrix.is_done(job, study.replicas)}
     if a.test_only:
         for job in (job for job in jobs if job.name not in done):
-            test = _call(
-                lambda job=job: slurm.sbatch(out / job.script, test_only=True), job
-            )
+            test = _call(partial(slurm.sbatch, out / job.script, test_only=True), job)
             print(f"{job.name}: {test}", flush=True)
         return
     record = _record(out)
@@ -453,14 +451,13 @@ def _submit_one(job: Job, out: Path, parents: list[str], dry_run: bool) -> str:
     return job_id
 
 
-def _call(submit: Any, job: Job) -> str:
+def _call(submit: Callable[[], str], job: Job) -> str:
     """Return what an sbatch call returns, or exit 1 with its error."""
     try:
-        result: str = submit()
+        return submit()
     except ValidationError as error:
         print(f"polyequil-study: {job.name}: {error}", file=sys.stderr, flush=True)
         raise SystemExit(1) from None
-    return result
 
 
 def _locks(job: Job) -> list[str]:

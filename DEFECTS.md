@@ -1053,7 +1053,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 ## D-125 — the response commands leave their LAMMPS runs behind on SIGTERM
 - **Found:** 2026-12-12, while writing the SLURM job template (WP10, polyequil-study); not a regression
 - **Status:** open
-- **Where:** src/polyequil/isothermal_compressibility/driver.py, src/polyequil/orientational_susceptibility/driver.py, src/polyequil/power_analysis/driver.py, src/polyequil/artifact_response/driver.py (no SIGTERM handler; the melt driver has one, `_Session.on_signal`)
+- **Where:** src/polyequil/isothermal_compressibility/driver.py:831, src/polyequil/orientational_susceptibility/driver.py:480, src/polyequil/power_analysis/driver.py:503, src/polyequil/artifact_response/driver.py:747 (`main`: no SIGTERM handler; the melt driver has one, src/polyequil/melts/driver.py:555 `_Session.on_signal`)
 - **Symptom:** SIGTERM (what `sbatch --signal=B:TERM@120` and the job script's trap send before a time limit) ends the Python process at once with the default action; the LAMMPS subprocesses it started keep running, unwatched, until SLURM kills the job at the limit. The flock of `output_lock` is released by the kernel, so no stale lock is left, and an unfinished run is run again by the next invocation (a run is finished only with final.restart and exit status 0).
 - **Repro:** `polyequil-kappa-t <set> --lammps <lmp> &`, then `kill -TERM %1` while a run is going: the `lmp` processes are still in `ps`.
 - **Impact:** wasted core time between the signal and the job's end (at most the 120 s of the template), and LAMMPS still writing files of a run the next invocation starts again; no wrong number found. Outside SLURM, Ctrl-C reaches the whole process group and stops the runs.
@@ -1062,18 +1062,18 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-126 — polyequil-kappa-t's main takes no argument list
 - **Found:** 2026-12-12, while checking the commands' parsers for the study driver (WP10); not a regression
-- **Status:** fixed elsewhere (duplicate): PR #43, with the D-039 fix, gives `polyequil.isothermal_compressibility.driver.main(argv=None)`; not yet on this branch, and no code of the study depends on it (it uses the parser)
-- **Where:** src/polyequil/isothermal_compressibility/driver.py (`main()` reads `sys.argv` only)
+- **Status:** open (no code of the study depends on it: it uses the parser)
+- **Where:** src/polyequil/isothermal_compressibility/driver.py:831 (`main()` reads `sys.argv` only)
 - **Symptom:** every other command's entry point is `main(argv: Sequence[str] | None = None)`; `polyequil-kappa-t`'s cannot be called in-process with an argument list, so tests and drivers must patch `sys.argv` or use the private `_parser`.
 - **Repro:** `from polyequil.isothermal_compressibility.driver import main; main(["--help"])`: TypeError.
 - **Impact:** an inconsistent public contract; no wrong result.
-- **Regression test:** see D-039 / #43
-- **Fix:** #43: `main(argv=None)` passing argv to `parse_args`, as the other commands do.
+- **Regression test:** none yet
+- **Fix:** pending in PR #43 (`main(argv=None)`)
 
 ## D-127 — the study accepts chi's and the artifacts' piloted defaults for stiffer chains
 - **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S1); never released
 - **Status:** fixed
-- **Where:** src/polyequil/study/matrix.py (`PILOT_CELL` was (kg, 50) at any stiffness; `_check_cell`)
+- **Where:** src/polyequil/study/matrix.py:120 (`PILOT_CELL` was (kg, 50) at any stiffness), :882 (`_check_cell`)
 - **Symptom:** a Kremer-Grest cell of N = 50 with `kappa = [2.5]` was accepted without `--discard` for chi or `--production` for the artifacts, although chi's 9000 tau is three Rouse times at k_theta = 1.5 ("too short for longer or stiffer chains") and the relaxation was piloted at k_theta = 0 and 1.5 only.
 - **Repro:** the example study with `kappa = [2.5]`: 10 jobs, no error.
 - **Impact:** chi measured after about 2 instead of 3 Rouse times at k_theta = 2.5, by a default the study claims not to invent.
@@ -1083,7 +1083,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 ## D-128 — chi is accepted with a multi-rank launcher or Kokkos/GPU suffixes it cannot run
 - **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S4); never released
 - **Status:** fixed
-- **Where:** src/polyequil/study/matrix.py (`ACCELERATORS`, `_check_study`)
+- **Where:** src/polyequil/study/matrix.py:129 (`ACCELERATORS`), :837 (`_check_study`)
 - **Symptom:** `launcher = "srun --exact -n 4"` without the plugin was accepted, but the Python field raises "runs on one MPI process only" (orientational_susceptibility/field.py), so every chi run dies after the melts; `-sf kk/host`, `-suffix kk/device`, `-sf hybrid gpu omp`, `-sf hybrid kk omp` and `-pk gpu` passed the accelerator check.
 - **Repro:** the default study with `launcher = "srun --exact -n 4"`, `cores_per_run = 4`, `plugin = ""`: accepted.
 - **Impact:** a day of queue lost per chi job; no wrong number (LAMMPS stops).
@@ -1093,7 +1093,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 ## D-129 — a cell's temperatures are not checked against its thermal history
 - **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S5); never released
 - **Status:** fixed
-- **Where:** src/polyequil/study/matrix.py (`_check_cell` checked only that temperatures were given)
+- **Where:** src/polyequil/study/matrix.py:882 (`_check_cell` checked only that temperatures were given; now :987 `_history_steps`)
 - **Symptom:** Grest with `--history isothermal --temperature 0.6` and `temperatures = [0.5]` gave five jobs; the branches would fail on the cluster (`runset.productions` refuses a temperature the set lacks), after the melt.
 - **Repro:** `GREST_CELL` of tests/test_study_matrix.py with `temperatures = [0.5]`: accepted.
 - **Impact:** failed jobs after a long melt; nothing read at a wrong temperature.
@@ -1103,7 +1103,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 ## D-130 — the wall-time estimate ignores the options, the timestep, the history and chi's Python field
 - **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S2 and S3); never released
 - **Status:** fixed
-- **Where:** src/polyequil/study/matrix.py (`STEPS_PER_PARENT`, fixed N = 50 Kremer-Grest numbers; the parsed options were discarded)
+- **Where:** src/polyequil/study/matrix.py:1017 (`_steps`, which replaced `STEPS_PER_PARENT`, fixed N = 50 Kremer-Grest numbers; the parsed options were discarded)
 - **Symptom:** a Grest chi job with `--discard 20000` at dt = 0.005 was estimated as Kremer-Grest's 3.1 h instead of 9.9 h (and three times that with the Python field); the switch-on and history of a melt were not counted; kappa-t's run time `max(1e7 / beads, 200)` was taken as 2000 tau for any system (8 times too high at 1000 chains); the example's 324 core-hours were about 730.
 - **Repro:** the example's commented Grest cell, `polyequil-study plan`.
 - **Impact:** time limits chosen from the estimate too short (jobs resubmitted) or too long (queue priority); no physics affected.
@@ -1113,7 +1113,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 ## D-131 — submit resubmits a job that finishes while squeue is being asked
 - **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S1); never released
 - **Status:** fixed
-- **Where:** src/polyequil/study/driver.py (`_submit` checked the disk, then asked squeue)
+- **Where:** src/polyequil/study/driver.py:343 (`_submit` checked the disk, then asked squeue)
 - **Symptom:** a job that ended between the two looked neither done (checked before) nor queued (gone from squeue) and was submitted again.
 - **Repro:** after a full submit, an squeue stand-in that finishes both melts when it is asked and lists only the four children: `N50_k0.0_fjc-melt: submitted (job 1006)`.
 - **Impact:** a duplicate job (the command then finds nothing to do, or, for a set still being extended, two invocations on one set: the second exits 1 on the locks).
@@ -1123,7 +1123,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 ## D-132 — a queued child keeps its dependency on a parent that ended and is submitted again
 - **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S2); never released
 - **Status:** fixed
-- **Where:** src/polyequil/study/driver.py (`_submit` kept every queued job as it was)
+- **Where:** src/polyequil/study/driver.py:343 (`_submit` kept every queued job as it was; now :391 `_kept`, :407 `_cancel`)
 - **Symptom:** after a melt ended without its output while its children were pending on its id, `submit` resubmitted the melt and reported the children as PENDING; they waited on the dead id, and `--kill-on-invalid-dep` then removed them, so a third `submit` was needed.
 - **Repro:** squeue lists only `1001 PENDING; 1002 PENDING` (the melt 1000 has ended): melt resubmitted as 1006, children left on 1000.
 - **Impact:** a lost round of the queue, reported as success.
@@ -1133,7 +1133,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 ## D-133 — an unreadable or misshapen jobs.json ends submit and status in a traceback
 - **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S3); never released
 - **Status:** fixed
-- **Where:** src/polyequil/study/driver.py (`_record` raised outside any handler, and read any JSON object)
+- **Where:** src/polyequil/study/driver.py:295 (`_record` raised outside any handler, and read any JSON object), :93 (`main`)
 - **Symptom:** a truncated `jobs.json` gave an uncaught `ValidationError`, and `{"jobs": {"name": "1000"}}` an `AttributeError`, after `submit` had rewritten every script.
 - **Repro:** write either text to `<out>/jobs.json`, then `polyequil-study submit study.toml --out <out>`.
 - **Impact:** a traceback instead of the documented exit status 2; no job submitted wrongly.
@@ -1143,9 +1143,39 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 ## D-134 — the job script can differ from what the template and the study say
 - **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S4, S5 and S6); never released
 - **Status:** fixed
-- **Where:** src/polyequil/study/slurm.py (`JobTemplate.pattern` took `[a-z_]+` only; `render` removed `@{key}\n` anywhere), src/polyequil/study/matrix.py (`_site`)
+- **Where:** src/polyequil/study/slurm.py:81 (`JobTemplate.pattern` took `[a-z_]+` only), :92 (`render` removed `@{key}\n` anywhere), src/polyequil/study/matrix.py:725 (`_site`)
 - **Symptom:** `@{Account}`, `@{cpus-per-task}` and `@{name1}` in a user's template were left in the script, contrary to the docstring; with an empty value, `X=@{setup}\nnext` became `X=next` and `@@{modules}\nnext` became `@next`; `account = "acct\ntouch /tmp/x"` wrote a command into the `#SBATCH` block, after which sbatch ignores the remaining directives; `modules = ["a; echo hi"]` ran `echo`.
 - **Repro:** `slurm.render(job, study, out, template="A @{Account} @{name}")` returned `"A @{Account} <name>"`.
 - **Impact:** a misspelt option or a dropped directive in a job, unnoticed until it ran.
 - **Regression test:** `test_regression_D134_misspelt_placeholders_and_line_joins_are_refused` and the property tests `test_a_template_renders_with_no_placeholder_left_or_is_refused` and `test_a_site_string_with_a_line_break_is_refused` (pinned by `@example`), tests/test_study_slurm.py
 - **Fix:** any `@{...}` is a placeholder (an unknown one is refused); a line is removed only when it consists of an empty placeholder; a newline or carriage return in `account`, `partition`, `mem_per_cpu`, `sbatch` or `modules` is refused, and module names are quoted.
+
+## D-185 — unbalanced quotes in the LAMMPS flags or launcher end plan in a traceback
+- **Found:** 2026-12-12, standards review of polyequil-study (WP10, P4, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:172 (`Lammps.command` split `flags` and `launcher` with `shlex.split`, unchecked)
+- **Symptom:** `flags = "-sf 'opt"` or `launcher = "srun '"` raised a bare `ValueError: No closing quotation` from `study_from_table`, which `main` does not turn into a usage error.
+- **Repro:** the example study with `flags = "-sf 'opt"`, then `polyequil-study plan`.
+- **Impact:** a traceback instead of a message naming the key; nothing submitted.
+- **Regression test:** `test_regression_D185_unbalanced_quotes_in_lammps_strings_are_refused` and the property test `test_any_lammps_string_is_used_or_refused_naming_its_key` (pinned by `@example(text="-sf 'opt")`), tests/test_study_matrix.py
+- **Fix:** `Lammps.__post_init__` splits both and raises `ValidationError` naming `lammps.flags` or `lammps.launcher`.
+
+## D-186 — the study's types and functions accept bad input or raise bare KeyErrors
+- **Found:** 2026-12-12, standards review of polyequil-study (WP10, P4, S5); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:172 (`Lammps`), :215 (`Resources`), :518 (`output_file`); src/polyequil/study/slurm.py:165 (`submission_script`)
+- **Symptom:** `Resources("25 hours", 0, 0, 0, "")` was accepted (`cores == 0`) and rendered as `#SBATCH --time=25 hours`; `Lammps("", ...)` was accepted; `output_file` of an unknown stage and `submission_script` of a job whose parent is not before it raised `KeyError`.
+- **Repro:** `slurm.submission_script(jobs[1:], out)` of the default study: `KeyError: 'N50_k0.0_fjc-melt'`.
+- **Impact:** only for callers of the Python API (the command builds these through `study_from_table`); a wrong script or a traceback, no wrong number.
+- **Regression test:** `test_regression_D186_the_studys_types_and_functions_refuse_bad_input` (tests/test_study_matrix.py) and `test_regression_D186_submit_sh_refuses_a_parent_outside_the_jobs` (tests/test_study_slurm.py); the property tests `test_resources_are_valid_or_refused` (pinned by `@example(time="25 hours", counts=(0, 0, 0))`) and `test_submit_sh_is_written_iff_every_parent_comes_first` (pinned by `@example(order=[1, 0, 2, 3, 4, 5])`)
+- **Fix:** `Lammps` and `Resources` check their values in `__post_init__`; `output_file` and `submission_script` raise `ValidationError` naming the stage or the parent.
+
+## D-187 — a misspelt key of a preparation table is ignored
+- **Found:** 2026-12-12, standards review of polyequil-study (WP10, P4, N2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:789 (`_preparation`; the tables were read with `_get` only)
+- **Symptom:** a key beside `options`, such as `protocol = "auhl2003"` written as if it were a melt option, was accepted and ignored (every other table of the study file refuses unknown keys).
+- **Repro:** the default study table with `preparation.crude.x = 1`: accepted.
+- **Impact:** a run set prepared without what that key was meant to say, unnoticed.
+- **Regression test:** `test_regression_D187_an_unknown_key_of_a_preparation_is_refused` and the property test `test_a_preparation_takes_only_its_options` (pinned by `@example(key="x")`), tests/test_study_matrix.py
+- **Fix:** a preparation table may hold only `options`; any other key is refused, named.

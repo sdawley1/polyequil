@@ -348,14 +348,16 @@ def test_the_written_melt_script_makes_a_finished_set(tmp_path, monkeypatch):
 
 
 def test_every_shipped_file_is_inside_the_package():
-    """hatch's wheel rule takes src/polyequil whole: templates and examples
-    ship only if they live there (and are not .py)."""
-    package = Path(driver.__file__).resolve().parent
+    """hatch's wheel rule takes src/polyequil whole: the template and the
+    example ship only while that rule stands and they live there."""
+    repo = Path(__file__).resolve().parents[1]
+    config = tomllib.loads((repo / "pyproject.toml").read_text())
+    assert config["tool"]["hatch"]["build"]["targets"]["wheel"] == {
+        "packages": ["src/polyequil"]
+    }
+    package = repo / "src" / "polyequil"
     for path in (slurm.TEMPLATE, driver.EXAMPLE):
-        assert path.is_file() and package in path.parents and path.suffix != ".py"
-    for path in package.parents[0].rglob("*"):
-        if path.suffix in (".in", ".slurm", ".toml"):
-            assert package.parents[0] in path.parents
+        assert path.is_file() and package in path.resolve().parents
 
 
 def test_a_lock_left_by_a_killed_melt_is_named(tmp_path, slurm_bin, capsys):

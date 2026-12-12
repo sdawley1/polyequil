@@ -25,36 +25,15 @@ OUT = Path("/scratch/gpfs/someone/jobs")
 LMP = "'/opt/lammps/bin/lmp -sf omp -pk omp 1'"  # as shlex quotes it
 
 
-def default_jobs(tmp_path, **sections):
-    table = study_table(tmp_path / "runs", **sections)
-    study = matrix.study_from_table(table)
-    return study, matrix.jobs(study)
-
-
-# ============================================================
-# the rendered script
-# ============================================================
-
-
-def test_a_rendered_job_is_the_golden_script(tmp_path):
-    site = {"account": "acct", "partition": "cpu", "modules": ["anaconda3/2024.6"],
-            "setup": ["conda activate pe"], "sbatch": ["--mail-type=FAIL"]}  # fmt: skip
-    table = study_table(tmp_path / "runs", site=site)
-    table["resources"]["kappa-t"]["mem_per_cpu"] = "2G"
-    study = matrix.study_from_table(table)
-    job = matrix.jobs(study)[6]
-    runs = tmp_path / "runs"
-    text = slurm.render(job, study, OUT)
-    assert (
-        text
-        == f"""\
+# The kappa-t job of test_a_rendered_job_is_the_golden_script, as rendered.
+GOLDEN = """\
 #!/bin/bash
 #SBATCH --job-name=N50_k1.5_fjc-kappa-t
 #SBATCH --time=1-00:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
-#SBATCH --output={OUT}/logs/%x-%j.out
+#SBATCH --output={out}/logs/%x-%j.out
 #SBATCH --kill-on-invalid-dep=yes
 #SBATCH --signal=B:TERM@120
 #SBATCH --account=acct
@@ -90,7 +69,7 @@ mkdir -p {runs}
 cd {runs}
 child=
 trap '[ -n "$child" ] && kill -TERM "$child" 2>/dev/null; true' TERM
-polyequil-kappa-t {runs}/N50_k1.5_fjc --lammps {LMP} --jobs 16 &
+polyequil-kappa-t {runs}/N50_k1.5_fjc --lammps {lmp} --jobs 16 &
 child=$!
 status=0
 wait "$child" || status=$?
@@ -101,7 +80,29 @@ while kill -0 "$child" 2>/dev/null; do
 done
 exit "$status"
 """
-    )
+
+
+def default_jobs(tmp_path, **sections):
+    table = study_table(tmp_path / "runs", **sections)
+    study = matrix.study_from_table(table)
+    return study, matrix.jobs(study)
+
+
+# ============================================================
+# the rendered script
+# ============================================================
+
+
+def test_a_rendered_job_is_the_golden_script(tmp_path):
+    site = {"account": "acct", "partition": "cpu", "modules": ["anaconda3/2024.6"],
+            "setup": ["conda activate pe"], "sbatch": ["--mail-type=FAIL"]}  # fmt: skip
+    table = study_table(tmp_path / "runs", site=site)
+    table["resources"]["kappa-t"]["mem_per_cpu"] = "2G"
+    study = matrix.study_from_table(table)
+    job = matrix.jobs(study)[6]
+    runs = tmp_path / "runs"
+    text = slurm.render(job, study, OUT)
+    assert text == GOLDEN.format(out=OUT, runs=runs, lmp=LMP)
 
 
 def test_empty_site_entries_leave_their_lines_out(tmp_path):
@@ -155,36 +156,6 @@ def test_white_space_in_the_output_directory_is_refused(tmp_path):
     study, jobs = default_jobs(tmp_path)
     with pytest.raises(ValidationError, match="white space"):
         slurm.render(jobs[0], study, Path("/scratch/my jobs"))
-
-
-# ============================================================
-# SLURM times
-# ============================================================
-
-
-@pytest.mark.parametrize(
-    ("text", "seconds"),
-    [("30", 1800), ("30:15", 1815), ("2:00:00", 7200), ("1-0", 86_400),
-     ("1-02:03", 93_780), ("1-02:03:04", 93_784)],
-)  # fmt: skip
-def test_slurm_times_are_read_as_sbatch_reads_them(text, seconds):
-    assert matrix.time_seconds(text) == seconds
-
-
-@given(st.integers(0, 30), st.integers(0, 23), st.integers(0, 59), st.integers(0, 59))
-@example(0, 0, 0, 0)
-def test_a_formatted_time_reads_back(days, hours, minutes, seconds):
-    total = ((days * 24 + hours) * 60 + minutes) * 60 + seconds
-    assert (
-        matrix.time_seconds(f"{days}-{hours:02d}:{minutes:02d}:{seconds:02d}") == total
-    )
-    assert matrix.time_seconds(f"{days * 24 + hours}:{minutes}:{seconds}") == total
-
-
-@pytest.mark.parametrize("text", ["", "1:2:3:4", "a", "1-", "-1"])
-def test_a_bad_time_is_refused(text):
-    with pytest.raises(ValidationError, match="time"):
-        matrix.time_seconds(text)
 
 
 # ============================================================
@@ -353,3 +324,26 @@ def test_submit_sh_drops_the_cluster_of_a_multi_cluster_id(tmp_path):
                         "LOG": str(tmp_path / "log")}  # fmt: skip
     subprocess.run(["bash"], input=text, text=True, env=env, check=True)
     assert "--dependency=afterok:42 " in (tmp_path / "log").read_text()
+
+
+def test_regression_D186_submit_sh_refuses_a_parent_outside_the_jobs(tmp_path):
+    _, jobs = default_jobs(tmp_path)
+    with pytest.raises(ValidationError, match=r"N50_k0\.0_fjc-melt"):
+        slurm.submission_script(jobs[1:], OUT)  # the first melt left out
+
+
+@given(order=st.permutations(range(6)))
+@example(order=[1, 0, 2, 3, 4, 5])  # a branch before its melt
+def test_submit_sh_is_written_iff_every_parent_comes_first(order):
+    jobs = matrix.jobs(matrix.study_from_table(study_table(Path("/r"))))[:6]
+    ordered = [jobs[i] for i in order]
+    seen: set[str] = set()
+    valid = True
+    for job in ordered:
+        valid &= all(name in seen for name in job.depends)
+        seen.add(job.name)
+    if valid:
+        assert slurm.submission_script(ordered, OUT).count("sbatch ") == 6
+    else:
+        with pytest.raises(ValidationError, match="depends on"):
+            slurm.submission_script(ordered, OUT)

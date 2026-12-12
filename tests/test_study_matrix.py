@@ -16,6 +16,7 @@ from hypothesis import strategies as st
 
 from polyequil.artifact_response import analysis as artifacts_analysis
 from polyequil.artifact_response import driver as artifacts_driver
+from polyequil.artifact_response._manifest import MANIFEST as ARTIFACTS_MANIFEST
 from polyequil.errors import FormatError, ValidationError
 from polyequil.isothermal_compressibility import driver as kappa_t_driver
 from polyequil.melts import driver as melt_driver
@@ -23,7 +24,8 @@ from polyequil.melts.models import grest, hsu_kremer, kg
 from polyequil.orientational_susceptibility import driver as chi_driver
 from polyequil.power_analysis import driver as power_driver
 from polyequil.study import matrix
-from tests.conftest import STUDY_STAGES, make_run_set, study_table
+from tests.conftest import GREST_CELL, STUDY_STAGES, make_run_set, study_table
+from tests.strategies import study_tables
 
 RUNS = Path("/scratch/gpfs/someone/study")
 MODELS = {"kg": kg.MODEL, "grest": grest.MODEL, "hsu_kremer": hsu_kremer.MODEL}
@@ -33,28 +35,6 @@ PARSERS = {
     "polyequil-power-analysis": power_driver._parser,
     "polyequil-artifacts": artifacts_driver._parser,
     "polyequil-artifacts-analyse": artifacts_analysis._analyse_parser,
-}
-GREST_CELL = {
-    "model": "grest",
-    "kappa": [1.5],
-    "n_beads": 50,
-    "n_chains": 100,
-    "preparation": ["crude"],
-    "temperatures": [0.6],
-    "options": {
-        "melt": [
-            "--history",
-            "isothermal",
-            "--temperature",
-            "0.6",
-            "--switch-time",
-            "1000",
-            "--hold-time",
-            "1000",
-        ],
-        "chi": ["--discard", "6000"],
-        "artifacts": ["--production", "3000"],
-    },
 }
 
 
@@ -176,31 +156,6 @@ def test_jobs_parallel_inside_a_job_are_its_cores_over_the_cores_of_a_run():
 # ============================================================
 
 
-@st.composite
-def study_tables(draw):
-    """Random valid studies of Kremer-Grest and Grest cells."""
-    stages = draw(st.lists(st.sampled_from(STUDY_STAGES[1:]), unique=True))
-    with_melt = draw(st.booleans())
-    stages = (["melt"] if with_melt else []) + stages
-    cells = []
-    for _ in range(draw(st.integers(1, 3))):
-        kappas = draw(st.lists(st.sampled_from([0.0, 0.5, 1.5, 2.5]), min_size=1,
-                               max_size=3, unique=True))  # fmt: skip
-        n_beads = draw(st.sampled_from([20, 50]))
-        preparations = draw(st.lists(st.sampled_from(["crude", "auhl2003"]),
-                                     min_size=1, unique=True))  # fmt: skip
-        cell = copy.deepcopy(GREST_CELL) if draw(st.booleans()) else {"model": "kg"}
-        cell |= {"kappa": kappas, "n_beads": n_beads, "n_chains": 100}
-        cell |= {"preparation": preparations}
-        cell.setdefault("options", {})
-        cell["options"] |= {"chi": ["--discard", "10"]}
-        cell["options"] |= {"artifacts": ["--production", "10"]}
-        cells.append(cell)
-    # one cell per (model, n_beads): two would make the same run sets
-    cells = list({(c["model"], c["n_beads"]): c for c in cells}.values())
-    return study_table(RUNS, cell=cells, study={"runs": str(RUNS), "stages": stages})
-
-
 def expected_count(table):
     stages = table["study"]["stages"]
     total = 0
@@ -211,12 +166,12 @@ def expected_count(table):
     return total
 
 
-@given(table=study_tables())
+@given(table=study_tables(RUNS))
 def test_the_matrix_has_the_product_of_its_level_counts(table):
     assert len(matrix.jobs(matrix.study_from_table(table))) == expected_count(table)
 
 
-@given(table=study_tables())
+@given(table=study_tables(RUNS))
 def test_the_job_graph_is_ordered_unique_and_closed(table):
     jobs = matrix.jobs(matrix.study_from_table(table))
     names = [job.name for job in jobs]
@@ -233,7 +188,7 @@ def test_the_job_graph_is_ordered_unique_and_closed(table):
         assert all(job.depends for job in jobs if job.stage != "melt")
 
 
-@given(table=study_tables())
+@given(table=study_tables(RUNS))
 def test_every_command_is_a_console_script_its_parser_accepts(table):
     """The test that keeps the job scripts from rotting: a renamed or removed
     option of any command fails here, not on the cluster."""
@@ -251,7 +206,7 @@ def test_every_command_is_a_console_script_its_parser_accepts(table):
         assert shlex.split(a.lammps)[:2] == ["/opt/lammps/bin/lmp", "-sf"]
 
 
-@given(table=study_tables())
+@given(table=study_tables(RUNS))
 def test_expansion_is_deterministic(table):
     once = matrix.jobs(matrix.study_from_table(table))
     assert once == matrix.jobs(matrix.study_from_table(copy.deepcopy(table)))
@@ -388,13 +343,13 @@ def test_a_melt_is_done_when_every_replica_finished(tmp_path):
 def test_a_branch_is_done_when_its_record_is_written(tmp_path):
     jobs = matrix.jobs(study_table_at(tmp_path, replicas=4))
     records = {
-        "kappa-t": "kappa_T/kappa_T.json",
-        "chi": "chi/chi.json",
-        "power-analysis": "power_analysis/power_analysis.json",
-        "artifacts": "artifacts/artifacts.json",
+        "kappa-t": kappa_t_driver.RECORD,
+        "chi": chi_driver.RECORD,
+        "power-analysis": (power_driver.STAGE, power_driver.MANIFEST),
+        "artifacts": (artifacts_driver.FOLDER, ARTIFACTS_MANIFEST),
     }
     for job in jobs[1:5]:
-        path = job.set_dir / records[job.stage]
+        path = job.set_dir.joinpath(*records[job.stage])
         assert matrix.output_file(job) == path
         assert not matrix.is_done(job, 4)
         path.parent.mkdir(parents=True)
@@ -604,3 +559,132 @@ def test_notes_warn_of_few_replicas_and_of_other_models():
     assert matrix.notes(study()) == []
     notes = matrix.notes(study(cell=[GREST_CELL]))
     assert any("grest" in note and "Kremer-Grest" in note for note in notes)
+
+
+# ============================================================
+# review fixes (standards): D-185 .. D-187
+# ============================================================
+
+
+@pytest.mark.parametrize("key", ["flags", "launcher"])
+def test_regression_D185_unbalanced_quotes_in_lammps_strings_are_refused(key):
+    """shlex.split raised a bare ValueError: a traceback from plan."""
+    with pytest.raises(ValidationError, match=rf"lammps\.{key}.*-sf 'opt"):
+        matrix.study_from_table(edited(("lammps", key), "-sf 'opt"))
+
+
+@given(text=st.text(alphabet="ab -'\"\\", max_size=8))
+@example(text="-sf 'opt")
+def test_any_lammps_string_is_used_or_refused_naming_its_key(text):
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        words = None
+    for key in ("flags", "launcher"):
+        table = edited(("lammps", key), text)
+        if words is None:
+            with pytest.raises(ValidationError, match=rf"lammps\.{key}"):
+                matrix.study_from_table(table)
+        elif key == "flags":  # a launcher is refused for chi without the plugin
+            command = matrix.study_from_table(table).lammps.command()
+            assert shlex.split(command)[1:] == words
+
+
+def test_regression_D186_the_studys_types_and_functions_refuse_bad_input():
+    """Resources("25 hours", 0, 0, 0, "") was accepted and rendered; an
+    unknown stage or parent raised a bare KeyError."""
+    with pytest.raises(ValidationError, match="25 hours"):
+        matrix.Resources("25 hours", 1, 1, 1, "")
+    with pytest.raises(ValidationError, match="cpus_per_task"):
+        matrix.Resources("1:00:00", 0, 1, 1, "")
+    with pytest.raises(ValidationError, match="binary"):
+        matrix.Lammps("", "", "", 1, 1, "")
+    hour = matrix.Resources("1:00:00", 1, 1, 1, "")
+    job = matrix.Job("s-x", "anneal", Path("/r/s"), (), (), (), hour, Path("s/x"), 0.0)
+    with pytest.raises(ValidationError, match="anneal"):
+        matrix.output_file(job)
+
+
+@given(
+    time=st.sampled_from(["1:00:00", "25 hours", "", "1-"]),
+    counts=st.tuples(st.integers(-1, 2), st.integers(-1, 2), st.integers(-1, 2)),
+)
+@example(time="25 hours", counts=(0, 0, 0))
+def test_resources_are_valid_or_refused(time, counts):
+    valid = time == "1:00:00" and min(counts) >= 1
+    if valid:
+        assert (
+            matrix.Resources(time, *counts, "").cores
+            == counts[0] * counts[1] * counts[2]
+        )
+    else:
+        with pytest.raises(ValidationError):
+            matrix.Resources(time, *counts, "")
+
+
+def test_regression_D187_an_unknown_key_of_a_preparation_is_refused():
+    table = study_table(RUNS)
+    table["preparation"]["crude"]["x"] = 1
+    with pytest.raises(ValidationError, match=r"unknown key.*x.*preparation\.crude"):
+        matrix.study_from_table(table)
+
+
+@given(key=st.text(alphabet="abcdefghijklmnopqrstuvwxyz_", min_size=1, max_size=8))
+@example(key="x")
+@example(key="options")
+def test_a_preparation_takes_only_its_options(key):
+    table = study_table(RUNS)
+    table["preparation"]["crude"][key] = []
+    if key == "options":
+        assert matrix.study_from_table(table)
+    else:
+        with pytest.raises(ValidationError, match="unknown key"):
+            matrix.study_from_table(table)
+
+
+def test_the_records_are_the_drivers_own_names():
+    """polyequil-study's done check reads the names the drivers write."""
+    assert matrix.RECORDS["kappa-t"] == kappa_t_driver.RECORD
+    assert matrix.RECORDS["chi"] == chi_driver.RECORD
+    assert matrix.RECORDS["artifacts"][0] == artifacts_driver.FOLDER
+    # The drivers still spell the names where they write (left so for the
+    # merge with PR #43): a rename there without the constant is caught here.
+    for module, names in ((kappa_t_driver, kappa_t_driver.RECORD),
+                          (chi_driver, chi_driver.RECORD),
+                          (artifacts_driver, (artifacts_driver.FOLDER,))):  # fmt: skip
+        lines = Path(module.__file__).read_text().splitlines()
+        uses = "\n".join(
+            line for line in lines if not line.startswith(("RECORD", "FOLDER"))
+        )
+        for name in names:
+            assert f'"{name}"' in uses, (module.__name__, name)
+
+
+# ============================================================
+# SLURM times
+# ============================================================
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [("30", 1800), ("30:15", 1815), ("2:00:00", 7200), ("1-0", 86_400),
+     ("1-02:03", 93_780), ("1-02:03:04", 93_784)],
+)  # fmt: skip
+def test_slurm_times_are_read_as_sbatch_reads_them(text, seconds):
+    assert matrix.time_seconds(text) == seconds
+
+
+@given(st.integers(0, 30), st.integers(0, 23), st.integers(0, 59), st.integers(0, 59))
+@example(0, 0, 0, 0)
+def test_a_formatted_time_reads_back(days, hours, minutes, seconds):
+    total = ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+    assert (
+        matrix.time_seconds(f"{days}-{hours:02d}:{minutes:02d}:{seconds:02d}") == total
+    )
+    assert matrix.time_seconds(f"{days * 24 + hours}:{minutes}:{seconds}") == total
+
+
+@pytest.mark.parametrize("text", ["", "1:2:3:4", "a", "1-", "-1"])
+def test_a_bad_time_is_refused(text):
+    with pytest.raises(ValidationError, match="time"):
+        matrix.time_seconds(text)

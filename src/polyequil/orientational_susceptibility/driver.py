@@ -179,6 +179,7 @@ from polyequil.orientational_susceptibility.field import (
 # ============================================================
 
 HERE = Path(__file__).resolve().parent  # this directory: response.in, field.in
+RECORD = ("chi", "chi.json")  # a set's output folder and its last record
 DISCARD: float = 9000.0  # tau dropped after the field is switched on
 RUN_TIME: float = 10_000.0  # tau kept
 THERMO_EVERY: int = 10  # steps between logged order tensors

@@ -10,7 +10,8 @@ comparison of the kinetic temperature their runs logged with the
 production's (temperature_offset, temperature_check, temperature_warning),
 the LAMMPS command line of a run (lammps_command), the record of the options
 a set's output directory was first made with (record_options), and a lock
-that keeps two invocations out of one output directory (output_lock).
+that keeps two invocations out of one output directory (output_lock). A
+command's options are checked by another module through usage_errors.
 Each piece is defined here once; a command imports the ones it needs.
 
 Andrea Aude
@@ -22,7 +23,9 @@ Andrea Aude
 # ============================================================
 
 # ----- standard library -----
+import contextlib
 import fcntl
+import io
 import json
 import math
 import os
@@ -395,6 +398,45 @@ def record_options(
             f"{path} was made with other options (recorded, now): {changed}; "
             "use another --out"
         )
+
+
+@contextmanager
+def usage_errors(where: str) -> Iterator[None]:
+    """Turn a command's usage error inside the block into a ValidationError.
+
+    For code that checks another command's options with its parser: the
+    parser's message is kept and its usage text, printed to stderr, is not.
+
+    Parameters
+    ----------
+    where : str
+        What the message is prefixed with: the command or the study cell.
+
+    Raises
+    ------
+    ValidationError
+        If the block exits with SystemExit (the parser's usage error); the
+        message is ``where: `` and the last line the parser printed.
+
+    Examples
+    --------
+    >>> import argparse
+    >>> ap = argparse.ArgumentParser(prog="cmd")
+    >>> _ = ap.add_argument("--n", type=int)
+    >>> try:
+    ...     with usage_errors("cell 1"):
+    ...         ap.parse_args(["--n", "x"])
+    ... except ValidationError as error:
+    ...     print(error)
+    cell 1: cmd: error: argument --n: invalid int value: 'x'
+    """
+    stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(stderr):
+            yield
+    except SystemExit:
+        lines = stderr.getvalue().strip().splitlines() or ["usage error"]
+        raise ValidationError(f"{where}: {lines[-1]}") from None
 
 
 @contextmanager

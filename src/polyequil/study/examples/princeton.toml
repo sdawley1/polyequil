@@ -47,8 +47,9 @@ flags = ""
 launcher = ""
 cores_per_run = 1  # cores of one LAMMPS run (ranks x threads)
 threads = 1        # OMP_NUM_THREADS of each run
-# orient_field_plugin.so, built against your LAMMPS (docs: SLURM page), for
-# polyequil-chi; "" uses the Python field (fix python/invoke).
+# orient_field_plugin.so, built against your LAMMPS (docs/api.md, section
+# "Study matrix and SLURM"), for polyequil-chi; "" uses the Python field
+# (fix python/invoke).
 plugin = ""
 
 [study]

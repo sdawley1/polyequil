@@ -363,10 +363,8 @@ Andrea Aude
 
 # ----- standard library -----
 import argparse
-import contextlib
 import hashlib
 import importlib.util
-import io
 import json
 import math
 import mmap
@@ -394,6 +392,7 @@ from polyequil._run import (
     default_jobs,
     lammps_info,
     read_json,
+    usage_errors,
     write_json,
 )
 from polyequil.errors import FormatError, ValidationError
@@ -774,16 +773,11 @@ def set_directories(model: Model, argv: Sequence[str]) -> list[Path]:
     ['runs/N50_k0.0_fjc', 'runs/N50_k1.5_fjc']
     """
     ap = _parser(model)
-    stderr = io.StringIO()
-    try:
-        with contextlib.redirect_stderr(stderr):
-            a = ap.parse_args(list(argv))
-            _check_values(ap, a)
-            if model.switch_on:
-                _check_history(ap, a)
-    except SystemExit:
-        lines = stderr.getvalue().strip().splitlines() or ["usage error"]
-        raise ValidationError(f"{ap.prog} {shlex.join(argv)}: {lines[-1]}") from None
+    with usage_errors(f"{ap.prog} {shlex.join(argv)}"):
+        a = ap.parse_args(list(argv))
+        _check_values(ap, a)
+        if model.switch_on:
+            _check_history(ap, a)
     return [a.runs / _set_name(model, a, kappa) for kappa in dict.fromkeys(a.kappa)]
 
 

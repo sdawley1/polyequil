@@ -945,6 +945,33 @@ def study_table(runs: Path, **sections: Any) -> dict[str, Any]:
     return table
 
 
+# A Grest cell at T = 0.6 for study_table(cell=[...]): its melt holds the
+# temperature (isothermal), and chi and artifacts are given the options the
+# pilot cell has defaults for.
+GREST_CELL = {
+    "model": "grest",
+    "kappa": [1.5],
+    "n_beads": 50,
+    "n_chains": 100,
+    "preparation": ["crude"],
+    "temperatures": [0.6],
+    "options": {
+        "melt": [
+            "--history",
+            "isothermal",
+            "--temperature",
+            "0.6",
+            "--switch-time",
+            "1000",
+            "--hold-time",
+            "1000",
+        ],
+        "chi": ["--discard", "6000"],
+        "artifacts": ["--production", "3000"],
+    },
+}
+
+
 # Stands in for sbatch: logs its arguments to $FAKE_SBATCH_LOG, one JSON
 # list per call, and prints the next job id (counted in $FAKE_SBATCH_LOG.n,
 # from 1000), as `sbatch --parsable` does, followed by ";$FAKE_SBATCH_CLUSTER"

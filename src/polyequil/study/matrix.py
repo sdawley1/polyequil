@@ -46,9 +46,7 @@ Andrea Aude
 
 # ----- standard library -----
 import argparse
-import contextlib
 import importlib
-import io
 import math
 import re
 import shlex
@@ -59,6 +57,7 @@ from pathlib import Path
 from typing import Any
 
 # ----- local -----
+from polyequil._run import usage_errors
 from polyequil.artifact_response import analysis as artifacts_analysis
 from polyequil.artifact_response import driver as artifacts_driver
 from polyequil.artifact_response._manifest import MANIFEST as ARTIFACTS_MANIFEST
@@ -100,11 +99,11 @@ PARSERS: dict[str, Callable[[], argparse.ArgumentParser]] = {
 # Where each stage leaves its last record: (folder in the set, file). The
 # folder gets /T<temperature> for a production of a thermal history.
 RECORDS = {
-    "kappa-t": ("kappa_T", "kappa_T.json"),
-    "chi": ("chi", "chi.json"),
+    "kappa-t": kappa_t_driver.RECORD,
+    "chi": chi_driver.RECORD,
     "power-analysis": (power_driver.STAGE, power_driver.MANIFEST),
-    "artifacts": ("artifacts", ARTIFACTS_MANIFEST),
-    "artifacts-analyse": ("artifacts", artifacts_analysis.DETECTION),
+    "artifacts": (artifacts_driver.FOLDER, ARTIFACTS_MANIFEST),
+    "artifacts-analyse": (artifacts_driver.FOLDER, artifacts_analysis.DETECTION),
 }
 # Options the study sets itself, by stage; a cell may not give them.
 RESERVED = {
@@ -146,6 +145,8 @@ SLURM_TIME = re.compile(
     r"^(?:(\d+)-(\d+)(?::(\d+)(?::(\d+))?)?|(\d+)(?::(\d+)(?::(\d+))?)?)$"
 )
 REQUIRED = object()  # marks a key that has no default
+# What a melt that is not run asks for: nothing (its job is never written).
+NO_RESOURCES = ("0", 1, 1, 1, "")
 
 # ============================================================
 # TYPES
@@ -154,7 +155,11 @@ REQUIRED = object()  # marks a key that has no default
 
 @dataclass(frozen=True, slots=True)
 class Site:
-    """The cluster: account, partition, modules, Python set-up, extra options."""
+    """The cluster: account, partition, modules, Python set-up, extra options.
+
+    study_from_table is its checked constructor: built directly, its values
+    are not checked.
+    """
 
     account: str
     partition: str
@@ -165,7 +170,19 @@ class Site:
 
 @dataclass(frozen=True, slots=True)
 class Lammps:
-    """The user's LAMMPS: executable, flags, launcher and cores per run."""
+    """The user's LAMMPS: executable, flags, launcher and cores per run.
+
+    Raises
+    ------
+    ValidationError
+        If the binary is empty, cores_per_run or threads is below 1, or the
+        flags or the launcher do not split as a shell splits them.
+
+    Examples
+    --------
+    >>> Lammps("/opt/lmp", "-sf omp", "srun -n 2", 2, 1, "").command()
+    'srun -n 2 /opt/lmp -sf omp'
+    """
 
     binary: str
     flags: str
@@ -173,6 +190,25 @@ class Lammps:
     cores_per_run: int
     threads: int
     plugin: str
+
+    def __post_init__(self) -> None:
+        if not self.binary.strip():
+            raise ValidationError(
+                "lammps.binary is required: the path to your LAMMPS executable"
+            )
+        for name in ("cores_per_run", "threads"):
+            if getattr(self, name) < 1:
+                raise ValidationError(
+                    f"lammps.{name} must be at least 1, got {getattr(self, name)}"
+                )
+        for name in ("flags", "launcher"):
+            try:
+                shlex.split(getattr(self, name))
+            except ValueError as error:
+                raise ValidationError(
+                    f"lammps.{name} {getattr(self, name)!r} does not split as a "
+                    f"shell splits it: {error}"
+                ) from None
 
     def command(self) -> str:
         """Return the one ``--lammps`` argument: launcher, binary, flags."""
@@ -182,13 +218,40 @@ class Lammps:
 
 @dataclass(frozen=True, slots=True)
 class Resources:
-    """What a stage's job asks SLURM for."""
+    """What a stage's job asks SLURM for.
+
+    Raises
+    ------
+    ValidationError
+        If time is not a SLURM time (time_seconds), a count is below 1, or
+        mem_per_cpu holds a line break.
+
+    Examples
+    --------
+    >>> Resources("1-00:00:00", 4, 1, 2, "2G").cores
+    8
+    """
 
     time: str
     cpus_per_task: int
     nodes: int
     ntasks: int
     mem_per_cpu: str
+
+    def __post_init__(self) -> None:
+        try:
+            time_seconds(self.time)
+        except ValidationError:
+            raise ValidationError(
+                f"time must be a SLURM time (minutes, MM:SS, HH:MM:SS, D-HH, "
+                f"D-HH:MM or D-HH:MM:SS), got {self.time!r}"
+            ) from None
+        for name in ("cpus_per_task", "nodes", "ntasks"):
+            if getattr(self, name) < 1:
+                raise ValidationError(
+                    f"{name} must be at least 1, got {getattr(self, name)}"
+                )
+        _one_line(self.mem_per_cpu, "mem_per_cpu")
 
     @property
     def cores(self) -> int:
@@ -198,7 +261,10 @@ class Resources:
 
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """One cell of the matrix: its levels are crossed into run sets."""
+    """One cell of the matrix: its levels are crossed into run sets.
+
+    study_from_table is its checked constructor.
+    """
 
     number: int  # from 1, in the order of the file: named in messages
     model: str
@@ -213,7 +279,11 @@ class Cell:
 
 @dataclass(frozen=True, slots=True)
 class Study:
-    """A study file, read and checked."""
+    """A study file, read and checked.
+
+    study_from_table is its checked constructor: built directly, it is
+    checked only when jobs expands it.
+    """
 
     site: Site
     lammps: Lammps
@@ -232,7 +302,8 @@ class Job:
 
     ``temperatures`` holds every temperature of the set a melt job makes,
     and the one a branch reads; it is empty for Kremer-Grest. ``script`` is
-    relative to the output directory; ``estimate`` is in seconds.
+    relative to the output directory; ``estimate`` is in seconds. jobs is
+    its checked constructor.
     """
 
     name: str
@@ -341,8 +412,7 @@ def study_from_table(table: Mapping[str, Any]) -> Study:
     root_seed = _get(head, "root_seed", int, "study", None, minimum=0)
     stages = _stages(_get(head, "stages", list, "study"), "study.stages")
     preparations = {
-        name: tuple(_get(_entry(entry, f"preparation.{name}"), "options", list,
-                         f"preparation.{name}"))
+        name: _preparation(entry, f"preparation.{name}")
         for name, entry in _table(table, "preparation").items()
     }  # fmt: skip
     cells = table.get("cell")
@@ -458,6 +528,11 @@ def notes(study: Study) -> list[str]:
 def output_file(job: Job) -> Path | None:
     """Return the record a branch job writes last; None for a melt job.
 
+    Raises
+    ------
+    ValidationError
+        If the job's stage is not one of STAGES.
+
     Examples
     --------
     >>> hour = Resources("1:00:00", 1, 1, 1, "")
@@ -467,11 +542,12 @@ def output_file(job: Job) -> Path | None:
     """
     if job.stage == MELT:
         return None
-    folder, name = RECORDS[job.stage]
-    out = job.set_dir / folder
-    if job.temperatures:
-        out /= temperature_label(job.temperatures[0])
-    return out / name
+    if job.stage not in RECORDS:
+        raise ValidationError(
+            f"job {job.name}: unknown stage {job.stage!r}; the stages are "
+            f"{', '.join(STAGES)}"
+        )
+    return _record(job.stage, job.set_dir, job.temperatures)
 
 
 def is_done(job: Job, replicas: int) -> bool:
@@ -673,16 +749,11 @@ def _site(table: dict[str, Any]) -> Site:
 
 
 def _lammps(table: dict[str, Any]) -> Lammps:
-    """Return the [lammps] table; the binary is required and not empty."""
+    """Return the [lammps] table; Lammps checks its values."""
     keys = {"binary", "flags", "launcher", "cores_per_run", "threads", "plugin"}
     _keys(table, keys, "lammps")
-    binary = _get(table, "binary", str, "lammps").strip()
-    if not binary:
-        raise ValidationError(
-            "lammps.binary is required: the path to your LAMMPS executable"
-        )
     return Lammps(
-        binary=binary,
+        binary=_get(table, "binary", str, "lammps").strip(),
         flags=_get(table, "flags", str, "lammps", ""),
         launcher=_get(table, "launcher", str, "lammps", ""),
         cores_per_run=_get(table, "cores_per_run", int, "lammps", 1, minimum=1),
@@ -703,23 +774,19 @@ def _resources(
         entry = _entry(table[stage], where)
         keys = {"time", "cpus_per_task", "nodes", "ntasks", "mem_per_cpu"}
         _keys(entry, keys, where)
-        time = _get(entry, "time", str, where)
         try:
-            time_seconds(time)
-        except ValidationError:
-            raise ValidationError(
-                f"{where}.time must be a SLURM time (minutes, MM:SS, HH:MM:SS, "
-                f"D-HH, D-HH:MM or D-HH:MM:SS), got {time!r}"
-            ) from None
-        resources = Resources(
-            time=time,
-            cpus_per_task=_get(entry, "cpus_per_task", int, where, minimum=1),
-            nodes=_get(entry, "nodes", int, where, 1, minimum=1),
-            ntasks=_get(entry, "ntasks", int, where, 1, minimum=1),
-            mem_per_cpu=_one_line(
-                _get(entry, "mem_per_cpu", str, where, ""), f"{where}.mem_per_cpu"
-            ),
-        )
+            resources = Resources(
+                time=_get(entry, "time", str, where),
+                cpus_per_task=_get(entry, "cpus_per_task", int, where),
+                nodes=_get(entry, "nodes", int, where, 1),
+                ntasks=_get(entry, "ntasks", int, where, 1),
+                mem_per_cpu=_get(entry, "mem_per_cpu", str, where, ""),
+            )
+        except ValidationError as error:
+            message = str(error)
+            if not message.startswith(where):
+                message = f"{where}.{message}"
+            raise ValidationError(message) from None
         if resources.cores < lammps.cores_per_run:
             raise ValidationError(
                 f"lammps.cores_per_run {lammps.cores_per_run} is more than the "
@@ -727,6 +794,13 @@ def _resources(
             )
         found[stage] = resources
     return found
+
+
+def _preparation(entry: object, where: str) -> tuple[str, ...]:
+    """Return the melt options of one [preparation.<name>] table."""
+    table = _entry(entry, where)
+    _keys(table, {"options"}, where)
+    return tuple(_get(table, "options", list, where))
 
 
 def _numbers(table: Mapping[str, Any], key: str, where: str) -> tuple[float, ...]:
@@ -865,18 +939,22 @@ def _parsed(
     parser: argparse.ArgumentParser, argv: Sequence[str], where: str
 ) -> argparse.Namespace:
     """Return argv parsed by a command's parser, or refuse it with its message."""
-    stderr = io.StringIO()
-    try:
-        with contextlib.redirect_stderr(stderr):
-            return parser.parse_args(list(argv))
-    except SystemExit:
-        lines = stderr.getvalue().strip().splitlines() or ["usage error"]
-        raise ValidationError(f"{where}: {lines[-1]}") from None
+    with usage_errors(where):
+        return parser.parse_args(list(argv))
 
 
 def _job_count(study: Study, stage: str) -> int:
     """Return the LAMMPS runs a stage's job runs at once (its --jobs)."""
     return study.resources[stage].cores // study.lammps.cores_per_run
+
+
+def _record(stage: str, set_dir: Path, temperatures: tuple[float, ...]) -> Path:
+    """Return the record a stage writes last in a set, at its temperature."""
+    folder, name = RECORDS[stage]
+    out = set_dir / folder
+    if temperatures:
+        out /= temperature_label(temperatures[0])
+    return out / name
 
 
 def _melt_job(
@@ -910,7 +988,7 @@ def _melt_job(
         seconds = _wall(study, cell, MELT, steps)
     command = (melt_driver._parser(model).prog, *argv)
     script = Path(set_dir.name, f"{MELT}.slurm")
-    resources = study.resources.get(MELT, _NO_RESOURCES)
+    resources = study.resources.get(MELT) or Resources(*NO_RESOURCES)
     job = Job(f"{set_dir.name}-{MELT}", MELT, set_dir, cell.temperatures, command,
               (), resources, script, seconds)  # fmt: skip
     return job, timestep
@@ -983,11 +1061,8 @@ def _branch_job(
     temperatures = () if temperature is None else (temperature,)
     jobs_option = ["--jobs", str(_job_count(study, stage))]
     if stage == "artifacts-analyse":
-        records = Job("", "artifacts", melt.set_dir, temperatures, (), (),
-                      melt.resources, Path(), 0.0)  # fmt: skip
-        out = output_file(records)
-        assert out is not None
-        argv = [str(out.parent), *cell.options.get(stage, ()), *jobs_option]
+        out = _record("artifacts", melt.set_dir, temperatures).parent
+        argv = [str(out), *cell.options.get(stage, ()), *jobs_option]
     else:
         argv = [str(melt.set_dir)]
         argv += [] if temperature is None else ["--temperature", repr(temperature)]
@@ -1019,7 +1094,3 @@ def _set_jobs(study: Study, cell: Cell, melt: Job, dt: float) -> list[Job]:
         for temperature in cell.temperatures or (None,):
             made.append(_branch_job(study, cell, melt, stage, temperature, dt))
     return made
-
-
-# A melt that is not run asks for nothing; its job is never written.
-_NO_RESOURCES = Resources("0", 1, 1, 1, "")
