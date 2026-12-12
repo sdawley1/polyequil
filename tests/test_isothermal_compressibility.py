@@ -1101,7 +1101,11 @@ def test_regression_D146_logs_the_fit_cannot_use_are_reported(tmp_path, fake):
     set_dir = make_run_set(tmp_path / "set")
     flat = run_kappa(set_dir, fake, env=os.environ | {"FAKE_MODULUS": "0"})
     assert flat.returncode == 1 and "Traceback" not in flat.stderr, flat.stderr
-    assert "two-point" in flat.stderr and str(set_dir) in flat.stderr
+    # equal pressures fit to a modulus of 0 or, after rounding (Linux BLAS),
+    # to about -3e-14: either refusal names the set
+    refusals = ("two-point bulk modulus", "is not positive")
+    assert any(refusal in flat.stderr for refusal in refusals), flat.stderr
+    assert str(set_dir) in flat.stderr
     fake.write_text(fake.read_text().replace("Temp Press Density", "Temp Pzz Density"))
     other = run_kappa(set_dir, fake, "--out", str(tmp_path / "other"))
     assert other.returncode == 1 and "Traceback" not in other.stderr, other.stderr
@@ -1145,16 +1149,39 @@ def test_a_log_missing_a_column_is_a_format_error(tmp_path_factory, missing):
 def test_the_two_point_kappa_t_is_one_over_the_modulus_or_refused(
     tmp_path_factory, modulus
 ):
-    """D-146: the two-point kappa_T is 1 / K; a K of 0 is a ValidationError
-    that names the runs, not a ZeroDivisionError."""
+    """D-146: the two-point kappa_T is 1 / K, and never a ZeroDivisionError.
+
+    Equal pressures (K = 0) fit to exactly 0, which is refused, or, after
+    rounding that depends on the platform's BLAS, to a K near 0 whose
+    inverse is passed on as a check value."""
     out = tmp_path_factory.mktemp("kappa_T")
     runs, strains = response_logs(out, float(modulus))
     if modulus == 0:
-        with pytest.raises(ValidationError, match=r"two-point bulk modulus .* is 0"):
-            driver._fit_runs(runs, strains, discard=1.0)
+        refusal = None
+        try:
+            record = driver._fit_runs(runs, strains, discard=1.0)
+        except ValidationError as exc:
+            refusal = str(exc)
+        if refusal is None:  # a K near 0, not 0: its inverse is passed on
+            assert abs(record["two_point_kappa_t"][0]) > 1e12
+        else:
+            assert re.search(r"two-point bulk modulus .* is 0", refusal)
     else:
         record = driver._fit_runs(runs, strains, discard=1.0)
         assert record["two_point_kappa_t"] == pytest.approx([1 / modulus], rel=1e-6)
+
+
+def test_regression_D146_an_exact_zero_two_point_modulus_is_refused(tmp_path):
+    """D-146: a two-point modulus of exactly 0 was a ZeroDivisionError.
+
+    The fit is made to return exactly 0, so that the test does not depend
+    on how the platform rounds a fit of equal pressures."""
+    runs, strains = response_logs(tmp_path, 0.0)
+    with (
+        mock.patch.object(driver, "bulk_modulus", return_value=0.0),
+        pytest.raises(ValidationError, match=r"two-point bulk modulus .* is 0"),
+    ):
+        driver._fit_runs(runs, strains, discard=1.0)
 
 
 def test_regression_D147_a_folder_in_use_does_not_stop_the_other_sets(tmp_path, fake):
