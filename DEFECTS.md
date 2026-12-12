@@ -692,13 +692,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-067 — the test helper frame_from_unwrapped can store a position on the upper box face
 - **Found:** 2026-12-11, in the software review of the artifact operators (WP8, #38), next to D-065
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/conftest.py (`frame_from_unwrapped`: the wrapping of D-065)
 - **Symptom:** an unwrapped coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
 - **Repro:** as D-065, through `frame_from_unwrapped`.
 - **Impact:** test inputs only; `unwrapped()` is right, so no test result changes unless it checks [lo, hi).
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_configuration.py::test_regression_D067_helpers_store_positions_below_the_upper_face (the D-065 repro, and box lo = 3, L = 6.5 with x = the float below 3, stored as 9.5 = hi before), and the property test `test_helpers_store_positions_in_the_half_open_box` with both pinned by `@example`
+- **Fix:** a shared helper `tests.conftest.wrapped_with_images` clips the wrapped coordinate to [lo, the largest float below hi], as `artifacts._with_positions` does (D-065); `frame_from_unwrapped` and `point_configuration` (D-096) use it. Where the clip moves a coordinate, `unwrapped()` differs from the input by one ulp of hi.
 
 ## D-068 — Estimate takes True as 1.0 and raises bare errors for strings and complex numbers
 - **Found:** 2026-12-12, in the review planning the WP8 paired estimates (PR B); present since `Estimate` was added (WP5)
@@ -979,3 +979,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** none in practice (no melt has such volumes); a silent non-finite result.
 - **Regression test:** tests/test_melts_volume.py::test_linear_strain_references_and_validation (the repro raises "overflows"; 1e-100 to 1e200 still gives 1e100)
 - **Fix:** `linear_strain` raises ValidationError naming both volumes when the cube root of their ratio is not finite.
+
+## D-096 — the test helper point_configuration can store a position on the upper box face
+- **Found:** 2026-12-12, while fixing D-067 (P1, WP4 open defects): the same wrapping, copied
+- **Status:** fixed
+- **Where:** tests/conftest.py (`point_configuration`: `positions - floor((x - lo) / L) L`)
+- **Symptom:** as D-067: a coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
+- **Repro:** box lo = 3, L = 6.5, a point with x = 2.9999999999999996 (the float below lo): stored x = 9.5 = hi.
+- **Impact:** test inputs only (the pair-correlation and structure-factor tests use it); `unwrapped()` is right.
+- **Regression test:** tests/test_configuration.py::test_regression_D067_helpers_store_positions_below_the_upper_face (parametrized over both helpers) and `test_helpers_store_positions_in_the_half_open_box`
+- **Fix:** `point_configuration` stores through `wrapped_with_images`, the one clipped wrap of both helpers.
+
+## D-097 — Box.wrap can return a coordinate equal to the upper face
+- **Found:** 2026-12-12, while fixing D-067 (P1, WP4 open defects); not fixed there (public behaviour, outside the package's scope)
+- **Status:** open
+- **Where:** src/polyequil/box.py (`Box.wrap`: `lo + (f - floor(f)) L`)
+- **Symptom:** the docstring promises every finite coordinate in [lo, lo + L). The guard sets a fractional part of exactly 1.0 to 0, but a fractional part just below 1 can still round to hi in `lo + f L`.
+- **Repro:** `Box(lo=[3.0] * 3, lengths=[6.5] * 3).wrap([[2.9999999999999996, 3.0, 3.0]])` returns x = 9.5 = hi; expected a value < 9.5. A random search over boxes with integer lo and half-integer L finds such cases readily.
+- **Impact:** a stored or wrapped position on hi; a cell list or file writer that assumes [lo, hi) can misplace one bead. `io.lammps` uses `Box.wrap` when it stores frames read from a dump; `observables.number_density` already guards against it (it clamps the slab index).
+- **Regression test:** none yet
+- **Fix:** pending (clip to [lo, nextafter(hi, lo)] as D-065 does, or compute the image and subtract it, then clip)
