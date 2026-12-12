@@ -8,6 +8,8 @@ from hypothesis.extra import numpy as hnp
 
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
+from polyequil.ensemble import TimeResolvedResult
+from polyequil.results import ObservableResult, PointSet, SeparableAxes
 from polyequil.topology import ChainTopology, linear_chains
 from tests.conftest import random_walk_frame
 
@@ -310,3 +312,84 @@ def analysis_option_cases(draw: st.DrawFn) -> dict[str, Any]:
         "k_fit": draw(st.sampled_from([0.9, 1.0, 1.5, 2.0])) * np.sqrt(2.0) * first,
         "box": box,
     }
+
+
+# ----- result types and their equality (D-069) -----
+
+# Values of a result: NaN and inf are allowed in observable values.
+result_numbers = st.floats(-1e3, 1e3) | st.sampled_from([np.nan, np.inf])
+# Metadata of a result: keys must be non-empty strings.
+result_metadata = st.dictionaries(
+    st.text(min_size=1, max_size=8),
+    st.one_of(st.integers(), st.floats(), st.text(max_size=8)),
+    max_size=4,
+)
+
+
+def changed(array: np.ndarray) -> np.ndarray:
+    """Return a copy of ``array`` with its first entry replaced (NaN included)."""
+    copy = np.array(array)
+    copy.flat[0] = 2.0 if copy.flat[0] == 1.0 else 1.0
+    return copy
+
+
+def changed_coordinates(
+    coordinates: SeparableAxes | PointSet,
+) -> SeparableAxes | PointSet:
+    """Return ``coordinates`` with the first entry of its array changed."""
+    if isinstance(coordinates, PointSet):
+        return PointSet(
+            changed(coordinates.points), coordinates.components, coordinates.name
+        )
+    ((name, centres),) = coordinates.axes
+    return SeparableAxes(((name, changed(centres)),), coordinates.edges)
+
+
+@st.composite
+def result_coordinates(draw: st.DrawFn, n: int) -> SeparableAxes | PointSet:
+    """Coordinates for values whose axis 0 has ``n`` entries: axes or points."""
+    if draw(st.booleans()):
+        points = draw(hnp.arrays(np.float64, (n, 2), elements=finite))
+        return PointSet(points, ("x", "y"), draw(st.sampled_from(["point", "k"])))
+    edges = np.cumsum(draw(hnp.arrays(np.float64, n + 1, elements=lengths)))
+    centres = 0.5 * (edges[1:] + edges[:-1])
+    with_edges = draw(st.booleans())
+    return SeparableAxes((("r", centres),), (("r", edges),) if with_edges else ())
+
+
+@st.composite
+def observable_results(draw: st.DrawFn) -> ObservableResult:
+    """An ObservableResult with one value axis, metadata and possibly NaN values."""
+    n = draw(st.integers(1, 4))
+    values = draw(hnp.arrays(np.float64, n, elements=result_numbers))
+    return ObservableResult(
+        values,
+        draw(result_coordinates(n)),
+        convention=draw(result_metadata),
+        auxiliary={"counts": np.arange(n)},
+        provenance=draw(result_metadata),
+    )
+
+
+@st.composite
+def time_resolved_results(draw: st.DrawFn) -> TimeResolvedResult:
+    """A TimeResolvedResult of one or several replicas, with or without samples."""
+    slices, n = draw(st.integers(1, 3)), draw(st.integers(1, 3))
+    replicas = draw(st.integers(1, 3))
+    kind = draw(st.sampled_from(["frame", "window"]))
+    times = np.arange(float(slices))
+    if kind == "window":
+        times = np.stack([times, times + 0.5], axis=1)
+    samples = draw(hnp.arrays(np.float64, (slices, replicas, n), elements=finite))
+    deviation = np.std(samples, axis=1, ddof=1) if replicas > 1 else None
+    return TimeResolvedResult(
+        kind=kind,
+        times=times,
+        mean=np.mean(samples, axis=1),
+        standard_deviation=deviation,
+        standard_error=None if deviation is None else deviation / np.sqrt(replicas),
+        replica_count=replicas,
+        coordinates=draw(result_coordinates(n)),
+        metadata=draw(result_metadata),
+        samples=samples if draw(st.booleans()) else None,
+    )

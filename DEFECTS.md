@@ -712,13 +712,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-069 — result types compare by identity or raise on comparison
 - **Found:** 2026-12-12, in the review planning the WP8 paired estimates (PR B)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/results.py (`SeparableAxes`, `ObservableResult`: default dataclass `__eq__` on array fields); src/polyequil/ensemble.py (`TimeResolvedResult`, `eq=False`)
 - **Symptom:** `==` on two equal `SeparableAxes` (and so on `ObservableResult`s holding them) raises "truth value of an array ... is ambiguous"; two equal `TimeResolvedResult`s compare unequal. docs/dev/style.md section 4 asks data types for an explicit `__eq__`.
 - **Repro:** `SeparableAxes((("k", np.arange(2.0)),)) == SeparableAxes((("k", np.arange(2.0)),))` raises ValueError; two `TimeResolvedResult`s built from the same arguments compare False.
 - **Impact:** results cannot be compared in tests or deduplicated; no number is wrong.
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_results.py::test_regression_D069_equal_coordinates_and_results_compare_equal and tests/test_ensemble.py::test_regression_D069_results_built_alike_compare_equal (the two repros, with unequal neighbours); the property tests `test_result_equality_is_an_equivalence_that_sees_every_field` (tests/test_results.py) and `test_time_resolved_equality_is_an_equivalence_that_sees_every_field` (tests/test_ensemble.py), each with its repro pinned by `@example`: reflexive, symmetric, equal after a pickle round trip, unequal after changing any one drawn field
+- **Fix:** `SeparableAxes`, `PointSet`, `ObservableResult` and `TimeResolvedResult` are `eq=False` dataclasses with an explicit `__eq__` (every field exactly equal; arrays with dtype and shape, NaN matching NaN in the same place, through the existing `_coordinates_reason` and `_metadata.metadata_equal`; `NotImplemented` for other types) and `__hash__ = None`, as `indices.Estimate`. No code in src/ or tests/ hashed these objects or relied on identity equality (grep for sets, dict keys, caches and `==`/`is` on results); `results_compatible` keeps its `is` shortcut.
 
 ## D-070 — write_json writes NaN and Infinity, which are not JSON
 - **Found:** 2026-12-12, while building the WP8 artifact runs (PR C); present since `_run.write_json` was added (WP7)

@@ -31,7 +31,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 # ----- local -----
-from polyequil._metadata import freeze_mapping, thaw_metadata
+from polyequil._metadata import freeze_mapping, metadata_equal, thaw_metadata
 from polyequil._randomness import (
     StreamRoot,
     child_generator,
@@ -76,7 +76,9 @@ class TimeResolvedResult:
     Returned by :meth:`TrajectoryEnsemble.evaluate` and
     :meth:`TrajectoryEnsemble.evaluate_windows`; arrays are read-only. With
     one replica there is no uncertainty and both deviations are ``None``; an
-    unavailable uncertainty is never reported as zero.
+    unavailable uncertainty is never reported as zero. ``==`` compares every
+    field exactly (arrays with dtype and shape, NaN matching NaN in the same
+    place); results are not hashable.
 
     Attributes
     ----------
@@ -143,6 +145,29 @@ class TimeResolvedResult:
     def has_uncertainty(self) -> bool:
         """Return whether standard deviations and errors are available."""
         return self.standard_error is not None
+
+    def __eq__(self, other: object) -> bool:
+        """Return whether every field is exactly equal, NaN matching NaN."""
+        if not isinstance(other, TimeResolvedResult):
+            return NotImplemented
+        same = (
+            self.kind == other.kind
+            and self.replica_count == other.replica_count
+            and self.coordinates == other.coordinates
+        )
+        return same and all(
+            metadata_equal(getattr(self, name), getattr(other, name))
+            for name in (
+                "times",
+                "mean",
+                "standard_deviation",
+                "standard_error",
+                "metadata",
+                "samples",
+            )
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
     def __reduce__(self) -> tuple[Any, ...]:
         """Rebuild through the constructor so arrays and metadata stay frozen."""
