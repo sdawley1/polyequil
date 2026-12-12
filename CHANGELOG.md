@@ -14,7 +14,7 @@ version and date.
   lambda*, the smallest tested artifact amplitude from which every larger
   one departs from the equilibrium reference by more than z = 3 combined
   standard errors, per time slice, with the lambda = 0 control's false
-  positives reported and lambda* left NaN there (WP8).
+  positives reported and lambda* left NaN there (WP8, #37).
 - `polyequil.orientational_susceptibility` and the command `polyequil-chi`:
   the susceptibility chi of finished Kremer-Grest run sets, measured as the
   response of the mean bond order to an aligning field of three strengths and
