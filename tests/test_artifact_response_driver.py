@@ -999,6 +999,11 @@ def test_analyse_reads_the_manifest_the_command_writes(tmp_path):
     assert written == json.loads(json.dumps(report))
     assert written["parents"] == record["parents"]
     assert written["retained"] == record["retained"]
+    # the relaxation checks of C's driver (lowest T, longest bonds in parent
+    # order) and zero0's end against its parents travel with the scores
+    assert written["relaxation"] == record["relaxation"]
+    assert set(written["relaxation"]["zero0"]["longest_bond"]) == {"t0", "final"}
+    assert written["parent_check"] == record["parent_check"]
     assert written["operators"]["align"]["branches"] == ["zero1", "align+0.0500"]
     assert written["operators"]["stiffen"]["branches"] == ["zero1", "stiffen+0.1000"]
     for entry in written["operators"].values():

@@ -106,6 +106,11 @@ NOT_SCORED_FOR = {
     },
 }
 AXES = (0, 1, 2)
+# copied from the manifest when it has them: the relaxation checks (lowest
+# and highest T, FENE warnings, each run's longest bond at t = 0 and at the
+# end) and zero0's end against its parent productions, so that a score is
+# read beside the state its branches started from
+COPIED = ("relaxation", "parent_check")
 
 # ============================================================
 # TYPES
@@ -258,7 +263,8 @@ def analyse(
         debiased squared mean order tensor of every branch with its jackknife
         error over parents (reported, not scored; null below three parents;
         ``conventions.MEAN_ORDER_SQUARED``), and
-        ``retained`` copied from the manifest.
+        ``retained`` copied from the manifest, with ``relaxation`` and
+        ``parent_check`` where the manifest has them.
 
     Raises
     ------
@@ -893,6 +899,7 @@ def _report(
         "aliases": dict(ALIASES),
         "not_scored": dict(NOT_SCORED),
         "retained": manifest["retained"],
+        **{key: manifest[key] for key in COPIED if key in manifest},
     }
 
 
