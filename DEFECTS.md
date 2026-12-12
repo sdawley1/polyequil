@@ -579,3 +579,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a strain of order 1e-16 with the wrong sign; no physical effect on any box. The full local `uv run pytest` fails on this test once Hypothesis has found the example.
 - **Regression test:** none yet.
 - **Fix:** — (options: return 0 when the two volumes agree to rounding, or relax the sign check in the test to a tolerance)
+
+## D-067 — the module docstring of polyequil.orientational_susceptibility.driver breaks the Sphinx build
+- **Found:** 2026-12-12, while adding the two WP7 response packages to the API reference (WP11)
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/driver.py (module docstring, `Usage:` block)
+- **Symptom:** a usage line continued on an extra-indented second line is invalid reStructuredText: `sphinx-build -W` stops with "Unexpected indentation" once the module is in `docs/api.md`.
+- **Repro:** add `.. automodule:: polyequil.orientational_susceptibility.driver` to docs/api.md on main c6943bc and run `uv run sphinx-build -W --keep-going docs docs/_build/html`.
+- **Impact:** none at run time; the module could not be documented, so `chi_from_response` and the `polyequil-chi` guide were missing from the docs site.
+- **Regression test:** the CI docs job (`sphinx-build -W`), which now builds this docstring; a docstring that is not valid reStructuredText fails it.
+- **Fix:** the continued usage line is one line (a glob over the set's name keeps it under 88 characters); `polyequil-chi --help` shows the same text.

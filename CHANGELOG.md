@@ -212,6 +212,10 @@ version and date.
 
 ### Changed
 
+- The API reference documents `polyequil.isothermal_compressibility` and
+  `polyequil.orientational_susceptibility` (estimate, driver and field
+  modules): `kappa_T_from_response` and `chi_from_response` were not on the
+  docs site because `docs/api.md` lists modules by hand (WP11).
 - README rewritten for users: what the package diagnoses, install (uv or pip), a
   doctested quick start, examples, own trajectories, a section on running
   simulations with LAMMPS (the five commands and `build_melt --dry-run`),
@@ -377,6 +381,10 @@ version and date.
 
 ### Fixed
 
+- D-067: the module docstring of `polyequil.orientational_susceptibility.driver`
+  is valid reStructuredText, so the Sphinx build (warnings as errors) passes
+  with the module in the API reference; `polyequil-chi --help` shows the same
+  usage on one line per command (WP11).
 - D-007: `density_index`, `orientational_index`, and `normalized_msid` raise
   `ValidationError` (not a bare `ValueError`/`TypeError`) for a length or
   temperature that is not a real number (WP4, #13).
