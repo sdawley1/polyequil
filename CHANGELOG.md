@@ -292,6 +292,27 @@ version and date.
   which catches a slow mode one trajectory cannot show. The rules are in
   `conventions.py`, chosen by a sweep over AR(1) and two-time-scale series;
   check T7 is a test (WP5, #36).
+- `polyequil.observables.autocorrelation_time`: the integrated
+  autocorrelation time tau_int of each component of a diagnostic, from
+  samples of M replicas (`TimeResolvedResult.samples` or an (n, M, ...)
+  array). The autocovariance is averaged over replicas centred on their
+  pooled mean and summed up to Sokal's self-consistent window (c = 5); the
+  error is the delete-one-replica jackknife. A time below one sampling
+  interval is reported as unresolved; a window that does not close, a
+  series shorter than 20 tau_int, or one in which no replica's block scan
+  finds a plateau (a run not long against its correlation, D-115) raises
+  unless `allow_unresolved=True`; and
+  the block scan of `block_average` is reported beside it as a cross-check
+  with a `consistent` flag. Conventions `AUTOCORRELATION_TIME`,
+  `AUTOCORRELATION_WINDOW`, `AUTOCORRELATION_MIN_LENGTH` (WP9, #PR).
+- `polyequil.power_analysis.estimate`: the power of the paired artifact
+  test at z = `DETECTION_Z` from the noncentral t with M - 1 degrees of
+  freedom (`critical_value`, `detection_power`), the smallest detectable
+  effect, and the replicas or window an effect needs
+  (`detectable_effect`, `required_replicas`, `required_window`), with the
+  window variance and the paired s.d. of two branches of one parent frame
+  for an exponentially correlated diagnostic (`window_variance`,
+  `paired_window_sd`). Convention `POWER_ANALYSIS` (WP9, #PR).
 
 ### Changed
 

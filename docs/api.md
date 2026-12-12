@@ -33,11 +33,15 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.artifact_response.analysis
 
+.. automodule:: polyequil.power_analysis.estimate
+
 .. automodule:: polyequil.conventions
 
 .. automodule:: polyequil.errors
 
 .. automodule:: polyequil.observables.blocking
+
+.. automodule:: polyequil.observables.autocorrelation
 
 .. automodule:: polyequil.observables.chain
 
