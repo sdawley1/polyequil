@@ -396,3 +396,30 @@ def test_output_lock_raises_only_validation_errors(tmp_path_factory, code):
             pass
     finally:
         fcntl.flock = original
+
+
+# ============================================================
+# finite_or_null: a non-finite statistic in a strict record (D-084)
+# ============================================================
+
+
+def test_finite_or_null_keeps_a_number_and_names_an_infinity():
+    assert _run.finite_or_null(-2.5, "why") == (-2.5, None)
+    assert _run.finite_or_null(float("inf"), "zero error") == (None, "+inf: zero error")
+    assert _run.finite_or_null(-np.inf, "zero error") == (None, "-inf: zero error")
+    with pytest.raises(ValidationError, match="nan"):
+        _run.finite_or_null(float("nan"), "zero error")
+
+
+@given(st.floats(allow_nan=False), st.text(min_size=1, max_size=20))
+@example(float("inf"), "zero error")
+@example(-0.0, "zero error")
+def test_finite_or_null_writes_strict_json_and_keeps_the_sign(value, reason):
+    """The pair is strict JSON, and the value or the status's sign gives the
+    number back."""
+    number, status = _run.finite_or_null(value, reason)
+    pair = _strict(json.dumps([number, status], allow_nan=False))
+    if np.isfinite(value):
+        assert pair == [value, None]
+    else:
+        assert pair[0] is None and pair[1] == f"{value:+}: {reason}"

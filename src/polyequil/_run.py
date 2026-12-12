@@ -9,8 +9,9 @@ protocols also share the seed of a response run (response_seed), and the
 comparison of the kinetic temperature their runs logged with the
 production's (temperature_offset, temperature_check, temperature_warning),
 the LAMMPS command line of a run (lammps_command), the record of the options
-a set's output directory was first made with (record_options), and a lock
-that keeps two invocations out of one output directory (output_lock).
+a set's output directory was first made with (record_options), a lock
+that keeps two invocations out of one output directory (output_lock), and
+the encoding of an infinite statistic in a strict record (finite_or_null).
 Each piece is defined here once; a command imports the ones it needs.
 
 Andrea Aude
@@ -265,10 +266,10 @@ def write_json(path: Path, data: dict[str, Any], *, strict: bool = False) -> Non
         Refuse a non-finite number, so that the file is strict JSON (D-070).
         Off by default, where a NaN or infinity is written as the token
         ``NaN``, ``Infinity`` or ``-Infinity``, which Python reads back but
-        strict readers (jq, JavaScript) refuse: chi.json and kappa_T.json
-        still write them (D-084). A record meant for other readers, such as
-        the manifest of polyequil-artifacts, encodes a non-finite value as
-        null with a status and is written strict.
+        strict readers (jq, JavaScript) refuse. A record meant for other
+        readers (the manifest of polyequil-artifacts, chi.json, kappa_T.json)
+        encodes a non-finite value as null with a status
+        (:func:`finite_or_null`) and is written strict.
 
     Raises
     ------
@@ -290,6 +291,46 @@ def write_json(path: Path, data: dict[str, Any], *, strict: bool = False) -> Non
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(text + "\n")
     os.replace(temporary, path)
+
+
+def finite_or_null(value: float, reason: str) -> tuple[float | None, str | None]:
+    """Return a statistic as a JSON value and its status, for a strict record.
+
+    A record written with ``write_json(..., strict=True)`` cannot hold an
+    infinity, so a statistic that is infinite by construction (a difference
+    over a standard error that is exactly zero) is written as null, with a
+    status beside it that keeps its sign and says why (D-084).
+
+    Parameters
+    ----------
+    value : float
+        The statistic; finite or infinite, never NaN.
+    reason : str
+        Why the statistic can be infinite, e.g. ``"zero standard error"``.
+
+    Returns
+    -------
+    tuple[float | None, str | None]
+        ``(value, None)`` for a finite value; ``(None, "+inf: <reason>")`` or
+        ``(None, "-inf: <reason>")`` for an infinite one.
+
+    Raises
+    ------
+    ValidationError
+        If ``value`` is NaN, which no record encodes.
+
+    Examples
+    --------
+    >>> finite_or_null(2.5, "zero standard error")
+    (2.5, None)
+    >>> finite_or_null(-math.inf, "zero standard error")
+    (None, '-inf: zero standard error')
+    """
+    if math.isnan(value):
+        raise ValidationError(f"a statistic is nan, which no record encodes ({reason})")
+    if math.isinf(value):
+        return None, f"{value:+}: {reason}"
+    return float(value), None
 
 
 def lammps_command(
