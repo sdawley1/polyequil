@@ -52,11 +52,15 @@ version and date.
   writes `detection.json` with, per operator, window and diagnostic (S0,
   centred S_Q(0), MSID at a short n and at N - 1, R_g^2, pressure from the
   logs), the paired differences, scores, lambda* (a number, or null with a
-  status) and the control's false positives. The command
-  `polyequil-artifacts-analyse` (`main_analyse`) runs it alone, and
+  status) and the control's false positives, beside the manifest's retained
+  amplitudes, relaxation checks and parent check (`DETECTION_SCHEMA`). The
+  command `polyequil-artifacts-analyse` (`main_analyse`) runs it alone, and
   `polyequil-artifacts --window T0 T1 --k-fit K` (with `--short-separation`
-  and `--z`) runs it once the manifest is written, its options recorded with
-  the others before any run (WP8, #42).
+  and `--z`) runs it once the manifest is written. `check_analysis_options`
+  (with an `AnalysedSet`: the frame grid, chain length, segment and box) is
+  the one check of the analysis options, which polyequil-artifacts runs on
+  its planned grid before any run; `print_lambda_star` prints the result
+  (WP8, #42).
 - The WP8 analysis also scores the signed order q_aa along the align axis
   (`axial_order`, align only: the one diagnostic first order in the align
   lambda; `conventions.AXIAL_ORDER`), reports the debiased |<q>|^2 with a
@@ -476,6 +480,15 @@ version and date.
   missing or corrupt run file is refused by name and
   polyequil-artifacts-analyse exits 1 on any package error (D-090); refusals
   name the bad value (D-091) (WP8, #42).
+- polyequil-artifacts: the analysis options are no longer part of a run
+  set's identity, so a set can be re-run to analyse it with other windows
+  (D-092); every analysis option the set would refuse (a window without a
+  frame, sharing one, holding t = 0 or after the production, a separation or
+  segment too long, k_fit below two shells) is refused before any run, with
+  the analysis's own t = 0 tolerance (D-093); an analysis failure in an
+  observable names the set and exits 1 instead of a traceback (D-094); a
+  re-run deletes the detection.json of an earlier analysis with the manifest
+  (D-088) (WP8, #42).
 - `Estimate` compares by value (NaN equal to NaN) and comes back read-only from
   a pickle (D-061), and refuses booleans, strings and complex numbers with a
   `ValidationError` instead of coercing them or raising a bare error (D-068)
