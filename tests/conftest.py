@@ -397,6 +397,42 @@ def ar1_mean_variance(phi: float, n: int) -> float:
     return float(gamma0 / n * (1.0 + 2.0 * np.sum((1.0 - k / n) * phi**k)))
 
 
+def ar1_ensemble(phi: float, n: int, replicas: int, seed: int) -> np.ndarray:
+    """Return ``replicas`` stationary AR(1) series as samples of shape (n, M) (T7).
+
+    Exact tau_int = (1 + phi) / (2 (1 - phi)) in units of the spacing
+    (``conventions.AUTOCORRELATION_TIME``); the layout of
+    ``TimeResolvedResult.samples`` for a scalar observable.
+    """
+    return ar1_series(phi, n, replicas, seed).T.copy()
+
+
+def time_resolved(samples: np.ndarray, times: np.ndarray) -> Any:
+    """A frame ``TimeResolvedResult`` that retained ``samples`` (T, M, ...)."""
+    from polyequil.ensemble import TimeResolvedResult
+    from polyequil.results import SeparableAxes
+
+    samples = np.asarray(samples, dtype=np.float64)
+    axes = SeparableAxes(
+        tuple(
+            (f"axis{i}", np.arange(float(m))) for i, m in enumerate(samples.shape[2:])
+        )
+    )
+    count = samples.shape[1]
+    sd = samples.std(axis=1, ddof=1) if count > 1 else None
+    return TimeResolvedResult(
+        kind="frame",
+        times=times,
+        mean=samples.mean(axis=1),
+        standard_deviation=sd,
+        standard_error=None if sd is None else sd / np.sqrt(count),
+        replica_count=count,
+        coordinates=axes,
+        metadata={"observable": "synthetic"},
+        samples=samples,
+    )
+
+
 def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
     """Mean squared distance at separation n of each chain, by an explicit loop."""
     x, top = frame.unwrapped(), frame.topology

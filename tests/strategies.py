@@ -310,3 +310,25 @@ def analysis_option_cases(draw: st.DrawFn) -> dict[str, Any]:
         "k_fit": draw(st.sampled_from([0.9, 1.0, 1.5, 2.0])) * np.sqrt(2.0) * first,
         "box": box,
     }
+
+
+# ----- AR(1) ensembles (WP9 decorrelation times) -----
+
+
+@st.composite
+def ar1_cases(draw: st.DrawFn) -> tuple[float, np.ndarray]:
+    """An AR(1) coefficient and samples (n, M) of M stationary replicas (T7).
+
+    phi in [0, 0.8] (tau_int up to 4.5 spacings), n in [128, 512], M in [1, 5];
+    the noise comes from a drawn seed, so a failure replays.
+    """
+    from scipy.signal import lfilter
+
+    phi = draw(st.floats(0.0, 0.8))
+    n = draw(st.integers(128, 512))
+    replicas = draw(st.integers(1, 5))
+    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    noise = rng.normal(size=(replicas, n))
+    noise[:, 0] /= np.sqrt(1.0 - phi**2)
+    series = lfilter([1.0], [1.0, -phi], noise, axis=1)
+    return phi, np.ascontiguousarray(series.T)

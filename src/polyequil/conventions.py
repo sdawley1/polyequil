@@ -140,6 +140,35 @@ REPLICA_CONSISTENCY: str = (
     f"upper tail probability is below {REPLICA_SIGNIFICANCE:g}"
 )
 
+# ----- decorrelation times and power analysis (WP9) -----
+# Sokal's self-consistent window factor c (Madras and Sokal, J. Stat. Phys. 50,
+# 109 (1988)): 5 suits a decay close to exponential; an oscillating
+# autocorrelation closes the window early, which the block cross-check shows.
+AUTOCORRELATION_WINDOW: float = 5.0
+# A series shorter than this many tau_int has no usable decorrelation time
+# (Sokal's rule of thumb, n >~ 1000 tau, relaxed for the replica average).
+AUTOCORRELATION_MIN_LENGTH: float = 20.0
+AUTOCORRELATION_TIME: str = (
+    "tau_int = spacing (1/2 + sum_{j=1}^{W} rho_j), so white noise has "
+    "spacing / 2 and the statistical inefficiency is g = 2 tau_int / spacing; "
+    "rho_j = C_j / C_0, C_j = (1/M) sum_i (1/(n - j)) sum_t (x_it - mu)(x_i,t+j - "
+    "mu) over M replicas centred on the pooled mean mu; W the smallest lag with "
+    f"W >= {AUTOCORRELATION_WINDOW:g} tau_int / spacing (Sokal), at most n // 2; "
+    "error by the delete-one-replica jackknife at fixed W (Madras-Sokal "
+    "tau sqrt(2 (2W + 1) / n) for one replica); unresolved when tau_int < "
+    "spacing, when no W <= n // 2 closes the window, or when n spacing < "
+    f"{AUTOCORRELATION_MIN_LENGTH:g} tau_int"
+)
+POWER_ANALYSIS: str = (
+    "paired test of M parents at DETECTION_Z: t_c = t_(M-1)^-1(1 - alpha / 2), "
+    "alpha = erfc(z / sqrt 2); power = P(|T'_(M-1)(nu)| > t_c), nu = delta sqrt(M) "
+    "/ sigma_d (noncentral t); the detectable effect is the delta with the given "
+    "power (default 0.5); window means of an exponentially correlated (OU) "
+    "observable: var = sigma^2 (2 tau / T)(1 - (tau / T)(1 - exp(-T / tau))), and "
+    "two branches of one parent frame over [t0, t1] have sigma_d^2 = 2 (var - "
+    "sigma^2 rho^2), rho = (tau / T)(exp(-t0 / tau) - exp(-t1 / tau)), T = t1 - t0"
+)
+
 # ----- pair correlation -----
 PAIR_CORRELATION_NORMALIZATION: str = (
     "g(r) = 2 n(r) V / (N (N - 1) v_shell): n(r) unordered pairs of distinct "
