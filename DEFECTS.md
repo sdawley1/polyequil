@@ -411,24 +411,24 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-039 — polyequil-kappa-t records its options only after every run, so a rerun with other options can mix runs
 - **Found:** 2026-12-10, while making the response commands read Grest and Hsu-Kremer sets (WP7); D-016 is the same defect in polyequil-chi, fixed there
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/isothermal_compressibility/driver.py (`_check_recorded` reads kappa_T.json, which `_report` writes after all runs of the set finished)
 - **Symptom:** the options that change the result (`RECORDED_OPTIONS`, and now the model and the temperature) are compared with kappa_T.json only. An invocation that failed or was stopped leaves finished runs and no kappa_T.json; a second invocation with another `--root-seed`, `--ktheta`, `--discard` or `--run-time` is then accepted, skips the runs that are finished (`_finished` looks for "Loop time of" alone) and fits them together with new runs made under the other options. The options then written to kappa_T.json are those of the last invocation, which can be false for every run in the directory, even when no new run was made.
 - **Repro:** with a stand-in for LAMMPS that writes its variables next to each log: `polyequil-kappa-t SET --discard 1 --run-time 2` on a Kremer-Grest set with kappa 1.5 (60 runs, status 0); delete `SET/kappa_T/kappa_T.json`, which is what an interrupted invocation leaves (runs, no record); then the same command with `--root-seed 99`. Actual: status 0, 0 of 60 runs remade, and kappa_T.json records `"root_seed": 99` although every run was made with the seeds of root 20261209 (rep000/age0/eps+0 ran with 860739078; root 99 gives 638971722); a third invocation with the original options is then refused ("was made with other options"). Expected: the second invocation is refused. In review the second invocation also gave `--ktheta 3.0`, and the file then recorded `"ktheta": 3.0` for runs made at 1.5; since D-047 a stiffness other than the set's is refused, so that option can no longer be recorded falsely for a set whose seeds.json holds kappa, while `--root-seed`, `--discard` and `--run-time` still can.
 - **Impact:** a kappa_T from runs of two parameter sets, with nothing in kappa_T.json saying so. Only after an invocation that did not finish, and only if the options are then changed. `--strains` and `--ages` choose other run directories and are not affected; a shorter `--run-time` or `--discard` changes the number of steps of the new runs only.
-- **Regression test:** none yet
-- **Fix:** none yet. As for D-016: write the options before the first run (an options.json in the output directory) and compare with it.
+- **Regression test:** `test_regression_D039_options_are_recorded_before_the_first_run` (the repro, with `--discard` and `--run-time` as the nearby edges) and `test_an_old_kappa_t_folder_is_still_accepted`, tests/test_isothermal_compressibility.py
+- **Fix:** as for D-016: `_record_options` writes OUT/options.json (the options with the model and the temperature) with `_run.record_options` before the first run and compares with it. A directory made before options.json existed takes it from its kappa_T.json (`_legacy_options`, with the defaults of D-052 and the unreadable-file message of D-050), so that its runs are kept under their own options. A directory an old invocation left with runs and no kappa_T.json cannot be told apart and is recorded under the present options.
 
 ## D-040 — polyequil-kappa-t and polyequil-chi take no lock, so two invocations can run in the same directories
 - **Found:** 2026-12-10, while making the response commands read Grest and Hsu-Kremer sets (WP7)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/isothermal_compressibility/driver.py and src/polyequil/orientational_susceptibility/driver.py (`_commands`, `_run`)
 - **Symptom:** the melt driver holds a `.lock` in a replica while it works there; the response commands hold none. Two invocations on the same set and output directory at the same time (two batch jobs, say) both find a run unfinished and both start LAMMPS in its directory: the two processes write the same log.lammps, and `_finished` then reads a file with interleaved or truncated thermo rows. Nor do they look at the melt driver's `.lock`: a replica whose production is being continued is not yet finished (no final.restart), so it is left out rather than read half-written (that this happened without a message is D-051).
 - **Repro:** with a stand-in for LAMMPS that appends its process ID to `starts.txt` in the run directory and sleeps 0.3 s: two `polyequil-kappa-t SET --discard 1 --run-time 2 --jobs 4` started together on a Kremer-Grest set of four replicas. Actual: both exit 0 and all 60 run directories hold two process IDs (each run was started twice); the same with `polyequil-chi SET`, 28 of 28. Expected: the second invocation stops with a message that the output directory is in use.
 - **Also seen (2026-12-11):** the outcome depends on the timing. In a second run of the same repro one of the two `polyequil-kappa-t` invocations exited 1 and the other 0, and likewise for `polyequil-chi` (28 of 28 run directories started twice): an invocation that reads a log while the other is rewriting it finds the run unfinished and reports it as failed.
 - **Impact:** corrupted logs of the runs both invocations made, which the analysis may read without an error (a log whose last block is whole passes `_finished`); wasted run time. A single invocation, the documented use, is not affected.
-- **Regression test:** none yet
-- **Fix:** none yet. A lock file in the output directory, taken before the first run and released at the end, as `_Session.lock` of the melt driver does for a replica.
+- **Regression test:** `test_regression_D040_a_kappa_t_folder_in_use_is_refused`, tests/test_isothermal_compressibility.py, and `test_regression_D040_a_chi_folder_in_use_is_refused`, tests/test_orientational_susceptibility.py (the test holds the lock as a first invocation would; the nearby edge: the lock is released at the end); the property tests of `output_lock` are in tests/test_run.py
+- **Fix:** both commands hold `_run.output_lock(OUT)` (flock on OUT/.lock, released by the operating system however the process ends) from before the options are recorded until the result is written; a second invocation is refused with "is in use by another invocation" and changes nothing. As for polyequil-artifacts, the lock is only as good as the filesystem's flock across hosts.
 
 ## D-041 — the run-set reader does not check the temperature and timestep of a stage, and leaks StopIteration
 - **Found:** 2026-12-11, in review of the run-set reader (WP7)
@@ -862,13 +862,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-084 — chi.json and kappa_T.json can hold Infinity, which is not JSON
 - **Found:** 2026-12-12, while fixing D-070 (WP8, PR C); present since the chi and kappa_T commands were added (WP7)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/orientational_susceptibility/estimate.py (`isotropy_z` = ±inf when the difference has zero error); src/polyequil/isothermal_compressibility/estimate.py (`_paired_t`: ±inf for a paired difference of zero spread), written by `_run.write_json` without `strict`
 - **Symptom:** the two records write the token `Infinity` or `-Infinity` in those cases, which strict JSON readers refuse.
 - **Repro:** a chi run whose two directions give a difference with zero standard error: chi.json holds `"isotropy_z": Infinity`.
 - **Impact:** those records may not be readable outside Python, in edge cases only; the numbers are right.
-- **Regression test:** none yet
-- **Fix:** pending; each command must encode its infinity as null with a status (as the artifact manifest does) and then write strict, which changes the records' format, so it is left to the owner of those commands.
+- **Regression test:** `test_regression_D084_chi_json_is_strict_json` and the property test `test_the_isotropy_z_of_any_parents_is_strict_json` (repro pinned), tests/test_orientational_susceptibility.py; `test_regression_D084_kappa_t_json_is_strict_json` and the property test `test_the_per_age_record_is_strict_json` (repro pinned), tests/test_isothermal_compressibility.py; `test_finite_or_null_writes_strict_json_and_keeps_the_sign`, tests/test_run.py. Old records with the token are still accepted on a re-run: `test_an_old_chi_folder_with_infinity_in_chi_json_is_run_again`, `test_an_old_kappa_t_folder_is_still_accepted`
+- **Fix:** the numbers in memory are unchanged; `_run.finite_or_null` writes an infinite statistic as null with a status that keeps its sign and reason (`"-inf: ..."`), in `isotropy_z_status` (chi.json) and `per_age.t_against_last_age_status` (kappa_T.json), and both records are written with `write_json(..., strict=True)` and carry `"schema": 2`. Every other key, including `pooled`, is unchanged.
 
 ## D-085 — the paired error of the centred S_Q(0) is too small
 - **Found:** 2026-12-12, in the science review of the WP8 analysis (PR D, F1); never released
@@ -969,3 +969,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** an unhelpful failure, and the other sets of one invocation skipped; no wrong number.
 - **Regression test:** `test_regression_D094_an_analysis_failure_names_the_set_and_exits_1` and the property test `test_main_turns_every_package_error_into_exit_1` (the repro's EnsembleError pinned by `@example`), tests/test_artifact_response_driver.py
 - **Fix:** `main` reports any package error (PolyequilError) of a set, as `main_analyse` does, and goes on to the next set.
+
+## D-145 — polyequil-kappa-t ends with a traceback when the analysis refuses a set's logs
+- **Found:** 2026-12-12, while fixing D-039 and D-040 (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`main` called `_report` outside any `try`)
+- **Symptom:** after every run of a set finished, a ValidationError or FormatError from the analysis (a bulk modulus that is not positive, a log without a thermo block, and since D-084 a record that is not strict JSON) ended the command with a traceback, and the sets named after it were not measured. polyequil-chi reports the same errors on stderr, naming the set, and goes on.
+- **Repro:** a Kremer-Grest set and a stand-in for LAMMPS whose pressure falls with the density (P = 5 - 20 ln(rho / rho0)): `polyequil-kappa-t SET --discard 1 --run-time 2` printed `Traceback ... polyequil.errors.ValidationError: parent 0, age 0: bulk modulus -20.000000000000046 is not positive`, status 1.
+- **Impact:** a traceback instead of a message, and the later sets of the invocation left unmeasured; no wrong number was written.
+- **Regression test:** `test_regression_D145_an_analysis_that_fails_is_reported_without_a_traceback`, tests/test_isothermal_compressibility.py (the nearby edge: a good set named after the bad one is measured)
+- **Fix:** `_run_set` catches ValidationError, FormatError and OSError from the analysis, prints them naming the set, and the command goes on to the next set and exits 1.
