@@ -638,4 +638,63 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Repro:** `pickle.loads(pickle.dumps(Estimate(1.0, 0.1))).value.flags.writeable` is True; `Estimate(1, 0) == Estimate(1, 0)` is False.
 - **Impact:** an Estimate passed between processes can be modified; equal estimates do not compare equal. No number is wrong.
 - **Regression test:** to be written with the fix
+
+## D-062 — stiffen moves the beads of long chains further than it needs to
+- **Found:** 2026-12-11, in the scientific review of the artifact operators (WP8, #38); never released. IDs D-055 to D-061 were taken by #35 and #37.
+- **Status:** fixed
+- **Where:** src/polyequil/artifacts.py (`stiffen`: each chain rebuilt from its first bond, then rotated onto its end-to-end direction)
+- **Symptom:** small changes at every bond angle add up along the chain, so the far end swings by order one, and restoring only the end-to-end direction leaves more of that than a rigid motion has to. The docstring and docs/design.md section 4 called the operator local.
+- **Repro:** freely rotating chains (c = 0.3, bond 0.965), 200 per length: RMS bead displacement at lambda = 0.1 is 0.50 sigma for N = 50, 1.97 for N = 200 and 5.12 for N = 500 (R_g 3.5, 7.3, 11.9); at lambda = 0.4 it reaches 12.8 sigma for N = 500.
+- **Impact:** for N >= 200 the operator destroys interchain packing, and the relaxation then acts like a push-off: the wrong artifact, and a density artifact on top.
+- **Regression test:** `test_regression_D062_the_fit_moves_long_chains_less` and the property test `test_stiffen_places_each_chain_closest_to_where_it_was`, tests/test_artifacts.py
+- **Fix:** `stiffen` still rebuilds whole chains: a LAMMPS pilot on the N = 50 Kremer-Grest productions (4 parents, k_theta 0 and 1.5) showed that blocks of 4 to 6 bonds, each fitted back, relax completely within 0.2 tau (only the bend angles change), while whole-chain stiffening at lambda = 0.4 still raises R^2(49) by 35 % after 200 tau. A mismatch that persists must change the large-scale shape, so displacement growing with N is inherent. The end-to-end rotation is replaced by a least-squares rigid fit (`_fit`, Kabsch), which minimises it: N = 500 at lambda = 0.1 now 3.2 sigma (was 5.1), N = 50 Kremer-Grest frames 0.37 sigma (was 0.55); the docstring and docs/design.md section 4 state the displacement instead of claiming locality.
+
+## D-063 — a straight bond angle breaks the torsion frame of stiffen
+- **Found:** 2026-12-11, in the software review of the artifact operators (WP8, #38); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifacts.py (`_frame`: a lab-fixed fallback perpendicular when two bonds are parallel, decided by a threshold on the input in `_internal` and on the output in `_rebuild`)
+- **Symptom:** next to a straight or nearly straight angle the torsion is measured in one frame and rebuilt in another, so torsions are not kept and -lambda does not undo lambda.
+- **Repro:** one chain with bond steps [1,0,0], [.3,.95,.1], [.3,.95,.1], [.2,-.5,.8], [.9,.1,-.3]: `stiffen(stiffen(f, 0.3), -0.3)` differs from f by 3.4e-3 sigma (generic chains: 1e-13); with the third bond perturbed by 5e-13 and lambda = -0.5, by 1.06 sigma.
+- **Impact:** wrong torsions in any cell with a straight angle; rare in a melt, but silent.
+- **Regression test:** `test_regression_D063_a_straight_angle_round_trips` and the property test `test_stiffen_and_its_inverse_return_the_frame` (repro pinned), tests/test_artifacts.py
+- **Fix:** the torsion frame is carried along the chain by the smallest rotation between consecutive bonds (`_transport`, rotation-minimising), the same in `_internal` and `_rebuild`; it is continuous through straight angles, and a bond folded back onto the previous one (1 + cos < 1e-12) is refused.
+
+## D-064 — stiffen raises bare exceptions or names the wrong cause
+- **Found:** 2026-12-11, in the software and standards reviews of the artifact operators (WP8, #38); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifacts.py (`_angle_scale`, `stiffen`)
+- **Symptom:** a cell of straight chains (c = 1) raises ZeroDivisionError and amplitude 1e3 raises OverflowError, against AGENTS.md rule 5; a zero-length bond reports "amplitude 0.1 is out of reach: ... nan".
+- **Repro:** `stiffen` of one straight four-bead chain at 0.1; of any frame at 1e3; of a chain whose first two beads coincide at 0.1.
+- **Impact:** wrong exception types and misleading messages; no wrong number.
+- **Regression test:** `test_regression_D064_bad_cells_raise_validation_errors`, tests/test_artifacts.py
+- **Fix:** `stiffen` refuses zero-length bonds, folded-back and all-straight angles, and |amplitude| > `MAX_STRETCH`, each with a ValidationError naming the cause; `_angle_scale` checks the target cosine before solving.
+
+## D-065 — the artifact operators can store a position exactly on the upper box face
+- **Found:** 2026-12-11, in the software review of the artifact operators (WP8, #38); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifacts.py (`_with_positions`: wraps by `x - floor((x - lo) / L) L`)
+- **Symptom:** an unwrapped coordinate a hair below lo is stored as lo + L (= hi) with image -1, outside the half-open cell [lo, hi) that the docstring promises.
+- **Repro:** box lo = 0, L = 3, unwrapped x = -1e-17: stored position 3.0, image -1.
+- **Impact:** `unwrapped()` is still right; a file writer or cell list that assumes [lo, hi) can misplace the bead.
+- **Regression test:** `test_regression_D065_positions_stay_below_the_upper_face` and the property test `test_operators_store_positions_inside_the_box`, tests/test_artifacts.py
+- **Fix:** `_with_positions` clips the wrapped coordinate to [lo, the largest float below hi]; where that moves it, the unwrapped position changes by one ulp of L.
+
+## D-066 — the artifact operators apply the Kremer-Grest bond limit in any units
+- **Found:** 2026-12-11, in the software and standards reviews of the artifact operators (WP8, #38); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifacts.py (`align` calls `affine_stretch` with its default max_bond = 1.5 sigma)
+- **Symptom:** a frame in `real` units (atomistic, WP12) is refused for bonds over 1.5 angstrom, with a message in sigma.
+- **Repro:** a two-bead chain with a 1.6 angstrom bond in `real` units: `align(frame, 0.01)` raises "longest bond 1.6161 sigma ... max_bond = 1.5".
+- **Impact:** the operators cannot be used on atomistic frames, and the message names the wrong unit.
+- **Regression test:** `test_regression_D066_other_units_need_an_explicit_bond_limit`, tests/test_artifacts.py
+- **Fix:** `align` takes `max_bond`; None means the FENE limit for frames in LJ units and raises ValidationError in any other units. `stiffen` keeps every bond length and needs no limit.
+
+## D-067 — the test helper frame_from_unwrapped can store a position on the upper box face
+- **Found:** 2026-12-11, in the software review of the artifact operators (WP8, #38), next to D-065
+- **Status:** open
+- **Where:** tests/conftest.py (`frame_from_unwrapped`: the wrapping of D-065)
+- **Symptom:** an unwrapped coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
+- **Repro:** as D-065, through `frame_from_unwrapped`.
+- **Impact:** test inputs only; `unwrapped()` is right, so no test result changes unless it checks [lo, hi).
+- **Regression test:** none yet
 - **Fix:** pending

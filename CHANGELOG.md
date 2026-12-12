@@ -17,6 +17,13 @@ version and date.
   z = `conventions.DETECTION_Z`, with degrees of freedom from the replica
   counts, so the false-positive rate is nominal at M = 16; the lambda = 0
   control's false positives are reported and lambda* is NaN there (WP8, #37).
+- `polyequil.artifacts`: the artifact operators of WP8, pure functions from one
+  frame to another. `align` is the volume-preserving uniaxial stretch of
+  `melts.cell.affine` applied to a frame about its box corner; `stiffen` maps
+  every bond angle so that the freely rotating C_inf changes by exp(lambda),
+  keeping bond lengths and torsions, and fits each rebuilt chain rigidly onto
+  where it was. Both return the frame itself at lambda = 0; conventions
+  `ALIGNMENT_OPERATOR`, `STIFFNESS_OPERATOR` and `ARTIFACT_CONTROL` (WP8, #38).
 - `polyequil.orientational_susceptibility` and the command `polyequil-chi`:
   the susceptibility chi of finished Kremer-Grest run sets, measured as the
   response of the mean bond order to an aligning field of three strengths and

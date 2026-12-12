@@ -166,3 +166,18 @@ def detection_grids(draw: st.DrawFn) -> dict[str, Any]:
         "replicas": draw(st.integers(2, 64)),
         "reference_replicas": draw(st.integers(2, 64)),
     }
+
+
+@st.composite
+def equal_chain_frames(draw: st.DrawFn, min_beads: int = 3) -> ChainConfiguration:
+    """Random-walk chains of one length (bond 0.97) in a drawn box, with velocities.
+
+    One to six chains of ``min_beads`` to twelve beads: the equal-length
+    cells the artifact operators act on.
+    """
+    n_chains = draw(st.integers(1, 6))
+    n_beads = draw(st.integers(min_beads, 12))
+    box = draw(boxes())
+    seed = draw(st.integers(0, 2**32 - 1))
+    topology = linear_chains([n_beads] * n_chains)
+    return random_walk_frame(topology, box, np.random.default_rng(seed))

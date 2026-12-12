@@ -27,6 +27,8 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.indices
 
+.. automodule:: polyequil.artifacts
+
 .. automodule:: polyequil.conventions
 
 .. automodule:: polyequil.errors

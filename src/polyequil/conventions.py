@@ -165,6 +165,27 @@ DETECTION_THRESHOLD: str = (
     "control is detected (a false positive)"
 )
 
+# ----- artifact operators (docs/design.md section 4; WP8) -----
+ALIGNMENT_OPERATOR: str = (
+    "lambda = Hencky strain along one axis; F = exp(lambda) along it and "
+    "exp(-lambda / 2) across, det F = 1 (melts.cell.affine); frame 'cell' maps "
+    "every unwrapped position about the box corner, x -> lo + F (x - lo), and "
+    "the box lengths L -> F L"
+)
+STIFFNESS_OPERATOR: str = (
+    "lambda = ln of the change in C_inf, with C_inf estimated as (1 + c) / (1 - c), "
+    "c = <cos theta> over every bond angle of the cell (theta = 0 straight); "
+    "every angle is mapped by tan(theta' / 2) = s tan(theta / 2), with one s for "
+    "the cell; bond lengths and torsions kept; each chain rebuilt whole and "
+    "fitted rigidly onto where it was (least squares, Kabsch)"
+)
+ARTIFACT_CONTROL: str = (
+    "every amplitude branches from the same parent frames; scores are paired "
+    "per-replica differences on the fluctuation side; the false-positive control "
+    "is a second lambda = 0 branch with other thermostat seeds; t = 0 is the end "
+    "of the relaxation and is excluded"
+)
+
 # ----- responses measured on finished productions -----
 # A response run has the thermostat of the production it branches from. The
 # kinetic temperature averaged over all runs of a set may differ from the

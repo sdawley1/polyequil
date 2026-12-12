@@ -36,7 +36,7 @@ $X_\rho$ is the nonequilibrium index of Hopkins, Stillinger, and Torquato (2012)
 
 H3 may well hold. That is a reportable result, not a failure, and is why the orientational channel carries the project. H3 is tested on melts cooled to temperatures above and below $T_g$; H4 on the quench. Below $T_g$ a positive $X_\rho$ is expected for a simple reason (the structure, hence $S(0)$, is frozen while $T\kappa_T$ keeps falling; Marcotte et al. 2013, Ikeda and Berthier 2015), so the result there is the size and cooling-rate dependence of $X_\rho$, not its sign.
 
-**Sensitivity** is defined operationally: the minimum artifact amplitude $\lambda^*$ at which a diagnostic differs from the equilibrium reference by more than $z=3$ standard errors, as a function of the number of replicas $M$ and the time $t$ since preparation. A $\lambda=0$ control fixes the false-positive rate.
+**Sensitivity** is defined operationally: the minimum artifact amplitude $\lambda^*$ at which a diagnostic differs from its $\lambda=0$ branch (the same parent frames, unperturbed; §4) by more than $z=3$ standard errors, as a function of the number of replicas $M$ and the time $t$ since preparation. A second $\lambda=0$ branch fixes the false-positive rate.
 
 ## 3. Definitions and estimators
 
@@ -80,10 +80,12 @@ Temperatures, cooling rates, hold times and chain length are **[PILOT]**.
 | Preparation | (a) brute-force MD (short chains); (b) GAMERS (Metcalfe et al.); (c) 21-step compression/decompression (Abbott et al.); (d) deliberately poor fast push-off as a known-bad control (Auhl et al.) |
 | Artifact amplitude $\lambda$ | 0 (control) plus 3–4 levels |
 
-**Artifact operators** (applied to an equilibrated reference, followed by a short local relaxation to remove overlaps):
+**Artifact operators** (applied to frames of finished, equilibrated productions, followed by a short local relaxation to remove overlaps; `polyequil.artifacts`):
 
-- *Alignment:* volume-preserving uniaxial affine deformation of chain conformations by stretch $\lambda$ at fixed density.
-- *Local stretching:* regenerate chains with a biased bond-angle distribution (wrong $C_\infty$), reproducing the classic MSID distortion.
+- *Alignment:* volume-preserving uniaxial affine deformation of chain conformations by Hencky strain $\lambda$ at fixed density (`align`; the cell and its box deform together, so fractional coordinates are kept).
+- *Stiffness mismatch:* every bond angle is mapped so that the freely rotating estimate of $C_\infty$ changes by $e^\lambda$, keeping bond lengths and torsions; each chain is rebuilt whole and fitted rigidly (least squares) onto where it was, so its centre of mass stays (`stiffen`). Its beads still move by about the change in its size (rms $0.4\sigma$ at $\lambda=0.1$ and $1.5\sigma$ at $0.4$ for $N=50$), and that is why the mismatch lasts: in a pilot on the $N=50$ Kremer–Grest melts $R^2(49)$ was still 35 % high 200 τ after $\lambda=0.4$, whereas stiffening blocks of a few bonds, each fitted back, relaxed within 0.2 τ. Softening ($\lambda<0$) opens angles into the excluded-volume core of beads two apart; the study uses $\lambda>0$. This replaces "regenerate chains with a biased bond-angle distribution", which could neither start from the reference nor leave it unchanged at $\lambda=0$. It is the starting-stiffness error that Auhl et al. varied (−4 % to +12 %), not the short-scale MSID distortion of a fast push-off.
+
+$\lambda=0$ returns the frame bit for bit. Every amplitude branches from the same parent frames, and each diagnostic is scored as per-replica differences from the $\lambda=0$ branch on the fluctuation side ($S_0$, $S_Q(0)$), so a response measured once (κ_T, χ) cancels. The false-positive control is a second $\lambda=0$ branch with other thermostat seeds. Time $t$ counts from the end of the relaxation; $t=0$ is excluded, where the two control branches are identical. Under alignment $S_Q(0)$ is taken about the ensemble mean $\langle\mathsf Q\rangle$, which is reported separately (§3 item 4). Aligned cells are orthorhombic, so each amplitude has its own reciprocal lattice; the analysis decides whether $S(\mathbf k)$ is fitted against those or against the undeformed wavevectors $F^{\mathsf T}\mathbf k$.
 
 **Reference data.** The entangled reference trajectories do not exist yet; Sam will generate them later. Nothing before WP10 may depend on them: development and testing use synthetic fixtures (Section 7.1) and short brute-force melts produced by WP7. The literature provides MSID and $R_g$ targets but **no** published $X_Q$; the equilibrium baseline for $X_Q$ is generated in this work.
 
@@ -150,6 +152,7 @@ Pure functions with the heteromorph contract, returning `ObservableResult` with 
 - Frame: `density` (implemented, `observables/number_density.py`; scalar, or a profile along one axis), `pair_correlation` (implemented, `observables/pair.py`), `structure_factor`, `orientational_structure_factor`, `order_tensor` (implemented, `observables/structure.py`), `msid`, `radius_of_gyration`, `bond_angle_distribution` (implemented, `observables/chain.py`; the angle between bonds or at the vertex, binned in cos or in the angle).
 - Frame or window: `small_k_limit` (implemented; S0 + a k² fit per replica, weights = shell mode counts, so the across-replica s.e. is honest), `window_mean` (implemented; time average within one replica), `block_average` (implemented, `observables/blocking.py`; Flyvbjerg–Petersen scan with an automatic plateau that raises when there is none, `block_standard_error` for a given number of blocks, and `replica_consistency`, which tests the block errors of independent replicas against their spread), `msd` (stretch).
 - Derived (act on results, not frames): `density_index`, `orientational_index`, `estimate_from` (implemented, `indices.py`; κ_T and χ are inputs), `normalized_msid`, `wlc_normalized_msid` (implemented, `indices.py`; the normalized MSID and worm-like-chain reference of Metcalfe et al. 2026, Figs. 8–10), `kappa_T_from_response` (implemented, `isothermal_compressibility/estimate.py`), `chi_from_response` (implemented, `orientational_susceptibility/estimate.py`), `detection_threshold` (implemented, `indices.py`; each level against the reference by a Welch t test at the normal tail beyond z, λ* read off the tested amplitudes as the start of the detected tail, NaN where the λ = 0 control fires; a response shared by the reference and the artifact levels is still counted twice, D-060).
+- Artifact operators (act on frames and return frames, not `ObservableResult`): `align`, `stiffen` (implemented, `artifacts.py`; §4).
 
 ### 5.4 Backends, I/O, simulation
 
@@ -172,7 +175,7 @@ Written to be dispatched to agents. Each lists dependencies and an acceptance te
 | **5 Global observables** | $S(q)$ + extrapolation, $\mathsf Q$ fluctuation, indices, block averaging | 1, 3 | Analytic tests T5–T8 |
 | **6 GPU backend** | CuPy kernels behind the namespace switch | 4, 5 | CPU/GPU agreement to tolerance; benchmark table (speedup versus $N$, $N_q$) |
 | **7 Simulation layer** | LAMMPS generators, C++ aligning-field `fix`, SLURM templates, $\kappa_T$ and $\chi$ protocols | 0 | Test T8 end-to-end in LAMMPS; C++ fix matches Python callback forces to round-off; energy conserved in NVE with field on |
-| **8 Artifacts + detection** | Artifact operators, $\lambda^*$ estimator | 1, 5 | $\lambda=0$ leaves configuration unchanged; density preserved to round-off; false-positive rate at $\lambda=0$ consistent with $z$ |
+| **8 Artifacts + detection** | Artifact operators (implemented: `align`, `stiffen`), $\lambda^*$ estimator; still to do: centred $S_Q(0)$ and paired estimates, the run-set command that branches, relaxes and produces, and its analysis | 1, 5, 7 | $\lambda=0$ leaves configuration unchanged; density preserved to round-off; false-positive rate at $\lambda=0$ consistent with $z$ (second $\lambda=0$ branch) |
 | **9 Pilot** | Fix all **[PILOT]** values; measure decorrelation times; power analysis for $M$ and window length | 4, 5, 7 | Short report with chosen parameters and predicted error bars |
 | **10 Production + analysis** | Run the matrix; evaluate H1–H3 | 9, 8, reference trajectories | Figures: diagnostics versus $t$; $\lambda^*$ versus stiffness; packaged reference dataset |
 | **11 Docs + release** | Sphinx site, tutorial notebook, reference-data loader | all | Fresh-clone install and tutorial run from the docs alone |
@@ -224,7 +227,7 @@ Every defect is logged in `DEFECTS.md` when found, and every fix lands with a re
 | Stiff melts order nematically | Stiffness ceiling fixed in the pilot |
 | Rewritten code diverges from heteromorph fixes | Each module names its heteromorph source; port relevant upstream fixes by hand |
 | Reference trajectories arrive late | Only WP10 depends on them; everything else runs on synthetic and short brute-force data |
-| Scope | Out-of-scope list in §4; WP6 and artifact type 2 are the first to cut |
+| Scope | Out-of-scope list in §4; WP6 and the stiffness operator (`stiffen`) are the first to cut |
 
 **Stretch goals**, in priority order: (1) on-the-fly evaluation by driving LAMMPS in chunks from Python and analysing each chunk as it lands; (2) MSD and time-correlation observables; (3) spatially resolved $S_Q(q)$ at $q>0$.
 
