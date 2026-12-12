@@ -1,4 +1,4 @@
-r"""
+"""
 chi(N) extrapolated from a series of chain lengths (prototype).
 
 For entangled melts chi cannot be measured by response: their orientation
@@ -26,10 +26,9 @@ taken for a typo rather than answered.
 differ only in N and writes the extrapolation as strict JSON.
 
 Usage:
-    polyequil-chi-extrapolate runs/N10_k1.5 runs/N20_k1.5 runs/N40_k1.5 \\
-        --target-n inf --out chi_inf.json
-    polyequil-chi-extrapolate runs/grest_N* --temperature 0.6 --target-n 500 \\
-        --out chi_N500.json --form "1/N + 1/N^2"
+    polyequil-chi-extrapolate runs/N10 runs/N20 runs/N40 --target-n inf --out x.json
+    polyequil-chi-extrapolate runs/grest_N* --temperature 0.6 --target-n 500 --out y
+    polyequil-chi-extrapolate runs/N* --target-n inf --out z.json --form "1/sqrt(N)"
 
 Andrea Aude
 12/2026
@@ -302,7 +301,7 @@ def chi_extrapolation(
     ...     [10, 20, 40], Estimate([0.2, 0.25, 0.275], 0.01), target_n=math.inf
     ... ).fit.chi_target
     >>> index = orientational_index(Estimate(0.3, 0.01), temperature=1.0, chi=chi)
-    >>> round(float(index.value), 12)
+    >>> abs(round(float(index.value), 12))
     0.0
     """
     chosen = fit_chain_length(chain_lengths, chi, form=form, target_n=target_n)
