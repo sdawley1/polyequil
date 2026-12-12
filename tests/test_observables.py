@@ -28,6 +28,8 @@ EXPORTED = {
     "chain_relaxation_time": relaxation,
     "crossing_time": relaxation,
     "end_to_end_relaxation_time": relaxation,
+    "relaxation_time_scaling": relaxation,
+    "rouse_end_to_end_autocorrelation": relaxation,
     "radius_of_gyration": chain,
     "small_k_limit": extrapolation,
     "small_k_scan": extrapolation,

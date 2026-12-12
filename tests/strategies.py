@@ -546,3 +546,15 @@ def power_law_cases(
     u = draw(st.floats(0.01, 0.99))
     y = amplitude * lags**alpha
     return lags, amplitude, alpha, float(y[0] ** (1 - u) * y[-1] ** u)
+
+
+@st.composite
+def scaling_cases(
+    draw: st.DrawFn,
+) -> tuple[list[int], float, float, np.ndarray]:
+    """Two to six sorted chain lengths in [2, 2000], an exponent, an amplitude,
+    and a relative error per length: exact power-law relaxation times."""
+    lengths = draw(st.lists(st.integers(2, 2000), min_size=2, max_size=6, unique=True))
+    exponent, amplitude = draw(st.floats(0.5, 4.0)), draw(st.floats(1e-2, 1e2))
+    relative = draw(hnp.arrays(np.float64, len(lengths), elements=st.floats(1e-3, 0.3)))
+    return sorted(lengths), exponent, amplitude, relative

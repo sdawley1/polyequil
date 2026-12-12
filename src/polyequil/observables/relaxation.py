@@ -31,7 +31,7 @@ Andrea Aude
 
 # ----- standard library -----
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,6 +47,8 @@ from polyequil.conventions import (
     CROSSING_TIME,
     END_TO_END_RELAXATION_LEVEL,
     END_TO_END_RELAXATION_TIME,
+    RELAXATION_TIME_SCALING,
+    ROUSE_TIME_EXPONENT,
 )
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
@@ -249,6 +251,114 @@ _CROSSING_FIELDS: tuple[str, ...] = (
     "level",
     "direction",
     "interpolation",
+    "convention",
+)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ScalingExponent:
+    """The exponent nu of tau = A N^nu, returned by :func:`relaxation_time_scaling`.
+
+    Parameters
+    ----------
+    exponent : Estimate
+        nu and its standard error (0-d), propagated from the errors of the
+        times and not rescaled by chi2 (``conventions.RELAXATION_TIME_SCALING``).
+    expected : float
+        The exponent compared with, ``conventions.ROUSE_TIME_EXPONENT`` unless
+        another was given.
+    z : float
+        ``(nu - expected) / se``, a normal score; with few replicas per
+        length read it against a t quantile (e.g.
+        :func:`polyequil.power_analysis.estimate.critical_value`).
+    chi2 : float
+        Weighted sum of squared residuals of ln tau.
+    degrees_of_freedom : int
+        K - 2 (0 for two lengths, where chi2 is 0).
+    chain_lengths : ArrayLike
+        The K chain lengths N, int.
+    convention : str
+        ``conventions.RELAXATION_TIME_SCALING``.
+
+    Raises
+    ------
+    ValidationError
+        If ``exponent`` is not a 0-d Estimate, a scalar is not finite,
+        ``chain_lengths`` is not (K,) ints with K >= 2,
+        ``degrees_of_freedom`` is not K - 2, or ``convention`` is empty.
+
+    Examples
+    --------
+    Built by :func:`relaxation_time_scaling`:
+
+    >>> from polyequil.indices import Estimate
+    >>> from polyequil.observables.relaxation import relaxation_time_scaling
+    >>> got = relaxation_time_scaling([10, 20], Estimate([100.0, 400.0], [1.0, 4.0]))
+    >>> round(float(got.exponent.value), 12), got.degrees_of_freedom
+    (2.0, 0)
+    """
+
+    exponent: Estimate
+    expected: float
+    z: float
+    chi2: float
+    degrees_of_freedom: int
+    chain_lengths: IntArray
+    convention: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.exponent, Estimate) or self.exponent.value.shape != ():
+            raise ValidationError(
+                f"exponent must be a 0-d Estimate, got {self.exponent!r}"
+            )
+        lengths = frozen_array(
+            self.chain_lengths, name="chain_lengths", dtype=np.int64, shape=(None,)
+        )
+        if lengths.size < 2:
+            raise ValidationError(f"chain_lengths needs K >= 2, got {lengths.tolist()}")
+        object.__setattr__(self, "chain_lengths", lengths)
+        for name in ("expected", "z", "chi2"):
+            value = getattr(self, name)
+            if not isinstance(value, float) or not math.isfinite(value):
+                raise ValidationError(f"{name} must be a finite float, got {value!r}")
+        if self.degrees_of_freedom != lengths.size - 2 or isinstance(
+            self.degrees_of_freedom, bool
+        ):
+            raise ValidationError(
+                f"degrees_of_freedom must be {lengths.size - 2}, got "
+                f"{self.degrees_of_freedom!r}"
+            )
+        if not isinstance(self.convention, str) or not self.convention:
+            raise ValidationError(
+                f"convention must be a non-empty str, got {self.convention!r}"
+            )
+
+    def __eq__(self, other: object) -> bool:
+        """Return whether every field is equal."""
+        if not isinstance(other, ScalingExponent):
+            return NotImplemented
+        return bool(
+            self.exponent == other.exponent
+            and np.array_equal(self.chain_lengths, other.chain_lengths)
+            and (self.expected, self.z, self.chi2, self.degrees_of_freedom)
+            == (other.expected, other.z, other.chi2, other.degrees_of_freedom)
+            and self.convention == other.convention
+        )
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Rebuild through the constructor so arrays come back read-only."""
+        return (type(self), tuple(getattr(self, name) for name in _SCALING_FIELDS))
+
+
+_SCALING_FIELDS: tuple[str, ...] = (
+    "exponent",
+    "expected",
+    "z",
+    "chi2",
+    "degrees_of_freedom",
+    "chain_lengths",
     "convention",
 )
 
@@ -469,6 +579,153 @@ def end_to_end_relaxation_time(
         "falling",
         interpolation,
         END_TO_END_RELAXATION_TIME,
+    )
+
+
+def rouse_end_to_end_autocorrelation(
+    lags: ArrayLike, *, tau_rouse: float, n_beads: int
+) -> FloatArray:
+    """Return C_ee(t) of a discrete Rouse chain of N beads with free ends.
+
+    ``conventions.ROUSE_END_TO_END_AUTOCORRELATION``: a sum over the odd
+    normal modes p < N, each weighted by cot^2(p pi / 2N) and relaxing at
+    sin^2(p pi / 2N) / sin^2(pi / 2N) times the rate of mode 1, 1 / tau_R.
+    The reference curve of the Rouse check, exact at finite N.
+
+    Parameters
+    ----------
+    lags : ArrayLike
+        Lags t >= 0, any shape, in the units of ``tau_rouse``.
+    tau_rouse : float
+        tau_R, the longest relaxation time (mode 1), positive and finite.
+    n_beads : int
+        N >= 2.
+
+    Returns
+    -------
+    FloatArray
+        C_ee at each lag, in the shape of ``lags``; 1 at t = 0.
+
+    Raises
+    ------
+    ValidationError
+        If ``lags`` is not finite non-negative real numbers, ``tau_rouse`` is
+        not a positive finite number (a bool is refused), or ``n_beads`` is
+        not an int >= 2 (a bool is refused).
+
+    Examples
+    --------
+    Two beads are one spring, one exponential:
+
+    >>> import math
+    >>> from polyequil.observables.relaxation import rouse_end_to_end_autocorrelation
+    >>> c = rouse_end_to_end_autocorrelation([0.0, 2.0], tau_rouse=2.0, n_beads=2)
+    >>> [round(v, 12) for v in c.tolist()], round(math.exp(-1.0), 12)
+    ([1.0, 0.367879441171], 0.367879441171)
+    """
+    t = _real_array(lags, "lags")
+    if np.any(t < 0.0):
+        raise ValidationError(f"lags must not be negative, got {t.tolist()}")
+    real = isinstance(tau_rouse, int | float | np.integer | np.floating)
+    if (
+        not real
+        or isinstance(tau_rouse, bool | np.bool_)
+        or not (math.isfinite(tau_rouse) and tau_rouse > 0)
+    ):
+        raise ValidationError(
+            f"tau_rouse must be positive and finite, got {tau_rouse!r}"
+        )
+    if isinstance(n_beads, bool) or not isinstance(n_beads, int | np.integer):
+        raise ValidationError(f"n_beads must be an int, got {n_beads!r}")
+    if n_beads < 2:
+        raise ValidationError(f"n_beads must be at least 2, got {n_beads}")
+    angle = np.arange(1, n_beads, 2) * math.pi / (2 * n_beads)
+    weights = 1.0 / np.tan(angle) ** 2
+    rates = np.sin(angle) ** 2 / math.sin(math.pi / (2 * n_beads)) ** 2
+    total = float(weights.sum())
+    assert math.isclose(total, n_beads * (n_beads - 1) / 2, rel_tol=1e-9), "weights"
+    decay = np.exp(-np.multiply.outer(t / float(tau_rouse), rates))
+    return np.asarray(decay @ weights / total, dtype=np.float64)
+
+
+def relaxation_time_scaling(
+    chain_lengths: Sequence[int],
+    times: Estimate,
+    *,
+    expected: float = ROUSE_TIME_EXPONENT,
+) -> ScalingExponent:
+    """Return nu of tau = A N^nu across chain lengths, compared with Rouse.
+
+    Weighted least squares of ln tau on ln N, weights (tau / se)^2
+    (``conventions.RELAXATION_TIME_SCALING``). The ensembles of different N
+    are independent, so the error of nu is propagated from those of the
+    times. nu = 2 is expected below the entanglement length only (about 3.4
+    above it). z is a normal score although each tau has M - 1 degrees of
+    freedom: with few replicas read it against a t quantile, e.g.
+    :func:`polyequil.power_analysis.estimate.critical_value`.
+
+    Parameters
+    ----------
+    chain_lengths : Sequence[int]
+        K >= 2 distinct chain lengths N >= 2.
+    times : Estimate
+        One relaxation time per chain length, shape (K,), with its standard
+        error, e.g. ``Estimate([t.tau.value for t in results], [t.tau.error
+        for t in results])`` for :class:`CrossingTime` results (an unresolved
+        one has ``tau is None``, so it cannot be passed by accident).
+    expected : float, optional
+        The exponent z compares with; default
+        ``conventions.ROUSE_TIME_EXPONENT``.
+
+    Returns
+    -------
+    ScalingExponent
+        nu with its error, z, chi2 and its degrees of freedom.
+
+    Raises
+    ------
+    ValidationError
+        If ``chain_lengths`` is not a 1-D sequence of at least two distinct
+        ints >= 2 (a bool is refused); ``times`` is not an Estimate whose
+        value has shape (K,), with every value finite and positive and every
+        error positive (an error of 0 leaves the weight undefined); or
+        ``expected`` is not a finite number.
+
+    Examples
+    --------
+    Times exactly four times longer at twice the length:
+
+    >>> from polyequil.indices import Estimate
+    >>> from polyequil.observables.relaxation import relaxation_time_scaling
+    >>> got = relaxation_time_scaling([10, 20], Estimate([100.0, 400.0], [1.0, 4.0]))
+    >>> round(float(got.exponent.value), 12), round(float(got.exponent.error), 6)
+    (2.0, 0.020403)
+    >>> abs(got.z) < 1e-9, got.degrees_of_freedom
+    (True, 0)
+    """
+    lengths = _checked_lengths(chain_lengths)
+    tau, se = _checked_times(times, lengths)
+    real = isinstance(expected, int | float | np.integer | np.floating)
+    if not real or isinstance(expected, bool) or not math.isfinite(expected):
+        raise ValidationError(f"expected must be a finite number, got {expected!r}")
+    x, y, w = np.log(lengths.astype(np.float64)), np.log(tau), (tau / se) ** 2
+    x_mean = float(np.sum(w * x) / np.sum(w))
+    y_mean = float(np.sum(w * y) / np.sum(w))
+    spread = float(np.sum(w * (x - x_mean) ** 2))
+    assert spread > 0.0, "distinct chain lengths"
+    # y centred too: the same nu, without the cancellation of a large mean.
+    nu = float(np.sum(w * (x - x_mean) * (y - y_mean)) / spread)
+    error = 1.0 / math.sqrt(spread)
+    intercept = y_mean - nu * x_mean
+    chi2 = float(np.sum(w * (y - intercept - nu * x) ** 2))
+    return ScalingExponent(
+        exponent=Estimate(np.asarray(nu), np.asarray(error)),
+        expected=float(expected),
+        z=(nu - float(expected)) / error,
+        chi2=chi2,
+        degrees_of_freedom=lengths.size - 2,
+        chain_lengths=lengths,
+        convention=RELAXATION_TIME_SCALING,
     )
 
 
@@ -749,3 +1006,47 @@ def _chain_size(
     if levels.shape != (m,):
         raise ValidationError(f"rg2 must be a scalar per replica, got {levels.shape}")
     return levels
+
+
+def _checked_lengths(chain_lengths: Sequence[int]) -> IntArray:
+    """Return K >= 2 distinct chain lengths >= 2 as int64."""
+    if isinstance(chain_lengths, str | bytes) or np.ndim(chain_lengths) != 1:
+        raise ValidationError(
+            f"chain_lengths must be a 1-D sequence of ints, got {chain_lengths!r}"
+        )
+    entries = list(chain_lengths)
+    for n in entries:
+        if (
+            isinstance(n, bool | np.bool_)
+            or not isinstance(n, int | np.integer)
+            or n < 2
+        ):
+            raise ValidationError(f"chain_lengths must be ints >= 2, got {n!r}")
+    if len(entries) < 2:
+        raise ValidationError(
+            f"the scaling needs at least two chain lengths, got {entries}"
+        )
+    if len(set(entries)) != len(entries):
+        raise ValidationError(f"chain lengths are repeated: {entries}")
+    return np.array(entries, dtype=np.int64)
+
+
+def _checked_times(times: Estimate, lengths: IntArray) -> tuple[FloatArray, FloatArray]:
+    """Return the times and their errors, (K,) each, finite and positive."""
+    if not isinstance(times, Estimate):
+        raise ValidationError(f"times must be an Estimate, got {type(times).__name__}")
+    if times.value.shape != lengths.shape:
+        raise ValidationError(
+            f"times must have shape {lengths.shape}, one per chain length, got "
+            f"{times.value.shape}"
+        )
+    tau = np.asarray(times.value, dtype=np.float64)
+    se = np.array(np.broadcast_to(times.error, tau.shape), dtype=np.float64)
+    if not np.all(np.isfinite(tau)) or np.any(tau <= 0.0):
+        raise ValidationError(f"times must be finite and positive, got {tau.tolist()}")
+    for n, error in zip(lengths.tolist(), se.tolist(), strict=True):
+        if error <= 0.0:
+            raise ValidationError(
+                f"the time at N = {n} has a zero error, so its weight is undefined"
+            )
+    return tau, se

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
+from scipy.optimize import brentq
 
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
@@ -14,6 +15,8 @@ from polyequil.conventions import (
     CROSSING_TIME,
     END_TO_END_RELAXATION_LEVEL,
     END_TO_END_RELAXATION_TIME,
+    RELAXATION_TIME_SCALING,
+    ROUSE_TIME_EXPONENT,
 )
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
@@ -26,14 +29,17 @@ from polyequil.observables.relaxation import (
     NOT_REACHED,
     STATUSES,
     CrossingTime,
+    ScalingExponent,
     chain_relaxation_time,
     crossing_time,
     end_to_end_relaxation_time,
+    relaxation_time_scaling,
+    rouse_end_to_end_autocorrelation,
 )
 from polyequil.results import SeparableAxes
 from polyequil.topology import linear_chains
-from tests.conftest import time_resolved
-from tests.strategies import crossing_cases, power_law_cases
+from tests.conftest import discrete_rouse, time_resolved
+from tests.strategies import crossing_cases, power_law_cases, scaling_cases
 
 LEVEL = END_TO_END_RELAXATION_LEVEL
 H1_LAGS = np.array([0.0, 1.0, 2.0, 4.0])
@@ -582,3 +588,202 @@ def test_chain_relaxation_time_refuses_bad_input(g3, rg2, kwargs, match):
 def test_end_to_end_relaxation_time_refuses_a_g3_result():
     with pytest.raises(ValidationError, match="end-to-end vector autocorrelation"):
         end_to_end_relaxation_time(_g3())
+
+
+# ============================================================
+# the Rouse check
+# ============================================================
+
+
+def _rouse_ratio(n):
+    """tau* / tau_R of the discrete Rouse chain: (N^2 - 1) sin^2(pi / 2N) / 3."""
+    return (n * n - 1) * math.sin(math.pi / (2 * n)) ** 2 / 3
+
+
+def test_o2_rouse_tau_star():
+    chain = discrete_rouse(64)
+    lags = chain.tau_rouse * np.geomspace(1e-2, 5.0, 30)
+    got = crossing_time(
+        lags, chain.g3(lags), chain.rg2, direction="rising", interpolation="log-log"
+    )
+    np.testing.assert_allclose(
+        got.per_replica, [_rouse_ratio(64) * chain.tau_rouse], rtol=1e-12
+    )
+    np.testing.assert_allclose(_rouse_ratio(64), math.pi**2 / 12, rtol=1e-3)
+
+
+def test_o3_rouse_tau_ee():
+    """Tolerance of the grid: log-linear is off by 6e-5 at ratio 1.25, 4e-4 at 2."""
+    chain = discrete_rouse(64)
+    root = brentq(
+        lambda t: chain.c_ee(t) - LEVEL,
+        0.1 * chain.tau_rouse,
+        2 * chain.tau_rouse,
+        xtol=1e-14,
+    )
+    np.testing.assert_allclose(root, 0.8055066146 * chain.tau_rouse, rtol=1e-6)
+    lags = chain.tau_rouse * np.geomspace(1e-2, 5.0, 30)
+    got = crossing_time(
+        lags, chain.c_ee(lags), LEVEL, direction="falling", interpolation="log-linear"
+    )
+    np.testing.assert_allclose(got.per_replica, [root], rtol=1e-3)
+    assert got.lower[0] <= root <= got.upper[0]
+    coarse = chain.tau_rouse * 2.0 ** np.arange(-7.0, 3.0)
+    linear = crossing_time(
+        coarse, chain.c_ee(coarse), LEVEL, direction="falling", interpolation="linear"
+    )
+    assert abs(linear.per_replica[0] / root - 1) > 0.01
+
+
+@pytest.mark.parametrize("n", [2, 3, 8, 64])
+def test_o4_closed_form_equals_the_eigen_oracle(n):
+    chain = discrete_rouse(n)
+    lags = chain.tau_rouse * np.array([0.0, 0.1, 0.7, 3.0])
+    got = rouse_end_to_end_autocorrelation(lags, tau_rouse=chain.tau_rouse, n_beads=n)
+    np.testing.assert_allclose(got, chain.c_ee(lags), rtol=1e-10)
+    assert got[0] == pytest.approx(1.0, rel=1e-15)
+
+
+def test_o4_two_beads_are_one_exponential_and_long_chains_the_continuum():
+    t = np.array([0.0, 0.3, 1.0, 4.0])
+    np.testing.assert_allclose(
+        rouse_end_to_end_autocorrelation(t, tau_rouse=2.0, n_beads=2),
+        np.exp(-t / 2.0),
+        rtol=1e-15,
+    )
+    # The discrete weights are 8 / (p^2 pi^2) (1 + 1/N + ...) of the continuum
+    # ones (normalised by N (N - 1) / 2, not N^2 / 2), so the curves differ by
+    # about 1/N = 2.4e-4 at N = 4096, and the difference halves with N.
+    x = np.array([0.05, 0.5, 2.0])
+    p = np.arange(1, 20001, 2)
+    continuum = (8 / (p**2 * np.pi**2) * np.exp(-np.multiply.outer(x, p**2))).sum(1)
+    errors = [
+        np.abs(
+            rouse_end_to_end_autocorrelation(x, tau_rouse=1.0, n_beads=n) / continuum
+            - 1
+        ).max()
+        for n in (4096, 8192)
+    ]
+    assert errors[0] < 1.5 / 4096
+    np.testing.assert_allclose(errors[1], errors[0] / 2, rtol=0.05)
+    grid = np.array([[0.0, 0.1, 0.2], [0.5, 1.0, 2.0]])
+    assert rouse_end_to_end_autocorrelation(grid, tau_rouse=1.0, n_beads=8).shape == (
+        2,
+        3,
+    )
+
+
+@given(st.integers(2, 200), st.floats(0.0, 20.0), st.floats(0.0, 5.0))
+@example(2, 1.0, 0.0)
+def test_p7_rouse_curve_is_a_decreasing_fraction(n_beads, x, dx):
+    values = rouse_end_to_end_autocorrelation(
+        [0.0, x, x + dx], tau_rouse=1.0, n_beads=n_beads
+    )
+    np.testing.assert_allclose(values[0], 1.0, rtol=1e-12)
+    assert np.all(values > 0.0) and np.all(values <= 1.0 + 1e-12)
+    assert values[2] <= values[1] <= values[0] * (1 + 1e-12)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"n_beads": 1}, "n_beads"),
+        ({"n_beads": 2.5}, "n_beads"),
+        ({"n_beads": True}, "n_beads"),
+        ({"tau_rouse": 0.0}, "tau_rouse"),
+        ({"tau_rouse": math.inf}, "tau_rouse"),
+        ({"tau_rouse": True}, "tau_rouse"),
+        ({"lags": [-1.0]}, "lags"),
+        ({"lags": [math.nan]}, "lags"),
+    ],
+)
+def test_rouse_curve_refuses_bad_input(kwargs, match):
+    arguments = {"lags": [0.0, 1.0], "tau_rouse": 1.0, "n_beads": 8, **kwargs}
+    lags = arguments.pop("lags")
+    with pytest.raises(ValidationError, match=match):
+        rouse_end_to_end_autocorrelation(lags, **arguments)
+
+
+def test_o5_two_lengths_exactly_n_squared():
+    got = relaxation_time_scaling([10, 20], Estimate([100.0, 400.0], [1.0, 4.0]))
+    np.testing.assert_allclose(got.exponent.value, 2.0, rtol=1e-12)
+    np.testing.assert_allclose(got.exponent.error, 0.020402788931935794, rtol=1e-12)
+    assert abs(got.z) < 1e-9 and abs(got.chi2) < 1e-9
+    assert got.degrees_of_freedom == 0
+    assert got.expected == ROUSE_TIME_EXPONENT
+    assert got.chain_lengths.tolist() == [10, 20]
+    assert got.convention == RELAXATION_TIME_SCALING
+    other = relaxation_time_scaling(
+        [10, 20], Estimate([100.0, 400.0], [1.0, 4.0]), expected=3.4
+    )
+    assert other.exponent == got.exponent and other.chi2 == got.chi2
+    np.testing.assert_allclose(other.z, -1.4 / 0.020402788931935794, rtol=1e-9)
+
+
+def test_o5_three_lengths_with_a_residual():
+    tau = np.array([100.0, 400.0 * math.exp(0.3), 1600.0])
+    got = relaxation_time_scaling([10, 20, 40], Estimate(tau, 0.1 * tau))
+    np.testing.assert_allclose(got.exponent.value, 2.0, rtol=1e-12)
+    np.testing.assert_allclose(got.exponent.error, 0.10201394465967897, rtol=1e-12)
+    np.testing.assert_allclose(got.chi2, 6.0, rtol=1e-9)
+    assert got.degrees_of_freedom == 1
+
+
+def test_o5_the_discrete_rouse_chain_scales_as_n_squared():
+    tau = np.array([discrete_rouse(n).rg2 / (6.0 / n) for n in (50, 100)])
+    got = relaxation_time_scaling([50, 100], Estimate(tau, 0.01 * tau))
+    np.testing.assert_allclose(
+        got.exponent.value, math.log(9999 / 2499) / math.log(2), rtol=1e-9
+    )
+
+
+@given(scaling_cases())
+@example(([10, 20], 2.0, 1.0, np.array([0.01, 0.01])))
+def test_p6_exact_power_laws_give_their_exponent(case):
+    lengths, exponent, amplitude, relative = case
+    tau = amplitude * np.asarray(lengths, dtype=float) ** exponent
+    got = relaxation_time_scaling(lengths, Estimate(tau, relative * tau))
+    np.testing.assert_allclose(got.exponent.value, exponent, rtol=1e-9)
+    assert abs(got.chi2) < 1e-6
+    assert got.degrees_of_freedom == len(lengths) - 2
+    scaled = relaxation_time_scaling(lengths, Estimate(8 * tau, 8 * relative * tau))
+    np.testing.assert_allclose(scaled.exponent.value, got.exponent.value, rtol=1e-9)
+
+
+def _estimate(value, error):
+    """An Estimate from lists (parametrize lists are type-checked)."""
+    return Estimate(np.asarray(value, dtype=float), np.asarray(error, dtype=float))
+
+
+@pytest.mark.parametrize(
+    ("lengths", "times", "kwargs", "match"),
+    [
+        ([10], _estimate([1.0], [0.1]), {}, "two"),
+        ([10, 10], _estimate([1.0, 2.0], [0.1, 0.1]), {}, "repeated"),
+        ([1, 10], _estimate([1.0, 2.0], [0.1, 0.1]), {}, "chain_lengths"),
+        ([10.0, 20], _estimate([1.0, 2.0], [0.1, 0.1]), {}, "chain_lengths"),
+        ([True, 20], _estimate([1.0, 2.0], [0.1, 0.1]), {}, "chain_lengths"),
+        ([10, 20], [1.0, 2.0], {}, "Estimate"),
+        ([10, 20], _estimate([1.0, 2.0, 3.0], 0.1), {}, "shape"),
+        ([10, 20], _estimate([1.0, -2.0], 0.1), {}, "positive"),
+        ([10, 20], _estimate([1.0, 2.0], [0.1, 0.0]), {}, "20"),
+        ([10, 20], _estimate([1.0, 2.0], 0.1), {"expected": math.nan}, "expected"),
+    ],
+)
+def test_scaling_refuses_bad_input(lengths, times, kwargs, match):
+    with pytest.raises(ValidationError, match=match):
+        relaxation_time_scaling(lengths, times, **kwargs)
+
+
+def test_scaling_exponent_type_checks_compares_and_pickles():
+    got = relaxation_time_scaling([10, 20], Estimate([100.0, 400.0], [1.0, 4.0]))
+    fields = {name: getattr(got, name) for name in ScalingExponent.__slots__}
+    with pytest.raises(ValidationError, match="exponent"):
+        ScalingExponent(**{**fields, "exponent": Estimate([2.0, 2.0], 0.1)})
+    with pytest.raises(ValidationError, match="degrees_of_freedom"):
+        ScalingExponent(**{**fields, "degrees_of_freedom": 3})
+    assert got == relaxation_time_scaling(
+        [10, 20], Estimate([100.0, 400.0], [1.0, 4.0])
+    )
+    back = pickle.loads(pickle.dumps(got))
+    assert back == got and not back.chain_lengths.flags.writeable

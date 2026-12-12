@@ -23,6 +23,8 @@ from polyequil.observables.relaxation import (
     chain_relaxation_time,
     crossing_time,
     end_to_end_relaxation_time,
+    relaxation_time_scaling,
+    rouse_end_to_end_autocorrelation,
 )
 from polyequil.observables.structure import (
     order_tensor,
@@ -47,7 +49,9 @@ __all__ = [
     "orientational_structure_factor",
     "pair_correlation",
     "radius_of_gyration",
+    "relaxation_time_scaling",
     "replica_consistency",
+    "rouse_end_to_end_autocorrelation",
     "small_k_limit",
     "small_k_scan",
     "small_k_sensitivity",

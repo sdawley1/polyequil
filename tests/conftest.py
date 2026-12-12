@@ -528,6 +528,51 @@ def time_resolved(
     )
 
 
+@dataclass(frozen=True)
+class DiscreteRouse:
+    """The exact dynamics of a free discrete Rouse chain (b = zeta = k_B T = 1)."""
+
+    tau_rouse: float
+    rg2: float
+    n_beads: int
+    variances: np.ndarray
+    rates: np.ndarray
+    end_weights: np.ndarray
+
+    def g3(self, t: Any) -> np.ndarray:
+        """Centre-of-mass mean-squared displacement, 6 D t with D = 1 / N."""
+        return 6.0 * np.asarray(t, dtype=np.float64) / self.n_beads
+
+    def c_ee(self, t: Any) -> np.ndarray:
+        """End-to-end vector autocorrelation, summed over the normal modes."""
+        decay = np.exp(-np.multiply.outer(np.asarray(t, dtype=np.float64), self.rates))
+        weights = self.end_weights * self.variances
+        return np.asarray(decay @ weights / weights.sum())
+
+
+def discrete_rouse(n_beads: int) -> DiscreteRouse:
+    """The Rouse oracle by eigen-decomposition of the connectivity matrix.
+
+    No closed form is used: A is N x N with 2 on the diagonal (1 at both
+    ends) and -1 beside it; with b^2 = 1 the spring constant is k = 3, each
+    mode has variance 1 / (k w) per component and relaxes at rate k w.
+    """
+    a = 2.0 * np.eye(n_beads) - np.eye(n_beads, k=1) - np.eye(n_beads, k=-1)
+    a[0, 0] = a[-1, -1] = 1.0
+    w, v = np.linalg.eigh(a)
+    w, v = w[1:], v[:, 1:]  # drop the zero (translation) mode
+    k = 3.0
+    variances = 1.0 / (k * w)
+    return DiscreteRouse(
+        tau_rouse=float(1.0 / (k * w[0])),
+        rg2=float(3.0 * variances.sum() / n_beads),
+        n_beads=n_beads,
+        variances=variances,
+        rates=k * w,
+        end_weights=(v[-1] - v[0]) ** 2,
+    )
+
+
 def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
     """Mean squared distance at separation n of each chain, by an explicit loop."""
     x, top = frame.unwrapped(), frame.topology
