@@ -258,3 +258,30 @@ polyequil-hsu-kremer --kappa 1.5 --history stepwise --temperature 0.5 \
 
 .. automodule:: polyequil.melts.models.hsu_kremer.potentials
 ```
+
+## Response measurements: $\kappa_T$ and $\chi$
+
+Two commands continue finished run sets of any melt model with LAMMPS and
+turn the response into the inputs of the two global indices:
+`polyequil-kappa-t` measures the isothermal compressibility $\kappa_T$
+(density index) and `polyequil-chi` the orientational susceptibility $\chi$
+(orientational index). `--help` of each command is its user's guide; the text
+is the docstring of its `driver` module below.
+
+```{eval-rst}
+.. automodule:: polyequil.isothermal_compressibility
+   :no-members:
+
+.. automodule:: polyequil.isothermal_compressibility.estimate
+
+.. automodule:: polyequil.isothermal_compressibility.driver
+
+.. automodule:: polyequil.orientational_susceptibility
+   :no-members:
+
+.. automodule:: polyequil.orientational_susceptibility.estimate
+
+.. automodule:: polyequil.orientational_susceptibility.driver
+
+.. automodule:: polyequil.orientational_susceptibility.field
+```

@@ -105,8 +105,7 @@ thermal history from the index of its stage as well.
 Usage:
     polyequil-chi kg_runs/N50_k0.0_fjc
     polyequil-chi kg_runs/N50_k* --plugin build/orient_field_plugin.so --jobs 8
-    polyequil-chi kg_runs/grest_N50_k1.5_fjc_stepwise_T0.6_P0 --temperature 0.8
-        --discard 30000
+    polyequil-chi kg_runs/grest_N50_*_T0.6_P0 --temperature 0.8 --discard 30000
     polyequil-chi --help
 
 Andrea Aude
