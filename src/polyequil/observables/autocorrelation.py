@@ -101,7 +101,7 @@ class AutocorrelationTime:
         :data:`TOO_SHORT`.
     drift_z : FloatArray
         Paired t (M - 1 degrees of freedom) of the second half's mean minus
-        the first half's, across replicas; a stationarity guard (|z| > 3 is a
+        the first half's, across replicas; a stationarity guard (``|z| > 3`` is a
         drift). NaN for one replica, which has no spread.
     block : Estimate or None
         tau_int from the block scan, ``(spacing / 2) n se^2 / C_0`` averaged
