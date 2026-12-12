@@ -43,6 +43,7 @@ from polyequil.errors import ValidationError
 from polyequil.indices import Estimate, paired_estimate
 from polyequil.observables.window import window_mean
 from polyequil.power_analysis.estimate import critical_value
+from polyequil.reciprocal import K_MAX_RELATIVE_SLACK
 from polyequil.results import ObservableResult, SeparableAxes
 from polyequil.trajectory import WindowData
 
@@ -54,7 +55,8 @@ FloatArray = NDArray[np.float64]
 BoolArray = NDArray[np.bool_]
 
 PARAMETERS: tuple[str, str] = ("S0", "a")
-K_FIT_RELATIVE_SLACK: float = 1e-12
+# The shells reciprocal_shells keeps at k_max = k_fit (D-202).
+K_FIT_RELATIVE_SLACK: float = K_MAX_RELATIVE_SLACK
 
 # ============================================================
 # TYPES

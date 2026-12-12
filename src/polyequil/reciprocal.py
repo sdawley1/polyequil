@@ -33,6 +33,9 @@ from polyequil.errors import ValidationError
 # ============================================================
 
 MAX_DIRECT_MODES: int = 5_000_000
+# A mode with |k| <= k_max (1 + this) is kept: k_max is often n 2 pi / L in
+# floating point, one ulp from the shell it names (D-202).
+K_MAX_RELATIVE_SLACK: float = 1e-12
 PARTICLE_BLOCK: int = 4096
 PHASE_ENTRIES_PER_CHUNK: int = 1_000_000
 
@@ -143,7 +146,9 @@ def reciprocal_shells(
     if not valid or k_max < 0 or (k_max == 0 and not include_zero):
         raise ValidationError(f"k_max must be positive and finite, got {k_max!r}")
     k_max = float(k_max)
-    n_max = np.floor(k_max * box.lengths / (2.0 * np.pi)).astype(np.int64)
+    reach = k_max * (1.0 + K_MAX_RELATIVE_SLACK)
+    # D-202: the same slack as the filter below, or an axis mode is never made.
+    n_max = np.floor(reach * box.lengths / (2.0 * np.pi)).astype(np.int64)
     estimate = int(np.prod(2 * n_max + 1))
     if estimate > 2 * MAX_DIRECT_MODES:
         raise ValidationError(
@@ -152,7 +157,7 @@ def reciprocal_shells(
         )
     modes = _half_space_modes(n_max, include_zero)
     k2 = np.sum((2.0 * np.pi * modes / box.lengths) ** 2, axis=1)
-    keep = k2 <= (k_max * (1.0 + 1e-12)) ** 2
+    keep = k2 <= reach**2
     modes, k2 = modes[keep], k2[keep]
     if modes.shape[0] == int(include_zero) and not include_zero:
         raise ValidationError(

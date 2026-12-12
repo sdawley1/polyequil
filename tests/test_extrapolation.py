@@ -224,6 +224,17 @@ def test_each_scan_row_is_the_single_fit_at_that_k_fit():
         np.testing.assert_allclose(row, single.values, rtol=1e-10)
 
 
+def test_regression_D202_scan_row_on_a_shell_is_the_single_fit():
+    """D-202: with k_fit on an axis shell, the single fit lost three of its modes."""
+    config = chain_frame(0, box_length=36.84)
+    k_fit = 5 * (2 * np.pi / 36.84)
+    single = small_k_limit(config, frame_observable=structure_factor, k_fit=k_fit)
+    scan = small_k_scan(
+        config, frame_observable=structure_factor, k_fits=[k_fit, 1.3 * k_fit]
+    )
+    np.testing.assert_allclose(scan.values[0], single.values, rtol=1e-10)
+
+
 def test_each_scan_row_of_a_window_is_the_single_fit(ex_files):
     data = Trajectory(ex_files[0]).window(1000.0, 1100.0).load()
     assert data.n_frames >= 2
