@@ -25,10 +25,16 @@ from polyequil.artifact_response import driver
 from polyequil.artifacts import align, stiffen
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
-from polyequil.conventions import ARTIFACT_DEFAULT_AMPLITUDES
+from polyequil.conventions import (
+    ARTIFACT_BOND_BOUND,
+    ARTIFACT_CAP_SPEED,
+    ARTIFACT_DEFAULT_AMPLITUDES,
+    ARTIFACT_END_Z,
+)
 from polyequil.ensemble import TrajectoryEnsemble
-from polyequil.errors import ValidationError
+from polyequil.errors import FormatError, ValidationError
 from polyequil.io.lammps import read_data
+from polyequil.melts import runset
 from polyequil.melts.cell.affine import stretch_factors
 from polyequil.melts.cell.build_melt import write_data
 from polyequil.topology import linear_chains
@@ -55,7 +61,9 @@ BRANCHES = ["zero0", "zero1", "align+0.0500", "stiffen+0.1000"]
 # the frames all equal to initial.data, then exits with $FAKE_EXIT (default
 # 0). $FAKE_FENE names a stage that logs one FENE warning, in the runs whose
 # directory contains $FAKE_FENE_IN (default: all); the capped stage logs a
-# peak temperature of 1.25 and a lowest of 0.5.
+# peak temperature of 1.25 and a lowest of 0.5, the free stage ends at the
+# mean T 0.84 and P 5.1 / 3 + 10 / 3. Where $FAKE_LONG_BOND names a part of
+# its directory, the first bond of every frame is 1.35 sigma.
 FAKE_LAMMPS = """#!{python}
 import os, sys
 from pathlib import Path
@@ -79,6 +87,14 @@ fene = os.environ.get("FAKE_FENE", "")
 if os.environ.get("FAKE_FENE_IN", "") not in str(Path.cwd()):
     fene = ""
 data = read_data(v["datafile"])
+pos, img = data.positions.copy(), data.images.copy()
+if os.environ.get("FAKE_LONG_BOND") and os.environ["FAKE_LONG_BOND"] in str(Path.cwd()):
+    # bead 1 moves along its bond from bead 0 until the bond is 1.35 sigma
+    x = pos + img * data.box.lengths
+    bond = x[1] - x[0]
+    moved = x[0] + bond * 1.35 / (bond @ bond) ** 0.5
+    img[1] = (moved - data.box.lo) // data.box.lengths
+    pos[1] = moved - img[1] * data.box.lengths
 n, dt = data.topology.n_beads, float(v["dt"])
 nprod, every = int(v["nprod"]), int(v["thermoevery"])
 warn = "WARNING: FENE bond too long: 3 1 2 1.43 (src/MOLECULE/bond_fene.cpp:89)"
@@ -104,8 +120,8 @@ head = "ITEM: BOX BOUNDS pp pp pp\\n" + "".join(
     f"{{float(a)!r}} {{float(b)!r}}\\n" for a, b in zip(lo, hi))
 rows = "".join(
     f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
-    + " ".join(repr(float(c)) for c in data.positions[i]) + " "
-    + " ".join(str(int(c)) for c in data.images[i]) + "\\n" for i in range(n))
+    + " ".join(repr(float(c)) for c in pos[i]) + " "
+    + " ".join(str(int(c)) for c in img[i]) + "\\n" for i in range(n))
 with open("traj.lammpstrj", "w") as dump:
     for step in steps:
         dump.write(f"ITEM: TIMESTEP\\n{{step}}\\nITEM: NUMBER OF ATOMS\\n{{n}}\\n"
@@ -243,6 +259,8 @@ def test_every_lammps_variable_of_relax_in_is_passed(tmp_path):
     for variables in passed_variables(set_dir / "artifacts" / "T0.5").values():
         assert used <= set(variables)
         assert variables["temp"] == "0.5" and variables["dt"] == "0.005"
+        # the default speed cap, in sigma per step at this timestep
+        assert float(variables["cap"]) == pytest.approx(ARTIFACT_CAP_SPEED * 0.005)
         assert Path(variables["tables"]).name == "tables"
 
 
@@ -397,6 +415,177 @@ def test_largest_admissible_is_accepted_and_the_next_step_is_not(
         apply(frame, limit + 1e-4)
 
 
+# ----- relaxation checks -----
+
+
+def staged_log(path, blocks, warnings=()):
+    """Write a relax.in log: one thermo block (rows of step, time, T, P) per
+    stage, and a FENE warning in each stage named in ``warnings``."""
+    lines = []
+    for stage, rows in zip(driver.STAGES, blocks, strict=True):
+        lines += [driver.STAGE_MARK + stage, "Step Time Temp Press"]
+        lines += [" ".join(str(v) for v in row) for row in rows]
+        lines += [driver.FENE_WARNING + ": 3 1 2 1.43"] * (stage in warnings)
+        lines.append("Loop time of 1 on 1 procs")
+    path.write_text("\n".join(lines))
+    return path
+
+
+def test_relaxation_summary_is_the_hand_computed_extremes_and_end_means(tmp_path):
+    capped = [(0, 0.0, 1.0, 5.0), (10, 0.1, 0.2, 4.0), (20, 0.2, 0.6, 4.5)]
+    free = [(0, 0.0, 0.8, 4.8), (100, 1.0, 1.3, 5.6), (500, 5.0, 1.1, 5.2),
+            (900, 9.0, 0.9, 4.9), (1000, 10.0, 1.0, 5.0)]  # fmt: skip
+    log = staged_log(tmp_path / "log.lammps", [capped, free, [(0, 0.0, 1, 5)]],
+                     warnings=["capped stage"])  # fmt: skip
+    summary = driver.relaxation_summary(log)
+    # END_WINDOW = 5 tau: the rows at t = 5, 9 and 10 of the free stage
+    assert summary == {
+        "peak_temperature": 1.3, "min_temperature": 0.2, "fene_warnings": 1,
+        "end_temperature": pytest.approx(3.0 / 3),
+        "end_pressure": pytest.approx(15.1 / 3),
+    }  # fmt: skip
+
+
+@example(temperatures=[1.0, 0.17, 1.0])
+@example(temperatures=[0.025, 0.025, 0.025])
+@given(st.lists(st.floats(0.01, 10.0), min_size=2, max_size=8))
+def test_relaxation_extremes_bound_every_logged_temperature(
+    tmp_path_factory, temperatures
+):
+    rows = [(10 * k, 0.1 * k, t, 5.0) for k, t in enumerate(temperatures)]
+    log = staged_log(tmp_path_factory.mktemp("log") / "log.lammps",
+                     [rows, rows, rows[:1]])  # fmt: skip
+    summary = driver.relaxation_summary(log)
+    assert summary["min_temperature"] == min(temperatures)
+    assert summary["peak_temperature"] == max(temperatures)
+    rounding = 1e-12 * summary["peak_temperature"]  # a mean of equal values
+    assert summary["min_temperature"] <= summary["end_temperature"] + rounding
+    assert summary["end_temperature"] <= summary["peak_temperature"] + rounding
+
+
+def test_relaxation_summary_and_stage_warnings_refuse_bad_logs(tmp_path):
+    rows = [(0, 0.0, 1.0, 5.0)]
+    late = staged_log(tmp_path / "late.lammps", [rows] * 3, warnings=["free stage"])
+    assert driver.stage_warnings(late) == {
+        "capped stage": 0, "free stage": 1, "production": 0,
+    }  # fmt: skip
+    with pytest.raises(ValidationError, match=r"late\.lammps: 1 FENE .* free stage"):
+        driver.relaxation_summary(late)
+    short = tmp_path / "short.lammps"
+    short.write_text(driver.STAGE_MARK + "capped stage\nStep Time Temp Press\n0 0 1 5")
+    for function in (driver.stage_warnings, driver.relaxation_summary):
+        with pytest.raises(FormatError, match=r"short\.lammps"):
+            function(short)
+
+
+def test_regression_D079_the_cap_is_a_speed_and_the_quench_is_recorded(tmp_path):
+    """D-079: the cap was a distance per step, 0.01 sigma, a speed of 1 sigma
+    per tau at dt = 0.01 against a thermal rms speed of 1.7: every branch was
+    quenched to T = 0.17, which nothing recorded, and the cap halved its
+    speed at dt = 0.005. The cap is a speed (nve/limit takes speed x dt) and
+    the lowest temperature is recorded; the nearby edge: another timestep."""
+    for options, dt in (({}, 0.01), ({"model": "grest", "temperatures": [0.5]}, 0.005)):
+        set_dir, fake = fake_set(tmp_path / str(dt), **options)
+        done = run(set_dir, fake, "--cap-speed", "3")
+        assert done.returncode == 0, done.stderr
+        out = (
+            next(set_dir.glob("artifacts*"))
+            if dt == 0.01
+            else set_dir / "artifacts" / "T0.5"
+        )
+        for variables in passed_variables(out).values():
+            assert float(variables["cap"]) == pytest.approx(3 * dt)
+        record = manifest(out)
+        assert record["options"]["cap_speed"] == 3.0
+        for relax in record["relaxation"].values():
+            assert relax["min_temperature"] == 0.5
+
+
+@example(speed=1.0, dt=0.01)
+@given(st.floats(0.1, 10.0), st.sampled_from([0.001, 0.005, 0.01, 0.0125]))
+def test_the_cap_per_step_is_the_speed_times_the_timestep(speed, dt):
+    assert driver.cap_per_step(speed, dt) == pytest.approx(speed * dt, rel=1e-15)
+    assert driver.cap_per_step(speed, dt) / dt == pytest.approx(speed)
+
+
+def test_regression_D080_a_bond_held_beyond_the_thermal_bound_refuses_the_set(
+    tmp_path,
+):
+    """D-080: stiffen at 0.2 left bonds locked at 1.32-1.38 sigma through the
+    production in 2 of 4 parents (k_theta = 1.5), below the FENE warning at
+    1.425, so nothing noticed. A run whose longest bond at t = 0 or at the
+    end is beyond ARTIFACT_BOND_BOUND refuses the set, naming every such run;
+    the nearby edge: the longest bonds of clean runs are recorded, below it."""
+    set_dir, fake = fake_set(tmp_path)
+    done = run(set_dir, fake, env=env_with(FAKE_LONG_BOND="stiffen+0.1000"))
+    assert done.returncode == 1
+    for number in range(4):
+        assert f"stiffen+0.1000/rep{number:03d}" in done.stderr
+    assert "1.35" in done.stderr and "zero0/" not in done.stderr
+    assert not (set_dir / "artifacts" / "artifacts.json").exists()
+    clean, _ = fake_set(tmp_path / "clean")
+    assert run(clean, fake).returncode == 0
+    for relax in manifest(clean / "artifacts")["relaxation"].values():
+        for when in ("t0", "final"):
+            assert len(relax["longest_bond"][when]) == 4
+            assert max(relax["longest_bond"][when]) < ARTIFACT_BOND_BOUND
+
+
+@example(longest=[(1.1, 1.1), (1.3, 1.1), (1.1, 1.26)])
+@given(st.lists(st.tuples(st.floats(0.9, 1.45), st.floats(0.9, 1.45)), min_size=1,
+                max_size=5))  # fmt: skip
+def test_long_bonds_name_exactly_the_runs_beyond_the_bound(longest):
+    runs = {f"b/r{k}": {"t0": t0, "final": end} for k, (t0, end) in enumerate(longest)}
+    named = driver.long_bonds(runs, ARTIFACT_BOND_BOUND)
+    beyond = {k for k, (t0, end) in enumerate(longest)
+              if max(t0, end) > ARTIFACT_BOND_BOUND}  # fmt: skip
+    assert {
+        k for k in range(len(longest)) if any(f"b/r{k}:" in n for n in named)
+    } == beyond
+
+
+def write_production_logs(set_dir, pressures):
+    """Give each replica the log of its production: 200 tau of thermo at
+    T = 0.84 and the given mean pressure, each +/- 0.01 row by row."""
+    for number, pressure in enumerate(pressures):
+        wiggle = [0.01 * (-1) ** k for k in range(200)]
+        rows = [f"{100 * k} {k}.0 {0.84 + w} {pressure + w}"
+                for k, w in enumerate(wiggle)]  # fmt: skip
+        text = "\n".join(["Step Time Temp Press", *rows, "Loop time of 1"])
+        (set_dir / f"rep{number:03d}" / runset.PRODUCTION_LOG).write_text(text)
+
+
+def test_zero0_ends_are_compared_with_the_parent_productions(tmp_path):
+    """The free stage of the fake ends at T 0.84, P 15.1 / 3: rep003's
+    production ran at P 6.0, so it alone is reported beyond the tolerance."""
+    set_dir, fake = fake_set(tmp_path)
+    write_production_logs(set_dir, [15.1 / 3] * 3 + [6.0])
+    done = run(set_dir, fake)
+    assert done.returncode == 0, done.stderr
+    check = manifest(set_dir / "artifacts")["parent_check"]
+    assert check["z"] == ARTIFACT_END_Z and check["window"] == driver.END_WINDOW
+    assert check["beyond"] == ["rep003: pressure"]
+    assert "WARNING" in done.stdout and "rep003: pressure" in done.stdout
+    rep3 = check["parents"]["rep003"]["pressure"]
+    assert rep3["parent"] == pytest.approx(6.0) and rep3["zero0"] == pytest.approx(
+        15.1 / 3
+    )
+    assert abs(rep3["z"]) > ARTIFACT_END_Z
+    assert abs(check["parents"]["rep000"]["temperature"]["z"]) < 1e-6
+    missing, _ = fake_set(tmp_path / "nolog")
+    assert run(missing, fake).returncode == 0
+    entry = manifest(missing / "artifacts")["parent_check"]["parents"]["rep000"]
+    assert entry["status"].startswith("not compared")
+
+
+@example(offset=4.1, sd=1.0)
+@given(st.floats(-10.0, 10.0), st.floats(0.01, 10.0))
+def test_an_end_is_beyond_exactly_when_its_offset_exceeds_z_window_sds(offset, sd):
+    entry = driver.end_offset(5.0 + offset, {"mean": 5.0, "sd": sd})
+    assert entry["z"] == pytest.approx(offset / sd)
+    assert entry["beyond"] == (abs(offset / sd) > ARTIFACT_END_Z)
+
+
 # ============================================================
 # re-runs, failures, refusals
 # ============================================================
@@ -411,7 +600,7 @@ def test_options_are_recorded_before_the_first_run(tmp_path):
         "align": [0.05], "stiffen": [0.1],
     }  # fmt: skip
     assert not (out / "artifacts.json").exists()
-    refused = run(set_dir, fake, "--cap", "0.02")
+    refused = run(set_dir, fake, "--cap-speed", "3")
     assert refused.returncode == 1 and "other options" in refused.stderr
 
 
@@ -719,7 +908,7 @@ def test_a_parent_without_a_root_seed_is_refused(tmp_path):
         ["--align-amplitudes", "0.00005"],
         ["--align-amplitudes", "0.12345"],
         ["--stiffen-amplitudes", "-0.1"],
-        ["--cap", "0"],
+        ["--cap-speed", "0"],
         ["--production", "nan"],
         ["--segment-bonds", "0"],
         ["--operators", "shear"],
@@ -758,7 +947,7 @@ def test_polyequil_artifacts_runs_a_small_kremer_grest_set(tmp_path):
     )
     (set_dir,) = tmp_path.glob("N20_k1.5*")
     command = [sys.executable, "-m", "polyequil.artifact_response.driver", str(set_dir)]
-    command += ["--align-amplitudes", "0.1", "--stiffen-amplitudes", "0.2"]
+    command += ["--align-amplitudes", "0.1", "--stiffen-amplitudes", "0.1"]
     command += ["--production", "20", "--fast-until", "5", "--slow-every", "5"]
     done = subprocess.run(command, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -769,9 +958,12 @@ def test_polyequil_artifacts_runs_a_small_kremer_grest_set(tmp_path):
     # the relaxation removes part of each artifact on the operator's own scale,
     # and align, whose chain scale relaxes slowly, keeps much of it at t = 0
     chain, chain_error = record["retained"]["align+0.1000"]["chain"]["t0"]
-    angle, angle_error = record["retained"]["stiffen+0.2000"]["angle"]["t0"]
+    angle, angle_error = record["retained"]["stiffen+0.1000"]["angle"]["t0"]
     assert 0.03 < chain < 0.1 + 3 * chain_error
-    assert angle < 0.2 and chain_error > 0.0 and angle_error > 0.0
+    assert angle < 0.1 and chain_error > 0.0 and angle_error > 0.0
+    for relax in record["relaxation"].values():
+        assert max(relax["longest_bond"]["t0"]) < ARTIFACT_BOND_BOUND
+        assert relax["min_temperature"] < 1.0 < relax["peak_temperature"]
     times = [
         tuple(Trajectory(set_dir / "artifacts" / path).times.tolist())
         for paths in record["trajectories"].values()

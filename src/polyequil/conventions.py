@@ -195,26 +195,67 @@ ARTIFACT_CONTROL: str = (
     "false-positive control; t = 0 is the end of the relaxation, dumped (the "
     "retained amplitude is measured on it) and excluded from scoring"
 )
-# Amplitudes polyequil-artifacts runs by default, per operator. [PILOT] Our
-# choice of levels, doubling up to the largest that a relaxation pilot passed
-# (12/2026; the Kremer-Grest melts of N = 50, k_theta = 0 and 1.5, 100 chains,
-# 8 parents, ARTIFACT_RELAXATION, then 100 tau of production): align at 0.2
-# left no FENE warning at all; stiffen at 0.3 and 0.4 left bonds stretched past
-# 0.95 R0 in 3 to 4 of the 8 parents, still appearing 60 to 80 tau into the
-# production, which a thermal melt never does (58 k_B T above the bond's
-# minimum), while 0.2 left none after the capped stage. align is refused above
-# about 0.27 on these frames (the FENE limit).
-ARTIFACT_DEFAULT_AMPLITUDES: dict[str, tuple[float, ...]] = {
-    "align": (0.025, 0.05, 0.1, 0.2),
-    "stiffen": (0.025, 0.05, 0.1, 0.2),
-}
+# The relaxation of every branch (polyequil-artifacts, relax.in), [PILOT]
+# 12/2026 on the Kremer-Grest melts of N = 50, k_theta = 0 and 1.5, 100
+# chains, 8 parents (4 of each), every branch then 100 tau of production.
+# The cap is a speed, sigma / tau (fix nve/limit takes speed x dt per step),
+# so that it does not change with the timestep. A cap below the thermal rms
+# speed (sqrt(3 T) = 1.73 at T = 1) quenches every branch, lambda = 0
+# included: 1 sigma / tau took T to 0.17 in the capped stage, back to 1 some
+# 8 tau into the free stage; 2 sigma / tau to 0.47; 3 sigma / tau to 0.79.
+# 2 sigma / tau is the least-quenching cap that kept the free stage and the
+# production free of FENE warnings at align 0.2 and stiffen 0.1 to 0.2 (peak
+# T 1.25): at 3 sigma / tau stiffen heated the melt to T = 2.2 to 2.6 and
+# left a production warning at 0.125, 0.175 and 0.2, and at 1 sigma / tau
+# stiffen 0.2 left one too.
+ARTIFACT_CAP_SPEED: float = 2.0  # sigma / tau
+ARTIFACT_CAPPED_TIME: float = 2.0  # tau
+ARTIFACT_FREE_TIME: float = 18.0  # tau
 ARTIFACT_RELAXATION: str = (
     "fresh velocities at the production's temperature, then capped steps of "
-    "fix nve/limit (no bead moving more than the cap per step) and free steps "
-    "of fix nve, both under the production's Langevin thermostat, force field "
-    "and timestep; FENE warnings allowed in the capped stage only; defaults "
-    "2 tau capped at 0.01 sigma per step and 18 tau free"
+    "fix nve/limit (no bead moving faster than the cap speed: speed x dt per "
+    "step) and free steps of fix nve, both under the production's Langevin "
+    "thermostat, force field and timestep; FENE warnings allowed in the capped "
+    "stage only; a cap below the thermal rms speed quenches the melt (the lowest "
+    f"temperature is recorded); defaults {ARTIFACT_CAPPED_TIME:g} tau capped at "
+    f"{ARTIFACT_CAP_SPEED:g} sigma / tau and {ARTIFACT_FREE_TIME:g} tau free"
 )
+# The longest bond a relaxed branch may hold at t = 0 and at the end of its
+# production, sigma, for the FENE models (R0 = 1.5, warning beyond 0.95 R0 =
+# 1.425). [PILOT] In 15 251 frames of the 151 pilot runs above without a
+# locked bond (lambda = 0, align 0.2, stiffen up to 0.1), at caps of 1 to 3
+# sigma / tau, the longest bond never passed 1.235 (1.18 at t = 0 and at the
+# end); stiffen 0.125 to 0.2 locked 2 to 9 bonds at 1.32 to 1.38 at t = 0 in
+# 1 to 3 of the 8 parents at every cap, never below 1.313 in any frame
+# through the production, which no FENE warning sees.
+ARTIFACT_BOND_BOUND: float = 1.25
+# The relaxation of each zero0 branch is compared with its parent's
+# production: the mean T and P over the last END_WINDOW of the free stage
+# against the production's means, in standard deviations of the
+# production's own means over windows of that length; beyond ARTIFACT_END_Z
+# the run is reported (not refused). [PILOT] The 24 lambda = 0 runs of the
+# pilot stayed within 2.2 of them, every branch within 2.4.
+ARTIFACT_END_Z: float = 4.0
+ARTIFACT_END_CHECK: str = (
+    "zero0's mean temperature and pressure over the last window of its free "
+    "stage minus the parent production's means, divided by the standard "
+    "deviation (ddof = 1) of the production's means over consecutive windows "
+    "of the same length; reported beyond ARTIFACT_END_Z"
+)
+# Amplitudes polyequil-artifacts runs by default, per operator. [PILOT] align:
+# doubling up to 0.2, which left no FENE warning at any cap and keeps 0.18 to
+# 0.19 on the chain scale at t = 0 (0.04 and 0.10 on the bond scale at
+# k_theta = 0 and 1.5); align is refused above about 0.27 on these frames (the
+# FENE limit). stiffen: the levels clean of locked bonds (ARTIFACT_BOND_BOUND)
+# at the default relaxation; above 0.1 every level tried (0.125 to 0.2) locked
+# bonds in some parent. These keep little: lambda_eff at t = 0 is within 0.02
+# of 0 on the angle scale and at most 0.05 on the chain scale, so lambda*
+# of stiffen is likely to be "undetected"; 0.3 and 0.4 also left FENE
+# warnings 60 to 80 tau into the production (an earlier pilot).
+ARTIFACT_DEFAULT_AMPLITUDES: dict[str, tuple[float, ...]] = {
+    "align": (0.025, 0.05, 0.1, 0.2),
+    "stiffen": (0.025, 0.05, 0.075, 0.1),
+}
 RETAINED_AMPLITUDE: str = (
     "lambda_eff, in units of the nominal lambda, from a per-parent difference "
     "against the zero0 branch of the same parent, mean and standard error over "

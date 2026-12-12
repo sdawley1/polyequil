@@ -14,8 +14,10 @@
 #      zero yes: the production's thermostat (stages/production.in for
 #      Kremer-Grest, stages/nvt.in for the other models).
 #   4. Capped stage: capsteps steps of fix nve/limit, no bead moving more than
-#      cap sigma per step, which removes the overlaps an operator leaves
-#      without a thermal shock.
+#      cap sigma per step (the driver's speed cap, sigma / tau, times dt),
+#      which removes the overlaps an operator leaves without a thermal shock;
+#      a cap below the thermal speed also cools the melt, which the free
+#      stage brings back (conventions.ARTIFACT_RELAXATION).
 #   5. Free stage: freesteps steps of fix nve.
 #   6. reset_timestep 0: t = 0 is the end of the relaxation.
 #   7. Production: the thermo columns of stages/production.in; frames every
@@ -39,6 +41,7 @@
 #   vseed     velocity seed                     lseed   Langevin seed
 #   dt        timestep, tau (the production's)
 #   cap       largest displacement per step of the capped stage, sigma
+#             (the speed cap times dt)
 #   capsteps  steps of the capped stage         freesteps  of the free stage
 #   relaxthermo   steps between thermo lines of the relaxation
 #   nprod     production steps                  thermoevery  between its thermo lines

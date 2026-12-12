@@ -81,6 +81,9 @@ RESTART = "final.restart"
 # In a production directory: the last frame as a data file, written just
 # before RESTART; polyequil-artifacts branches from it.
 FINAL_DATA = "final.data"
+# In a production directory: the production's log (stages/production.in,
+# stages/nvt.in), one thermo block per segment.
+PRODUCTION_LOG = "log.production.lammps"
 # A timestep given on a command line is the set's if it differs by no more
 # than this, relatively (a decimal text read back as a float).
 TIMESTEP_TOLERANCE = 1e-12

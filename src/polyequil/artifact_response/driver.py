@@ -15,8 +15,8 @@ finished, it reads the production's last frame (final.data) and branches it:
 
 Every branch, lambda = 0 included, goes through the same steps (relax.in):
 the frame is written as a data file, velocities are drawn afresh at the
-production's temperature, a capped stage (fix nve/limit) removes the
-overlaps an operator leaves, a free stage follows, and t = 0 is set at the
+production's temperature, a capped stage (fix nve/limit, a speed cap)
+removes the overlaps an operator leaves, a free stage follows, and t = 0 is set at the
 end of that relaxation; then the production runs with the force field,
 thermostat and timestep of the parent's production and dumps frames from
 t = 0 (``conventions.ARTIFACT_RELAXATION``). Every branch has its own
@@ -39,45 +39,62 @@ field come from its records (polyequil.melts.runset); --temperature picks a
 temperature of a set with several; --dt and --ktheta may only confirm the
 set's own. At least two parents are needed and eight are recommended.
 
-Defaults [PILOT] (conventions.ARTIFACT_DEFAULT_AMPLITUDES for the levels).
-The relaxation was piloted on the Kremer-Grest melts of N = 50, k_theta = 0
-and 1.5 (100 chains, 8 parents), at the largest level of each operator, with
-caps of 0.01, 0.02 and 0.05 sigma per step for 2 tau, then 18 tau free and
-100 tau of production. A cap of 0.05 is a thermal shock (peak T of 2.6 after
-align 0.2 and 6.4 after stiffen 0.4, and FENE warnings in the free stage);
-0.02 still heats stiffen 0.4 to T = 1.27 and left a stretched bond in the
-production of one parent; 0.01 keeps every branch below T = 1.04 with T and
-P back at the lambda = 0 values within 0.1 by the end of the relaxation
-(stiffen keeps P about 0.1 lower: the artifact itself). Stronger damping
-was not needed. At 0.01 align 0.2 and stiffen 0.2 left no FENE warning after
-the capped stage, while stiffen 0.3 and 0.4 did, 60 to 80 tau into the
-production, in 3 to 4 of 8 parents; hence the levels. Retained at t = 0
-(lambda_eff, conventions.RETAINED_AMPLITUDE, k_theta = 0 and 1.5): align
-0.2 keeps 0.19 and 0.20 on the chain scale and 0.04 and 0.10 on the bond
-scale; stiffen 0.2 keeps 0.05 and 0.07 on the angle scale and 0.17 and 0.14
-on the chain scale. The production, 3000 tau with frames every 1 tau up to
-100 tau and every 10 tau after, is for N = 50 and is not piloted.
+Defaults [PILOT] (conventions: ARTIFACT_CAP_SPEED, ARTIFACT_CAPPED_TIME,
+ARTIFACT_FREE_TIME, ARTIFACT_BOND_BOUND, ARTIFACT_DEFAULT_AMPLITUDES). The
+relaxation was piloted (12/2026) on the Kremer-Grest melts of N = 50,
+k_theta = 0 and 1.5 (100 chains, 8 parents), 2 tau capped and 18 tau free,
+then 100 tau of production, at caps of 1, 2 and 3 sigma / tau, with align
+0.2 and stiffen 0.1 to 0.2. The cap is a speed (--cap-speed, sigma / tau;
+fix nve/limit takes speed x dt per step). A cap below the thermal rms speed
+(1.73 at T = 1) quenches every branch, lambda = 0 included: the lowest T
+was 0.17 at 1 sigma / tau, 0.47 at 2 and 0.79 at 3, back to T = 1 within
+the free stage. 2 sigma / tau is the least-quenching cap that kept the free
+stage and the production free of FENE warnings (peak T 1.25); 3 sigma / tau
+heated stiffen to T = 2.2-2.6 and left a warning in the production at
+three levels, and 1 sigma / tau left one at stiffen 0.2. T and P at the end
+of the relaxation were within 2.2 window sds of the parent productions for
+every lambda = 0 run. Every stiffen level from 0.125 to 0.2, at every cap,
+locked 2 to 9 bonds at 1.32-1.38 sigma through the production in 1 to 3 of
+the 8 parents (at k_theta = 0 too), below the FENE warning at 1.425 and far
+above any thermal bond (at most 1.235 in 15 251 frames of clean runs);
+0.025 to 0.1 locked none, hence the stiffen levels. They keep little:
+lambda_eff at t = 0 (conventions.RETAINED_AMPLITUDE) is within 0.02 of 0
+on the angle scale and at most 0.05 on the chain scale, so stiffen is
+likely to be undetected by every diagnostic. align 0.2 keeps 0.18-0.19 on
+the chain scale and 0.04 (k_theta = 0) and 0.10 (1.5) on the bond scale.
+The production, 3000 tau with frames every 1 tau up to 100 tau and every
+10 tau after, is for N = 50 and is not piloted [PILOT].
 
 Checks. A FENE warning (a bond beyond 0.95 R0) is allowed in the capped
 stage, where it is counted, and nowhere after it: a set with one in the
-free stage or the production is refused, because a bond held that far out
-is an overlap the relaxation did not remove, not thermal motion. The peak
-temperature of the relaxation and the temperature and pressure at its end
-are recorded per branch.
+free stage or the production is refused, naming every such run, because a
+bond held that far out is an overlap the relaxation did not remove, not
+thermal motion. So is a set with a run whose longest bond at t = 0 or at
+the end of its production is beyond ARTIFACT_BOND_BOUND (1.25 sigma): a
+bond locked by the relaxation. The lowest and highest temperature of the
+relaxation and T and P at its end are recorded per branch, and zero0's end
+is compared with its parent production's means (ARTIFACT_END_CHECK): a
+parent beyond ARTIFACT_END_Z window sds is reported, not refused.
 
 Output, in OUT (default <set>/artifacts, and <set>/artifacts/T<temperature>
 for a set with a thermal history): OUT/<branch>/rep<NNN>/ holds
 initial.data, seeds.json (seeds, parent and its SHA-256, the cell measured
 before and after the operator, bead displacements, the LAMMPS version),
-log.lammps, traj.lammpstrj, traj.h5, final.data and final.restart; a run is
-finished when final.restart exists. OUT/options.json records the options
-of the first invocation before any run starts, and other options are
-refused; OUT/artifacts.json is the manifest (schema 1): the set, model,
-temperature, timestep, parents, chain length and count, branches, the
-trajectories and logs of each branch in parent order (paths relative to
-OUT), the retained amplitudes and the relaxation checks. A re-run skips
-finished runs and writes the manifest again; a failed run leaves none. One
-invocation at a time may use an output directory.
+log.lammps, traj.lammpstrj (removed with --delete-dump), traj.h5,
+final.data and final.restart; a run is finished when final.restart,
+final.data and a log naming the three stages exist and LAMMPS exited with
+status 0. OUT/options.json records the options of the first invocation
+(the set's path included) before any run starts, and other options are
+refused; OUT/artifacts.json is the manifest (_manifest.MANIFEST_SCHEMA):
+the set, model, temperature, timestep, parents, chain length and count,
+branches, the trajectories and logs of each branch in parent order (paths
+relative to OUT), the retained amplitudes, the relaxation checks (with
+each run's longest bond at t = 0 and at the end, in parent order) and the
+parent check. A re-run reuses a finished run only if its seeds.json
+records this set's parent (SHA-256) and seeds, and refuses the set
+otherwise; it writes the manifest again, and a failed run leaves none. A
+run started again loses whatever an earlier attempt wrote. One invocation
+at a time may use an output directory.
 
 Seeds. A run's velocity and Langevin seeds follow from --root-seed, the
 parent's replica number, the operator, round(1e4 lambda), the control
@@ -89,7 +106,7 @@ Needs a LAMMPS executable with the MOLECULE package.
 Usage:
     polyequil-artifacts kg_runs/N50_k1.5_fjc
     polyequil-artifacts kg_runs/N50_k1.5_fjc --operators align
-        --align-amplitudes 0.05 0.1 --jobs 8
+        --align-amplitudes 0.05 0.1 --jobs 8 --delete-dump
     polyequil-artifacts --help
 
 Andrea Aude
@@ -152,8 +169,14 @@ from polyequil.artifact_response.estimate import (
 from polyequil.artifacts import align, stiffen
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
+    ARTIFACT_BOND_BOUND,
+    ARTIFACT_CAP_SPEED,
+    ARTIFACT_CAPPED_TIME,
     ARTIFACT_CONTROL,
     ARTIFACT_DEFAULT_AMPLITUDES,
+    ARTIFACT_END_CHECK,
+    ARTIFACT_END_Z,
+    ARTIFACT_FREE_TIME,
     ARTIFACT_RELAXATION,
     RETAINED_AMPLITUDE,
 )
@@ -161,7 +184,7 @@ from polyequil.errors import FormatError, ValidationError
 from polyequil.io.lammps import convert_lammps, read_log
 from polyequil.melts import runset
 from polyequil.melts.cell._data import read_cell
-from polyequil.melts.cell.affine import cell_measurements
+from polyequil.melts.cell.affine import bond_length_range, cell_measurements
 from polyequil.melts.cell.build_melt import write_data
 from polyequil.topology import linear_chains
 from polyequil.trajectory import Trajectory
@@ -171,17 +194,17 @@ from polyequil.trajectory import Trajectory
 # ============================================================
 
 HERE = Path(__file__).resolve().parent  # this directory: relax.in
-# Defaults [PILOT] (module docstring): relaxation, then production, tau.
-CAP = 0.01  # sigma per step, the capped stage
-CAPPED_TIME = 2.0
-FREE_TIME = 18.0
+# Defaults [PILOT] (module docstring): the relaxation's are conventions
+# (ARTIFACT_CAP_SPEED, ARTIFACT_CAPPED_TIME, ARTIFACT_FREE_TIME); production, tau.
 PRODUCTION = 3000.0
 FAST_EVERY = 1.0  # frames every FAST_EVERY tau up to FAST_UNTIL ...
 FAST_UNTIL = 100.0
 SLOW_EVERY = 10.0  # ... then every SLOW_EVERY tau
 THERMO_TIME = 1.0  # tau between thermo lines of the production
 RELAX_THERMO_TIME = 0.1  # of the relaxation, which a peak can cross fast
-END_WINDOW = 5.0  # tau at the end of the free stage that T and P are averaged over
+# tau at the end of the free stage that T and P are averaged over, and the
+# windows of the parent's production they are compared with (ARTIFACT_END_CHECK)
+END_WINDOW = 5.0
 ROOT_SEED = 20261212
 MIN_PARENTS = 2  # the fewest that give an error bar
 FEW_PARENTS = 8  # below this, the command warns
@@ -551,10 +574,12 @@ def relaxation_summary(log: Path) -> dict[str, Any]:
     Returns
     -------
     dict[str, Any]
-        ``peak_temperature``: the highest kinetic temperature logged in the
-        relaxation; ``fene_warnings``: those of the capped stage;
-        ``end_temperature`` and ``end_pressure``: means over the last
-        END_WINDOW tau of the free stage.
+        ``peak_temperature`` and ``min_temperature``: the highest and lowest
+        kinetic temperature logged in the relaxation (a cap below the
+        thermal speed quenches the melt; ARTIFACT_RELAXATION);
+        ``fene_warnings``: those of the capped stage; ``end_temperature`` and
+        ``end_pressure``: means over the last END_WINDOW tau of the free
+        stage.
 
     Raises
     ------
@@ -575,8 +600,10 @@ def relaxation_summary(log: Path) -> dict[str, Any]:
     >>> with tempfile.TemporaryDirectory() as tmp:
     ...     _ = (Path(tmp) / "log.lammps").write_text("\n".join(lines))
     ...     summary = relaxation_summary(Path(tmp) / "log.lammps")
-    >>> summary["peak_temperature"], round(summary["end_pressure"], 12)
-    (1.2, 5.1)
+    >>> summary["peak_temperature"], summary["min_temperature"]
+    (1.2, 1.0)
+    >>> round(summary["end_pressure"], 12)
+    5.1
     """
     counts = stage_warnings(log)
     for stage in STAGES[1:]:
@@ -588,10 +615,110 @@ def relaxation_summary(log: Path) -> dict[str, Any]:
     end = free["time"] >= free["time"][-1] - END_WINDOW
     return {
         "peak_temperature": float(max(capped["temp"].max(), free["temp"].max())),
+        "min_temperature": float(min(capped["temp"].min(), free["temp"].min())),
         "fene_warnings": counts[STAGES[0]],
         "end_temperature": float(free["temp"][end].mean()),
         "end_pressure": float(free["press"][end].mean()),
     }
+
+
+def cap_per_step(speed: float, dt: float) -> float:
+    """Return the nve/limit cap, sigma per step, of a speed cap in sigma / tau.
+
+    Raises ValidationError unless both are positive and finite.
+
+    Examples
+    --------
+    >>> from polyequil.artifact_response.driver import cap_per_step
+    >>> round(cap_per_step(2.0, 0.005), 12)
+    0.01
+    """
+    for name, value in (("speed", speed), ("dt", dt)):
+        if not (isinstance(value, float | int) and 0.0 < value < math.inf):
+            raise ValidationError(f"{name} must be positive and finite, got {value!r}")
+    return speed * dt
+
+
+def long_bonds(runs: Mapping[str, Mapping[str, float]], bound: float) -> list[str]:
+    """Return a line for every run whose longest bond is beyond ``bound``.
+
+    Parameters
+    ----------
+    runs : Mapping[str, Mapping[str, float]]
+        Per run (its name), the longest bond at ``"t0"`` and at ``"final"``,
+        sigma.
+    bound : float
+        The longest a relaxed bond may be (ARTIFACT_BOND_BOUND), sigma.
+
+    Returns
+    -------
+    list[str]
+        ``"<run>: longest bond <l> sigma at <when>"`` for each run beyond the
+        bound at t = 0 or at the end, in the order given; empty if none.
+
+    Raises
+    ------
+    ValidationError
+        If ``bound`` is not positive and finite.
+
+    Examples
+    --------
+    >>> from polyequil.artifact_response.driver import long_bonds
+    >>> long_bonds({"zero0/rep000": {"t0": 1.1, "final": 1.12},
+    ...             "stiffen+0.2000/rep001": {"t0": 1.37, "final": 1.36}}, 1.25)
+    ['stiffen+0.2000/rep001: longest bond 1.370 sigma at t0, 1.360 at the end']
+    """
+    if not (isinstance(bound, float | int) and 0.0 < bound < math.inf):
+        raise ValidationError(f"bound must be positive and finite, got {bound!r}")
+    return [
+        f"{name}: longest bond {bonds['t0']:.3f} sigma at t0, "
+        f"{bonds['final']:.3f} at the end"
+        for name, bonds in runs.items()
+        if max(bonds["t0"], bonds["final"]) > bound
+    ]
+
+
+def end_offset(value: float, parent: Mapping[str, float]) -> dict[str, Any]:
+    """Return how far zero0's end of relaxation is from its parent production.
+
+    Parameters
+    ----------
+    value : float
+        zero0's mean temperature or pressure over the last END_WINDOW tau of
+        its free stage.
+    parent : Mapping[str, float]
+        The parent production's ``"mean"`` of the same quantity and the
+        standard deviation ``"sd"`` of its means over windows of END_WINDOW
+        tau (ARTIFACT_END_CHECK).
+
+    Returns
+    -------
+    dict[str, Any]
+        ``zero0``, ``parent`` (the mean), ``sd``, ``z`` = (value - mean) /
+        sd, and ``beyond``: whether abs(z) > ARTIFACT_END_Z.
+
+    Raises
+    ------
+    ValidationError
+        If the value or the mean is not finite or sd is not positive and
+        finite.
+
+    Examples
+    --------
+    >>> from polyequil.artifact_response.driver import end_offset
+    >>> entry = end_offset(5.3, {"mean": 5.0, "sd": 0.06})
+    >>> round(entry["z"], 6), entry["beyond"]
+    (5.0, True)
+    """
+    mean, sd = parent["mean"], parent["sd"]
+    if not (math.isfinite(value) and math.isfinite(mean) and 0.0 < sd < math.inf):
+        raise ValidationError(
+            f"cannot compare {value!r} with a production of mean {mean!r} and "
+            f"window sd {sd!r}"
+        )
+    z = (value - mean) / sd
+    return {"zero0": value, "parent": mean, "sd": sd, "z": z,
+            "beyond": abs(z) > ARTIFACT_END_Z}  # fmt: skip
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -660,9 +787,13 @@ def _parser() -> argparse.ArgumentParser:
 def _add_run_arguments(ap: argparse.ArgumentParser) -> None:
     """Add the options of the relaxation, the production and the runs."""
     for name, default, text in (
-        ("cap", CAP, "largest move per step in the capped stage, sigma"),
-        ("capped-time", CAPPED_TIME, "tau of the capped stage"),
-        ("free-time", FREE_TIME, "tau of the free stage"),
+        (
+            "cap-speed",
+            ARTIFACT_CAP_SPEED,
+            "fastest a bead may move in the capped stage, sigma / tau",
+        ),
+        ("capped-time", ARTIFACT_CAPPED_TIME, "tau of the capped stage"),
+        ("free-time", ARTIFACT_FREE_TIME, "tau of the free stage"),
         ("production", PRODUCTION, "tau of production after t = 0"),
         ("fast-every", FAST_EVERY, "tau between frames up to --fast-until"),
         ("fast-until", FAST_UNTIL, "tau of the dense frames"),
@@ -683,6 +814,11 @@ def _add_run_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--lammps", default="lmp", help="LAMMPS command (default: lmp)")
     ap.add_argument("--jobs", type=int, help="simultaneous LAMMPS runs")
     ap.add_argument(
+        "--delete-dump", action="store_true",
+        help="delete each run's text dump (traj.lammpstrj, ~100 MB for N = 50) "
+        "once traj.h5 is written",
+    )  # fmt: skip
+    ap.add_argument(
         "--out", type=Path,
         help="output directory; one set only (default: <set>/artifacts, or "
         "<set>/artifacts/T<temperature> for a set with a thermal history)",
@@ -698,7 +834,7 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         branches(a.amplitudes)
     except ValidationError as exc:
         ap.error(str(exc))
-    for name in ("cap", "capped_time", "free_time", "production", "fast_every",
+    for name in ("cap_speed", "capped_time", "free_time", "production", "fast_every",
                  "fast_until", "slow_every"):  # fmt: skip
         value = getattr(a, name)
         if not (math.isfinite(value) and value > 0.0):
@@ -833,7 +969,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
     todo = branches(a.amplitudes)
     parents = _parents(found)
     options = {
-        "amplitudes": a.amplitudes, "axis": a.axis, "cap": a.cap,
+        "amplitudes": a.amplitudes, "axis": a.axis, "cap_speed": a.cap_speed,
         "capped_time": a.capped_time, "free_time": a.free_time,
         "production": a.production, "fast_every": a.fast_every,
         "fast_until": a.fast_until, "slow_every": a.slow_every, "dt": timestep,
@@ -887,7 +1023,7 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
                 f"{len(failed)} runs failed; see their log.lammps:\n  "
                 + "\n  ".join(failed)
             )
-        record = _manifest(plan)
+        record = _manifest(plan, a.delete_dump)
         # PR D: analysis (analysis.analyse(out)) is called here, after the
         # manifest is complete and before it is written.
         write_json(out / MANIFEST, record, strict=True)
@@ -938,7 +1074,8 @@ def _start_runs(
         values = {
             "datafile": "initial.data", "temp": repr(parent.production.temperature),
             "tdamp": repr(parent.production.damping), "vseed": vseed,
-            "lseed": lseed, "dt": repr(options["dt"]), "cap": repr(options["cap"]),
+            "lseed": lseed, "dt": repr(options["dt"]),
+            "cap": repr(cap_per_step(options["cap_speed"], options["dt"])),
             **plan["steps"],
         }  # fmt: skip
         assert tuple(values) == LAMMPS_VARIABLES, "one value per variable"
@@ -1038,8 +1175,13 @@ def _execute(task: tuple[Path, list[str]]) -> bool:
     return status == 0 and _finished(run)
 
 
-def _convert(run: Path, parent: Parent, branch: Branch, dt: float) -> None:
-    """Write the run's traj.h5 once, keeping the parent's root_seed."""
+def _convert(
+    run: Path, parent: Parent, branch: Branch, dt: float, delete_dump: bool
+) -> None:
+    """Write the run's traj.h5 once, keeping the parent's root_seed.
+
+    With ``delete_dump`` the text dump is removed once traj.h5 is in place.
+    """
     target = run / "traj.h5"
     if target.exists():
         return
@@ -1054,25 +1196,59 @@ def _convert(run: Path, parent: Parent, branch: Branch, dt: float) -> None:
         log=run / "log.lammps", dt=dt, attrs=attrs, overwrite=True,
     )  # fmt: skip
     os.replace(temporary, target)
+    if delete_dump:
+        (run / "traj.lammpstrj").unlink()
 
 
-def _manifest(plan: dict[str, Any]) -> dict[str, Any]:
-    """Return artifacts.json for a set whose runs are all finished."""
+def _manifest(plan: dict[str, Any], delete_dump: bool) -> dict[str, Any]:
+    """Return artifacts.json for a set whose runs are all finished.
+
+    Refuses the set, naming every offending run, if a run logged a FENE
+    warning after the capped stage or holds a bond beyond ARTIFACT_BOND_BOUND
+    at t = 0 or at the end (D-080).
+    """
     out, parents, options = plan["out"], plan["parents"], plan["options"]
     names = [p.production.replica.name for p in parents]
     every = [(b, p) for b in plan["branches"] for p in parents]
     summaries = _relaxations(
         [_run_directory(out, b, p) / "log.lammps" for b, p in every]
     )
+    longest = {}
+    for branch, parent in every:
+        run = _run_directory(out, branch, parent)
+        _convert(run, parent, branch, options["dt"], delete_dump)
+        longest[f"{branch.name}/{parent.production.replica.name}"] = _longest_bonds(
+            run / "traj.h5"
+        )
+    offending = long_bonds(longest, ARTIFACT_BOND_BOUND)
+    if offending:
+        raise ValidationError(
+            f"{len(offending)} run(s) hold a bond beyond {ARTIFACT_BOND_BOUND} "
+            "sigma (ARTIFACT_BOND_BOUND), locked by the relaxation, not thermal; "
+            "use smaller amplitudes:\n  " + "\n  ".join(offending)
+        )
     trajectories, logs, relaxation = {}, {}, {}
+    m = len(parents)
     for k, branch in enumerate(plan["branches"]):
-        for parent in parents:
-            _convert(_run_directory(out, branch, parent), parent, branch, options["dt"])
         trajectories[branch.name] = [f"{branch.name}/{n}/traj.h5" for n in names]
         logs[branch.name] = [f"{branch.name}/{n}/log.lammps" for n in names]
-        mine = summaries[k * len(parents) : (k + 1) * len(parents)]
-        relaxation[branch.name] = _pool_relaxation(mine)
-    topology = parents[0].frame.topology
+        mine = [longest[f"{branch.name}/{n}"] for n in names]
+        relaxation[branch.name] = _pool_relaxation(summaries[k * m : (k + 1) * m], mine)
+    return _record(plan, names, trajectories, logs, relaxation) | {
+        "parent_check": _parent_check(parents, summaries[:m]),
+    }
+
+
+def _record(
+    plan: dict[str, Any],
+    names: list[str],
+    trajectories: dict[str, list[str]],
+    logs: dict[str, list[str]],
+    relaxation: dict[str, Any],
+) -> dict[str, Any]:
+    """Return the manifest's fields (MANIFEST_SCHEMA) but the parent check."""
+    options = plan["options"]
+    topology = plan["parents"][0].frame.topology
     return {
         "schema": MANIFEST_SCHEMA,
         "set": str(plan["set"]),
@@ -1095,7 +1271,9 @@ def _manifest(plan: dict[str, Any]) -> dict[str, Any]:
         ],
         "trajectories": trajectories,
         "logs": logs,
-        "retained": _retained(out, plan["branches"], trajectories, options["axis"]),
+        "retained": _retained(
+            plan["out"], plan["branches"], trajectories, options["axis"]
+        ),
         "relaxation": relaxation,
         "options": options,
         "conventions": {
@@ -1103,8 +1281,81 @@ def _manifest(plan: dict[str, Any]) -> dict[str, Any]:
             "relaxation": ARTIFACT_RELAXATION,
             "retained": RETAINED_AMPLITUDE,
             "seed_scheme": SEED_SCHEME,
+            "bond_bound": ARTIFACT_BOND_BOUND,
+            "end_check": ARTIFACT_END_CHECK,
         },
     }
+
+
+def _longest_bonds(path: Path) -> dict[str, float]:
+    """Return the longest bond of a run's first (t0) and last (final) frame, sigma."""
+    trajectory = Trajectory(path)
+    found = {}
+    for when, index in (("t0", 0), ("final", len(trajectory) - 1)):
+        frame = trajectory.frame(index)
+        chains = frame.unwrapped().reshape(frame.topology.n_chains, -1, 3)
+        found[when] = float(bond_length_range(chains)[1])
+    return found
+
+
+def _parent_check(
+    parents: Sequence[Parent], zero0: Sequence[dict[str, Any]]
+) -> dict[str, Any]:
+    """Return zero0's end of relaxation against each parent's production.
+
+    A parent whose production log cannot be read is recorded with a status;
+    every quantity beyond ARTIFACT_END_Z is listed under ``beyond``.
+    """
+    found: dict[str, Any] = {}
+    beyond = []
+    for parent, summary in zip(parents, zero0, strict=True):
+        name = parent.production.replica.name
+        means = _production_means(parent.production.directory / runset.PRODUCTION_LOG)
+        if isinstance(means, str):
+            found[name] = {"status": means}
+            continue
+        found[name] = {}
+        for quantity in ("temperature", "pressure"):
+            entry = end_offset(summary[f"end_{quantity}"], means[quantity])
+            found[name][quantity] = entry
+            if entry["beyond"]:
+                beyond.append(f"{name}: {quantity}")
+    return {"z": ARTIFACT_END_Z, "window": END_WINDOW, "parents": found,
+            "beyond": beyond}  # fmt: skip
+
+
+def _production_means(log: Path) -> dict[str, dict[str, float]] | str:
+    """Return the mean T and P of a production log and their window sds.
+
+    Every thermo block is read (a production may have several segments);
+    the sd is that of the means over consecutive END_WINDOW tau. Returns a
+    status instead where the log cannot be compared.
+    """
+    try:
+        text = log.read_text(errors="replace")
+        blocks = [
+            read_log(log, k)
+            for k in range(sum(line.startswith("Step") for line in text.splitlines()))
+        ]
+    except (OSError, FormatError) as exc:
+        return f"not compared: {exc}"
+    if not blocks or any({"time", "temp", "press"} - set(b) for b in blocks):
+        return f"not compared: {log} has no thermo of time, temp and press"
+    time = np.concatenate([b["time"] for b in blocks])
+    window = np.floor((time - time[0]) / END_WINDOW)
+    found = {}
+    for quantity, column in (("temperature", "temp"), ("pressure", "press")):
+        values = np.concatenate([b[column] for b in blocks])
+        means = [values[window == w].mean() for w in np.unique(window)]
+        if len(means) < 2:
+            return (
+                f"not compared: {log} is shorter than two windows of {END_WINDOW} tau"
+            )
+        found[quantity] = {
+            "mean": float(values.mean()),
+            "sd": float(np.std(means, ddof=1)),
+        }
+    return found
 
 
 def _relaxations(logs: Sequence[Path]) -> list[dict[str, Any]]:
@@ -1132,13 +1383,19 @@ def _sorted_amplitudes(
     return {operator: sorted(levels) for operator, levels in amplitudes.items()}
 
 
-def _pool_relaxation(summaries: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Return a branch's relaxation checks over its parents."""
+def _pool_relaxation(
+    summaries: Sequence[dict[str, Any]], longest: Sequence[Mapping[str, float]]
+) -> dict[str, Any]:
+    """Return a branch's relaxation checks over its parents (in parent order)."""
     return {
         "peak_temperature": max(s["peak_temperature"] for s in summaries),
+        "min_temperature": min(s["min_temperature"] for s in summaries),
         "fene_warnings": sum(s["fene_warnings"] for s in summaries),
         "end_temperature": float(np.mean([s["end_temperature"] for s in summaries])),
         "end_pressure": float(np.mean([s["end_pressure"] for s in summaries])),
+        "longest_bond": {
+            when: [bonds[when] for bonds in longest] for when in ("t0", "final")
+        },
     }
 
 
@@ -1197,9 +1454,17 @@ def _print_report(set_dir: Path, record: dict[str, Any]) -> None:
     print(f"{set_dir}: wrote {MANIFEST}", flush=True)
     for name, relax in record["relaxation"].items():
         print(
-            f"  {name:16s} peak T {relax['peak_temperature']:.3f}, end T "
+            f"  {name:16s} T {relax['min_temperature']:.3f} to "
+            f"{relax['peak_temperature']:.3f}, end T "
             f"{relax['end_temperature']:.3f}, end P {relax['end_pressure']:.3f}, "
             f"FENE warnings (capped stage) {relax['fene_warnings']}",
+            flush=True,
+        )
+    if record["parent_check"]["beyond"]:
+        print(
+            f"  WARNING: zero0 ends its relaxation beyond {ARTIFACT_END_Z:g} window "
+            "sds of its parent's production (ARTIFACT_END_CHECK): "
+            + "; ".join(record["parent_check"]["beyond"]),
             flush=True,
         )
     for name, scales in record["retained"].items():

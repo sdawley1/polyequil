@@ -839,3 +839,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a needless refusal; no wrong number.
 - **Regression test:** `test_regression_D083_levels_in_another_order_are_the_same_options` and the property test `test_recorded_amplitudes_do_not_depend_on_the_order_given`, tests/test_artifact_response_driver.py
 - **Fix:** the levels are sorted before they are recorded and compared.
+
+## D-079 — the relaxation cap quenches every branch and does not scale with the timestep
+- **Found:** 2026-12-12, in the science review of the WP8 artifact runs (PR C, F4); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`CAP = 0.01` sigma per step, `--cap`, `relaxation_summary`); conventions.ARTIFACT_RELAXATION; the driver docstring ("0.01 keeps every branch below T = 1.04")
+- **Symptom:** the cap of 0.01 sigma per step is a speed of 1 sigma / tau at dt = 0.01, below the thermal rms speed (1.73 at T = 1), so every branch, lambda = 0 included, was quenched to T = 0.17 in the capped stage; nothing recorded the lowest temperature, so the peak-temperature check could not see it, and the docstring presented the cap as the one that avoids a thermal shock. At dt = 0.005 (the attractive models) the same cap halved the speed limit.
+- **Repro:** the pilot logs at cap 0.01 and dt = 0.01: the capped stage's lowest T is 0.17 in every run, lambda = 0 included; the same `--cap 0.01` on a set at dt = 0.005 is a speed limit of 2 sigma / tau, twice as loose.
+- **Impact:** every branch starts its free stage far from the production's temperature; near T_g (attractive models) a quench of that depth could change the structure the branches start from. The relaxation is recorded as gentler than it is.
+- **Regression test:** `test_regression_D079_the_cap_is_a_speed_and_the_quench_is_recorded` and the property test `test_the_cap_per_step_is_the_speed_times_the_timestep`, tests/test_artifact_response_driver.py
+- **Fix:** the cap is a speed, `--cap-speed` (sigma / tau, `conventions.ARTIFACT_CAP_SPEED`), passed to relax.in as speed x dt; the default, 2 sigma / tau, is the least-quenching cap of a re-pilot (1, 2, 3 sigma / tau) that kept the free stage and the production free of FENE warnings; `relaxation_summary` records `min_temperature` and the manifest pools it; zero0's end T and P are compared with the parent production (`ARTIFACT_END_CHECK`); `ARTIFACT_RELAXATION` is built from the constants.
+
+## D-080 — bonds locked by the relaxation below the FENE warning go unnoticed
+- **Found:** 2026-12-12, in the science review of the WP8 artifact runs (PR C, F2); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (the only bond check was the FENE warning, at 0.95 R0 = 1.425 sigma)
+- **Symptom:** stiffen 0.2 at k_theta = 1.5 left 3 bonds locked at 1.32 to 1.38 sigma through the whole production in 2 of 4 parents (thermal maximum 1.09 to 1.17 in clean runs), below the FENE warning, so the set was accepted. The re-pilot found the same at every stiffen level from 0.125 to 0.2, at every cap, in 1 to 3 of 8 parents, k_theta = 0 included.
+- **Repro:** the review's pilot, stiffen+0.2000 of the k_theta = 1.5 parents rep000 and rep002 at cap 0.01: longest bond 1.37 and 1.35 sigma at t = 0, still above 1.31 at every frame of 100 tau.
+- **Impact:** a second artifact (a few locked, near-broken bonds) rides along with the intended one; the stiffen levels the default list held were not the clean ones.
+- **Regression test:** `test_regression_D080_a_bond_held_beyond_the_thermal_bound_refuses_the_set` and the property test `test_long_bonds_name_exactly_the_runs_beyond_the_bound`, tests/test_artifact_response_driver.py
+- **Fix:** each run's longest bond at t = 0 and at the end of its production is recorded in the manifest (`relaxation[branch]["longest_bond"]`, in parent order), and a run beyond `conventions.ARTIFACT_BOND_BOUND` (1.25 sigma: above every one of 15 251 frames of the pilot's clean runs, at most 1.235, and below every frame of every locked run, at least 1.313) refuses the set, naming every such run. The default stiffen levels are now those the re-pilot found clean (0.025 to 0.1).
