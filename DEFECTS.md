@@ -106,15 +106,15 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-011 — pair_correlation invariance test assumes distances are bit-identical under an axis permutation
 - **Found:** 2026-12-08, while working on WP7 (`polyequil.kg`); unrelated to it
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/test_pair.py (`test_invariant_under_axis_permutation_reversal_and_images`)
 - **Symptom:** the test requires equal `pair_counts` after permuting the box axes. Permuting the axes changes the order in which the squared components are summed, so a distance can differ in its last bit. The test frames have bonds of exactly 0.97 and the `binnings` strategy can draw `r_max = 0.97`, which puts every bonded pair on the last bin edge: one pair then falls inside for one axis order and outside for another.
 - **Repro:** Hypothesis found it in the default `dev` profile: 7 beads in chains of 2, 2 and 3, `binning=(0.97, 1)`, `axes=[0, 2, 1]`, `image_shift=0` gives `pair_counts` `[3]` against `[2]`. Once found, the example is replayed from the local `.hypothesis` database on every run.
 - **Also seen (2026-12-08):** the same knife edge in a second test of that file, `test_histogram_matches_a_brute_force_double_loop` (and, in later runs the same day, in `test_counts_do_not_depend_on_the_block_size` and `test_invariant_under_translation_and_lattice_shifts`, again with `r_max = 0.97`): with `binning=(0.97, 1)` (9 beads in chains of 2, 5 and 2) the histogram and the test's double loop disagree by one bonded pair that sits on the bin edge, because the two compute the distance in a different order of operations. Found by Hypothesis during a full-suite run and replayed from the local database since.
 - **Also seen (2026-12-11):** `test_invariant_under_translation_and_lattice_shifts` again in a full-suite run of the `dev` profile, with `binning=(0.97, 1)`, two beads in one chain, box lo = (-1, 0, 2), lengths (6, 7, 8), `shift=[0, 0, 0]`, `seed=0`: g(r) 87.889 against 0 (the one bonded pair inside for one frame and outside for the translated one).
 - **Impact:** a test that fails intermittently (and then persistently on that machine). `pair_correlation` itself counts each pair consistently within one call; only the cross-orientation comparison at a knife-edge distance is affected.
-- **Regression test:** none yet.
-- **Fix:** — (options: keep `r_max` and the bin edges off the bond length in the strategy, or compare counts only away from bin edges; changes a WP4 test, so not done here)
+- **Regression test:** tests/test_pair.py::test_regression_D011_bonds_on_the_last_bin_edge, and the four tests above with the recorded repros pinned by `@example` (frames from `random_walk_frame` with chains 2, 2, 3 / seed 5, chains 2, 5, 2 / seed 7, and one chain of 2 / seed 1, all with `binning=(0.97, 1)`)
+- **Fix:** the test claimed more than holds: a pair whose distance equals a bin edge to rounding may fall on either side, depending on the order of the arithmetic. The pair-count comparisons in tests/test_pair.py now go through a bracket: below each edge e, the counted pairs lie between the reference count below e (1 - 1e-12) and below e (1 + 1e-12), which is equality wherever no pair lies within 1e-12 of an edge; g(r) values are compared in the bins whose counts agree. The strategy still draws `r_max = 0.97`, so the tie stays exercised. `pair_correlation` is unchanged.
 
 ## D-012 — prepack's shell structure factor averaged wavevectors of different length in a box that is not cubic
 - **Found:** 2026-12-08, physics review of `polyequil.kg` (WP7)
@@ -238,7 +238,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-024 — the brute-force reference of the pair_correlation test rounds a pair at exactly r_max to the other side
 - **Found:** 2026-12-10, running the default suite while working on WP7 (Grest model); not caused by that work (no file of `polyequil.observables` or tests/test_pair.py is changed on the branch). The cause was found in review the same day.
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/test_pair.py (`test_histogram_matches_a_brute_force_double_loop` with `brute_force_counts`, and the `binnings` strategy with the chains of tests/strategies.py)
 - **Symptom:** the test requires `pair_counts` to equal a double loop that keeps a pair if `r < r_max`. The chains of tests/strategies.py have bonds of exactly 0.97 and `binnings` can draw `r_max = 0.97`, so every bonded pair sits on the last bin edge to within 1e-15. `pair_correlation` and the double loop compute the distance by different arithmetic, and one such pair can fall inside for one and outside for the other: in the frame Hypothesis found (31 beads, box lo = (-1, 0, 2), lengths = (6, 7, 8), binning (0.97, 1)) the counts were [31] against [32]. The same knife edge as D-011, in a second comparison.
 - **Repro:** two unbonded beads 0.97 apart, `r_max = 0.97`, `n_bins = 1`, 2000 random orientations and positions; the count of `pair_correlation` differs from `r < r_max` in 59 of them (the same loop through the test's own `brute_force_counts` and wrapped positions: 55 of 2000):
@@ -265,8 +265,8 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
   print(different)  # 59
   ```
 - **Impact:** a test that fails at random (Hypothesis must draw `r_max = 0.97`; it does not reproduce from a clean example database) and then on every run on the machine that found it, where the example is replayed. Not a wrong g(r): a pair whose distance equals a bin edge to rounding belongs to either side, and `pair_correlation` counts each pair once.
-- **Regression test:** none yet.
-- **Fix:** not fixed; it belongs with D-011, to the owner of the pair_correlation tests (keep `r_max` and the bin edges off the bond length in the strategy, or compare counts away from bin edges).
+- **Regression test:** tests/test_pair.py::test_regression_D024_a_pair_at_r_max_is_counted_on_either_side (the repro above, 500 orientations), and `test_histogram_matches_a_brute_force_double_loop` / `test_counts_do_not_depend_on_the_block_size` with the chains 2, 5, 2 / seed 7 frame pinned by `@example`
+- **Fix:** with D-011: the brute-force comparison checks that the counts of `pair_correlation` lie in the bracket of the reference distances at each bin edge (relative tie width 1e-12), instead of requiring equality with `r < r_max` at a tie.
 
 ## D-025 — stage.in's `ptemp ${tstop}` is ignored: every stage keeps the barostat reference temperature of the switch-on
 - **Found:** 2026-12-10, by the physics review of the shared attractive layer (WP7); confirmed here
@@ -411,24 +411,24 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-039 — polyequil-kappa-t records its options only after every run, so a rerun with other options can mix runs
 - **Found:** 2026-12-10, while making the response commands read Grest and Hsu-Kremer sets (WP7); D-016 is the same defect in polyequil-chi, fixed there
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/isothermal_compressibility/driver.py (`_check_recorded` reads kappa_T.json, which `_report` writes after all runs of the set finished)
 - **Symptom:** the options that change the result (`RECORDED_OPTIONS`, and now the model and the temperature) are compared with kappa_T.json only. An invocation that failed or was stopped leaves finished runs and no kappa_T.json; a second invocation with another `--root-seed`, `--ktheta`, `--discard` or `--run-time` is then accepted, skips the runs that are finished (`_finished` looks for "Loop time of" alone) and fits them together with new runs made under the other options. The options then written to kappa_T.json are those of the last invocation, which can be false for every run in the directory, even when no new run was made.
 - **Repro:** with a stand-in for LAMMPS that writes its variables next to each log: `polyequil-kappa-t SET --discard 1 --run-time 2` on a Kremer-Grest set with kappa 1.5 (60 runs, status 0); delete `SET/kappa_T/kappa_T.json`, which is what an interrupted invocation leaves (runs, no record); then the same command with `--root-seed 99`. Actual: status 0, 0 of 60 runs remade, and kappa_T.json records `"root_seed": 99` although every run was made with the seeds of root 20261209 (rep000/age0/eps+0 ran with 860739078; root 99 gives 638971722); a third invocation with the original options is then refused ("was made with other options"). Expected: the second invocation is refused. In review the second invocation also gave `--ktheta 3.0`, and the file then recorded `"ktheta": 3.0` for runs made at 1.5; since D-047 a stiffness other than the set's is refused, so that option can no longer be recorded falsely for a set whose seeds.json holds kappa, while `--root-seed`, `--discard` and `--run-time` still can.
 - **Impact:** a kappa_T from runs of two parameter sets, with nothing in kappa_T.json saying so. Only after an invocation that did not finish, and only if the options are then changed. `--strains` and `--ages` choose other run directories and are not affected; a shorter `--run-time` or `--discard` changes the number of steps of the new runs only.
-- **Regression test:** none yet
-- **Fix:** none yet. As for D-016: write the options before the first run (an options.json in the output directory) and compare with it.
+- **Regression test:** `test_regression_D039_options_are_recorded_before_the_first_run` (the repro, with `--discard` and `--run-time` as the nearby edges), `test_an_old_kappa_t_folder_is_still_accepted`, and the property test `test_recorded_options_refuse_any_change` (any change of a recorded option, the model or the temperature is refused naming options.json; the repro's root seed 20261209 -> 99 pinned), tests/test_isothermal_compressibility.py
+- **Fix:** as for D-016: `_record_options` writes OUT/options.json (the options with the model and the temperature) with `_run.record_options` before the first run and compares with it. A directory made before options.json existed takes it from its kappa_T.json (`_legacy_options`, with the defaults of D-052 and the unreadable-file message of D-050), so that its runs are kept under their own options. A directory an old invocation left with runs and no kappa_T.json was at first recorded under the present options; it is refused since D-148.
 
 ## D-040 — polyequil-kappa-t and polyequil-chi take no lock, so two invocations can run in the same directories
 - **Found:** 2026-12-10, while making the response commands read Grest and Hsu-Kremer sets (WP7)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/isothermal_compressibility/driver.py and src/polyequil/orientational_susceptibility/driver.py (`_commands`, `_run`)
 - **Symptom:** the melt driver holds a `.lock` in a replica while it works there; the response commands hold none. Two invocations on the same set and output directory at the same time (two batch jobs, say) both find a run unfinished and both start LAMMPS in its directory: the two processes write the same log.lammps, and `_finished` then reads a file with interleaved or truncated thermo rows. Nor do they look at the melt driver's `.lock`: a replica whose production is being continued is not yet finished (no final.restart), so it is left out rather than read half-written (that this happened without a message is D-051).
 - **Repro:** with a stand-in for LAMMPS that appends its process ID to `starts.txt` in the run directory and sleeps 0.3 s: two `polyequil-kappa-t SET --discard 1 --run-time 2 --jobs 4` started together on a Kremer-Grest set of four replicas. Actual: both exit 0 and all 60 run directories hold two process IDs (each run was started twice); the same with `polyequil-chi SET`, 28 of 28. Expected: the second invocation stops with a message that the output directory is in use.
 - **Also seen (2026-12-11):** the outcome depends on the timing. In a second run of the same repro one of the two `polyequil-kappa-t` invocations exited 1 and the other 0, and likewise for `polyequil-chi` (28 of 28 run directories started twice): an invocation that reads a log while the other is rewriting it finds the run unfinished and reports it as failed.
 - **Impact:** corrupted logs of the runs both invocations made, which the analysis may read without an error (a log whose last block is whole passes `_finished`); wasted run time. A single invocation, the documented use, is not affected.
-- **Regression test:** none yet
-- **Fix:** none yet. A lock file in the output directory, taken before the first run and released at the end, as `_Session.lock` of the melt driver does for a replica.
+- **Regression test:** `test_regression_D040_a_kappa_t_folder_in_use_is_refused` (status 1 since D-147), tests/test_isothermal_compressibility.py, and `test_regression_D040_a_chi_folder_in_use_is_refused`, tests/test_orientational_susceptibility.py (the test holds the lock as a first invocation would; the nearby edge: the lock is released at the end); the property tests of `output_lock` are in tests/test_run.py
+- **Fix:** both commands hold `_run.output_lock(OUT)` (flock on OUT/.lock, released by the operating system however the process ends) from before the options are recorded until the result is written; a second invocation is refused with "is in use by another invocation" and changes nothing. As for polyequil-artifacts, the lock is only as good as the filesystem's flock across hosts.
 
 ## D-041 — the run-set reader does not check the temperature and timestep of a stage, and leaks StopIteration
 - **Found:** 2026-12-11, in review of the run-set reader (WP7)
@@ -572,13 +572,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-055 — linear_strain returns a positive strain for a box that shrinks by one ulp
 - **Found:** 2026-12-11, while working on WP11 (README rewrite); unrelated to it
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/volume.py (`linear_strain`), seen in tests/test_melts_volume.py (`test_linear_strain_takes_the_volume_to_the_target`)
 - **Symptom:** the docstring says the strain is positive only if the box grows, and the property test asserts that sign. `(target / volume)^(1/3) - 1` rounds up when target and volume differ in the last bit.
 - **Repro:** `linear_strain(1.0000000000000002, 1.0)` returns `2.220446049250313e-16`; expected a value <= 0. Hypothesis finds it in the default `dev` profile on main 4bec367 and replays it from the local database.
 - **Impact:** a strain of order 1e-16 with the wrong sign; no physical effect on any box. The full local `uv run pytest` fails on this test once Hypothesis has found the example.
-- **Regression test:** none yet.
-- **Fix:** — (options: return 0 when the two volumes agree to rounding, or relax the sign check in the test to a tolerance)
+- **Regression test:** tests/test_melts_volume.py::test_regression_D055_strain_has_the_sign_of_the_volume_change (the repro, its mirror and a one-ulp shrink at 1000), and the property test `test_linear_strain_takes_the_volume_to_the_target` with both pinned by `@example`
+- **Fix:** `math.cbrt` is not correctly rounded and differs between libm versions: on macOS arm64 with Python 3.12 in 2026-12 the repro gives -1.1e-16 (right) but its mirror `linear_strain(1.0, 1.0000000000000002)` gives 0.0 for a growing box. The strain is now computed as `(target - volume) / volume / (c^2 + c + 1)` with `c = cbrt(target / volume)`, the identity c - 1 = (c^3 - 1) / (c^2 + c + 1): the numerator carries the exact sign of target - volume, equal volumes give exactly 0.0, and the value changes by at most a few ulp. The sign assertion of the property test is unchanged.
 
 ## D-056 — detection_threshold reads a NaN diagnostic or reference as "not detected"
 - **Found:** 2026-12-11, in the software and standards reviews of detection_threshold (WP8, #37); never released
@@ -692,13 +692,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-067 — the test helper frame_from_unwrapped can store a position on the upper box face
 - **Found:** 2026-12-11, in the software review of the artifact operators (WP8, #38), next to D-065
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/conftest.py (`frame_from_unwrapped`: the wrapping of D-065)
 - **Symptom:** an unwrapped coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
 - **Repro:** as D-065, through `frame_from_unwrapped`.
 - **Impact:** test inputs only; `unwrapped()` is right, so no test result changes unless it checks [lo, hi).
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_configuration.py::test_regression_D067_D096_helpers_store_positions_below_the_upper_face (the D-065 repro, and box lo = 3, L = 6.5 with x = the float below 3, stored as 9.5 = hi before), and the property test `test_helpers_store_positions_in_the_half_open_box` with both pinned by `@example`
+- **Fix:** a shared helper `tests.conftest.wrapped_with_images` clips the wrapped coordinate to [lo, the largest float below hi], as `artifacts._with_positions` does (D-065); `frame_from_unwrapped` and `point_configuration` (D-096) use it. Where the clip moves a coordinate, `unwrapped()` differs from the input by one ulp of hi.
 
 ## D-068 — Estimate takes True as 1.0 and raises bare errors for strings and complex numbers
 - **Found:** 2026-12-12, in the review planning the WP8 paired estimates (PR B); present since `Estimate` was added (WP5)
@@ -712,13 +712,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-069 — result types compare by identity or raise on comparison
 - **Found:** 2026-12-12, in the review planning the WP8 paired estimates (PR B)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/results.py (`SeparableAxes`, `ObservableResult`: default dataclass `__eq__` on array fields); src/polyequil/ensemble.py (`TimeResolvedResult`, `eq=False`)
 - **Symptom:** `==` on two equal `SeparableAxes` (and so on `ObservableResult`s holding them) raises "truth value of an array ... is ambiguous"; two equal `TimeResolvedResult`s compare unequal. docs/dev/style.md section 4 asks data types for an explicit `__eq__`.
 - **Repro:** `SeparableAxes((("k", np.arange(2.0)),)) == SeparableAxes((("k", np.arange(2.0)),))` raises ValueError; two `TimeResolvedResult`s built from the same arguments compare False.
 - **Impact:** results cannot be compared in tests or deduplicated; no number is wrong.
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_results.py::test_regression_D069_equal_coordinates_and_results_compare_equal and tests/test_ensemble.py::test_regression_D069_results_built_alike_compare_equal (the two repros, with unequal neighbours); the property tests `test_result_equality_is_an_equivalence_that_sees_every_field` (tests/test_results.py) and `test_time_resolved_equality_is_an_equivalence_that_sees_every_field` (tests/test_ensemble.py), each with its repro pinned by `@example`: reflexive, symmetric, equal after a pickle round trip, unequal after changing any one drawn field
+- **Fix:** `SeparableAxes`, `PointSet`, `ObservableResult` and `TimeResolvedResult` are `eq=False` dataclasses with an explicit `__eq__` (every field exactly equal; arrays with dtype and shape, NaN matching NaN in the same place, through the existing `_coordinates_reason` and `_metadata.metadata_equal`; `NotImplemented` for other types) and `__hash__ = None`, as `indices.Estimate`. No code in src/ or tests/ hashed these objects or relied on identity equality (grep for sets, dict keys, caches and `==`/`is` on results); `results_compatible` keeps its `is` shortcut. After review: complex arrays compare real and imaginary parts apart (NumPy's `equal_nan` matched any two complex NaNs), in `_metadata._arrays_equal` and `results._equal_array`; `TimeResolvedResult.__eq__` returns a plain bool for a NumPy `replica_count`, and the property test also perturbs `replica_count`.
 
 ## D-070 — write_json writes NaN and Infinity, which are not JSON
 - **Found:** 2026-12-12, while building the WP8 artifact runs (PR C); present since `_run.write_json` was added (WP7)
@@ -732,23 +732,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-071 — chain_statistics raises a bare ZeroDivisionError when every chain closes on itself
 - **Found:** 2026-12-12, while building the WP8 retained-amplitude estimators (PR C), which call it
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `float(...) / r2` with r2 = <R^2> = 0)
 - **Symptom:** a cell whose chains all end where they start (<R^2> = 0) raises ZeroDivisionError instead of a ValidationError naming the cause (AGENTS.md rule 5); `cell_measurements` inherits it.
 - **Repro:** `chain_statistics(np.array([[[0, 0, 0], [1, 0, 0], [0, 0, 0.0]]]))` raises ZeroDivisionError.
 - **Impact:** degenerate cells only (no melt has <R^2> = 0); a bare exception, no wrong number. `artifact_response.estimate.amplitude_measure` catches it and raises a ValidationError.
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_melts_kg.py::test_regression_D071_closed_chains_raise_a_validation_error (the repro, and one open chain among closed ones still measured) and the property test `test_chain_statistics_refuse_every_cell_whose_chains_all_close` (the repro's shape pinned by `@example`); `test_measures_refuse_what_they_cannot_measure` in tests/test_artifact_response_estimate.py still passes on the closed chain
+- **Fix:** `chain_statistics` raises ValidationError naming `<R^2> = 0` before the division (listed under Raises of it and of `affine.cell_measurements`). `amplitude_measure` no longer catches ZeroDivisionError (dead after the change): it re-raises the ValidationError with its operator and scale, keeping the "not finite" message its test pins; the `r2 > 0` branch of `_measure` became an assertion.
 
 ## D-072 — iter_dump raises a bare ValueError for a frame header that is not numeric
 - **Found:** 2026-12-12, while building the WP8 artifact runs (PR C): a stand-in for LAMMPS wrote box bounds as `np.float64(0.0)`
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/io/lammps.py (`_read_dump_table`: `int(lines[3])` and `np.array(..., dtype=np.float64)` of the box bounds)
 - **Symptom:** a dump whose atom count or box bounds are not numbers raises ValueError ("could not convert string to float") instead of the FormatError naming the frame that every other malformed header gets (AGENTS.md rule 5).
 - **Repro:** a one-frame dump with the bound line `np.float64(0.0) 10.0`: `list(iter_dump(path, topology, dt=0.01))` raises ValueError.
 - **Impact:** a malformed file is reported without its name and frame, and escapes callers that catch FormatError (`convert_lammps` and the commands that call it); no wrong number.
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_lammps.py::test_regression_D072_non_numeric_frame_header_is_a_format_error (the repro, and as nearby edges a timestep `abc`, an atom count `7.0` and an atom row `1,5`) and the property test `test_any_non_numeric_header_or_row_token_is_a_format_error` (any non-numeric token in the timestep, atom-count, bounds or an atom row; the repro pinned by `@example`)
+- **Fix:** `_read_dump_table` reads the timestep and atom count through `_header_int` and the bounds through `_header_bounds`, which raise `FormatError("<path> frame <i>: ... is not numeric/an integer: <text>")`; `_numeric_table` (atom rows of dumps and every section of data files) raises FormatError naming the section (D-099). `read_log` already skips rows that are not numbers. `io.atomistic` (`_read_lammps_atoms`, `_iter_atom_dump`, so `convert_lammps_atomistic`) shares `_numeric_table` and `_read_dump_table` and gets the same FormatErrors.
 
 ## D-073 — analyse trusted the manifest's chain length for the long-n MSID
 - **Found:** 2026-12-12, while writing the WP8 analysis of branched artifact runs (PR D); never released
@@ -862,13 +862,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-084 — chi.json and kappa_T.json can hold Infinity, which is not JSON
 - **Found:** 2026-12-12, while fixing D-070 (WP8, PR C); present since the chi and kappa_T commands were added (WP7)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/orientational_susceptibility/estimate.py (`isotropy_z` = ±inf when the difference has zero error); src/polyequil/isothermal_compressibility/estimate.py (`_paired_t`: ±inf for a paired difference of zero spread), written by `_run.write_json` without `strict`
 - **Symptom:** the two records write the token `Infinity` or `-Infinity` in those cases, which strict JSON readers refuse.
 - **Repro:** a chi run whose two directions give a difference with zero standard error: chi.json holds `"isotropy_z": Infinity`.
 - **Impact:** those records may not be readable outside Python, in edge cases only; the numbers are right.
-- **Regression test:** none yet
-- **Fix:** pending; each command must encode its infinity as null with a status (as the artifact manifest does) and then write strict, which changes the records' format, so it is left to the owner of those commands.
+- **Regression test:** `test_regression_D084_chi_json_is_strict_json` and the property test `test_the_isotropy_z_of_any_parents_is_strict_json` (repro pinned), tests/test_orientational_susceptibility.py; `test_regression_D084_kappa_t_json_is_strict_json` and the property test `test_the_per_age_record_is_strict_json` (repro pinned), tests/test_isothermal_compressibility.py; `test_finite_or_null_writes_strict_json_and_keeps_the_sign`, tests/test_run.py. Old records with the token are still accepted on a re-run: `test_an_old_chi_folder_with_infinity_in_chi_json_is_run_again`, `test_an_old_kappa_t_folder_is_still_accepted`
+- **Fix:** the numbers in memory are unchanged; `_run.finite_or_null` writes an infinite statistic as null with a status that keeps its sign and reason (`"-inf: ..."`), in `isotropy_z_status` (chi.json) and `per_age.t_against_last_age_status` (kappa_T.json), and both records are written with `write_json(..., strict=True)` and carry `"schema": 2`. Every other key, including `pooled`, is unchanged.
 
 ## D-085 — the paired error of the centred S_Q(0) is too small
 - **Found:** 2026-12-12, in the science review of the WP8 analysis (PR D, F1); never released
@@ -970,6 +970,170 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** `test_regression_D094_an_analysis_failure_names_the_set_and_exits_1` and the property test `test_main_turns_every_package_error_into_exit_1` (the repro's EnsembleError pinned by `@example`), tests/test_artifact_response_driver.py
 - **Fix:** `main` reports any package error (PolyequilError) of a set, as `main_analyse` does, and goes on to the next set.
 
+## D-095 — linear_strain returns inf, or exactly -1, when the volume ratio leaves the float range
+- **Found:** 2026-12-12, while fixing D-055 (WP4 open defects, P1); the -1 side in the science review of that fix
+- **Status:** fixed
+- **Where:** src/polyequil/melts/volume.py (`linear_strain`)
+- **Symptom:** both volumes pass the positive-and-finite check, but `target / volume` overflows and the strain is returned as inf; on the other side a ratio below about 1e-48 gives exactly -1.0, an edge scale factor `1 + strain` of zero. Both are non-physical results from validated inputs (AGENTS.md rule 5).
+- **Repro:** `linear_strain(1e-300, 1e300)` returns `inf`, and `linear_strain(1.0, 1e-50)` returns `-1.0`; expected a ValidationError for both.
+- **Impact:** none in practice (no melt has such volumes); a silent non-finite or degenerate result.
+- **Regression test:** tests/test_melts_volume.py::test_regression_D095_ratio_beyond_a_strain_raises (both repros, 1.7e308 / 1e-10 and 1e-300 / 1e300) and the property test `test_a_ratio_beyond_the_float_range_raises_either_way` (the first repro pinned by `@example`); `test_linear_strain_references_and_validation` checks that 1e-100 to 1e200 and 1e30 to 1 still give their strains
+- **Fix:** `linear_strain` raises ValidationError naming both volumes when the cube root of their ratio is not finite, or when the strain is <= -1.
+
+## D-096 — the test helper point_configuration can store a position on the upper box face
+- **Found:** 2026-12-12, while fixing D-067 (WP4 open defects, P1): the same wrapping, copied
+- **Status:** fixed
+- **Where:** tests/conftest.py (`point_configuration`: `positions - floor((x - lo) / L) L`)
+- **Symptom:** as D-067: a coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
+- **Repro:** box lo = 3, L = 6.5, a point with x = 2.9999999999999996 (the float below lo): stored x = 9.5 = hi.
+- **Impact:** test inputs only (the pair-correlation and structure-factor tests use it); `unwrapped()` is right.
+- **Regression test:** tests/test_configuration.py::test_regression_D067_D096_helpers_store_positions_below_the_upper_face (parametrized over both helpers) and `test_helpers_store_positions_in_the_half_open_box`
+- **Fix:** `point_configuration` stores through `wrapped_with_images`, the one clipped wrap of both helpers.
+
+## D-097 — Box.wrap can return a coordinate equal to the upper face
+- **Found:** 2026-12-12, while fixing D-067 (WP4 open defects, P1); not fixed there (public behaviour, outside the package's scope)
+- **Status:** open
+- **Where:** src/polyequil/box.py (`Box.wrap`: `lo + (f - floor(f)) L`)
+- **Symptom:** the docstring promises every finite coordinate in [lo, lo + L). The guard sets a fractional part of exactly 1.0 to 0, but a fractional part just below 1 can still round to hi in `lo + f L`.
+- **Repro:** `Box(lo=[3.0] * 3, lengths=[6.5] * 3).wrap([[2.9999999999999996, 3.0, 3.0]])` returns x = 9.5 = hi; expected a value < 9.5. A random search over boxes with integer lo and half-integer L finds such cases readily.
+- **Impact:** a stored or wrapped position on hi; a cell list or file writer that assumes [lo, hi) can misplace one bead. `io.lammps` uses `Box.wrap` when it stores frames read from a dump; `observables.number_density` already guards against it (it clamps the slab index).
+- **Regression test:** none yet
+- **Fix:** pending (clip to [lo, nextafter(hi, lo)] as D-065 does, or compute the image and subtract it, then clip)
+
+## D-098 — chain_statistics returns a NaN bond cosine for a zero-length bond
+- **Found:** 2026-12-12, while fixing D-071 (WP4 open defects, P1); not fixed there
+- **Status:** open
+- **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `bonds / np.linalg.norm(bonds, ...)`)
+- **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and `"mean_bond_cosine": nan`, with no error naming the bond (AGENTS.md rule 5). The docstring does not say NaN can be returned.
+- **Repro:** `chain_statistics(np.array([[[0, 0, 0], [0, 0, 0], [0, 0, 1.0]]]))` returns `mean_bond_cosine` nan after "invalid value encountered in divide"; expected a ValidationError naming the zero-length bond, or a documented NaN.
+- **Impact:** degenerate cells only (a built cell has bonds near 0.97). `amplitude_measure` turns the NaN into a "not finite" ValidationError on the angle scale; on the chain scale the cosine is unused, so raising inside `chain_statistics` would change that function's behaviour, which is why it was left for a decision.
+- **Regression test:** none yet
+- **Fix:** pending (raise ValidationError naming the chain and bond, after checking that no caller measures cells with coincident beads on purpose)
+
+## D-099 — read_data raises a bare ValueError for a section row that is not numeric
+- **Found:** 2026-12-12, while fixing D-072 (WP4 open defects, P1): the same unguarded conversion in `_numeric_table`, shared by data files and dump atom rows
+- **Status:** fixed
+- **Where:** src/polyequil/io/lammps.py (`_numeric_table`: `np.array(..., dtype=np.float64)`)
+- **Symptom:** an Atoms, Bonds or Angles row with a token that is not a number raised ValueError ("could not convert string to float") without the file or section, instead of a FormatError (AGENTS.md rule 5); the same for a dump atom row.
+- **Repro:** a data file whose atom 7 row reads `7 8 one ...`: `read_data(path)` raises ValueError.
+- **Impact:** a malformed file reported without its name, escaping callers that catch FormatError; no wrong number.
+- **Regression test:** tests/test_lammps.py::test_regression_D099_non_numeric_data_row_is_a_format_error and the property test `test_any_non_numeric_token_in_a_data_atoms_row_is_a_format_error` (the repro pinned by `@example`), and the atom-row cases of `test_any_non_numeric_header_or_row_token_is_a_format_error`
+- **Fix:** `_numeric_table` raises `FormatError("<where>: a row is not numeric (...)")`, naming the file and section (or frame).
+
+## D-100 — iter_dump lets bad box bounds and column lines escape as unnamed errors
+- **Found:** 2026-12-12, in the standards and software reviews of the P1 open-defect fixes (WP4 open defects, P1)
+- **Status:** fixed
+- **Where:** src/polyequil/io/lammps.py (`_read_dump_table`: `Box.from_bounds` of the bounds, `columns.index("id")`, the column lookup of `_frame_coordinates`)
+- **Symptom:** a bound line `nan 10`, `0 inf` or one with hi <= lo raised ValidationError from `Box` without the file or frame; an `ITEM: ATOMS` line without an `id` column raised a bare `ValueError: 'id' is not in list`; more column names than numbers per row raised IndexError. The `iter_dump` Raises section promises a FormatError naming the frame (AGENTS.md rule 5).
+- **Repro:** a one-frame dump with the bound line `nan 10.0`: `list(iter_dump(path, topology, dt=0.01))` raises "ValidationError: box lo must contain only finite values"; with `ITEM: ATOMS x y z ix iy iz vx vy vz idx type`, ValueError.
+- **Impact:** a malformed file reported without its name and frame, escaping callers that catch FormatError only (`melts/driver.py`); `io.atomistic._iter_atom_dump` shares the reader. No wrong number.
+- **Regression test:** tests/test_lammps.py::test_regression_D100_malformed_bounds_and_columns_are_format_errors (the repro, inf, lo == hi, hi < lo, no id column, a column name too many) and the property test `test_any_bound_pair_that_is_no_box_is_a_format_error` (the repro and lo == hi pinned by `@example`)
+- **Fix:** `_bounds_box` turns (3, 2) bounds into a Box and raises `FormatError("<where>: box bounds must be finite with hi > lo, ...")`; `_read_dump_table` raises FormatError for a missing `id` column and for column names that do not match the rows.
+
+## D-101 — read_data raises KeyError or IndexError for a missing or malformed bound line
+- **Found:** 2026-12-12, in the standards and software reviews of the P1 open-defect fixes (WP4 open defects, P1)
+- **Status:** fixed
+- **Where:** src/polyequil/io/lammps.py (`read_data`: `header[f"{a}lo {a}hi"][0]`); the same copy in src/polyequil/io/atomistic.py (`_read_lammps_atoms`)
+- **Symptom:** a data file without an `xlo xhi` line, or whose line reads `abc 10 xlo xhi` (the D-072 repro moved to a data file), raised `KeyError: 'xlo xhi'`; `0.0 xlo xhi` raised IndexError; non-finite bounds or hi <= lo raised ValidationError without the path.
+- **Repro:** the data file of tests/test_lammps.py with its x bound line deleted: `read_data(path)` raises KeyError.
+- **Impact:** a malformed data file reported as a bare exception, escaping callers that catch FormatError; no wrong number.
+- **Regression test:** tests/test_lammps.py::test_regression_D101_data_file_bounds_line_missing_or_malformed (missing, `abc 10.0`, one number, three numbers, nan, lo == hi) and the property test `test_any_data_bounds_line_that_is_no_box_is_a_format_error` (the missing line pinned by `@example`)
+- **Fix:** `_data_bounds` requires exactly two numbers before each `alo ahi` keyword and raises FormatError naming the file; the box goes through `_bounds_box` (D-100). `io.atomistic` uses the same two helpers.
+
+## D-102 — the LAMMPS readers still let other malformed inputs through as bare errors or silent casts
+- **Found:** 2026-12-12, in the software review of the P1 open-defect fixes (WP4 open defects, P1); not fixed there
+- **Status:** open
+- **Where:** src/polyequil/io/lammps.py (`_frame_coordinates`, `read_data`, `_index_rows`, `read_log`), and `io.atomistic`, which shares them
+- **Symptom:** none of these give a FormatError naming the file (AGENTS.md rule 5):
+  - a position `nan` (dump or data file without images): `AssertionError: image reconstruction stayed finite` from `make_whole`, an assert tripped by user input; `inf` gives a RuntimeWarning, then the same;
+  - an image column `0.5`, `nan` or `1e30`, a bond index `nan`, a log step `nan`: cast to int silently (a RuntimeWarning only);
+  - Atoms rows with 2 columns: IndexError; with 5 columns: ValidationError without the path;
+  - non-UTF-8 bytes in a dump, data or log file: UnicodeDecodeError.
+- **Repro:** `read_data` of a data file without image flags whose first atom row has x = `nan` raises AssertionError; an image column `0.5` in a dump is read as image 0.
+- **Impact:** malformed files only; a silently truncated image flag would put a bead one box away in `unwrapped()` (a wrong number); the rest are unnamed failures.
+- **Regression test:** none yet
+- **Fix:** pending (validate positions finite and image/index columns integral before casting; check the Atoms row width against the style; open text files with an explicit encoding and turn UnicodeDecodeError into FormatError)
+
+## D-105 — tests.conftest.make_set cannot make a Kremer-Grest set
+- **Found:** 2026-12-12, while writing the `@lammps` test of polyequil-power-analysis (WP7, P2)
+- **Status:** open
+- **Where:** tests/conftest.py (`make_set`, `SMALL_MELT`)
+- **Symptom:** `make_set` says it runs "a model's command" on SMALL_MELT, but SMALL_MELT holds `--switch-time 20`, which only the models with a switch-on take; `make_set("kg", ...)` ends in `polyequil-kg: error: unrecognized arguments: --switch-time 20` (exit 2, CalledProcessError).
+- **Repro:** `make_set("kg", tmp_path, "--replicas", "2", "--kappa", "1.5")` with `lmp` on PATH.
+- **Impact:** no `@lammps` test could make a Kremer-Grest set with the shared helper; none did until now (they all use grest or hsu_kremer). No package code affected.
+- **Regression test:** none yet; tests/test_power_analysis_driver.py runs `polyequil.melts.models.kg` itself with `SMALL_MELT` minus `--switch-time` (`small_kg_set`).
+- **Fix:** none yet. Proposed: `make_set` drops `--switch-time` for `module == "kg"`; left to the package that owns tests/conftest.py tonight (P1 edits it), to keep the shared file single-writer.
+
+## D-106 — the run-and-check helpers of the LAMMPS commands are copied between drivers
+- **Found:** 2026-12-12, standards review of polyequil-power-analysis (WP7, P2, S1)
+- **Status:** open
+- **Where:** src/polyequil/power_analysis/driver.py (`_finished`, `_reuse_mismatch`, `_execute`, `_convert`/`_write_trajectory`, the clear loop of `_start_runs`); src/polyequil/artifact_response/driver.py (`_finished`, `_reuse_mismatch`, `_execute`, `_convert`, `_clear_outputs`); src/polyequil/orientational_susceptibility/driver.py (`_finished`, `_run`, `LOG_TAIL`); src/polyequil/isothermal_compressibility/driver.py (`_finished`); and the velocity-free dump text built by the stand-ins of tests/test_power_analysis_driver.py and tests/test_artifact_response_driver.py
+- **Symptom:** `_reuse_mismatch` exists twice, the finished-run check four times with four criteria (log tail; final files and stages; exit status), the convert-to-.tmp-then-replace sequence twice, and the dump text of the test stand-ins twice (AGENTS.md §5, "the second copy is the signal").
+- **Repro:** compare the bodies of `_reuse_mismatch` in the power-analysis and artifact drivers: the same.
+- **Impact:** a fix to one copy (D-015, D-077, D-109, D-112) does not reach the others; no wrong number today.
+- **Regression test:** none yet.
+- **Fix:** none yet. Proposed: one follow-up package factors them into `polyequil._run` (and the dump text into tests/conftest.py); `_run.py` and conftest were single-writer tonight.
+
+## D-107 — a relative --lammps with a directory part passes the check, then every run fails
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #4)
+- **Status:** fixed in polyequil-power-analysis; open in polyequil-chi, polyequil-kappa-t and polyequil-artifacts, which have the same lines
+- **Where:** src/polyequil/power_analysis/driver.py (`_check_values`: `shutil.which` relative to the caller's directory; `_execute` runs in the run directory)
+- **Symptom:** `--lammps ./lmp` or `build/lmp` is found by the check, then every run, started in its own directory, fails with "cannot start LAMMPS: No such file or directory", after options.json and the run directories were written.
+- **Repro:** `polyequil-power-analysis SET --lammps ./fake_lammps` from the directory holding fake_lammps: "1 runs failed", exit 1.
+- **Impact:** a failed invocation; no wrong number.
+- **Regression test:** `test_regression_D107_a_relative_lammps_path_is_made_absolute` and the property test `test_a_lammps_command_with_a_directory_becomes_absolute` (the repro pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** `_absolute_command` replaces a program with a directory part by its resolved absolute path once the check has found it; a bare name is left to PATH.
+
+## D-108 — polyequil-power-analysis reuses a run made on another time grid
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_start_runs`: a finished run was compared only on the parent's SHA-256 and the seed)
+- **Symptom:** after options.json was removed (the only way the refusal of other options could be met), a run made with --dump-every 0.5 was reused for --dump-every 0.25: "0 runs to do", and the manifest recorded frames every 0.25 tau over files holding frames every 0.5 tau; with other counts the set was stuck on "N frames, planned M". The refusal said "use another --out", an option this command does not have. A time typed off the step grid within the tolerance (500.0000001) was recorded as typed and then refused against 500.
+- **Repro:** run with `--run-time 2 --dump-every 0.5`; remove `<set>/power_analysis`; run with `--dump-every 0.25`: exit 0, no run made.
+- **Impact:** decorrelation times read from such a manifest are wrong by the ratio of the two grids, silently.
+- **Regression test:** `test_regression_D108_a_run_on_another_time_grid_is_not_reused` and the property test `test_reuse_compares_every_expected_field` (the repro pinned by `@example`), tests/test_power_analysis_driver.py; `test_other_options_name_what_to_remove`, `test_times_are_recorded_as_whole_steps`
+- **Fix:** each run's seeds.json records dt, nsteps, dumpevery and thermoevery, and reuse compares them; the refusals name the run directories, and options.json with the runs, to remove; the recorded times are the whole steps times dt.
+
+## D-109 — a run redone keeps the HDF5 of the run before it
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`RUN_OUTPUTS` lacked the HDF5 and its .tmp; `_convert` trusted any file of that name)
+- **Symptom:** a run redone after its parent changed (or after its final.restart was lost) kept the earlier HDF5, continued from the old production; the manifest recorded the new parent.
+- **Repro:** run; rewrite `rep000/final.restart`; remove the run's final.restart, seeds.json and log.lammps; run again: the HDF5's `power_analysis_parent_step` is the old one.
+- **Impact:** a trajectory of another parent under this parent's name.
+- **Regression test:** `test_regression_D109_a_redone_run_does_not_keep_the_old_trajectory` and the property test `test_a_trajectory_differs_in_exactly_the_attributes_that_differ` (pinned by `@example`), plus `test_a_trajectory_from_another_run_is_refused`, tests/test_power_analysis_driver.py
+- **Fix:** the HDF5 and its .tmp are removed before a run starts; an HDF5 that is reused must record this run's seed, parent SHA-256 (new attribute `power_analysis_restart_sha256`) and timestep, or the set is refused, naming the run to remove.
+
+## D-110 — a log without a Temp column ends polyequil-power-analysis in a traceback
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_manifest`: `read_log(log)["temp"]`)
+- **Symptom:** a KeyError traceback, and the sets after it in one invocation were never run (AGENTS.md rule 5).
+- **Repro:** two sets, the first with a log whose Temp column is renamed: `KeyError: 'temp'`, no manifest for the second.
+- **Impact:** an unhelpful failure and skipped sets; no wrong number.
+- **Regression test:** `test_regression_D110_a_log_without_temp_names_it_and_other_sets_run` and the property test `test_every_column_a_run_is_checked_on_is_required` (the repro pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** `run_thermo` reads every column it needs and raises FormatError naming the log and the missing columns.
+
+## D-111 — a wrong --ktheta continues another model, unnoticed
+- **Found:** 2026-12-12, science review of polyequil-power-analysis (WP7, P2, #1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_plan`: `runset.kappa` can only confirm a recorded kappa; nothing compared the continuation with its parent)
+- **Symptom:** on a set whose seeds.json records no kappa (both existing N = 50 Kremer-Grest sets), `--ktheta 0.0` on the k_theta = 1.5 set ran and wrote the manifest; at step 0 E_angle was 0 against the parent's 0.73832, PotEng 20.767538 against 21.505859, Pxx 4.6844291 against 4.687048 (Press, E_bond, Temp unchanged).
+- **Repro:** `polyequil-power-analysis <copy of N50_k1.5_fjc> --ktheta 0.0 --run-time 2`: exit 0.
+- **Impact:** a stiff melt relaxing towards flexible statistics; decorrelation times of another model.
+- **Regression test:** `test_regression_D111_a_continuation_off_its_parents_state_is_refused` and the property test `test_the_parent_state_differs_where_a_value_moves_beyond_the_tolerance` (the review's numbers pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** step 0 of each continuation is compared with the last line of the parent's log.production.lammps (step; PotEng, E_bond, E_angle, Pxx, Pyy, Pzz to STATE_TOLERANCE); a mismatch refuses the set, naming the runs and the remedy; the comparison is in the manifest, and a parent without that log is recorded and printed as not checked.
+
+## D-112 — a run that exited non-zero is taken as finished by the next invocation
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #8); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_finished` read only the files; the exit status was not kept)
+- **Symptom:** a run that wrote every file and then exited 3 failed the invocation, and the next one said "0 runs to do" and wrote the manifest, though the docstring requires exit status 0.
+- **Repro:** the stand-in with `FAKE_EXIT=3`, then without.
+- **Impact:** a run LAMMPS reported as failed used as data.
+- **Regression test:** `test_regression_D112_a_run_that_exited_non_zero_is_run_again` and the property test `test_a_run_is_finished_only_with_exit_status_0` (pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** `_execute` records the exit status in the run's seeds.json; a run is finished only with status 0.
+
 ## D-115 — autocorrelation_time resolves a decorrelation time from a run shorter than it
 - **Found:** 2026-12-12, while adding the refusal of windows shorter than tau_int (P3, `wp9-decorrelation-power`, after the P2 science review found R_g^2 still correlated ~0.45 at 500 tau)
 - **Status:** fixed
@@ -1070,3 +1234,102 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D124_a_large_z_for_few_replicas_raises_cleanly, and the `slow` property test `test_detectable_effect_has_its_power_or_raises_for_any_z` (z = 5 and 8 at M = 2 pinned by `@example`); `test_a_bracket_that_never_reaches_the_power_raises` covers the bracket's failure branch.
 - **Fix:** a convergence warning, or a NaN short of saturation (D-117), raises ValidationError naming t_c and the degrees of freedom; the bracket failure raises a ValidationError naming t_c, and the pragma is gone.
 
+## D-135 — reference_paths(download=True) raises a raw OSError when the cache folder cannot be made
+- **Found:** 2026-12-12, in the standards review of WP11 (reference-data loader, P5)
+- **Status:** fixed
+- **Where:** src/polyequil/reference.py (`_download`: `cache.mkdir` outside the guarded block)
+- **Symptom:** the docstring of `reference_paths` promises ValidationError when a download fails, but a cache folder that cannot be created (XDG_CACHE_HOME is a file, or a read-only home) raised a bare NotADirectoryError or PermissionError before any URL was opened. A read-only existing cache gave a ValidationError that blamed the URL ("could not fetch ...") for a local write failure.
+- **Repro:** `XDG_CACHE_HOME=/dev/null/x`, a set with a URL found nowhere: `reference_paths(name, download=True)` raises `NotADirectoryError: [Errno 20] Not a directory: '/dev/null/x/polyequil/<name>'` (expected ValidationError naming the cache folder and XDG_CACHE_HOME).
+- **Impact:** an unhelpful error type and message on first download; no wrong data.
+- **Regression test:** tests/test_reference.py::test_regression_D135_unwritable_cache_raises_validation_error; property test `test_any_unwritable_cache_level_raises_validation_error` (a file at each level of the cache path, the repro pinned by `@example`)
+- **Fix:** the folder is made, and each download's temporary file opened, inside one guard that raises ValidationError naming the cache folder and XDG_CACHE_HOME; fetch failures (URLError, HTTPException, OSError while reading) keep their own "could not fetch" message.
+
+## D-145 — polyequil-kappa-t ends with a traceback when the analysis refuses a set's logs
+- **Found:** 2026-12-12, while fixing D-039 and D-040 (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`main` called `_report` outside any `try`)
+- **Symptom:** after every run of a set finished, a ValidationError or FormatError from the analysis (a bulk modulus that is not positive, a log without a thermo block, and since D-084 a record that is not strict JSON) ended the command with a traceback, and the sets named after it were not measured. polyequil-chi reports the same errors on stderr, naming the set, and goes on.
+- **Repro:** a Kremer-Grest set and a stand-in for LAMMPS whose pressure falls with the density (P = 5 - 20 ln(rho / rho0)): `polyequil-kappa-t SET --discard 1 --run-time 2` printed `Traceback ... polyequil.errors.ValidationError: parent 0, age 0: bulk modulus -20.000000000000046 is not positive`, status 1.
+- **Impact:** a traceback instead of a message, and the later sets of the invocation left unmeasured; no wrong number was written.
+- **Regression test:** `test_regression_D145_an_analysis_that_fails_is_reported_without_a_traceback`, tests/test_isothermal_compressibility.py (the nearby edge: a good set named after the bad one is measured)
+- **Fix:** `_run_set` catches ValidationError, FormatError and OSError from the analysis, prints them naming the set, and the command goes on to the next set and exits 1. Two errors that were not package errors escaped it; they are D-146.
+
+## D-146 — polyequil-kappa-t ends with a KeyError or ZeroDivisionError traceback for logs the fit cannot use
+- **Found:** 2026-12-12, in the SWE review of the response records (WP7, S2); D-145 was incomplete
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_fit_runs`: `thermo["press"]` and the other columns read without a check; `1.0 / bulk_modulus(...)` for the two-point value)
+- **Symptom:** a response log without one of the columns the fit reads (Time, Temp, Press, Density) raised KeyError (or IndexError for an empty column), and runs whose pressure does not change with the density gave a two-point modulus of exactly 0 and a ZeroDivisionError. Neither is a package error, so the catch of D-145 let them through: a traceback, and the later sets not measured.
+- **Repro:** the stand-in for LAMMPS of the tests with `FAKE_MODULUS=0`: `polyequil-kappa-t SET --discard 1 --run-time 2` ends with `ZeroDivisionError: float division by zero`; with the header's Press renamed Pzz, `KeyError: 'press'`.
+- **Impact:** a traceback instead of a message, for logs no LAMMPS run of response.in writes (a modulus of exactly 0 needs equal mean pressures to the last bit); no wrong number was written.
+- **Regression test:** `test_regression_D146_logs_the_fit_cannot_use_are_reported` (either refusal of equal pressures: their fit is 0 or, after rounding on Linux, about -3e-14), `test_regression_D146_an_exact_zero_two_point_modulus_is_refused` (the fit made to return exactly 0), and the property tests `test_a_log_missing_a_column_is_a_format_error` (any missing columns; the repro's Press pinned) and `test_the_two_point_kappa_t_is_one_over_the_modulus_or_refused` (any integer modulus; the repro's 0 pinned), tests/test_isothermal_compressibility.py
+- **Fix:** `_fit_runs` checks the columns (`THERMO_COLUMNS`) as polyequil-chi's `run_summary` does, raising a FormatError naming the log and the columns, and raises a ValidationError naming the runs for a two-point modulus of 0.
+
+## D-147 — a polyequil-kappa-t folder in use stops the command before the other sets
+- **Found:** 2026-12-12, in the SWE review of the response records (WP7, S1)
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`main`: the lock was taken in the `try` whose errors go to `ap.error`)
+- **Symptom:** a set whose output directory was held by another invocation (D-040) ended the command with an argparse error, status 2: the sets named after it were not measured, and an earlier set's failure (status 1) was reported as a usage error.
+- **Repro:** two sets, the first one's `kappa_T` locked by another process: `polyequil-kappa-t BUSY FREE --discard 1 --run-time 2` exits 2 with "is in use by another invocation" and FREE has no kappa_T.json.
+- **Impact:** the sets after a busy one left unmeasured in a batch invocation; no wrong number.
+- **Regression test:** `test_regression_D147_a_folder_in_use_does_not_stop_the_other_sets` and the property test `test_every_free_set_is_measured_whichever_are_in_use` (any pattern of busy folders; the repro's busy first set pinned), tests/test_isothermal_compressibility.py; `test_regression_D040_a_kappa_t_folder_in_use_is_refused` now expects status 1
+- **Fix:** the lock is taken in its own `try`: a refusal is printed naming the set, the command goes on and exits 1, as polyequil-chi does. A refusal of the options or of the set itself still exits 2 and stops: it is an error of the command line, which the next set would repeat.
+
+## D-148 — polyequil-kappa-t records any options for runs whose options are unknown
+- **Found:** 2026-12-12, in the SWE review of the response records (WP7, S3); the hole D-039's fix left open
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_record_options`)
+- **Symptom:** an output directory with runs (rep*/) but neither options.json nor kappa_T.json, which an invocation of before D-039 that was interrupted leaves, was accepted under any options, which were then written to options.json as the runs' own: the mixing D-039 describes, once more.
+- **Repro:** run a set, delete OUT/options.json and OUT/kappa_T.json, then `polyequil-kappa-t SET --discard 1 --run-time 2 --root-seed 99`: status 0, the finished runs reused and options.json records root seed 99.
+- **Impact:** a kappa_T from runs of other options, only for a directory an old invocation left unfinished; nothing says so in the record.
+- **Regression test:** `test_regression_D148_runs_of_unknown_options_are_refused` (the repro, the original options as well; the nearby edge: an empty directory is accepted) and the property test `test_options_are_recorded_only_where_no_runs_are_unaccounted_for` (any rep* directories, with and without the lock file; the repro pinned), tests/test_isothermal_compressibility.py
+- **Fix:** `_record_options` refuses such a directory, naming its rep* directories: "runs ... of unknown options; use another --out, or remove them". A directory with options.json or kappa_T.json is unchanged.
+
+## D-149 — a failed re-run of polyequil-chi or polyequil-kappa-t leaves the record of before
+- **Found:** 2026-12-12, in the SWE review of the response records (WP7, N1)
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_run_set`), src/polyequil/orientational_susceptibility/driver.py (`_run_set`)
+- **Symptom:** a re-run whose runs or analysis failed exited 1 but left the kappa_T.json or chi.json of the earlier invocation, which need not describe the runs now in the directory (a replica added since, say). polyequil-artifacts removes its result in that case (D-088).
+- **Repro:** run a set, delete one run's log.lammps, then re-run with `--lammps false` (kappa-t) or a stand-in that does not finish (chi): status 1, and the old kappa_T.json or chi.json is still there.
+- **Impact:** a result file that can be read as the outcome of the last invocation when it is not; its numbers were right for the runs it was made from.
+- **Regression test:** `test_regression_D149_a_failed_re_run_leaves_no_kappa_t_json` and the property test `test_kappa_t_json_exists_exactly_after_a_set_that_succeeded` (runs and analysis failing or not; the repro pinned), tests/test_isothermal_compressibility.py; `test_regression_D149_a_failed_re_run_leaves_no_chi_json`, tests/test_orientational_susceptibility.py
+- **Fix:** under the lock and after the options are recorded (a legacy kappa_T.json is read for them first), the record of before is removed; a set that succeeds writes it again.
+
+## D-150 — polyequil-chi ends with a traceback for an OSError or another package error of a set
+- **Found:** 2026-12-12, in the SWE review of the response records (WP7, N3)
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/driver.py (`main` caught ValidationError and FormatError only)
+- **Symptom:** `run_summary` documents an OSError for a log that cannot be opened, and writing chi.json can raise one; `main` did not catch it, so the command ended with a traceback and the sets after it were not run (the same as D-094 for polyequil-artifacts).
+- **Repro:** `_run_set` of the first of two sets raising `PermissionError(13, "Permission denied", ".../chi.json")`: the PermissionError propagates out of `main`, and the second set is not run.
+- **Impact:** a traceback instead of a message, and the later sets skipped; no wrong number.
+- **Regression test:** `test_regression_D150_an_os_error_of_a_set_is_reported` and the property test `test_main_turns_every_set_error_into_status_1` (ValidationError, FormatError, EnsembleError, OSError; the repro's OSError pinned), tests/test_orientational_susceptibility.py
+- **Fix:** `main` catches `(PolyequilError, OSError)` per set, as polyequil-artifacts does.
+
+## D-155 — msd returns a spurious displacement when the box changes between frames
+- **Found:** 2026-12-12, in the science review of `msd` (P7, WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`msd`, through `WindowData.unwrapped`: x + n L(t))
+- **Symptom:** in a box whose lengths change (NPT, a ramp, a compression), the unwrapped displacement between frames a and b contains n (L_b - L_a), which is not motion; it grows with the image count, not the lag, and msd returned it silently. g2 and C_ee are unaffected (intra-chain image differences scale like real separations).
+- **Repro:** beads frozen in fractional coordinates with image flag 1 in a box of 18 that grows by 3 % and shrinks back: g1 = g3 of order 0.3 sigma^2 at lag 1 with no bead moving (0.80 sigma^2 for a 3 % ramp in the review's 100 x 50 probe); expected: refuse.
+- **Impact:** any MSD of a varying-box window; the study's productions are NVT in a fixed box, so no number so far.
+- **Regression test:** tests/test_dynamics.py::test_regression_D155_msd_refuses_a_box_that_changes; property `test_msd_runs_only_on_a_constant_box` (repro pinned by `@example`)
+- **Fix:** `msd` raises ValidationError naming the box lengths of frame 0 and of the first frame that differs; the constant-box condition is in `conventions.MSD` and the docstring. `end_to_end_autocorrelation` keeps accepting such windows. A correct NPT unwrap (accumulating x_b - x_a + (n_b - n_a) L_b frame to frame) is left for later.
+
+## D-156 — msd and end_to_end_autocorrelation match a lag to the wrong pairs of frames when times are large against their spacing
+- **Found:** 2026-12-12, in the SWE review of `msd` (P7, WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`_checked_window_and_pairs`; tolerance `LAG_RELATIVE_TOLERANCE` x max |t|)
+- **Symptom:** the lag tolerance is relative to the largest time, not to the frame spacing; once max |t| / spacing reaches about 1e9 a lag matched neighbouring pairs, including pairs with a negative time difference. A non-finite time made the tolerance infinite and matched every pair.
+- **Repro:** three frames at t = 1e7 + [0, 0.005, 0.01]: `msd(window, lags=[0.005])` gave origin_counts 7 (true 2) and `lags=[0.0]` gave MSD(0) = 11.7 instead of 0; times [0, 1, inf] with `lags=[1.0]` returned a number from 8 pairs.
+- **Impact:** a silently wrong MSD or C_ee on such grids (about 1e9 steps of per-step frames); none on the study's data (max t 2e4, spacing 5).
+- **Regression test:** tests/test_dynamics.py::test_regression_D156_lag_tolerance_wider_than_half_the_spacing and `test_refuses_a_non_window_and_bad_times`; property `test_lags_match_exactly_the_pairs_of_frames_that_far_apart` (an integer-step oracle, repro pinned by `@example`)
+- **Fix:** times must be finite; a window whose tolerance is not below half its smallest frame spacing is refused, naming both; only pairs with the end at or after the origin are matched; two lags that select the same pairs are refused.
+
+## D-157 — msd and end_to_end_autocorrelation let bad input escape as TypeError, ValueError or AssertionError
+- **Found:** 2026-12-12, in the SWE review of `msd` (P7, WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`_checked_lags`, the `kind` check, `_checked_window_and_pairs`, the asserts after the means)
+- **Symptom:** a 0-d `lags` array raised `TypeError: len() of unsized object`; `kind=["g1"]` raised `TypeError: unhashable type`; a window with no frames raised a bare ValueError from `np.max`; a NaN position fired the internal asserts (`AssertionError`), which name no value (AGENTS.md rule 5).
+- **Repro:** `msd(window, lags=np.array(1.0))`, `msd(window, lags=[1.0], kind=["g1"])`, a WindowData of zero frames, a window with positions[1, 2, 0] = nan.
+- **Impact:** unhelpful errors; no wrong number.
+- **Regression test:** tests/test_dynamics.py::test_regression_D157_bad_input_raises_validation_error, ::test_regression_D157_kind_that_is_not_a_string; property `test_a_non_finite_position_is_refused_by_name` (repro pinned by `@example`)
+- **Fix:** lags must be one-dimensional, `kind` a str, the window non-empty, positions and box bounds finite (the first bad frame and bead named), all checked before any arithmetic.

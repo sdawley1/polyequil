@@ -65,7 +65,10 @@ def pair_correlation(
     n_bins : int
         Number of bins of equal width ``r_max / n_bins``; bin b covers
         ``[edges[b], edges[b + 1])`` with ``edges = linspace(0, r_max,
-        n_bins + 1)``.
+        n_bins + 1)``. A pair whose distance equals an edge to rounding is
+        binned by its distance as computed here, so a symmetry that changes
+        the order of the arithmetic (an axis permutation, a translation) may
+        move it to the other side of that edge (D-011).
     threads : int
         Reserved by the execution layer; this observable is single-threaded.
 

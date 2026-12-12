@@ -8,8 +8,10 @@ from hypothesis.extra import numpy as hnp
 
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
+from polyequil.ensemble import TimeResolvedResult
+from polyequil.results import ObservableResult, PointSet, SeparableAxes
 from polyequil.topology import ChainTopology, linear_chains
-from tests.conftest import ar1_ensemble, random_walk_frame
+from tests.conftest import ar1_ensemble, random_walk_frame, window_from_unwrapped
 
 finite = st.floats(
     -1e3, 1e3, allow_nan=False, allow_infinity=False, allow_subnormal=False
@@ -326,3 +328,144 @@ def ar1_cases(draw: st.DrawFn) -> tuple[float, np.ndarray]:
     n = draw(st.integers(128, 512))
     replicas = draw(st.integers(1, 5))
     return phi, ar1_ensemble(phi, n, replicas, draw(st.integers(0, 2**32 - 1)))
+
+
+@st.composite
+def diffusing_windows(
+    draw: st.DrawFn, min_length: int = 1, max_length: int = 6, min_chains: int = 1
+) -> dict[str, Any]:
+    """Beads that each take Gaussian steps between frames on any time grid.
+
+    ``min_chains`` to five chains of ``min_length`` to ``max_length`` beads in a drawn
+    box; two to seven frames at strictly increasing steps times a timestep, so
+    the grid may be non-uniform; steps with a standard deviation of up to three
+    sigma per component, so beads cross the box. Keys: window, unwrapped
+    (F, n, 3), times, box, lags (distinct time differences that exist on the
+    grid, possibly 0).
+    """
+    sizes = st.integers(min_length, max_length)
+    topology = linear_chains(draw(st.lists(sizes, min_size=min_chains, max_size=5)))
+    box = draw(boxes())
+    dt = draw(st.sampled_from([0.005, 0.01, 1.0, 100.0]))
+    steps = sorted(draw(st.sets(st.integers(1, 40), min_size=1, max_size=6)))
+    times = np.array([0, *steps], dtype=np.float64) * dt
+    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    scale = draw(st.floats(0.1, 3.0))
+    n_frames, n = times.shape[0], topology.n_beads
+    moves = scale * rng.normal(size=(n_frames, n, 3))
+    moves[0] = box.lo + rng.uniform(0.0, 1.0, size=(n, 3)) * box.lengths
+    unwrapped = np.cumsum(moves, axis=0)
+    differences = sorted({b - a for a in [0, *steps] for b in [0, *steps] if b >= a})
+    lags = draw(st.lists(st.sampled_from(differences), min_size=1, unique=True))
+    return {
+        "window": window_from_unwrapped(unwrapped, topology, box, times),
+        "unwrapped": unwrapped,
+        "times": times,
+        "box": box,
+        "lags": [lag * dt for lag in lags],
+    }
+
+
+# ----- result types and their equality (D-069) -----
+
+# Values of a result: NaN and inf are allowed in observable values.
+result_numbers = st.floats(-1e3, 1e3) | st.sampled_from([np.nan, np.inf])
+# Metadata of a result: keys must be non-empty strings.
+result_metadata = st.dictionaries(
+    st.text(min_size=1, max_size=8),
+    st.one_of(st.integers(), st.floats(), st.text(max_size=8)),
+    max_size=4,
+)
+
+
+def changed(array: np.ndarray) -> np.ndarray:
+    """Return a copy of ``array`` with its first entry replaced (NaN included)."""
+    copy = np.array(array)
+    copy.flat[0] = 2.0 if copy.flat[0] == 1.0 else 1.0
+    return copy
+
+
+def changed_coordinates(
+    coordinates: SeparableAxes | PointSet,
+) -> SeparableAxes | PointSet:
+    """Return ``coordinates`` with the first entry of its array changed."""
+    if isinstance(coordinates, PointSet):
+        return PointSet(
+            changed(coordinates.points), coordinates.components, coordinates.name
+        )
+    ((name, centres),) = coordinates.axes
+    return SeparableAxes(((name, changed(centres)),), coordinates.edges)
+
+
+@st.composite
+def result_coordinates(draw: st.DrawFn, n: int) -> SeparableAxes | PointSet:
+    """Coordinates for values whose axis 0 has ``n`` entries: axes or points."""
+    if draw(st.booleans()):
+        points = draw(hnp.arrays(np.float64, (n, 2), elements=finite))
+        return PointSet(points, ("x", "y"), draw(st.sampled_from(["point", "k"])))
+    edges = np.cumsum(draw(hnp.arrays(np.float64, n + 1, elements=lengths)))
+    centres = 0.5 * (edges[1:] + edges[:-1])
+    with_edges = draw(st.booleans())
+    return SeparableAxes((("r", centres),), (("r", edges),) if with_edges else ())
+
+
+@st.composite
+def observable_results(draw: st.DrawFn) -> ObservableResult:
+    """An ObservableResult with one value axis, metadata and possibly NaN values."""
+    n = draw(st.integers(1, 4))
+    values = draw(hnp.arrays(np.float64, n, elements=result_numbers))
+    return ObservableResult(
+        values,
+        draw(result_coordinates(n)),
+        convention=draw(result_metadata),
+        auxiliary={"counts": np.arange(n)},
+        provenance=draw(result_metadata),
+    )
+
+
+@st.composite
+def time_resolved_results(draw: st.DrawFn) -> TimeResolvedResult:
+    """A TimeResolvedResult of one or several replicas, with or without samples."""
+    slices, n = draw(st.integers(1, 3)), draw(st.integers(1, 3))
+    replicas = draw(st.integers(1, 3))
+    kind = draw(st.sampled_from(["frame", "window"]))
+    times = np.arange(float(slices))
+    if kind == "window":
+        times = np.stack([times, times + 0.5], axis=1)
+    samples = draw(hnp.arrays(np.float64, (slices, replicas, n), elements=finite))
+    deviation = np.std(samples, axis=1, ddof=1) if replicas > 1 else None
+    return TimeResolvedResult(
+        kind=kind,
+        times=times,
+        mean=np.mean(samples, axis=1),
+        standard_deviation=deviation,
+        standard_error=None if deviation is None else deviation / np.sqrt(replicas),
+        replica_count=replicas,
+        coordinates=draw(result_coordinates(n)),
+        metadata=draw(result_metadata),
+        samples=samples if draw(st.booleans()) else None,
+    )
+
+
+# ----- points at the box faces (D-067) -----
+
+# Cells, a fraction of the box and a nudge: points on and a hair off the faces.
+face_offsets = hnp.arrays(
+    np.float64,
+    (4, 3),
+    elements=st.sampled_from([0.0, 1.0, 0.5, 0.999999999]) | st.floats(0.0, 1.0),
+)
+nudges = hnp.arrays(
+    np.float64, (4, 3), elements=st.floats(-1e-12, 1e-12, allow_subnormal=False)
+)
+
+
+# ----- malformed LAMMPS files (D-072, D-100, D-101) -----
+
+# A bound or coordinate: finite, or not.
+finite_or_not = st.floats(-1e3, 1e3) | st.sampled_from([np.nan, np.inf, -np.inf])
+# Tokens no reader can take for a number: never inf, nan or a hex float, and
+# no "#", which starts a comment in a data file.
+not_numbers = st.sampled_from(["np.float64(0.0)", "abc", "1.0.0", "--"]) | st.text(
+    alphabet="xyz()_@", min_size=1, max_size=6
+)

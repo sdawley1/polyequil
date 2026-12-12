@@ -91,6 +91,47 @@ WLC_NORMALIZED_MSID: str = (
     "y = 1 - (1 - exp(-2x)) / (2x): worm-like chain with persistence length l_K / 2"
 )
 
+# ----- dynamics: mean-squared displacement and end-to-end autocorrelation -----
+# A lag matches a pair of frames when their time difference is within this
+# fraction of the window's largest |t| (times are step * dt in floating point).
+# Not trajectory.TIME_TOLERANCE_IN_STEPS: a window carries no timestep. A grid
+# whose spacing is not more than twice the tolerance is refused (D-156).
+LAG_RELATIVE_TOLERANCE: float = 1e-9
+MSD_KINDS: dict[str, str] = {
+    "g1": "<|r_i(t0 + t) - r_i(t0)|^2>, equal-weight mean over beads",
+    "g2": (
+        "<|(r_i - r_cm,c)(t0 + t) - (r_i - r_cm,c)(t0)|^2>, equal-weight mean "
+        "over beads; r_cm,c the centre of mass of bead i's whole chain"
+    ),
+    "g3": (
+        "<|r_cm,c(t0 + t) - r_cm,c(t0)|^2>, equal-weight mean over chains, "
+        "whatever their length"
+    ),
+}
+MSD: str = (
+    "positions unwrapped with image flags dumped by the simulation, x + n L, in "
+    "a box of the same lengths in every frame of the window (a box that changes "
+    "adds n dL, which is not motion, so such windows are refused); the system's "
+    "centre of mass (equal bead masses, all beads) subtracted per frame unless "
+    "disabled, which scales g3 of C independent chains by (1 - 1/C) and g1 of n "
+    "beads by (1 - 1/n); for g1 and g2 optionally only the inner beads of each "
+    "chain, the middle block, one bead nearer the chain start when the block "
+    "and the chain differ in parity; equal-weight mean over every pair of "
+    "frames of one window that are t apart (to "
+    f"{LAG_RELATIVE_TOLERANCE:g} of the largest |t|; all time origins, "
+    "overlapping and correlated: an estimate, never an error bar, which comes "
+    "from replicas)"
+)
+END_TO_END_AUTOCORRELATION: str = (
+    "C_ee(t) = sum <R_c(t0 + t) . R_c(t0)> / sum <(|R_c(t0 + t)|^2 + "
+    "|R_c(t0)|^2) / 2>, R_c = last minus first bead, unwrapped; both sums over "
+    "chains and every pair of frames of one window that are t apart (to "
+    f"{LAG_RELATIVE_TOLERANCE:g} of the largest |t|), so |C_ee| <= 1 and "
+    "C_ee(0) = 1; a ratio per replica, with a negative bias of order "
+    "1 / (chains x independent origins) that averaging over replicas does not "
+    "remove, so not for one or a few chains"
+)
+
 BOND_ANGLES: dict[str, str] = {
     "bond": (
         "angle between consecutive bond vectors b1 = r_j - r_i, b2 = r_k - r_j of "
@@ -433,4 +474,22 @@ CHI_WEIGHTS: dict[str, float] = {"axis": 2.0 / 5.0, "diagonal": 3.0 / 5.0}
 CHI_COMBINATION: str = (
     "chi = (2 chi_axis + 3 chi_diagonal) / 5, the response that S_Q(0) = T chi "
     "holds for in a cubic periodic box; errors of the two added in quadrature"
+)
+
+# ----- power analysis: the dense continuation (WP7) -----
+# polyequil-power-analysis continues a finished production to resolve the
+# time correlation of the fast collective observables. It must sample the
+# production's own ensemble, so nothing is perturbed and nothing but the
+# random force's seed is new; t = 0 is the parent's last state, which is
+# frame 0, so every replica has one time grid whatever its production length.
+POWER_ANALYSIS_STAGE: str = (
+    "equilibrium continuation of a finished production from its final.restart: "
+    "the production's force field, neighbour settings, box, timestep and "
+    "Langevin thermostat (temperature, damping time), a new Langevin seed; "
+    "step counter reset to 0 at the parent's last state (frame 0); positions "
+    "and image flags only, no velocities; the trajectory keeps the parent's "
+    "root_seed, so it is never an independent replica of its parent"
+)
+POWER_ANALYSIS_TIME_ORIGIN: str = (
+    "t = 0 at the end of the parent production (its last state is frame 0)"
 )

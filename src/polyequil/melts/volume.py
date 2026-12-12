@@ -311,12 +311,17 @@ def linear_strain(volume: float, target: float) -> float:
     Returns
     -------
     float
-        (target / volume)^(1/3) - 1: positive if the box grows.
+        (target / volume)^(1/3) - 1: positive if the box grows, negative if
+        it shrinks, and exactly 0.0 if the volumes are equal. It is computed
+        as ``(target - volume) / volume / (c^2 + c + 1)`` with ``c`` the cube
+        root of the ratio, so the sign holds to the last bit whatever the
+        rounding of the platform's cube root (D-055).
 
     Raises
     ------
     ValidationError
-        If a volume is not positive and finite.
+        If a volume is not positive and finite, their ratio overflows, or it
+        is so small (below about 1e-48) that the strain rounds to -1.
 
     Examples
     --------
@@ -328,4 +333,15 @@ def linear_strain(volume: float, target: float) -> float:
     for name, value in (("volume", volume), ("target", target)):
         if not (math.isfinite(value) and value > 0.0):
             raise ValidationError(f"{name} must be positive and finite, got {value}")
-    return math.cbrt(target / volume) - 1.0
+    root = math.cbrt(target / volume)
+    if not math.isfinite(root):
+        raise ValidationError(f"target / volume overflows: {target} / {volume}")
+    # cbrt(r) - 1 cancels near r = 1 and can round to the wrong sign; the
+    # identity c - 1 = (c^3 - 1) / (c^2 + c + 1) keeps the exact sign of
+    # target - volume in the numerator.
+    strain = (target - volume) / volume / (root * root + root + 1.0)
+    if strain <= -1.0:  # an edge scale factor 1 + strain of zero
+        raise ValidationError(
+            f"target / volume is too small for a strain above -1: {target} / {volume}"
+        )
+    return strain

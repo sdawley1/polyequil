@@ -97,6 +97,10 @@ ENTRY_POINTS: tuple[str, ...] = (
     "polyequil.observables.structure.orientational_structure_factor",
     "polyequil.observables.structure.structure_factor",
     "polyequil.observables.window.window_mean",
+    "polyequil.reference.ReferenceFile",
+    "polyequil.reference.ReferenceSet",
+    "polyequil.reference.reference_ensemble",
+    "polyequil.reference.reference_paths",
     "polyequil.trajectory.Trajectory",
     "polyequil.trajectory.Trajectory.window",
 )

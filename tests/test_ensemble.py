@@ -1,8 +1,11 @@
+import dataclasses
 import pickle
 
 import h5py
 import numpy as np
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from polyequil.ensemble import TimeResolvedResult, TrajectoryEnsemble
 from polyequil.errors import EnsembleError, ValidationError
@@ -10,6 +13,8 @@ from polyequil.execution import ExecutionPolicy
 from polyequil.observables.chain import msid, radius_of_gyration
 from tests import observable_fixtures as fx
 from tests.conftest import write_trajectory
+from tests.observable_fixtures import axes
+from tests.strategies import changed, changed_coordinates, time_resolved_results
 
 OUTER = ExecutionPolicy("outer", total_cpus=2)
 
@@ -97,6 +102,99 @@ def test_result_survives_pickling(replicas):
     copy = pickle.loads(pickle.dumps(result))
     assert isinstance(copy, TimeResolvedResult) and not copy.mean.flags.writeable
     np.testing.assert_array_equal(copy.mean, result.mean)
+    assert copy == result
+
+
+def d069_result(**change):
+    """The D-069 repro: a two-replica, two-slice result built from fixed arguments."""
+    deviation = np.array([[0.5, 1.0], [np.nan, 2.0]])
+    fields = {
+        "kind": "frame",
+        "times": np.array([0.0, 1.0]),
+        "mean": np.array([[1.0, 2.0], [3.0, np.nan]]),
+        "standard_deviation": deviation,
+        "standard_error": deviation / np.sqrt(2.0),
+        "replica_count": 2,
+        "coordinates": axes(n=[1.0, 2.0]),
+        "metadata": {"observable": "msid", "files": ("a.h5", "b.h5")},
+    }
+    return TimeResolvedResult(**(fields | change))
+
+
+def test_regression_D069_results_built_alike_compare_equal():
+    """D-069: two TimeResolvedResults from the same arguments compared False."""
+    assert d069_result() == d069_result()
+    assert (d069_result() != d069_result()) is False
+    assert d069_result() != d069_result(times=np.array([0.0, 2.0]))
+    assert d069_result() != d069_result(metadata={"observable": "rg"})
+    assert d069_result() != d069_result(samples=np.zeros((2, 2, 2)))
+    assert d069_result().__eq__(d069_result().mean) is NotImplemented
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(d069_result())
+    # a NumPy count compares as a plain bool (review P1)
+    assert (
+        d069_result(
+            replica_count=np.int64(3),
+            standard_error=d069_result().standard_deviation / np.sqrt(3.0),
+        )
+        == d069_result()
+    ) is False
+
+
+def with_zero_uncertainty(result, replicas):
+    """``result`` as a ``replicas``-replica result with zero deviations, no samples."""
+    zeros = np.zeros(result.mean.shape)
+    return dataclasses.replace(
+        result,
+        replica_count=replicas,
+        standard_deviation=zeros,
+        standard_error=zeros,
+        samples=None,
+    )
+
+
+def perturbed_time_resolved(result, field):
+    """Return a base result and a copy with exactly one field changed (the
+    uncertainty as a pair); the base is ``result`` unless the field needs
+    several replicas."""
+    if field == "replica_count":
+        base = with_zero_uncertainty(result, max(result.replica_count, 2))
+        return base, dataclasses.replace(base, replica_count=base.replica_count + 1)
+    if field == "uncertainty":
+        base = result
+        if result.standard_deviation is None:
+            base = with_zero_uncertainty(result, 2)
+        deviation = base.standard_deviation + 1.0
+        error = deviation / np.sqrt(float(base.replica_count))
+        change = {"standard_deviation": deviation, "standard_error": error}
+        return base, dataclasses.replace(base, **change)
+    if field in ("times", "mean"):
+        change = {field: changed(getattr(result, field))}
+    elif field == "coordinates":
+        change = {field: changed_coordinates(result.coordinates)}
+    elif field == "metadata":
+        change = {field: {**result.metadata, "extra key": 1}}
+    else:
+        samples = result.samples
+        shape = (*result.mean.shape[:1], result.replica_count, *result.mean.shape[1:])
+        change = {field: np.zeros(shape) if samples is None else changed(samples)}
+    return result, dataclasses.replace(result, **change)
+
+
+FIELDS = ["times", "mean", "uncertainty", "replica_count", "coordinates"]
+
+
+@given(time_resolved_results(), st.sampled_from([*FIELDS, "metadata", "samples"]))
+@example(d069_result(), "mean")  # D-069 repro
+@example(d069_result(), "replica_count")
+def test_time_resolved_equality_is_an_equivalence_that_sees_every_field(result, field):
+    copy = pickle.loads(pickle.dumps(result))
+    assert copy is not result
+    assert result == result and result == copy and copy == result
+    base, other = perturbed_time_resolved(result, field)
+    assert base == pickle.loads(pickle.dumps(base))
+    assert base != other and other != base
+    assert type(base == other) is bool
 
 
 def test_independence_checks(tmp_path, replicas):

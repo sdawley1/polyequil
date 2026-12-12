@@ -25,6 +25,7 @@ from polyequil.melts import driver as melt_driver
 from polyequil.melts.cell.build_melt import write_data
 from polyequil.melts.history import temperature_label
 from polyequil.topology import ChainTopology, linear_chains
+from polyequil.trajectory import WindowData
 
 # ----- hypothesis profiles -----
 settings.register_profile("dev", max_examples=100, deadline=None)
@@ -76,6 +77,22 @@ def random_walk_frame(
     )
 
 
+def wrapped_with_images(
+    unwrapped: np.ndarray, box: Box
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return positions in ``[lo, hi)`` and the int32 images that unwrap them.
+
+    ``x - n L`` can round a coordinate a hair below a face onto ``hi``, which
+    no image fixes; it is stored as the largest float below ``hi``, one ulp
+    off, as the artifact operators do (D-065, D-067).
+    """
+    images = box.image_flags(unwrapped)
+    wrapped = np.clip(
+        unwrapped - images * box.lengths, box.lo, np.nextafter(box.hi, box.lo)
+    )
+    return wrapped, images.astype(np.int32)
+
+
 def frame_from_unwrapped(
     unwrapped: np.ndarray,
     topology: ChainTopology,
@@ -87,10 +104,46 @@ def frame_from_unwrapped(
     units: str = "lj",
 ) -> ChainConfiguration:
     """Return a frame storing ``unwrapped`` wrapped into the box, with exact images."""
-    images = box.image_flags(unwrapped).astype(np.int32)
-    wrapped = unwrapped - images * box.lengths
+    wrapped, images = wrapped_with_images(unwrapped, box)
     return ChainConfiguration(
         box, wrapped, images, topology, step, step * dt, v, units=units
+    )
+
+
+def window_from_unwrapped(
+    unwrapped: np.ndarray,
+    topology: ChainTopology,
+    box: Box,
+    times: Sequence[float] | np.ndarray,
+    *,
+    shifts: np.ndarray | None = None,
+    images_source: str = "dump",
+) -> WindowData:
+    """Return a window storing the path ``unwrapped`` (F, n, 3) wrapped, exact images.
+
+    ``shifts`` (F, n, 3) of ints moves each stored bead by whole box lengths
+    and its image flag the other way: the same path, stored differently.
+    ``x - n L`` can round onto ``hi``; it is clipped to the largest float
+    below ``hi``, the rule of ``wrapped_with_images`` in the D-067 fix (P1).
+    """
+    images = box.image_flags(unwrapped).astype(np.int32)
+    wrapped = np.clip(
+        unwrapped - images * box.lengths, box.lo, np.nextafter(box.hi, box.lo)
+    )
+    if shifts is not None:
+        wrapped = wrapped - shifts * box.lengths
+        images = images + shifts.astype(np.int32)
+    n_frames = unwrapped.shape[0]
+    return WindowData(
+        topology=topology,
+        steps=np.arange(n_frames, dtype=np.int64),
+        times=np.asarray(times, dtype=np.float64),
+        box_lo=np.tile(box.lo, (n_frames, 1)),
+        box_hi=np.tile(box.hi, (n_frames, 1)),
+        positions=wrapped,
+        images=images,
+        velocities=None,
+        images_source=images_source,
     )
 
 
@@ -167,9 +220,8 @@ def synthetic(tmp_path: Path) -> Path:
 
 def point_configuration(positions: np.ndarray, box: Box) -> ChainConfiguration:
     """Return unbonded points (one-bead chains) stored wrapped with images."""
-    images = box.image_flags(positions).astype(np.int32)
+    wrapped, images = wrapped_with_images(positions, box)
     topology = linear_chains(np.ones(len(positions), dtype=np.int64))
-    wrapped = positions - images * box.lengths
     return ChainConfiguration(box, wrapped, images, topology, 0, 0.0)
 
 
@@ -363,6 +415,11 @@ def write_dcd(
             body += mark + np.asarray(x[:, k], dtype="<f4").tobytes() + mark
     path.write_bytes(head + body)
     return path
+
+
+def strict_json(text: str) -> Any:
+    """Parse JSON as a strict reader does: NaN and Infinity are not JSON."""
+    return json.loads(text, parse_constant=pytest.fail)
 
 
 def frc_msid(n, c, b=1.0):
