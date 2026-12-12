@@ -959,3 +959,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** hours of runs before a refusal that needed none of them; no wrong number.
 - **Regression test:** `test_regression_D093_analysis_options_the_set_refuses_are_refused_before_any_run` (the repro and, as nearby edges, each other refusal) and `test_a_k_fit_below_two_shells_is_refused_before_any_run`, tests/test_artifact_response_driver.py; the property test `test_the_analysis_options_are_accepted_exactly_as_a_brute_force_check_says` (a frame-by-frame oracle, the repro pinned by `@example`), tests/test_artifact_response_analysis.py
 - **Fix:** one public check, `analysis.check_analysis_options`, given the set (`AnalysedSet`: the frame grid, timestep, chain length, segment and box) refuses all of these, k_fit below two shells of the box included, with the tolerance of `Trajectory.window` (TIME_TOLERANCE_IN_STEPS timesteps); the driver runs it on the planned frame grid (relax.in's) and the parents before anything is written, and `analyse` on the files. The driver's own `t_start <= 0` check is gone, so `--window 0 1` is now refused by the set check (exit 1, nothing written) rather than as a usage error (exit 2).
+
+## D-094 — polyequil-artifacts ends in a traceback when the analysis fails in an observable
+- **Found:** 2026-12-12, while adding the pre-run checks of the analysis options to polyequil-artifacts (D-093, PR D); present since the command ran the analysis (PR D)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`main` catches ValidationError, FormatError and OSError only)
+- **Symptom:** `analyse` documents an EnsembleError when an observable fails on a frame (e.g. `small_k_limit` finding fewer than two shells below k_fit in an aligned cell); polyequil-artifacts, which runs it after the manifest, did not catch it, so the command ended in a traceback instead of naming the set and exiting 1 (AGENTS.md rule 5), and the sets after it were not run.
+- **Repro:** before D-093, `--window 0.5 1 --k-fit 0.3141592653589793` (2 pi / L of the test set's box: one shell) on the fake-LAMMPS set: a traceback ending in "fewer than two shells with 0 < k <= 0.314...; raise k_fit".
+- **Impact:** an unhelpful failure, and the other sets of one invocation skipped; no wrong number.
+- **Regression test:** `test_regression_D094_an_analysis_failure_names_the_set_and_exits_1` and the property test `test_main_turns_every_package_error_into_exit_1` (the repro's EnsembleError pinned by `@example`), tests/test_artifact_response_driver.py
+- **Fix:** `main` reports any package error (PolyequilError) of a set, as `main_analyse` does, and goes on to the next set.

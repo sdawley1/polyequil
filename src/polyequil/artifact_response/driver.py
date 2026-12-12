@@ -201,7 +201,7 @@ from polyequil.conventions import (
     DETECTION_Z,
     RETAINED_AMPLITUDE,
 )
-from polyequil.errors import FormatError, ValidationError
+from polyequil.errors import FormatError, PolyequilError, ValidationError
 from polyequil.io.lammps import convert_lammps, read_log
 from polyequil.melts import runset
 from polyequil.melts.cell._data import read_cell
@@ -745,9 +745,10 @@ def end_offset(value: float, parent: Mapping[str, float]) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> None:
     """Branch, relax and produce every set; write each set's manifest.
 
-    A set that is refused, or whose files cannot be read or written (an
-    OSError), is reported on stderr and the others still run; the command
-    then exits with status 1.
+    A set that is refused, whose analysis fails (any package error, an
+    EnsembleError included; D-094), or whose files cannot be read or written
+    (an OSError), is reported on stderr and the others still run; the
+    command then exits with status 1.
     """
     ap = _parser()
     a = ap.parse_args(argv)
@@ -756,7 +757,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     for set_dir in a.sets:
         try:
             _run_set(a, set_dir.resolve())
-        except (ValidationError, FormatError, OSError) as exc:
+        except (PolyequilError, OSError) as exc:
             print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
             failed = True
     if failed:

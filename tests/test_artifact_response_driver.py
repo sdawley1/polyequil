@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -38,7 +39,7 @@ from polyequil.conventions import (
     ARTIFACT_SHORT_SEPARATION,
 )
 from polyequil.ensemble import TrajectoryEnsemble
-from polyequil.errors import FormatError, ValidationError
+from polyequil.errors import EnsembleError, FormatError, PolyequilError, ValidationError
 from polyequil.io.lammps import read_data, read_log
 from polyequil.melts import runset
 from polyequil.melts.cell.affine import stretch_factors
@@ -692,6 +693,46 @@ def test_main_reports_an_os_error_and_exits_1(monkeypatch, capsys):
         driver.main(["some_set"])
     assert exit_.value.code == 1
     assert "some_set: [Errno 28] No space left" in capsys.readouterr().err
+
+
+def test_regression_D094_an_analysis_failure_names_the_set_and_exits_1(
+    tmp_path, monkeypatch, capsys
+):
+    """D-094: an EnsembleError of the analysis (an observable failing on a
+    frame) ended the command in a traceback, and the next set was not run.
+    It names the set and exits 1; the nearby edge: the next set still runs."""
+    first, fake = fake_set(tmp_path)
+    second, _ = fake_set(tmp_path / "second")
+
+    def fail(out, **options):
+        raise EnsembleError("task 3: fewer than two shells with 0 < k <= 0.31")
+
+    monkeypatch.setattr(driver, "analyse", fail)
+    with pytest.raises(SystemExit) as exit_:
+        driver.main(
+            [str(first), str(second), "--lammps", str(fake), *LEVELS, *SHORT,
+             *ANALYSIS]
+        )  # fmt: skip
+    assert exit_.value.code == 1
+    err = capsys.readouterr().err
+    assert f"{first}: task 3: fewer than two shells" in err
+    assert f"{second}: task 3" in err
+    assert (second / "artifacts" / "artifacts.json").exists()
+
+
+@example(error=EnsembleError)
+@given(st.sampled_from([EnsembleError, FormatError, ValidationError, PolyequilError]))
+def test_main_turns_every_package_error_into_exit_1(error):
+    def refuse(a, set_dir):
+        raise error("refused")
+
+    with (
+        mock.patch.object(driver, "_run_set", refuse),
+        mock.patch.object(driver, "_check_values", return_value=None),
+        pytest.raises(SystemExit) as exit_,
+    ):
+        driver.main(["some_set"])
+    assert exit_.value.code == 1
 
 
 def test_regression_D074_a_finished_run_of_another_parent_is_not_reused(tmp_path):
