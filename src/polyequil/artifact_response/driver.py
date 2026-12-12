@@ -117,8 +117,8 @@ Needs a LAMMPS executable with the MOLECULE package.
 Usage:
     polyequil-artifacts kg_runs/N50_k1.5_fjc
     polyequil-artifacts kg_runs/N50_k1.5_fjc --jobs 8 --delete-dump
-    polyequil-artifacts kg_runs/N50_k* --operators align --align-amplitudes 0.05 0.1
-    polyequil-artifacts kg_runs/N50_k* --window 100 1000 --window 1010 3000 --k-fit 1.5
+    polyequil-artifacts kg_runs/N50_k*_fjc --operators align --align-amplitudes 0.05 0.1
+    polyequil-artifacts kg_runs/N50_k*_fjc --window 100 1000 --k-fit 1.5
     polyequil-artifacts --help
 
 Andrea Aude

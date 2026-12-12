@@ -1138,8 +1138,18 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Found:** 2026-12-12, while checking that every public module is in the API reference (WP11, docs sync)
 - **Status:** open
 - **Where:** src/polyequil/melts/cell/build_melt.py, prepack.py, affine.py, make_protocol.py (module docstrings, which are the `--help` texts, and the docstrings of `kuhn_length`, `bare_kuhn_ratio`, `random_walks`, `sample_bond_cosines`, `shell_structure_factor`, `stretch_factors`, `isotropic_bond_order`)
-- **Symptom:** with the five modules of `polyequil.melts.cell` in `docs/api.md`, `sphinx-build -W --keep-going` reports 36 errors and warnings: absolute values written `|q|`, `|n|^2`, `|kappa|`, `|stretch|` are read as undefined substitutions; continued lines indented deeper than their paragraph give "Unexpected indentation"; `msid_matching_` is read as a link target. The modules are therefore not in the API reference, although the README runs `python -m polyequil.melts.cell.build_melt --dry-run`.
+- **Symptom:** with the package `polyequil.melts.cell` and its four modules in `docs/api.md`, `sphinx-build -W --keep-going` reports 36 errors and warnings: absolute values written `|q|`, `|n|^2`, `|kappa|`, `|stretch|` are read as undefined substitutions; continued lines indented deeper than their paragraph give "Unexpected indentation"; `msid_matching_` is read as a link target. The modules are therefore not in the API reference, although the README runs `python -m polyequil.melts.cell.build_melt --dry-run`.
 - **Repro:** add `.. automodule:: polyequil.melts.cell.build_melt` (and `.prepack`, `.affine`, `.make_protocol`) to docs/api.md on main e7036b6 and run `uv run --group docs sphinx-build -W --keep-going docs <out>`.
 - **Impact:** documentation only: the preparation steps' functions and guides are missing from the docs site; their `--help` is unaffected.
 - **Regression test:** none yet
 - **Fix:** none yet. Proposed: write absolute values as inline literals (``|q|``) and make continued lines paragraphs or literal blocks, then add the modules after `polyequil.melts.runset` in docs/api.md; this changes the `--help` texts, so it was left out of the docs sync.
+
+## D-177 — the module docstring of polyequil.orientational_susceptibility.driver breaks the Sphinx build
+- **Found:** 2026-12-12, in the standards review of the docs sync (WP11, P9): the D-175 defect again; present since the example was added to the docstring
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/driver.py:114 (module docstring, `Usage:` block)
+- **Symptom:** the usage line `polyequil-chi kg_runs/grest_N50_k1.5_fjc_stepwise_T0.6_P0 --temperature 0.8` was continued by `--discard 30000` on a deeper-indented line, which reStructuredText refuses: with the module in `docs/api.md`, `sphinx-build -W` stops with "Unexpected indentation" (docstring line 117). The D-175 tests did not see it because they read only the modules `docs/api.md` lists, and this one is not listed.
+- **Repro:** add `.. automodule:: polyequil.orientational_susceptibility.driver` to docs/api.md on main e7036b6 and run `uv run --group docs sphinx-build -W --keep-going docs <out>`.
+- **Impact:** documentation only: `polyequil-chi`'s guide cannot be in the API reference; no run or number affected.
+- **Regression test:** `test_regression_D177_chi_usage_is_one_command_per_line` and `test_usage_blocks_hold_one_command_per_line`, now over every public module with a `Usage:` block (melts.cell excluded by name until D-176 is fixed), tests/test_docstrings.py
+- **Fix:** the example is one line, `polyequil-chi kg_runs/grest_N50_*_T0.6_P0 --temperature 0.8 --discard 30000`, the same line as open PR #39 (which logs this fix as its D-095), so #39 merges without a conflict in the driver and its automodule entries build.

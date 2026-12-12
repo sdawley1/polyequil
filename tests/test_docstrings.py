@@ -5,7 +5,6 @@ import inspect
 import pkgutil
 import re
 from collections.abc import Callable, Iterator
-from pathlib import Path
 
 import pytest
 
@@ -152,14 +151,18 @@ def test_regression_D003_wp5_docstrings_document_raises(function):
     assert "ValidationError" in raises
 
 
-# ----- D-175 -----
+# ----- D-175, D-177 -----
 
-API_PAGE = Path(__file__).resolve().parents[1] / "docs" / "api.md"
-
-
-def documented_modules() -> list[str]:
-    """Return every module docs/api.md documents with automodule."""
-    return re.findall(r"^\.\. automodule:: (\S+)$", API_PAGE.read_text(), re.MULTILINE)
+# The melts.cell steps have Usage blocks of `python -m ...` lines and
+# docstrings that are not valid reStructuredText yet (DEFECTS.md D-176).
+NOT_RST_YET: frozenset[str] = frozenset(
+    {
+        "polyequil.melts.cell.affine",
+        "polyequil.melts.cell.build_melt",
+        "polyequil.melts.cell.make_protocol",
+        "polyequil.melts.cell.prepack",
+    }
+)
 
 
 def usage_lines(module: str) -> list[str]:
@@ -169,19 +172,45 @@ def usage_lines(module: str) -> list[str]:
     return block.splitlines() if block else []
 
 
+def modules_with_usage() -> list[str]:
+    """Return every public module whose docstring has a ``Usage:`` block."""
+    names = (
+        info.name
+        for info in pkgutil.walk_packages(polyequil.__path__, "polyequil.")
+        if not any(part.startswith("_") for part in info.name.split("."))
+    )
+    return sorted(n for n in names if n not in NOT_RST_YET and usage_lines(n))
+
+
 def test_regression_D175_artifacts_usage_is_one_command_per_line():
     """D-175: two usage lines of polyequil-artifacts were continued on a
     deeper-indented line, which reStructuredText refuses ("Unexpected
     indentation"), so sphinx-build -W failed with the module documented."""
     lines = usage_lines("polyequil.artifact_response.driver")
     assert lines
-    assert all(line.startswith("    polyequil-artifacts") for line in lines)
+    assert all(line.startswith("    polyequil-artifacts ") for line in lines)
 
 
-@pytest.mark.parametrize("module", documented_modules())
-def test_documented_usage_blocks_hold_one_command_per_line(module):
-    """Generalizes D-175 over every module of the API reference (the
-    D-175 module included once it is listed): a continuation line is invalid
-    reStructuredText, so every line of a Usage block starts a command."""
+def test_regression_D177_chi_usage_is_one_command_per_line():
+    """D-177: the same continuation line in polyequil-chi's Usage block."""
+    lines = usage_lines("polyequil.orientational_susceptibility.driver")
+    assert lines
+    assert all(line.startswith("    polyequil-chi ") for line in lines)
+
+
+def test_the_usage_check_sees_every_command_driver():
+    assert {
+        "polyequil.artifact_response.driver",
+        "polyequil.isothermal_compressibility.driver",
+        "polyequil.melts.driver",
+        "polyequil.orientational_susceptibility.driver",
+    } <= set(modules_with_usage())
+
+
+@pytest.mark.parametrize("module", modules_with_usage())
+def test_usage_blocks_hold_one_command_per_line(module):
+    """Generalizes D-175 and D-177 over every public module with a Usage
+    block: a continuation line is invalid reStructuredText (sphinx -W fails
+    once the module is in docs/api.md), so every line starts a command."""
     for line in usage_lines(module):
         assert re.match(r"^    polyequil-[a-z-]+( |$)", line), f"{module}: {line!r}"
