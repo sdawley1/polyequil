@@ -42,6 +42,18 @@ version and date.
 - `polyequil._run.write_json(..., strict=True)`: refuses a non-finite number
   instead of writing a NaN or Infinity token (D-070); `output_lock` reports a
   filesystem that refuses the lock as a ValidationError (D-075) (WP8, #41).
+- `polyequil.artifact_response.analysis`: the analysis of the branched WP8
+  artifact runs. `paired_detection` scores the second lambda = 0 branch and
+  every artifact level by per-parent differences from the first
+  (`paired_estimate` against an exact zero reference, the paired t with
+  M - 1 degrees of freedom; `conventions.DETECTION_PAIRED_SCORE`).
+  `analyse` reads the run driver's `artifacts.json`, checks the parent order,
+  the frame grids and that no window contains t = 0 or shares a frame, and
+  writes `detection.json` with, per operator, window and diagnostic (S0,
+  centred S_Q(0), MSID at a short n and at N - 1, R_g^2, pressure from the
+  logs), the paired differences, scores, lambda* (a number, or null with a
+  status) and the control's false positives; `main_analyse` runs it alone
+  (WP8, #42).
 
 - `polyequil.indices.paired_estimate`: the mean and standard error of
   per-parent differences between two branches grown from the same parent
@@ -440,6 +452,11 @@ version and date.
 
 ### Fixed
 
+- D-060: the WP8 artifact levels are no longer compared with an unpaired
+  score, which counted a response measured once (kappa_T, chi) twice and made
+  the test conservative; `paired_detection` scores them by paired per-parent
+  differences, where it cancels. `conventions.DETECTION_SCORE` and the note
+  of `detection_threshold` say when an unpaired score is valid (WP8, #42).
 - `Estimate` compares by value (NaN equal to NaN) and comes back read-only from
   a pickle (D-061), and refuses booleans, strings and complex numbers with a
   `ValidationError` instead of coercing them or raising a bare error (D-068)
