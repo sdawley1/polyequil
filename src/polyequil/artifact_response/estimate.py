@@ -124,7 +124,11 @@ def amplitude_measure(
             f"need chains of shape (n_chains, n_beads >= 2, 3), got {x.shape}"
         )
     if not np.all(np.isfinite(x)):
-        raise ValidationError("the positions must be finite")
+        chain, bead, _ = (int(k) for k in np.argwhere(~np.isfinite(x))[0])
+        raise ValidationError(
+            f"the positions must be finite; chain {chain}, bead {bead} is at "
+            f"{x[chain, bead].tolist()}"
+        )
     if scale == "angle" and x.shape[1] < 3:
         raise ValidationError(
             f"the angle scale needs chains of at least three beads, got {x.shape[1]}"
@@ -139,7 +143,7 @@ def amplitude_measure(
     if not math.isfinite(value):
         raise ValidationError(
             f"the {operator} measure on the {scale} scale is not finite for "
-            "these chains"
+            f"these chains (got {value!r})"
         )
     return value
 

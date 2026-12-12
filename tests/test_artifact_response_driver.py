@@ -28,8 +28,11 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     ARTIFACT_BOND_BOUND,
     ARTIFACT_CAP_SPEED,
+    ARTIFACT_CAPPED_TIME,
     ARTIFACT_DEFAULT_AMPLITUDES,
     ARTIFACT_END_Z,
+    ARTIFACT_FREE_TIME,
+    ARTIFACT_RELAXATION,
 )
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import FormatError, ValidationError
@@ -920,6 +923,27 @@ def test_command_refuses_bad_options(tmp_path, arguments):
     done = run(set_dir, fake, *arguments)
     assert done.returncode == 2
     assert not (set_dir / "artifacts").exists()
+
+
+def test_delete_dump_removes_each_text_dump_once_converted(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    assert run(set_dir, fake, "--delete-dump").returncode == 0
+    out = set_dir / "artifacts"
+    assert not list(out.rglob("traj.lammpstrj"))
+    assert len(list(out.rglob("traj.h5"))) == 16
+    record = manifest(out)
+    assert "delete_dump" not in record["options"]  # not part of a run's identity
+    assert run(set_dir, fake).returncode == 0  # the runs are still finished
+
+
+def test_the_relaxation_defaults_are_the_conventions():
+    """ARTIFACT_RELAXATION states the defaults the command runs (standards S7)."""
+    a = driver._parser().parse_args(["set"])
+    assert (a.cap_speed, a.capped_time, a.free_time) == (
+        ARTIFACT_CAP_SPEED, ARTIFACT_CAPPED_TIME, ARTIFACT_FREE_TIME,
+    )  # fmt: skip
+    for value in (a.cap_speed, a.capped_time, a.free_time):
+        assert f"{value:g} " in ARTIFACT_RELAXATION
 
 
 def test_one_operator_can_be_run_alone(tmp_path):

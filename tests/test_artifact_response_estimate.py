@@ -133,7 +133,12 @@ def test_align_of_isotropic_bonds_retains_its_amplitude_on_the_bond_scale():
 
 def test_stiffened_freely_rotating_chains_follow_the_closed_form_on_the_chain_scale():
     """T4: stiffen keeps a freely rotating chain one, at the target cosine, so
-    ln <R^2(N - 1)> moves by the log ratio of the closed forms."""
+    ln <R^2(N - 1)> moves by the log ratio of the closed forms.
+
+    Every bond angle of the frame has cosine c exactly (only the torsions are
+    random), and stiffen maps it to the target exactly, so the closed forms
+    are exact for these chains and the tolerance is the sampling error of
+    the measured R^2 alone: 4 standard errors (the seed's draw is 0.9 off)."""
     n_beads, c, level = 20, 0.3, 0.2
     frame = freely_rotating_frame((n_beads,) * 4000, c, seed=11)
     out = stiffen(frame, level)
@@ -149,7 +154,7 @@ def test_stiffened_freely_rotating_chains_follow_the_closed_form_on_the_chain_sc
     measured = amplitude_measure(x1, "stiffen", "chain") - amplitude_measure(
         x0, "stiffen", "chain"
     )
-    assert measured == pytest.approx(expected, abs=4 * error + 0.002)
+    assert measured == pytest.approx(expected, abs=4 * error)
 
 
 def test_measures_refuse_what_they_cannot_measure():
@@ -162,12 +167,14 @@ def test_measures_refuse_what_they_cannot_measure():
         amplitude_measure(x, "align", "chain", axis=3)
     with pytest.raises(ValidationError, match="shape"):
         amplitude_measure(x[0], "align", "chain")
-    with pytest.raises(ValidationError, match="finite"):
-        amplitude_measure(np.full_like(x, np.nan), "align", "chain")
+    bad = x.copy()
+    bad[1, 2, 0] = np.inf
+    with pytest.raises(ValidationError, match=r"chain 1, bead 2.*inf"):
+        amplitude_measure(bad, "align", "chain")
     straight = np.zeros((1, 4, 3))
     straight[0, :, 0] = np.arange(4.0)
-    with pytest.raises(ValidationError, match="not finite"):  # no transverse extent
-        amplitude_measure(straight, "align", "chain")
+    with pytest.raises(ValidationError, match=r"not finite .*\(got nan\)"):
+        amplitude_measure(straight, "align", "chain")  # no transverse extent
     with pytest.raises(ValidationError, match="not finite"):  # every angle straight
         amplitude_measure(straight, "stiffen", "angle")
     closed = np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]]])
