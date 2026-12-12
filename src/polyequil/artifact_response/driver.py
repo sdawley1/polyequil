@@ -92,7 +92,8 @@ relative to OUT), the retained amplitudes, the relaxation checks (with
 each run's longest bond at t = 0 and at the end, in parent order) and the
 parent check. A re-run reuses a finished run only if its seeds.json
 records this set's parent (SHA-256) and seeds, and refuses the set
-otherwise; it writes the manifest again, and a failed run leaves none. A
+otherwise; it writes the manifest again, and a failed run leaves none
+(nor the detection.json of an earlier analysis, deleted with it). A
 run started again loses whatever an earlier attempt wrote. One invocation
 at a time may use an output directory.
 
@@ -1105,7 +1106,9 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
         )
     with output_lock(out):
         _record_options(out, plan["options"])
-        (out / MANIFEST).unlink(missing_ok=True)
+        # the scores of an earlier analysis go with the manifest they read (D-088)
+        for stale in (MANIFEST, DETECTION):
+            (out / stale).unlink(missing_ok=True)
         todo = _start_runs(a, plan)
         print(
             f"{set_dir}: {count} parents x {len(plan['branches'])} branches, "

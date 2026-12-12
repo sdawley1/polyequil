@@ -902,13 +902,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-088 — a failed analysis leaves the detection.json of an earlier one
 - **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, S7); never released
-- **Status:** fixed (analysis side); the driver's side (deleting detection.json with the manifest) is open, for PR C
+- **Status:** fixed
 - **Where:** src/polyequil/artifact_response/analysis.py (`analyse`)
-- **Symptom:** `analyse` wrote detection.json only on success and never removed an old one, so after a failed re-analysis (or a redone set) the directory held a detection.json that no longer described its manifest.
+- **Symptom:** `analyse` wrote detection.json only on success and never removed an old one, so after a failed re-analysis (or a redone set) the directory held a detection.json that no longer described its manifest. polyequil-artifacts deleted the manifest before re-running a set but kept detection.json, so a re-run that failed, or ran without --window, left the old scores beside no manifest or a new one.
 - **Repro:** analyse a set, then set `"chain_length": 5` in artifacts.json and analyse again: ValidationError, and the first detection.json is still there.
 - **Impact:** a stale result read as current; no wrong number in a fresh one.
 - **Regression test:** `test_regression_D088_a_failed_analysis_leaves_no_detection_json` (the repro and a window with no frame) and the property test `test_no_failure_after_the_manifest_leaves_detection_json` (the repro pinned by `@example`), tests/test_artifact_response_analysis.py
-- **Fix:** `analyse` deletes detection.json as soon as the manifest is read, before anything that can fail on the set's files.
+- **Fix:** `analyse` deletes detection.json as soon as the manifest is read, before anything that can fail on the set's files; polyequil-artifacts deletes it with the manifest, before any run, so a re-run that fails or does not analyse leaves none either (`test_regression_D088_a_rerun_of_the_set_leaves_no_stale_detection_json` and the property test `test_detection_json_exists_exactly_after_a_rerun_that_analysed`, tests/test_artifact_response_driver.py).
 
 ## D-089 — trajectories without root_seed pass the parent check
 - **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, N8); never released

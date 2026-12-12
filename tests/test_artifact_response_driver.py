@@ -1206,6 +1206,49 @@ def test_the_recorded_options_do_not_depend_on_the_analysis_options(
     assert "analysis" not in plans[0]
 
 
+def test_regression_D088_a_rerun_of_the_set_leaves_no_stale_detection_json(tmp_path):
+    """D-088 (the driver's side): a re-run deleted the manifest but kept
+    detection.json, so a re-run that failed left old scores beside no
+    manifest. The nearby edge: a re-run that succeeds without --window
+    leaves none either."""
+    set_dir, fake = fake_set(tmp_path)
+    out = set_dir / "artifacts"
+    assert run(set_dir, fake, *ANALYSIS, env=env_with(**JITTER)).returncode == 0
+    assert (out / "detection.json").exists()
+    (out / "zero0" / "rep001" / "final.restart").unlink()
+    failed = run(set_dir, fake, env=env_with(FAKE_FAIL="zero0/rep001", **JITTER))
+    assert failed.returncode == 1
+    assert not (out / "artifacts.json").exists()
+    assert not (out / "detection.json").exists()
+    (out / "detection.json").write_text("{}")
+    assert run(set_dir, fake, env=env_with(**JITTER)).returncode == 0
+    assert (out / "artifacts.json").exists()
+    assert not (out / "detection.json").exists()
+
+
+@pytest.fixture(scope="module")
+def rerun_set(tmp_path_factory):
+    set_dir, fake = fake_set(tmp_path_factory.mktemp("rerun"))
+    assert run(set_dir, fake, env=env_with(**JITTER)).returncode == 0
+    return set_dir, fake
+
+
+@example(analysed=False, fails=True)
+@given(st.booleans(), st.booleans())
+@settings(max_examples=6, deadline=None)
+def test_detection_json_exists_exactly_after_a_rerun_that_analysed(
+    rerun_set, analysed, fails
+):
+    set_dir, fake = rerun_set
+    out = set_dir / "artifacts"
+    (out / "detection.json").write_text("{}")  # what an earlier analysis left
+    (out / "zero1" / "rep002" / "final.restart").unlink(missing_ok=True)
+    env = env_with(**JITTER, **({"FAKE_FAIL": "zero1/rep002"} if fails else {}))
+    done = run(set_dir, fake, *(ANALYSIS if analysed else []), env=env)
+    assert done.returncode == int(fails), done.stderr
+    assert (out / "detection.json").exists() == (analysed and not fails)
+
+
 def test_a_failed_analysis_exits_1_and_keeps_the_manifest(tmp_path):
     """Without jitter zero1 is zero0 bit for bit: the paired score has no spread."""
     set_dir, fake = fake_set(tmp_path)
