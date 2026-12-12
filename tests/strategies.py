@@ -227,3 +227,55 @@ def equal_chain_frames(draw: st.DrawFn, min_beads: int = 3) -> ChainConfiguratio
     seed = draw(st.integers(0, 2**32 - 1))
     topology = linear_chains([n_beads] * n_chains)
     return random_walk_frame(topology, box, np.random.default_rng(seed))
+
+
+@st.composite
+def paired_branch_sets(draw: st.DrawFn) -> dict[str, Any]:
+    """Branches of the same parents for ``paired_detection``.
+
+    One to three levels of shape ``(L, T, M)`` and the two lambda = 0 branches
+    ``base`` and ``control`` of shape ``(T, M)``, with one to three slices and
+    two to eight parents; every branch shares its parent's component (sd 3),
+    and the levels are shifted by a drawn amount. The noise comes from a drawn
+    seed, so no per-parent difference has zero spread. ``amplitudes`` are L
+    distinct positive levels.
+    """
+    n_levels = draw(st.integers(1, 3))
+    shape = (draw(st.integers(1, 3)), draw(st.integers(2, 8)))
+    amplitudes = draw(
+        st.lists(
+            st.sampled_from([0.05, 0.1, 0.2, 0.4, 0.8]),
+            min_size=n_levels,
+            max_size=n_levels,
+            unique=True,
+        )
+    )
+    shift = draw(
+        hnp.arrays(np.float64, (n_levels, 1, 1), elements=st.floats(-5.0, 5.0))
+    )
+    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    parent = rng.normal(0.0, 3.0, shape)
+    return {
+        "levels": parent + shift + rng.normal(size=(n_levels, *shape)),
+        "base": parent + rng.normal(size=shape),
+        "control": parent + rng.normal(size=shape),
+        "amplitudes": np.array(amplitudes),
+    }
+
+
+def d060_branch_set() -> dict[str, Any]:
+    """The D-060 repro as branch samples: S_Q(0) with a 5 % error at M = 16.
+
+    Per-parent values of 1 with sd 0.2 (a standard error of 5 % of the mean
+    over 16 parents) in both lambda = 0 branches, and one level 30 % higher.
+    Divided by a chi 2 % off (1.02) and shifted by -1 they are the indices
+    X_Q of the review's simulation.
+    """
+    rng = np.random.default_rng(60)
+    shape = (1, 16)
+    return {
+        "levels": rng.normal(1.3, 0.2, (1, *shape)),
+        "base": rng.normal(1.0, 0.2, shape),
+        "control": rng.normal(1.0, 0.2, shape),
+        "amplitudes": np.array([0.1]),
+    }

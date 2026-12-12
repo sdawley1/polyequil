@@ -622,13 +622,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-060 — a response measured once is counted twice in the detection score
 - **Found:** 2026-12-11, in the scientific review of detection_threshold (WP8, #37)
-- **Status:** open (deferred to the WP8 artifact-operator PR, by decision of the maintainer)
+- **Status:** fixed (WP8 PR D, #42; deferred there from the artifact-operator PR by decision of the maintainer)
 - **Where:** src/polyequil/indices.py (`detection_threshold`, `_score`), when the diagnostics are indices (`density_index`, `orientational_index`) sharing one kappa_T or chi
 - **Symptom:** the shared response's error cancels in d(lambda) - d_ref but enters the combined standard error of both, so the score is too small.
 - **Repro:** S with 5 % error, a shared chi with 2 % error: control rate 0.12 % (5 % error: 0.004 %) instead of 0.27 % (reviewer's simulation).
 - **Impact:** a conservative test and lambda* biased high, wherever indices with one shared response are compared. Comparing the fluctuation side (S0, S_Q(0)) instead avoids it. Whether the artifact replicas are disjoint from the reference ones is also open: if the operators act on the reference configurations, the lambda = 0 control is the reference itself.
-- **Regression test:** to be written with the fix
-- **Fix:** to be decided with the artifact operators
+- **Regression test:** `test_regression_D060_a_shared_response_does_not_enter_the_score` (200 000 slices at M = 16; the naive route, index estimates with the shared chi's error propagated and scored by unpaired Welch, fired at 0.0995 % against 0.27 %) and the property test `test_paired_detection_ignores_parent_offsets_and_a_common_response` (the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** branches of the same parents are never scored unpaired. `polyequil.artifact_response.analysis.paired_detection` scores every level and the second lambda = 0 branch by `paired_estimate` against the first lambda = 0 branch, with an exact zero reference and M replicas on both sides (`conventions.DETECTION_PAIRED_SCORE`): a factor or offset shared by every branch of a parent, one measured response included, cancels from the paired difference, so it is not in the error either. The artifact levels branch from the same parent frames as the control (design section 4), which settles the second question. `detection_threshold` is unchanged; its note and `conventions.DETECTION_SCORE` now say when an unpaired score is valid.
 
 ## D-061 — Estimate compares by identity and comes back writable from a pickle
 - **Found:** 2026-12-11, in the standards review of detection_threshold (WP8, #37); present since `Estimate` was added (WP5)

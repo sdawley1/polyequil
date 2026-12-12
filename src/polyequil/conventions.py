@@ -161,10 +161,18 @@ INDEX_ERROR_PROPAGATION: str = (
 # ----- detection of preparation artifacts (docs/design.md section 2) -----
 DETECTION_Z: float = 3.0  # normal standard errors; sets alpha = erfc(z / sqrt 2)
 DETECTION_SCORE: str = (
-    "t = |d(lambda) - d_ref| / sqrt(se^2 + se_ref^2), the artifact and reference "
-    "replica sets independent; detected when t exceeds the two-sided Student t "
-    "quantile at alpha with Welch-Satterthwaite degrees of freedom from the "
-    "replica counts"
+    "t = |d(lambda) - d_ref| / sqrt(se^2 + se_ref^2); detected when t exceeds the "
+    "two-sided Student t quantile at alpha with Welch-Satterthwaite degrees of "
+    "freedom from the replica counts; valid as an unpaired test only when the "
+    "two estimates share no error (independent replicas, no common response)"
+)
+DETECTION_PAIRED_SCORE: str = (
+    "branches of the same M parents are scored by DETECTION_SCORE applied to "
+    "PAIRED_ESTIMATE against the first lambda = 0 branch, with an exact zero "
+    "reference and M replicas on both sides: the paired t with M - 1 degrees of "
+    "freedom; the second lambda = 0 branch is scored the same way, as the "
+    "control; a factor or offset shared by every branch of a parent (e.g. one "
+    "measured kappa_T or chi) cancels"
 )
 DETECTION_THRESHOLD: str = (
     "lambda* = smallest tested lambda > 0 from which every larger tested lambda "

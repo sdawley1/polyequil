@@ -422,6 +422,52 @@ def rod_order(a: float) -> tuple[float, float]:
     return mean, float(np.trapezoid(p2 * p2 * weight, x) / norm) - mean * mean
 
 
+# ----- branched artifact runs (WP8) -----
+
+
+def planted_branches(
+    rng: np.random.Generator,
+    times: np.ndarray,
+    amplitudes: Sequence[float],
+    *,
+    parents: int = 16,
+    gain: float = 50.0,
+    tau: float = 10.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return levels, base and control of a planted artifact, no LAMMPS needed.
+
+    Every branch of parent i at time t is ``p_i + e`` with a parent component
+    ``p_i`` (sd 3, shared by the branches of one parent, so only a paired
+    score cancels it) and independent unit noise ``e``; each level adds
+    ``lambda g exp(-t / tau)``. Shapes ``(L, T, M)``, ``(T, M)``, ``(T, M)``.
+    """
+    shape = (times.size, parents)
+    parent = rng.normal(0.0, 3.0, shape)
+    decay = np.exp(-times / tau)[:, None]
+    levels = np.stack(
+        [parent + a * gain * decay + rng.normal(size=shape) for a in amplitudes]
+    )
+    return levels, parent + rng.normal(size=shape), parent + rng.normal(size=shape)
+
+
+def shared_chi_indices(
+    rng: np.random.Generator, slices: int, parents: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return per-parent X_Q of two lambda = 0 branches and one far level (D-060).
+
+    S_Q(0) of each parent is 1 with sd ``0.05 sqrt(M)``, a 5 % standard error
+    of the mean; every slice divides all its branches by one measured chi
+    with a 2 % error, so ``X_i = S_i / chi - 1`` (T = 1). Shapes ``(T, M)``
+    for the two branches and ``(1, T, M)`` for the level.
+    """
+    spread = 0.05 * np.sqrt(parents)
+    chi = rng.normal(1.0, 0.02, (slices, 1))
+    s = rng.normal(1.0, spread, (3, slices, parents))
+    s[2] += 1.0
+    x = s / chi - 1.0
+    return x[2][None], x[0], x[1]
+
+
 # ----- LAMMPS input files -----
 
 MELTS = Path(__file__).resolve().parents[1] / "src/polyequil/melts"
