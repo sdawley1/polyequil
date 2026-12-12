@@ -842,6 +842,34 @@ def test_main_analyse_writes_detection_and_exits_one_on_error(artifact_set, caps
     assert "t = 0" in capsys.readouterr().err
 
 
+def test_main_analyse_runs_jobs_in_parallel_with_the_serial_result(shared_set):
+    """--jobs 2 evaluates in two worker processes; the result is bit-identical."""
+    arguments = [str(shared_set), "--window", "0.1", "0.2", "--k-fit", "1.5"]
+    main_analyse(arguments)
+    serial = (shared_set / "detection.json").read_text()
+    main_analyse([*arguments, "--jobs", "2"])
+    assert (shared_set / "detection.json").read_text() == serial
+
+
+@pytest.mark.parametrize("jobs", ["0", "-1"])
+def test_main_analyse_refuses_fewer_than_one_job(shared_set, jobs, capsys):
+    with pytest.raises(SystemExit) as stop:
+        main_analyse(
+            [
+                str(shared_set),
+                "--window",
+                "0.1",
+                "0.2",
+                "--k-fit",
+                "1.5",
+                "--jobs",
+                jobs,
+            ]
+        )
+    assert stop.value.code == 2
+    assert f"--jobs must be at least 1, got {jobs}" in capsys.readouterr().err
+
+
 # ----- the reported mean order -----
 
 

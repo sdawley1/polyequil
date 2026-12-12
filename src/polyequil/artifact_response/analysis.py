@@ -335,13 +335,17 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
     ----------
     argv : Sequence[str] or None, optional
         ``OUT --window T0 T1 [--window ...] --k-fit K [--short-separation N]
-        [--z Z]``; None reads ``sys.argv``.
+        [--z Z] [--jobs J]``; None reads ``sys.argv``. ``--jobs`` above 1
+        evaluates in that many worker processes
+        (:class:`~polyequil.execution.ExecutionPolicy` ``"outer"``), with a
+        result bit-identical to the serial one.
 
     Raises
     ------
     SystemExit
-        With code 1 if :func:`analyse` refuses the set or fails (any package
-        error, or an OSError); the reason is printed to stderr.
+        With code 2 for a usage error (``--jobs`` below 1), and with code 1
+        if :func:`analyse` refuses the set or fails (any package error, or
+        an OSError); the reason is printed to stderr.
 
     Examples
     --------
@@ -351,6 +355,37 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
     ...
     SystemExit: 1
     """
+    ap = _analyse_parser()
+    a = ap.parse_args(argv)
+    if a.jobs < 1:
+        ap.error(f"--jobs must be at least 1, got {a.jobs}")
+    execution = (
+        None
+        if a.jobs == 1
+        else ExecutionPolicy("outer", total_cpus=a.jobs, ensemble_workers=a.jobs)
+    )
+    try:
+        report = analyse(
+            a.out,
+            windows=[tuple(w) for w in a.windows],
+            k_fit=a.k_fit,
+            short_separation=a.short_separation,
+            z=a.z,
+            execution=execution,
+        )
+    except (PolyequilError, OSError) as exc:
+        print(f"{a.out}: {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from exc
+    _print_lambda_star(report)
+
+
+# ============================================================
+# PRIVATE HELPERS
+# ============================================================
+
+
+def _analyse_parser() -> argparse.ArgumentParser:
+    """Return the argument parser of :func:`main_analyse`."""
     ap = argparse.ArgumentParser(
         prog="polyequil-artifacts-analyse",
         description="Score the branched artifact runs of WP8 (detection.json).",
@@ -369,24 +404,14 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--k-fit", type=float, required=True, help="largest k of S0")
     ap.add_argument("--short-separation", type=int, default=SHORT_SEPARATION)
     ap.add_argument("--z", type=float, default=DETECTION_Z)
-    a = ap.parse_args(argv)
-    try:
-        report = analyse(
-            a.out,
-            windows=[tuple(w) for w in a.windows],
-            k_fit=a.k_fit,
-            short_separation=a.short_separation,
-            z=a.z,
-        )
-    except (PolyequilError, OSError) as exc:
-        print(f"{a.out}: {exc}", file=sys.stderr, flush=True)
-        raise SystemExit(1) from exc
-    _print_lambda_star(report)
-
-
-# ============================================================
-# PRIVATE HELPERS
-# ============================================================
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="worker processes of the ensemble evaluations; 1 (the default) "
+        "runs serially, and every count gives the same result",
+    )
+    return ap
 
 
 def _branches(
