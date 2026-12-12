@@ -529,6 +529,35 @@ version and date.
   instead of ending with a traceback, and reads one made before the model
   and temperature were recorded as a Kremer-Grest file at T = 1, so that it
   is refused for a set of another model reached with `--out` (WP7, #31).
+- D-011, D-024: the pair-correlation tests compare pair counts through a
+  bracket at each bin edge (exact wherever no pair lies within 1e-12 of an
+  edge), so a bond of 0.97 on an edge at r_max = 0.97 no longer fails them
+  at random and then persistently from the local Hypothesis database;
+  `pair_correlation` is unchanged (WP4, #44).
+- D-055: `melts.volume.linear_strain` has the sign of the volume change to
+  the last bit on every platform, and exactly 0.0 for equal volumes; a ratio
+  that overflows, or is so small that the strain rounds to -1, raises
+  ValidationError instead of returning inf or -1.0 (D-095) (WP7, #44).
+- D-067, D-096: the test helpers `frame_from_unwrapped` and
+  `point_configuration` store positions in [lo, hi), as D-065 does for the
+  artifact operators (WP4, #44).
+- D-069: `SeparableAxes`, `PointSet`, `ObservableResult` and
+  `TimeResolvedResult` compare by value (every field exactly, NaN matching
+  NaN) and are not hashable; `==` raised or compared identity (WP3, #44).
+- D-071: `melts.cell.build_melt.chain_statistics` (and `cell_measurements`)
+  raise ValidationError naming `<R^2> = 0` for chains that all close on
+  themselves, not a bare ZeroDivisionError (WP7, #44).
+- D-072, D-099: `io.lammps.iter_dump` raises FormatError naming the frame
+  when a timestep, atom count, box bound or atom row is not numeric, and
+  `read_data` names the section of a row that is not numeric; both raised a
+  bare ValueError. The all-atom readers of `io.atomistic` share these
+  parsers and gain the same errors (WP7, #44).
+- D-100, D-101: `iter_dump` raises FormatError naming the frame for box
+  bounds that are not finite or have hi <= lo, a missing `id` column, or
+  column names that do not match the rows; `read_data` (and the all-atom
+  reader) for a missing or malformed `xlo xhi` line. They raised
+  ValidationError without the file, KeyError, ValueError or IndexError
+  (WP7, #44).
 
 ## [0.1.0] - 2026-11-25
 
