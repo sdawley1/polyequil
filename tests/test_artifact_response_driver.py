@@ -382,6 +382,21 @@ def test_preflight_refusal_names_parent_level_and_limit_and_leaves_nothing(tmp_p
     assert not (set_dir / "artifacts").exists()
 
 
+def test_main_reports_an_os_error_and_exits_1(monkeypatch, capsys):
+    """An OSError (a full disk, a directory that cannot be made) names the
+    set and exits 1 instead of a traceback (D-075)."""
+
+    def refuse(a, set_dir):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(driver, "_run_set", refuse)
+    monkeypatch.setattr(driver, "_check_values", lambda ap, a: None)
+    with pytest.raises(SystemExit) as exit_:
+        driver.main(["some_set"])
+    assert exit_.value.code == 1
+    assert "some_set: [Errno 28] No space left" in capsys.readouterr().err
+
+
 def test_a_second_invocation_on_one_output_is_refused(tmp_path):
     set_dir, fake = fake_set(tmp_path)
     with output_lock(set_dir / "artifacts"):

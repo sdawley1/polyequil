@@ -103,7 +103,6 @@ Andrea Aude
 # ----- standard library -----
 import argparse
 import hashlib
-import json
 import math
 import os
 import shlex
@@ -531,7 +530,12 @@ def relaxation_summary(log: Path) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Branch, relax and produce every set; write each set's manifest."""
+    """Branch, relax and produce every set; write each set's manifest.
+
+    A set that is refused, or whose files cannot be read or written (an
+    OSError), is reported on stderr and the others still run; the command
+    then exits with status 1.
+    """
     ap = _parser()
     a = ap.parse_args(argv)
     _check_values(ap, a)
@@ -539,7 +543,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     for set_dir in a.sets:
         try:
             _run_set(a, set_dir.resolve())
-        except (ValidationError, FormatError) as exc:
+        except (ValidationError, FormatError, OSError) as exc:
             print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
             failed = True
     if failed:
@@ -804,7 +808,7 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
         record = _manifest(plan)
         # PR D: analysis (analysis.analyse(out)) is called here, after the
         # manifest is complete and before it is written.
-        _write_manifest(out / MANIFEST, record)
+        write_json(out / MANIFEST, record, strict=True)
     _print_report(set_dir, record)
 
 
@@ -1014,15 +1018,6 @@ def _retained(
                     entry.setdefault("status", {})[when] = str(exc)
             retained[branch.name][scale] = entry
     return retained
-
-
-def _write_manifest(path: Path, record: dict[str, Any]) -> None:
-    """Write the manifest; refuse a non-finite number (strict JSON, D-070)."""
-    try:
-        json.dumps(record, allow_nan=False)
-    except ValueError as exc:
-        raise ValidationError(f"{path}: a number is not finite ({exc})") from None
-    write_json(path, record)
 
 
 def _print_report(set_dir: Path, record: dict[str, Any]) -> None:
