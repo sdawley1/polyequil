@@ -346,10 +346,7 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
     except (ValidationError, FormatError) as exc:
         print(f"{a.out}: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(1) from exc
-    for operator, entry in report["operators"].items():
-        for name, diagnostic in entry["diagnostics"].items():
-            stars = ", ".join(_star_text(s) for s in diagnostic["lambda_star"])
-            print(f"{operator} {name}: lambda* = {stars}", flush=True)
+    _print_lambda_star(report)
 
 
 # ============================================================
@@ -797,6 +794,14 @@ def _write_strict(path: Path, report: Mapping[str, Any]) -> None:
     except ValueError as exc:  # write_json would write NaN (D-070)
         raise ValidationError(f"{path} would hold a non-finite number") from exc
     write_json(path, dict(report))
+
+
+def _print_lambda_star(report: Mapping[str, Any]) -> None:
+    """Print lambda* of every operator and diagnostic, one line each."""
+    for operator, entry in report["operators"].items():
+        for name, diagnostic in entry["diagnostics"].items():
+            stars = ", ".join(_star_text(s) for s in diagnostic["lambda_star"])
+            print(f"{operator} {name}: lambda* = {stars}", flush=True)
 
 
 def _star_text(star: Mapping[str, Any]) -> str:

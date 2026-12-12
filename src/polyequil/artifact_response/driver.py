@@ -96,6 +96,14 @@ otherwise; it writes the manifest again, and a failed run leaves none. A
 run started again loses whatever an earlier attempt wrote. One invocation
 at a time may use an output directory.
 
+Analysis. With --window (repeated) and --k-fit, the command also scores the
+set once the manifest is written (polyequil.artifact_response.analysis,
+the same as polyequil-artifacts-analyse OUT): every level and zero1 against
+zero0 by paired per-parent differences, per window, into OUT/detection.json;
+--short-separation and --z go with them. The analysis options are recorded
+with the others, before any run. A failed analysis keeps the manifest, so
+polyequil-artifacts-analyse can be run on it again.
+
 Seeds. A run's velocity and Langevin seeds follow from --root-seed, the
 parent's replica number, the operator, round(1e4 lambda), the control
 ordinal and the kind (SEED_SCHEME): they do not depend on which other
@@ -107,6 +115,8 @@ Usage:
     polyequil-artifacts kg_runs/N50_k1.5_fjc
     polyequil-artifacts kg_runs/N50_k1.5_fjc --operators align
         --align-amplitudes 0.05 0.1 --jobs 8 --delete-dump
+    polyequil-artifacts kg_runs/N50_k1.5_fjc --window 100 1000
+        --window 1010 3000 --k-fit 1.5
     polyequil-artifacts --help
 
 Andrea Aude
@@ -161,6 +171,14 @@ from polyequil.artifact_response._manifest import (
     amplitude_key,
     branch_name,
 )
+from polyequil.artifact_response.analysis import (
+    DETECTION,
+    SHORT_SEPARATION,
+    _check_options,
+    _print_lambda_star,
+    _windows,
+    analyse,
+)
 from polyequil.artifact_response.estimate import (
     SCALES,
     amplitude_measure,
@@ -178,6 +196,7 @@ from polyequil.conventions import (
     ARTIFACT_END_Z,
     ARTIFACT_FREE_TIME,
     ARTIFACT_RELAXATION,
+    DETECTION_Z,
     RETAINED_AMPLITUDE,
 )
 from polyequil.errors import FormatError, ValidationError
@@ -781,6 +800,7 @@ def _parser() -> argparse.ArgumentParser:
         help="stretch axis of align (default: 2, z)",
     )  # fmt: skip
     _add_run_arguments(ap)
+    _add_analysis_arguments(ap)
     return ap
 
 
@@ -825,11 +845,58 @@ def _add_run_arguments(ap: argparse.ArgumentParser) -> None:
     )  # fmt: skip
 
 
+def _add_analysis_arguments(ap: argparse.ArgumentParser) -> None:
+    """Add the options of the analysis that follows the manifest (optional)."""
+    ap.add_argument(
+        "--window", dest="windows", nargs=2, type=float, action="append",
+        metavar=("T0", "T1"),
+        help="analyse the set in this window of the production, tau, both ends "
+        "inclusive and after t = 0; repeat for more; needs --k-fit",
+    )  # fmt: skip
+    ap.add_argument(
+        "--k-fit", type=float, help="largest k of the S0 fit; needs --window"
+    )
+    ap.add_argument(
+        "--short-separation", type=int, metavar="N",
+        help=f"bonds of the short-n MSID (default {SHORT_SEPARATION})",
+    )  # fmt: skip
+    ap.add_argument(
+        "--z", type=float, help=f"detection threshold z (default {DETECTION_Z})"
+    )
+
+
+def _check_analysis(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    """Set ``a.analysis``, the options of analyse or None; refuse half of them."""
+    a.analysis = None
+    if (a.windows is None) != (a.k_fit is None):
+        ap.error("--window and --k-fit go together: give both to analyse, or neither")
+    if a.windows is None:
+        if a.short_separation is not None or a.z is not None:
+            ap.error("--short-separation and --z need --window and --k-fit")
+        return
+    a.analysis = {
+        "windows": [list(window) for window in a.windows],
+        "k_fit": a.k_fit,
+        "short_separation": (
+            SHORT_SEPARATION if a.short_separation is None else a.short_separation
+        ),
+        "z": DETECTION_Z if a.z is None else a.z,
+    }
+    try:  # what analyse refuses, refused before hours of runs
+        axis = _windows(a.windows)
+        _check_options(a.k_fit, a.analysis["short_separation"], a.analysis["z"])
+    except ValidationError as exc:
+        ap.error(str(exc))
+    if np.any(axis[:, 0] <= 0.0):
+        ap.error("a --window must start after t = 0, the end of the relaxation")
+
+
 def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Exit with a usage error on a bad option or a missing LAMMPS."""
     a.amplitudes = _sorted_amplitudes(
         {op: getattr(a, f"{op}_amplitudes") for op in a.operators}
     )
+    _check_analysis(ap, a)
     try:
         branches(a.amplitudes)
     except ValidationError as exc:
@@ -976,6 +1043,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
         "ktheta": ktheta, "root_seed": a.root_seed,
         "segment_bonds": a.segment_bonds, "model": first.model,
         "temperature": first.temperature, "set": str(set_dir),
+        "analysis": a.analysis,
     }  # fmt: skip
     return {
         "set": set_dir,
@@ -1006,7 +1074,10 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
             flush=True,
         )
     with output_lock(out):
-        record_options(out / "options.json", plan["options"])
+        # a record made before the analysis options existed had no analysis
+        record_options(
+            out / "options.json", plan["options"], defaults={"analysis": None}
+        )
         (out / MANIFEST).unlink(missing_ok=True)
         todo = _start_runs(a, plan)
         print(
@@ -1024,10 +1095,23 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
                 + "\n  ".join(failed)
             )
         record = _manifest(plan, a.delete_dump)
-        # PR D: analysis (analysis.analyse(out)) is called here, after the
-        # manifest is complete and before it is written.
         write_json(out / MANIFEST, record, strict=True)
-    _print_report(set_dir, record)
+        _print_report(set_dir, record)
+        if a.analysis is not None:  # analyse reads the manifest just written
+            _analyse(set_dir, out, a.analysis)
+
+
+def _analyse(set_dir: Path, out: Path, options: Mapping[str, Any]) -> None:
+    """Score a set whose manifest is written; print lambda*."""
+    report = analyse(
+        out,
+        windows=[(t0, t1) for t0, t1 in options["windows"]],
+        k_fit=options["k_fit"],
+        short_separation=options["short_separation"],
+        z=options["z"],
+    )
+    print(f"{set_dir}: wrote {DETECTION}", flush=True)
+    _print_lambda_star(report)
 
 
 def _run_directory(out: Path, branch: Branch, parent: Parent) -> Path:

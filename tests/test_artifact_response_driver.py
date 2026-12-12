@@ -974,6 +974,7 @@ def test_one_operator_can_be_run_alone(tmp_path):
 # ============================================================
 
 WINDOWS = [(0.5, 1.0), (2.0, 3.0)]  # after t = 0 on the SHORT grid 0, 0.5, 1, 2, 3
+ANALYSIS = ["--window", "0.5", "1", "--window", "2", "3", "--k-fit", "1.5"]
 JITTER = {"FAKE_JITTER": "0.02"}  # branches must differ for a paired score
 
 
@@ -1048,6 +1049,83 @@ def test_analyse_copies_a_null_retained_amplitude_and_its_status(tmp_path, monke
     assert written["retained"] == retained
 
 
+def test_command_analyses_the_set_after_the_manifest(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    extra = ["--short-separation", "3", "--z", "2.5"]
+    done = run(set_dir, fake, *ANALYSIS, *extra, env=env_with(**JITTER))
+    assert done.returncode == 0, done.stderr
+    out = set_dir / "artifacts"
+    recorded = json.loads((out / "options.json").read_text())["analysis"]
+    assert recorded == {
+        "windows": [[0.5, 1.0], [2.0, 3.0]], "k_fit": 1.5,
+        "short_separation": 3, "z": 2.5,
+    }  # fmt: skip
+    written = json.loads(
+        (out / "detection.json").read_text(), parse_constant=pytest.fail
+    )
+    assert written["windows"] == [[0.5, 1.0], [2.0, 3.0]]
+    assert written["options"]["short_separation"] == 3
+    assert written["options"]["z"] == 2.5 and written["options"]["k_fit"] == 1.5
+    assert written["retained"] == manifest(out)["retained"]
+    again = analyse(out, windows=WINDOWS, k_fit=1.5, short_separation=3, z=2.5)
+    assert written == json.loads(json.dumps(again))
+    assert "detection.json" in done.stdout
+    assert "align s0: lambda* = " in done.stdout
+
+
+def test_without_window_and_k_fit_the_command_does_not_analyse(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    assert run(set_dir, fake, env=env_with(**JITTER)).returncode == 0
+    out = set_dir / "artifacts"
+    assert json.loads((out / "options.json").read_text())["analysis"] is None
+    assert (out / "artifacts.json").exists()
+    assert not (out / "detection.json").exists()
+
+
+def test_analysis_options_are_recorded_before_the_first_run(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    env = env_with(FAKE_FAIL="zero1/rep002", **JITTER)
+    assert run(set_dir, fake, *ANALYSIS, env=env).returncode == 1
+    out = set_dir / "artifacts"
+    recorded = json.loads((out / "options.json").read_text())["analysis"]
+    assert recorded["windows"] == [[0.5, 1.0], [2.0, 3.0]]
+    assert not (out / "artifacts.json").exists()
+    assert not (out / "detection.json").exists()
+    refused = run(set_dir, fake, "--window", "0.5", "1", "--k-fit", "1.5", env=env)
+    assert refused.returncode == 1 and "other options" in refused.stderr
+
+
+def test_a_failed_analysis_exits_1_and_keeps_the_manifest(tmp_path):
+    """Without jitter zero1 is zero0 bit for bit: the paired score has no spread."""
+    set_dir, fake = fake_set(tmp_path)
+    done = run(set_dir, fake, *ANALYSIS)
+    assert done.returncode == 1 and "standard error" in done.stderr
+    assert (set_dir / "artifacts" / "artifacts.json").exists()
+    assert not (set_dir / "artifacts" / "detection.json").exists()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--window", "0.5", "1"],
+        ["--k-fit", "1.5"],
+        ["--short-separation", "3"],
+        ["--z", "2.5"],
+        ["--window", "0.5", "1", "--k-fit", "0"],
+        ["--window", "0.5", "1", "--k-fit", "nan"],
+        ["--window", "2", "1", "--k-fit", "1.5"],
+        ["--window", "0", "1", "--k-fit", "1.5"],
+        [*ANALYSIS, "--short-separation", "0"],
+        [*ANALYSIS, "--z", "-1"],
+    ],
+)
+def test_command_refuses_bad_analysis_options(tmp_path, arguments):
+    set_dir, fake = fake_set(tmp_path)
+    done = run(set_dir, fake, *arguments)
+    assert done.returncode == 2, done.stderr
+    assert not (set_dir / "artifacts").exists()
+
+
 # ============================================================
 # LAMMPS
 # ============================================================
@@ -1068,6 +1146,7 @@ def test_polyequil_artifacts_runs_a_small_kremer_grest_set(tmp_path):
     command = [sys.executable, "-m", "polyequil.artifact_response.driver", str(set_dir)]
     command += ["--align-amplitudes", "0.1", "--stiffen-amplitudes", "0.1"]
     command += ["--production", "20", "--fast-until", "5", "--slow-every", "5"]
+    command += ["--window", "1", "5", "--window", "10", "20", "--k-fit", "1.5"]
     done = subprocess.run(command, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     record = manifest(set_dir / "artifacts")
@@ -1089,3 +1168,14 @@ def test_polyequil_artifacts_runs_a_small_kremer_grest_set(tmp_path):
         for path in paths
     ]
     assert len(set(times)) == 1 and times[0][0] == 0.0
+    # the analysis read what LAMMPS wrote: every diagnostic, the retained copied
+    detection = json.loads(
+        (set_dir / "artifacts" / "detection.json").read_text(),
+        parse_constant=pytest.fail,
+    )
+    assert detection["retained"] == record["retained"]
+    assert detection["windows"] == [[1.0, 5.0], [10.0, 20.0]]
+    for entry in detection["operators"].values():
+        assert set(entry["diagnostics"]) == {
+            "s0", "centred_s_q0", "msid_short", "msid_long", "rg2", "pressure",
+        }  # fmt: skip

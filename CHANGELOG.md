@@ -52,8 +52,11 @@ version and date.
   writes `detection.json` with, per operator, window and diagnostic (S0,
   centred S_Q(0), MSID at a short n and at N - 1, R_g^2, pressure from the
   logs), the paired differences, scores, lambda* (a number, or null with a
-  status) and the control's false positives; `main_analyse` runs it alone
-  (WP8, #42).
+  status) and the control's false positives. The command
+  `polyequil-artifacts-analyse` (`main_analyse`) runs it alone, and
+  `polyequil-artifacts --window T0 T1 --k-fit K` (with `--short-separation`
+  and `--z`) runs it once the manifest is written, its options recorded with
+  the others before any run (WP8, #42).
 
 - `polyequil.indices.paired_estimate`: the mean and standard error of
   per-parent differences between two branches grown from the same parent
