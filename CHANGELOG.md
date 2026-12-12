@@ -25,6 +25,58 @@ version and date.
 - `examples/tutorial.ipynb` and `docs/tutorial.md`: a guided tour on
   `kg_N20_k0`, committed without outputs and run by `tests/test_tutorial.py`
   (WP11, #45).
+- `polyequil.study` and the command `polyequil-study` (`example`, `plan`,
+  `write`, `submit`, `status`): the design section 4 matrix as SLURM jobs.
+  A study file (TOML) names the cells (model, stiffnesses, N, chains,
+  preparations, temperatures); each run set gets a melt job and one job
+  per later stage (kappa-t, chi, power-analysis, artifacts,
+  artifacts-analyse) and temperature, with `--dependency=afterok:` on the
+  ids `sbatch --parsable` returned. Every command line is checked with
+  the command's own parser when the study is read, and the set names come
+  from the new `melts.driver.set_directories`. One template
+  (`study/templates/job.slurm`) with `module purge`/`module load`, the
+  Python set-up, the user's LAMMPS binary, flags and launcher, and SIGTERM
+  forwarded before the time limit. `submit` asks squeue first, skips what
+  is done or queued, cancels and resubmits a queued job whose parent is
+  submitted again, records each id at once in `jobs.json` and refuses
+  `CHANGE_ME`; the shipped Princeton (Della, Stellar, Tiger) example marks
+  every cluster fact as a placeholder. `polyequil._run.usage_errors` now
+  checks another command's options for both the melt driver and the study,
+  and the kappa-t, chi and artifacts drivers name their output folders and
+  records (`RECORD`, `FOLDER`). chi's `--discard` and the artifacts'
+  `--production` must be given outside N = 50 Kremer-Grest at
+  k_theta <= 1.5; a cell's temperatures must be productions of its
+  history; chi needs the plugin with a launcher or Kokkos/GPU flags; the
+  wall-time estimate follows each command's options and timestep
+  (WP10, #49).
+- `polyequil.power_analysis` and the command `polyequil-power-analysis`: the
+  dense continuation of the power analysis. Every finished production of a
+  run set (any model; one temperature per invocation) is continued from its
+  final.restart with the production's force field, neighbour settings,
+  thermostat and timestep and a new Langevin seed
+  (`conventions.POWER_ANALYSIS_STAGE`), the step counter reset at the
+  parent's last state; frames `id mol type x y z ix iy iz` every
+  `--dump-every` (0.5 tau) for `--run-time` (500 tau), thermo every
+  `--thermo-every` (1 tau), each a whole number of the set's timesteps. Runs
+  go to `rep*/[T*/]power_analysis/` as `<set>_rep<NNN>[_T<T>]_power_analysis.h5`,
+  keeping the parent's root_seed and step; `options.json` (before any run),
+  the lock and the strict manifest `power_analysis.json` go to
+  `<set>/power_analysis[/T<T>]/`. Step 0 of every continuation must repeat
+  its parent's last thermo line (energies and pressure diagonal), which
+  refuses a wrong `--ktheta`. A finished run is reused only if it was made
+  from this parent's final.restart (SHA-256) with this seed, timestep and
+  step counts; each run is converted as soon as it ends (WP7, #46).
+- `polyequil.observables.dynamics`: the window observables `msd` (g1 of the
+  monomers, g2 relative to their chain's centre of mass, g3 of the chain
+  centres; optionally the inner beads of each chain) and
+  `end_to_end_autocorrelation` (C_ee), at lags on the window's frame grid,
+  uniform or not, averaged over every time origin of one replica; error bars
+  come from replicas through `evaluate_windows`. Positions are unwrapped with
+  dumped image flags and the system's drift is subtracted by default; windows
+  whose flags were rebuilt from bonds are refused, and so are, by `msd`,
+  windows whose box changes between frames (D-155) and time grids too fine
+  for the lag tolerance (D-156). Conventions `MSD`, `MSD_KINDS`,
+  `END_TO_END_AUTOCORRELATION` and `LAG_RELATIVE_TOLERANCE`. (WP5, #47)
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)
   is branched twice at lambda = 0 (zero0, the reference, and zero1, the
@@ -311,6 +363,37 @@ version and date.
   written to a strict JSON record as null with a status that keeps its sign
   and reason (`"+inf: ..."`); used by polyequil-chi and polyequil-kappa-t
   (WP7, #43).
+- `polyequil.observables.autocorrelation_time`: the integrated
+  autocorrelation time tau_int of each component of a diagnostic, from
+  samples of M replicas (`TimeResolvedResult.samples` or an (n, M, ...)
+  array). The autocovariance is averaged over replicas centred on their
+  pooled mean and summed up to Sokal's self-consistent window (c = 5); the
+  error is the delete-one-replica jackknife (M - 1 degrees of freedom). A
+  window that does not close, a series shorter than 20 (tau_int + 2 s.e.),
+  or, below 8 replicas, one in which no replica's block scan finds a plateau
+  (D-115) raises unless `allow_unresolved=True`; an oscillating
+  autocorrelation (`window_sensitive`) and a time below one sampling
+  interval are reported as unresolved. The block scan of `block_average` is
+  reported beside it as a cross-check with a `consistent` flag, and a paired
+  t of the two halves as a drift check. Conventions `AUTOCORRELATION_TIME`,
+  `AUTOCORRELATION_WINDOW`, `AUTOCORRELATION_MIN_LENGTH`,
+  `AUTOCORRELATION_LENGTH_MARGIN`, `AUTOCORRELATION_PLATEAU_REPLICAS`
+  (WP9, #48).
+- `polyequil.power_analysis.estimate`: the power of the paired artifact
+  test at z = `DETECTION_Z` from the noncentral t with M - 1 degrees of
+  freedom (`critical_value`, `detection_power`), the smallest detectable
+  effect, and the replicas or window an effect needs
+  (`detectable_effect`, `required_replicas`, `required_window`; default
+  power `DETECTION_POWER` = 0.5), with the window variance and the paired
+  s.d. of two branches of one parent frame for an exponentially correlated
+  diagnostic (`window_variance`, `paired_window_sd`; a lower bound on the
+  paired s.d. for a multi-mode diagnostic in a window shorter than tau_int,
+  where the measured control s.d. must be used). Conventions
+  `POWER_ANALYSIS`, `WINDOW_VARIANCE`, `DETECTION_POWER`. Not yet built: the
+  replica-means estimate of tau_int (n Var(means) / sigma^2) and a
+  model-free window variance from the block curve; `indices` still computes
+  the t critical value itself instead of calling `critical_value`
+  (WP9, #48).
 
 ### Changed
 

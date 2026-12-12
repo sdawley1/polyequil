@@ -215,6 +215,7 @@ from polyequil.trajectory import Trajectory
 # ============================================================
 
 HERE = Path(__file__).resolve().parent  # this directory: relax.in
+FOLDER = "artifacts"  # a set's output folder
 # Defaults [PILOT] (module docstring): the relaxation's are conventions
 # (ARTIFACT_CAP_SPEED, ARTIFACT_CAPPED_TIME, ARTIFACT_FREE_TIME); production, tau.
 PRODUCTION = 3000.0

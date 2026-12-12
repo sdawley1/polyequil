@@ -25,6 +25,7 @@ from polyequil.melts import driver as melt_driver
 from polyequil.melts.cell.build_melt import write_data
 from polyequil.melts.history import temperature_label
 from polyequil.topology import ChainTopology, linear_chains
+from polyequil.trajectory import WindowData
 
 # ----- hypothesis profiles -----
 settings.register_profile("dev", max_examples=100, deadline=None)
@@ -106,6 +107,43 @@ def frame_from_unwrapped(
     wrapped, images = wrapped_with_images(unwrapped, box)
     return ChainConfiguration(
         box, wrapped, images, topology, step, step * dt, v, units=units
+    )
+
+
+def window_from_unwrapped(
+    unwrapped: np.ndarray,
+    topology: ChainTopology,
+    box: Box,
+    times: Sequence[float] | np.ndarray,
+    *,
+    shifts: np.ndarray | None = None,
+    images_source: str = "dump",
+) -> WindowData:
+    """Return a window storing the path ``unwrapped`` (F, n, 3) wrapped, exact images.
+
+    ``shifts`` (F, n, 3) of ints moves each stored bead by whole box lengths
+    and its image flag the other way: the same path, stored differently.
+    ``x - n L`` can round onto ``hi``; it is clipped to the largest float
+    below ``hi``, the rule of ``wrapped_with_images`` in the D-067 fix (P1).
+    """
+    images = box.image_flags(unwrapped).astype(np.int32)
+    wrapped = np.clip(
+        unwrapped - images * box.lengths, box.lo, np.nextafter(box.hi, box.lo)
+    )
+    if shifts is not None:
+        wrapped = wrapped - shifts * box.lengths
+        images = images + shifts.astype(np.int32)
+    n_frames = unwrapped.shape[0]
+    return WindowData(
+        topology=topology,
+        steps=np.arange(n_frames, dtype=np.int64),
+        times=np.asarray(times, dtype=np.float64),
+        box_lo=np.tile(box.lo, (n_frames, 1)),
+        box_hi=np.tile(box.hi, (n_frames, 1)),
+        positions=wrapped,
+        images=images,
+        velocities=None,
+        images_source=images_source,
     )
 
 
@@ -414,6 +452,67 @@ def ar1_mean_variance(phi: float, n: int) -> float:
     k = np.arange(1, n)
     gamma0 = 1.0 / (1.0 - phi**2)
     return float(gamma0 / n * (1.0 + 2.0 * np.sum((1.0 - k / n) * phi**k)))
+
+
+def ar1_ensemble(phi: float, n: int, replicas: int, seed: int) -> np.ndarray:
+    """Return ``replicas`` stationary AR(1) series as samples of shape (n, M) (T7).
+
+    Exact tau_int = (1 + phi) / (2 (1 - phi)) in units of the spacing
+    (``conventions.AUTOCORRELATION_TIME``); the layout of
+    ``TimeResolvedResult.samples`` for a scalar observable.
+    """
+    return ar1_series(phi, n, replicas, seed).T.copy()
+
+
+def complex_ar1_ensemble(
+    r: float, theta: float, n: int, replicas: int, seed: int
+) -> np.ndarray:
+    """Re z_t of a stationary complex AR(1), z_t = r e^(i theta) z_(t-1) + e_t.
+
+    e_t has independent unit-variance real and imaginary parts, so Re z has
+    rho_j = r^j cos(j theta) and tau_int / spacing = 1/2 + Re[c / (1 - c)],
+    c = r e^(i theta): an oscillating autocorrelation (the sound mode).
+    Shape (n, M).
+    """
+    from scipy.signal import lfilter
+
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(size=(replicas, n)) + 1j * rng.normal(size=(replicas, n))
+    noise[:, 0] /= np.sqrt(1.0 - r**2)
+    z = lfilter([1.0], [1.0, -r * np.exp(1j * theta)], noise, axis=1)
+    return np.ascontiguousarray(z.real.T)
+
+
+def complex_ar1_tau(r: float, theta: float) -> float:
+    """Exact tau_int / spacing of Re z for :func:`complex_ar1_ensemble`."""
+    c = r * np.exp(1j * theta)
+    return float(0.5 + (c / (1.0 - c)).real)
+
+
+def time_resolved(samples: np.ndarray, times: np.ndarray) -> Any:
+    """A frame ``TimeResolvedResult`` that retained ``samples`` (T, M, ...)."""
+    from polyequil.ensemble import TimeResolvedResult
+    from polyequil.results import SeparableAxes
+
+    samples = np.asarray(samples, dtype=np.float64)
+    axes = SeparableAxes(
+        tuple(
+            (f"axis{i}", np.arange(float(m))) for i, m in enumerate(samples.shape[2:])
+        )
+    )
+    count = samples.shape[1]
+    sd = samples.std(axis=1, ddof=1) if count > 1 else None
+    return TimeResolvedResult(
+        kind="frame",
+        times=times,
+        mean=samples.mean(axis=1),
+        standard_deviation=sd,
+        standard_error=None if sd is None else sd / np.sqrt(count),
+        replica_count=count,
+        coordinates=axes,
+        metadata={"observable": "synthetic"},
+        samples=samples,
+    )
 
 
 def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
@@ -924,3 +1023,130 @@ def lammps_variables(command: Sequence[str]) -> dict[str, str]:
         for i, word in enumerate(command)
         if word == "-var"
     }
+
+
+# ----- study files of polyequil-study (no SLURM anywhere) -----
+
+STUDY_STAGES = ["melt", "kappa-t", "chi", "power-analysis", "artifacts"]
+
+
+def study_table(runs: Path, **sections: Any) -> dict[str, Any]:
+    """Return a small valid study (the parsed TOML of polyequil-study).
+
+    One Kremer-Grest cell, N = 50 with 100 chains, k_theta 0 and 1.5, the
+    crude preparation; every stage of STUDY_STAGES with a resources table.
+    Keyword arguments replace whole top-level tables (``cell=[...]``).
+    """
+    table: dict[str, Any] = {
+        "site": {"account": "acct", "partition": "", "modules": [], "setup": []},
+        "lammps": {"binary": "/opt/lammps/bin/lmp", "flags": "-sf omp -pk omp 1"},
+        "study": {"runs": str(runs), "replicas": 16, "stages": list(STUDY_STAGES)},
+        "resources": {
+            stage: {"time": "1-00:00:00", "cpus_per_task": 16}
+            for stage in [*STUDY_STAGES, "artifacts-analyse"]
+        },
+        "preparation": {
+            "crude": {"options": []},
+            "auhl2003": {"options": ["--start-kuhn-length", "--protocol", "auhl2003"]},
+        },
+        "cell": [
+            {
+                "model": "kg",
+                "kappa": [0.0, 1.5],
+                "n_beads": 50,
+                "n_chains": 100,
+                "preparation": ["crude"],
+            }
+        ],
+    }
+    table.update(sections)
+    return table
+
+
+# A Grest cell at T = 0.6 for study_table(cell=[...]): its melt holds the
+# temperature (isothermal), and chi and artifacts are given the options the
+# pilot cell has defaults for.
+GREST_CELL = {
+    "model": "grest",
+    "kappa": [1.5],
+    "n_beads": 50,
+    "n_chains": 100,
+    "preparation": ["crude"],
+    "temperatures": [0.6],
+    "options": {
+        "melt": [
+            "--history",
+            "isothermal",
+            "--temperature",
+            "0.6",
+            "--switch-time",
+            "1000",
+            "--hold-time",
+            "1000",
+        ],
+        "chi": ["--discard", "6000"],
+        "artifacts": ["--production", "3000"],
+    },
+}
+
+
+# Stands in for sbatch: logs its arguments to $FAKE_SBATCH_LOG, one JSON
+# list per call, and prints the next job id (counted in $FAKE_SBATCH_LOG.n,
+# from 1000), as `sbatch --parsable` does, followed by ";$FAKE_SBATCH_CLUSTER"
+# if that is set (a multi-cluster site). Exits $FAKE_SBATCH_EXIT if set, or
+# 1 from call number $FAKE_SBATCH_FAIL_AT (1 = the first) on.
+FAKE_SBATCH = """\
+#!{python}
+import json, os, sys
+from pathlib import Path
+
+log = Path(os.environ["FAKE_SBATCH_LOG"])
+with log.open("a") as calls:
+    calls.write(json.dumps(sys.argv[1:]) + "\\n")
+calls = len(log.read_text().splitlines())
+fail_at = os.environ.get("FAKE_SBATCH_FAIL_AT")
+if os.environ.get("FAKE_SBATCH_EXIT") or (fail_at and calls >= int(fail_at)):
+    print("sbatch: error: refused", file=sys.stderr)
+    sys.exit(int(os.environ.get("FAKE_SBATCH_EXIT") or 1))
+counter = Path(str(log) + ".n")
+number = int(counter.read_text()) + 1 if counter.exists() else 1000
+counter.write_text(str(number))
+cluster = os.environ.get("FAKE_SBATCH_CLUSTER")
+text = f"{{number}};{{cluster}}" if cluster else str(number)
+print(text if "--parsable" in sys.argv else f"Submitted batch job {{number}}")
+"""
+
+# Stands in for squeue: logs its arguments to $FAKE_SQUEUE_LOG (if set) and
+# prints $FAKE_SQUEUE_JOBS ("<id> <state>" lines, ";" between them) whatever
+# it is asked; exits 1 if $FAKE_SQUEUE_FAIL is set.
+FAKE_SQUEUE = """\
+#!/bin/sh
+[ -n "$FAKE_SQUEUE_LOG" ] && echo "$*" >> "$FAKE_SQUEUE_LOG"
+[ -n "$FAKE_SQUEUE_FAIL" ] && { echo "squeue: error: no controller" >&2; exit 1; }
+printf '%s' "$FAKE_SQUEUE_JOBS" | tr ';' '\\n'
+"""
+
+# Stands in for scancel: logs its arguments to $FAKE_SBATCH_LOG.scancel.
+FAKE_SCANCEL = """\
+#!/bin/sh
+echo "$*" >> "$FAKE_SBATCH_LOG.scancel"
+"""
+
+
+def fake_sbatch(directory: Path) -> Path:
+    """Write stand-ins for sbatch, squeue and scancel into directory; return it.
+
+    Put it first on PATH; sbatch logs to $FAKE_SBATCH_LOG (FAKE_SBATCH),
+    squeue prints $FAKE_SQUEUE_JOBS (FAKE_SQUEUE), scancel logs to
+    $FAKE_SBATCH_LOG.scancel (FAKE_SCANCEL).
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    stand_ins = (("sbatch", FAKE_SBATCH), ("squeue", FAKE_SQUEUE),
+                 ("scancel", FAKE_SCANCEL))  # fmt: skip
+    for name, text in stand_ins:
+        path = directory / name
+        path.write_text(
+            text.format(python=sys.executable) if name == "sbatch" else text
+        )
+        path.chmod(0o755)
+    return directory

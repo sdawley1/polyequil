@@ -2,6 +2,8 @@
 
 Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-002, ...) and never reused; entries are updated, never deleted.
 
+On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; D-165–D-174 is reserved for the power-analysis command, still in progress. Unused IDs are not back-filled (test names carry the IDs).
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1054,6 +1056,286 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** none yet
 - **Fix:** pending (validate positions finite and image/index columns integral before casting; check the Atoms row width against the style; open text files with an explicit encoding and turn UnicodeDecodeError into FormatError)
 
+## D-105 — tests.conftest.make_set cannot make a Kremer-Grest set
+- **Found:** 2026-12-12, while writing the `@lammps` test of polyequil-power-analysis (WP7, P2)
+- **Status:** open
+- **Where:** tests/conftest.py (`make_set`, `SMALL_MELT`)
+- **Symptom:** `make_set` says it runs "a model's command" on SMALL_MELT, but SMALL_MELT holds `--switch-time 20`, which only the models with a switch-on take; `make_set("kg", ...)` ends in `polyequil-kg: error: unrecognized arguments: --switch-time 20` (exit 2, CalledProcessError).
+- **Repro:** `make_set("kg", tmp_path, "--replicas", "2", "--kappa", "1.5")` with `lmp` on PATH.
+- **Impact:** no `@lammps` test could make a Kremer-Grest set with the shared helper; none did until now (they all use grest or hsu_kremer). No package code affected.
+- **Regression test:** none yet; tests/test_power_analysis_driver.py runs `polyequil.melts.models.kg` itself with `SMALL_MELT` minus `--switch-time` (`small_kg_set`).
+- **Fix:** none yet. Proposed: `make_set` drops `--switch-time` for `module == "kg"`; left to the package that owns tests/conftest.py tonight (P1 edits it), to keep the shared file single-writer.
+
+## D-106 — the run-and-check helpers of the LAMMPS commands are copied between drivers
+- **Found:** 2026-12-12, standards review of polyequil-power-analysis (WP7, P2, S1)
+- **Status:** open
+- **Where:** src/polyequil/power_analysis/driver.py (`_finished`, `_reuse_mismatch`, `_execute`, `_convert`/`_write_trajectory`, the clear loop of `_start_runs`); src/polyequil/artifact_response/driver.py (`_finished`, `_reuse_mismatch`, `_execute`, `_convert`, `_clear_outputs`); src/polyequil/orientational_susceptibility/driver.py (`_finished`, `_run`, `LOG_TAIL`); src/polyequil/isothermal_compressibility/driver.py (`_finished`); and the velocity-free dump text built by the stand-ins of tests/test_power_analysis_driver.py and tests/test_artifact_response_driver.py
+- **Symptom:** `_reuse_mismatch` exists twice, the finished-run check four times with four criteria (log tail; final files and stages; exit status), the convert-to-.tmp-then-replace sequence twice, and the dump text of the test stand-ins twice (AGENTS.md §5, "the second copy is the signal").
+- **Repro:** compare the bodies of `_reuse_mismatch` in the power-analysis and artifact drivers: the same.
+- **Impact:** a fix to one copy (D-015, D-077, D-109, D-112) does not reach the others; no wrong number today.
+- **Regression test:** none yet.
+- **Fix:** none yet. Proposed: one follow-up package factors them into `polyequil._run` (and the dump text into tests/conftest.py); `_run.py` and conftest were single-writer tonight.
+
+## D-107 — a relative --lammps with a directory part passes the check, then every run fails
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #4)
+- **Status:** fixed in polyequil-power-analysis; open in polyequil-chi, polyequil-kappa-t and polyequil-artifacts, which have the same lines
+- **Where:** src/polyequil/power_analysis/driver.py (`_check_values`: `shutil.which` relative to the caller's directory; `_execute` runs in the run directory)
+- **Symptom:** `--lammps ./lmp` or `build/lmp` is found by the check, then every run, started in its own directory, fails with "cannot start LAMMPS: No such file or directory", after options.json and the run directories were written.
+- **Repro:** `polyequil-power-analysis SET --lammps ./fake_lammps` from the directory holding fake_lammps: "1 runs failed", exit 1.
+- **Impact:** a failed invocation; no wrong number.
+- **Regression test:** `test_regression_D107_a_relative_lammps_path_is_made_absolute` and the property test `test_a_lammps_command_with_a_directory_becomes_absolute` (the repro pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** `_absolute_command` replaces a program with a directory part by its resolved absolute path once the check has found it; a bare name is left to PATH.
+
+## D-108 — polyequil-power-analysis reuses a run made on another time grid
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_start_runs`: a finished run was compared only on the parent's SHA-256 and the seed)
+- **Symptom:** after options.json was removed (the only way the refusal of other options could be met), a run made with --dump-every 0.5 was reused for --dump-every 0.25: "0 runs to do", and the manifest recorded frames every 0.25 tau over files holding frames every 0.5 tau; with other counts the set was stuck on "N frames, planned M". The refusal said "use another --out", an option this command does not have. A time typed off the step grid within the tolerance (500.0000001) was recorded as typed and then refused against 500.
+- **Repro:** run with `--run-time 2 --dump-every 0.5`; remove `<set>/power_analysis`; run with `--dump-every 0.25`: exit 0, no run made.
+- **Impact:** decorrelation times read from such a manifest are wrong by the ratio of the two grids, silently.
+- **Regression test:** `test_regression_D108_a_run_on_another_time_grid_is_not_reused` and the property test `test_reuse_compares_every_expected_field` (the repro pinned by `@example`), tests/test_power_analysis_driver.py; `test_other_options_name_what_to_remove`, `test_times_are_recorded_as_whole_steps`
+- **Fix:** each run's seeds.json records dt, nsteps, dumpevery and thermoevery, and reuse compares them; the refusals name the run directories, and options.json with the runs, to remove; the recorded times are the whole steps times dt.
+
+## D-109 — a run redone keeps the HDF5 of the run before it
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`RUN_OUTPUTS` lacked the HDF5 and its .tmp; `_convert` trusted any file of that name)
+- **Symptom:** a run redone after its parent changed (or after its final.restart was lost) kept the earlier HDF5, continued from the old production; the manifest recorded the new parent.
+- **Repro:** run; rewrite `rep000/final.restart`; remove the run's final.restart, seeds.json and log.lammps; run again: the HDF5's `power_analysis_parent_step` is the old one.
+- **Impact:** a trajectory of another parent under this parent's name.
+- **Regression test:** `test_regression_D109_a_redone_run_does_not_keep_the_old_trajectory` and the property test `test_a_trajectory_differs_in_exactly_the_attributes_that_differ` (pinned by `@example`), plus `test_a_trajectory_from_another_run_is_refused`, tests/test_power_analysis_driver.py
+- **Fix:** the HDF5 and its .tmp are removed before a run starts; an HDF5 that is reused must record this run's seed, parent SHA-256 (new attribute `power_analysis_restart_sha256`) and timestep, or the set is refused, naming the run to remove.
+
+## D-110 — a log without a Temp column ends polyequil-power-analysis in a traceback
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_manifest`: `read_log(log)["temp"]`)
+- **Symptom:** a KeyError traceback, and the sets after it in one invocation were never run (AGENTS.md rule 5).
+- **Repro:** two sets, the first with a log whose Temp column is renamed: `KeyError: 'temp'`, no manifest for the second.
+- **Impact:** an unhelpful failure and skipped sets; no wrong number.
+- **Regression test:** `test_regression_D110_a_log_without_temp_names_it_and_other_sets_run` and the property test `test_every_column_a_run_is_checked_on_is_required` (the repro pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** `run_thermo` reads every column it needs and raises FormatError naming the log and the missing columns.
+
+## D-111 — a wrong --ktheta continues another model, unnoticed
+- **Found:** 2026-12-12, science review of polyequil-power-analysis (WP7, P2, #1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_plan`: `runset.kappa` can only confirm a recorded kappa; nothing compared the continuation with its parent)
+- **Symptom:** on a set whose seeds.json records no kappa (both existing N = 50 Kremer-Grest sets), `--ktheta 0.0` on the k_theta = 1.5 set ran and wrote the manifest; at step 0 E_angle was 0 against the parent's 0.73832, PotEng 20.767538 against 21.505859, Pxx 4.6844291 against 4.687048 (Press, E_bond, Temp unchanged).
+- **Repro:** `polyequil-power-analysis <copy of N50_k1.5_fjc> --ktheta 0.0 --run-time 2`: exit 0.
+- **Impact:** a stiff melt relaxing towards flexible statistics; decorrelation times of another model.
+- **Regression test:** `test_regression_D111_a_continuation_off_its_parents_state_is_refused` and the property test `test_the_parent_state_differs_where_a_value_moves_beyond_the_tolerance` (the review's numbers pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** step 0 of each continuation is compared with the last line of the parent's log.production.lammps (step; PotEng, E_bond, E_angle, Pxx, Pyy, Pzz to STATE_TOLERANCE); a mismatch refuses the set, naming the runs and the remedy; the comparison is in the manifest, and a parent without that log is recorded and printed as not checked.
+
+## D-112 — a run that exited non-zero is taken as finished by the next invocation
+- **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #8); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_finished` read only the files; the exit status was not kept)
+- **Symptom:** a run that wrote every file and then exited 3 failed the invocation, and the next one said "0 runs to do" and wrote the manifest, though the docstring requires exit status 0.
+- **Repro:** the stand-in with `FAKE_EXIT=3`, then without.
+- **Impact:** a run LAMMPS reported as failed used as data.
+- **Regression test:** `test_regression_D112_a_run_that_exited_non_zero_is_run_again` and the property test `test_a_run_is_finished_only_with_exit_status_0` (pinned by `@example`), tests/test_power_analysis_driver.py
+- **Fix:** `_execute` records the exit status in the run's seeds.json; a run is finished only with status 0.
+
+## D-115 — autocorrelation_time resolves a decorrelation time from a run shorter than it
+- **Found:** 2026-12-12, while adding the refusal of windows shorter than tau_int (P3, `wp9-decorrelation-power`, after the P2 science review found R_g^2 still correlated ~0.45 at 500 tau)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`autocorrelation_time`, the status rule)
+- **Symptom:** for one replica (rarely two) of a series whose exponential correlation time equals the run or exceeds it, the autocovariance centred on the series' own mean falls through zero early, Sokal's window closes on that false decay and n >= 20 tau_hat holds, so the status is "resolved" with tau_int about 20 samples where the truth is hundreds. Measured on n = 512, tau = 0.5n..5n: 16-20 % of single replicas, 0-0.5 % of pairs, none of 4 or 16 replicas; in every case the block scan of the same replicas found no plateau.
+- **Repro:** `autocorrelation_time(ar1_ensemble(exp(-1/512), 512, 1, seed=3))` returns tau = 13.6 (W = 69), status "resolved"; expected a ValidationError (the exact tau_int is ~512 samples, longer than the run). Nearby edge: two replicas, `ar1_ensemble(exp(-1/256), 512, 2, seed=57)`, tau = 25.3 "resolved".
+- **Impact:** a power analysis (WP9) fed this tau_int would choose windows and replica counts an order of magnitude too small for chain-scale diagnostics; no released result used it (new code on this branch).
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D115_a_run_shorter_than_tau_is_not_resolved, and the property test `test_a_window_shorter_than_tau_never_resolves` (the repro pinned by `@example`)
+- **Fix:** with fewer than 8 replicas (`AUTOCORRELATION_PLATEAU_REPLICAS`), a component where no replica's block scan finds a plateau is not resolved; it raises unless `allow_unresolved` (status "no_plateau" since D-119, first "too_short"). The block scan is the independent check that the run is long against the correlation. In the measurement above no replica found a plateau in any of the 1800 slow ensembles. Requiring a plateau in every replica instead was rejected: the scan misses about 1 % of plateaus, so it refused 17 % of ensembles of sixteen good AR(1) replicas (phi = 0.8, n = 2048). **Correction (review, 2026-12-12):** the cost stated here first ("2-37 % of good AR(1) series of 100-450 tau_int refused" for one replica) holds only near n = 2^k. The scan needs about 64 blocks of a few tau_int, and its levels make it depend on n modulo a power of two: one good series at tau_int ~ 10 samples converges in 0 % of cases at n = 1000 or 1023, 62 % at n = 1024, 16 % at n = 2047 and 92 % at n = 2048. So the gate really sets the minimum length at 100-400 tau_int, and with every M it refused good production-size series (D-119). It is now applied only below 8 replicas, where it is needed.
+
+## D-116 — one anticorrelated replica gives a negative error and an opaque failure
+- **Found:** 2026-12-12, in the science and SWE reviews of P3 (`wp9-decorrelation-power`)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`autocorrelation_time`, the Madras-Sokal error of one replica)
+- **Symptom:** for one replica the error is `tau sqrt(2 (2W + 1) / n)`, negative when tau(W) < 0, so `Estimate` raised "an error must be finite and non-negative" even with `allow_unresolved=True`. A single replica of an anticorrelated diagnostic (pressure is the obvious one) could not be analysed at all.
+- **Repro:** `autocorrelation_time(np.tile([1.0, -1.0], 50), allow_unresolved=True)`, and a single AR(1) replica at phi = -0.9, n = 2048: ValidationError "an error must be finite and non-negative".
+- **Impact:** a refusal with a misleading message; no wrong number.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D116_one_anticorrelated_replica_has_a_non_negative_error, and the property test `test_one_replica_of_any_ar1_returns_an_error_bar` (phi = -0.9 pinned by `@example`)
+- **Fix:** the error uses |tau|. The docstring and `conventions.AUTOCORRELATION_TIME` now say that under "below_spacing" only tau_int < spacing is supported; the value itself may be negative and is not an estimate.
+
+## D-117 — detection_power returns NaN for a large noncentrality
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`_power`, reached from `detection_power`)
+- **Symptom:** scipy's `nct.sf` returns NaN from nu ~ 1e10 (scipy 1.13 to 1.18), so `detection_power` returned NaN where its docstring promises a value in [alpha, 1). A near-zero `paired_sd` (two control branches that barely differ) reaches it with an ordinary effect.
+- **Repro:** `detection_power(1e12, 1.0, 16)` returns nan; expected 1.0.
+- **Impact:** a silent NaN from a public function (AGENTS.md rule 5).
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D117_a_huge_noncentrality_has_power_one, and the property test `test_detection_power_is_always_a_probability` (the repro pinned by `@example`)
+- **Fix:** beyond nu = `NU_SATURATION` (1e6) times t_c the power is 1 to rounding for every dof >= 1 and is returned as 1.0; a non-finite value short of that raises ValidationError (D-124).
+
+## D-118 — an oscillating autocorrelation is reported "resolved" with an error bar that excludes its bias
+- **Found:** 2026-12-12, in the science review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`autocorrelation_time`, the status rule; the `consistent` docstring)
+- **Symptom:** for Re z of a complex AR(1) (rho_j = r^j cos j theta, the sound mode of the plan's reference table) Sokal's window closes where tau(W) is still swinging. At r = 0.9, theta = 0.2 (exact tau_int 2.07; n = 8192, M = 16), tau came out 2.69 +- 0.05, "resolved", 13 standard errors high, and `consistent` was True in up to half the ensembles. The docstring said the block value is then "the better one", but it is further from the truth (2.91).
+- **Repro:** `autocorrelation_time(complex_ar1_ensemble(0.9, 0.2, 8192, 16, seed=0))` returns status "resolved".
+- **Impact:** an overestimate of tau (conservative: n_eff too small by up to 10-20 times for S(k_min) or P) labelled as trustworthy.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D118_an_oscillating_autocorrelation_is_not_resolved, and the property test `test_oscillating_autocorrelations_are_never_resolved` (the repro pinned by `@example`); the complex AR(1) reference is `conftest.complex_ar1_ensemble`.
+- **Fix:** a window-sensitivity check, max |tau(W') - tau(W)| over W' in [W, 2W] in jackknife errors (median 20-400 for the oscillating cases, about 1 for a monotone decay; above 3 in 1-4 % of good AR(1) ensembles). Above `DETECTION_Z` the status is "window_sensitive" (reported, not refused) and `consistent` is False. The docstring now says that for an oscillating rho neither value is tau_int and both overestimate it.
+
+## D-119 — the D-115 plateau gate refuses good production-size series
+- **Found:** 2026-12-12, in the science and SWE reviews of P3
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`_status`); `conventions.AUTOCORRELATION_TIME`
+- **Symptom:** the gate of D-115 asked for a block plateau in some replica at every M. That needs n of 100-400 tau_int, depending on n modulo a power of two, not the documented 20 tau_int. With 16 replicas of 1000 frames, AR(1) at phi = 0.9 (tau 9.5, n = 105 tau) was refused in 386 of 400 components, though its estimate was good (mean 9.50 over 40 seeds). The plan's own R_g^2 case (n = 100, tau = 3.5 frames, M = 16) resolved in 0 of 300 ensembles. The refusal was labelled "too_short", indistinguishable from a genuine D-115 case.
+- **Repro:** `autocorrelation_time(ar1_ensemble(0.9, 1000, 16, seed=0))` raises "too short ... 20 tau_int = 214.8" next to "1000 samples".
+- **Impact:** the function refused almost every chain-scale series it was written for; it failed closed, so no wrong number.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D119_production_size_series_resolve, and the property test `test_many_replicas_of_a_long_enough_series_are_never_refused` (the repro pinned by `@example`); `test_chain_scale_series_on_the_100_tau_grid` records the plan's case.
+- **Fix:** the science reviewer's measured rule. The plateau gate applies only below `AUTOCORRELATION_PLATEAU_REPLICAS` = 8 replicas, with its own status "no_plateau" and message; for every M the length rule is n >= 20 (tau + 2 se) (`AUTOCORRELATION_LENGTH_MARGIN`), which passes nothing at tau >= n / 8 for M = 8-16 and removes most of the selection of a low tau at the boundary. At n = 100, M = 16: tau = 3.5 frames resolves in 63 % of ensembles (median tau_hat / tau 0.90), tau = 6 frames is refused in 99 %.
+
+## D-120 — the window helpers raise bare errors or return NaN at extreme scales
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`window_variance`, `paired_window_sd`, `required_window`)
+- **Symptom:** finite positive inputs gave ZeroDivisionError (`window_variance(1.0, 1e200, 1.0)`, `required_window(1e-200, 1.0, 1.0, 16)`), OverflowError (`window_variance(1e200, 1.0, 1.0)`, `required_window(1e-150, 1.0, 1.0, 16)`), or NaN (`window_variance(1.0, 1e-200, 1e200)`, `paired_window_sd(1.0, 1e-300, 0.0, 1e300)`). The first is even a representable answer (sigma^2).
+- **Repro:** as listed.
+- **Impact:** bare Python errors and a silent NaN from public functions.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D120_extreme_window_arguments_never_raise_bare_errors, and the property test `test_window_helpers_return_a_finite_number_or_raise` (two repros pinned by `@example`)
+- **Fix:** the window integrals are divided by x^order before they are summed (finite for any small x), squares are products, and a ratio or result outside the floating-point range raises ValidationError naming it. `required_window(1e-150, ...)` now returns its fast-limit value.
+
+## D-121 — autocorrelation_time raises bare errors on some inputs and fails at extreme scales
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`_samples`, `autocorrelation_time`, `_input`)
+- **Symptom:** samples of shape (10, 0) raised ValueError from a reshape; `window="a"` or `None` raised TypeError; samples times 1e200 overflowed the autocovariance ("an error must be finite and non-negative") and times 1e-170 underflowed it ("a component has zero variance", next to a comment saying that cannot happen); `spacing=True` was accepted as 1.0 and `allow_unresolved="no"` as True.
+- **Repro:** as listed.
+- **Impact:** bare errors and misleading messages; arguments silently misread.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D121_bad_arguments_raise_validation_errors, and the property test `test_tau_is_invariant_under_extreme_scales` (the 1e200 repro pinned by `@example`)
+- **Fix:** empty samples are refused before the reshape; the window, spacing and `allow_unresolved` are type-checked; samples are centred on the pooled mean and scaled to unit range before the FFT (every estimate is affine-invariant), and an overflow in that average raises ValidationError.
+
+## D-122 — AutocorrelationTime compares a float window equal to an int one and constructs from junk
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`AutocorrelationTime.__post_init__`, `__eq__`)
+- **Symptom:** `__post_init__` only froze the arrays, so `window="junk"`, `spacing=-1.0` or `replica_count=0` constructed, and `__eq__` used `np.array_equal`, so a float `window` compared equal to an int one, unlike the dtype-exact equality of the other result types (D-069).
+- **Repro:** `AutocorrelationTime(**{**fields, "spacing": -1.0})` constructs.
+- **Impact:** an invalid result could exist; equality looser than the package's convention.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D122_result_fields_are_coerced_and_validated, and the property test `test_equality_requires_matching_dtypes_after_coercion` (`window` pinned by `@example`)
+- **Fix:** every array field is coerced to its dtype and shape (`frozen_array`), the status to one of `STATUSES`, the scalars are validated, and `__eq__` also compares dtypes.
+
+## D-123 — the declared scipy floor warns on the default path of the power helper
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`_power`)
+- **Symptom:** on scipy 1.13.0 (the floor in pyproject.toml), `detectable_effect(1.0, 4)` emits "RuntimeWarning: divide by zero encountered in _nct_sf", which `filterwarnings = error` turns into five test failures. The values agree with later scipy to 3e-12; CI's lock (1.17.1, 1.18.1) is silent.
+- **Repro:** scipy 1.13.0: `detectable_effect(1.0, 4)` warns. Simulated in the test by an `nct.sf` that divides by zero.
+- **Impact:** test failures on the oldest supported scipy; no wrong number.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D123_scipy_division_warnings_are_silenced; property test: `test_detection_power_is_always_a_probability` runs the same path for any effect (`@example` pinned)
+- **Fix:** `nct.sf` runs under `np.errstate(divide="ignore")`.
+
+## D-124 — a large z for few replicas gives an untrustworthy number or an internal error
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`_power`, `_noncentrality`)
+- **Symptom:** `detectable_effect(1.0, 2, z=5.0)` took 1.9 s and emitted 228 RuntimeWarnings from scipy's Boost series ("Error in function cdf(non_central_t_distribution)"), then returned a number; `z=8, M=2` raised "no noncentrality reaches power 0.5" from a branch marked `# pragma: no cover` as impossible.
+- **Repro:** as listed.
+- **Impact:** a number computed from series that did not converge; a misleading message.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D124_a_large_z_for_few_replicas_raises_cleanly, and the `slow` property test `test_detectable_effect_has_its_power_or_raises_for_any_z` (z = 5 and 8 at M = 2 pinned by `@example`); `test_a_bracket_that_never_reaches_the_power_raises` covers the bracket's failure branch.
+- **Fix:** a convergence warning, or a NaN short of saturation (D-117), raises ValidationError naming t_c and the degrees of freedom; the bracket failure raises a ValidationError naming t_c, and the pragma is gone.
+
+## D-125 — the response commands leave their LAMMPS runs behind on SIGTERM
+- **Found:** 2026-12-12, while writing the SLURM job template (WP10, polyequil-study); not a regression
+- **Status:** open
+- **Where:** src/polyequil/isothermal_compressibility/driver.py:831, src/polyequil/orientational_susceptibility/driver.py:480, src/polyequil/power_analysis/driver.py:503, src/polyequil/artifact_response/driver.py:747 (`main`: no SIGTERM handler; the melt driver has one, src/polyequil/melts/driver.py:555 `_Session.on_signal`)
+- **Symptom:** SIGTERM (what `sbatch --signal=B:TERM@120` and the job script's trap send before a time limit) ends the Python process at once with the default action; the LAMMPS subprocesses it started keep running, unwatched, until SLURM kills the job at the limit. The flock of `output_lock` is released by the kernel, so no stale lock is left, and an unfinished run is run again by the next invocation (a run is finished only with final.restart and exit status 0).
+- **Repro:** `polyequil-kappa-t <set> --lammps <lmp> &`, then `kill -TERM %1` while a run is going: the `lmp` processes are still in `ps`.
+- **Impact:** wasted core time between the signal and the job's end (at most the 120 s of the template), and LAMMPS still writing files of a run the next invocation starts again; no wrong number found. Outside SLURM, Ctrl-C reaches the whole process group and stops the runs.
+- **Regression test:** none yet (open)
+- **Fix:** none yet. Proposed: one handler in `polyequil._run` shared by the four commands (terminate the running LAMMPS processes, exit 128 + signal), as `melts.driver._Session` does; or start the command in its own process group in the job template and signal the group (needs care with the melt driver, which handles TERM itself).
+
+## D-126 — polyequil-kappa-t's main takes no argument list
+- **Found:** 2026-12-12, while checking the commands' parsers for the study driver (WP10); not a regression
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`main()` read `sys.argv` only)
+- **Symptom:** every other command's entry point is `main(argv: Sequence[str] | None = None)`; `polyequil-kappa-t`'s cannot be called in-process with an argument list, so tests and drivers must patch `sys.argv` or use the private `_parser`.
+- **Repro:** `from polyequil.isothermal_compressibility.driver import main; main(["--help"])`: TypeError.
+- **Impact:** an inconsistent public contract; no wrong result.
+- **Regression test:** `test_regression_D126_kappa_t_main_takes_an_argument_list` (`main(["--help"])` exits 0, `main([])` exits 2) and the property test `test_every_command_parses_the_argument_list_it_is_given` over every command of `[project.scripts]` (the repro's command pinned by `@example`), tests/test_console_scripts.py; both fail on the code before #43 (added in the docs sync, WP11, #PR)
+- **Fix:** `main(argv: Sequence[str] | None = None)` parses its argument, as the other commands do (0833a06, #43).
+
+## D-127 — the study accepts chi's and the artifacts' piloted defaults for stiffer chains
+- **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:120 (`PILOT_CELL` was (kg, 50) at any stiffness), :882 (`_check_cell`)
+- **Symptom:** a Kremer-Grest cell of N = 50 with `kappa = [2.5]` was accepted without `--discard` for chi or `--production` for the artifacts, although chi's 9000 tau is three Rouse times at k_theta = 1.5 ("too short for longer or stiffer chains") and the relaxation was piloted at k_theta = 0 and 1.5 only.
+- **Repro:** the example study with `kappa = [2.5]`: 10 jobs, no error.
+- **Impact:** chi measured after about 2 instead of 3 Rouse times at k_theta = 2.5, by a default the study claims not to invent.
+- **Regression test:** `test_regression_D127_pilot_defaults_are_refused_above_kappa_1_5` and the property test `test_the_pilot_defaults_hold_up_to_kappa_1_5_only` (pinned by `@example(kappa=2.5)`), tests/test_study_matrix.py
+- **Fix:** the piloted cell is (kg, N = 50) with every stiffness at most `PILOT_KAPPA` = 1.5; any other cell must give both options.
+
+## D-128 — chi is accepted with a multi-rank launcher or Kokkos/GPU suffixes it cannot run
+- **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:129 (`ACCELERATORS`), :837 (`_check_study`)
+- **Symptom:** `launcher = "srun --exact -n 4"` without the plugin was accepted, but the Python field raises "runs on one MPI process only" (orientational_susceptibility/field.py), so every chi run dies after the melts; `-sf kk/host`, `-suffix kk/device`, `-sf hybrid gpu omp`, `-sf hybrid kk omp` and `-pk gpu` passed the accelerator check.
+- **Repro:** the default study with `launcher = "srun --exact -n 4"`, `cores_per_run = 4`, `plugin = ""`: accepted.
+- **Impact:** a day of queue lost per chi job; no wrong number (LAMMPS stops).
+- **Regression test:** `test_regression_D128_chi_refuses_a_launcher_without_the_plugin` and the property test `test_chi_needs_the_plugin_exactly_for_ranks_and_accelerators` (pinned by `@example(("-sf kk/host", ""), False)`), tests/test_study_matrix.py
+- **Fix:** chi without the plugin is refused with any launcher; the accelerator pattern takes `hybrid`, `kk/...`, `.../gpu` suffixes and `-pk gpu|kokkos`.
+
+## D-129 — a cell's temperatures are not checked against its thermal history
+- **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S5); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:882 (`_check_cell` checked only that temperatures were given; now :987 `_history_steps`)
+- **Symptom:** Grest with `--history isothermal --temperature 0.6` and `temperatures = [0.5]` gave five jobs; the branches would fail on the cluster (`runset.productions` refuses a temperature the set lacks), after the melt.
+- **Repro:** `GREST_CELL` of tests/test_study_matrix.py with `temperatures = [0.5]`: accepted.
+- **Impact:** failed jobs after a long melt; nothing read at a wrong temperature.
+- **Regression test:** `test_regression_D129_temperatures_must_be_productions_of_the_history` and the property test `test_temperatures_are_accepted_iff_the_history_produces_them` (pinned by `@example([0.4])`), tests/test_study_matrix.py
+- **Fix:** the melt's history is scheduled with `melts.history.schedule` while the study is expanded; every cell temperature must be a stage's `t_stop` (to `history.TOLERANCE`).
+
+## D-130 — the wall-time estimate ignores the options, the timestep, the history and chi's Python field
+- **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S2 and S3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:1017 (`_steps`, which replaced `STEPS_PER_PARENT`, fixed N = 50 Kremer-Grest numbers; the parsed options were discarded)
+- **Symptom:** a Grest chi job with `--discard 20000` at dt = 0.005 was estimated as Kremer-Grest's 3.1 h instead of 9.9 h (and three times that with the Python field); the switch-on and history of a melt were not counted; kappa-t's run time `max(1e7 / beads, 200)` was taken as 2000 tau for any system (8 times too high at 1000 chains); the example's 324 core-hours were about 730.
+- **Repro:** the example's commented Grest cell, `polyequil-study plan`.
+- **Impact:** time limits chosen from the estimate too short (jobs resubmitted) or too long (queue priority); no physics affected.
+- **Regression test:** `test_regression_D130_the_estimate_follows_options_timestep_and_field` and the property test `test_the_branch_estimates_are_the_commands_step_counts` (pinned by `@example(n_chains=1000, ...)`), tests/test_study_matrix.py
+- **Fix:** steps per parent from each command's parsed options and defaults (`_steps`) and the set's timestep; a melt with a history counts its switch-on, stages and one production per stage; chi without the plugin counts `PYTHON_FIELD_COST` = 3 (the chi driver's docstring); `plan` notes that models other than Kremer-Grest are costed at Kremer-Grest's measured rate.
+
+## D-131 — submit resubmits a job that finishes while squeue is being asked
+- **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/driver.py:343 (`_submit` checked the disk, then asked squeue)
+- **Symptom:** a job that ended between the two looked neither done (checked before) nor queued (gone from squeue) and was submitted again.
+- **Repro:** after a full submit, an squeue stand-in that finishes both melts when it is asked and lists only the four children: `N50_k0.0_fjc-melt: submitted (job 1006)`.
+- **Impact:** a duplicate job (the command then finds nothing to do, or, for a set still being extended, two invocations on one set: the second exits 1 on the locks).
+- **Regression test:** `test_regression_D131_a_job_that_ends_while_squeue_is_asked_is_not_resubmitted` and the property test `test_nothing_done_or_queued_at_the_snapshot_is_submitted` (pinned by `@example(finished={0, 3})`), tests/test_study_driver.py
+- **Fix:** squeue is asked first; a job missing from that snapshot has left the queue, so its disk state is final when it is checked next.
+
+## D-132 — a queued child keeps its dependency on a parent that ended and is submitted again
+- **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/driver.py:343 (`_submit` kept every queued job as it was; now :391 `_kept`, :407 `_cancel`)
+- **Symptom:** after a melt ended without its output while its children were pending on its id, `submit` resubmitted the melt and reported the children as PENDING; they waited on the dead id, and `--kill-on-invalid-dep` then removed them, so a third `submit` was needed.
+- **Repro:** squeue lists only `1001 PENDING; 1002 PENDING` (the melt 1000 has ended): melt resubmitted as 1006, children left on 1000.
+- **Impact:** a lost round of the queue, reported as success.
+- **Regression test:** `test_regression_D132_a_queued_child_of_a_resubmitted_parent_is_resubmitted` and the property test `test_every_queued_job_waits_on_ids_that_are_queued` (pinned by `@example(queued={1, 2})`), tests/test_study_driver.py
+- **Fix:** a queued job one of whose parents is submitted in the same pass is cancelled (`slurm.scancel`) and submitted again with the parent's new id; `submit` prints both.
+
+## D-133 — an unreadable or misshapen jobs.json ends submit and status in a traceback
+- **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/driver.py:295 (`_record` raised outside any handler, and read any JSON object), :93 (`main`)
+- **Symptom:** a truncated `jobs.json` gave an uncaught `ValidationError`, and `{"jobs": {"name": "1000"}}` an `AttributeError`, after `submit` had rewritten every script.
+- **Repro:** write either text to `<out>/jobs.json`, then `polyequil-study submit study.toml --out <out>`.
+- **Impact:** a traceback instead of the documented exit status 2; no job submitted wrongly.
+- **Regression test:** `test_regression_D133_a_bad_jobs_json_is_a_usage_error` and the property test `test_any_jobs_json_is_used_or_refused_with_status_2` (pinned by `@example`), tests/test_study_driver.py
+- **Fix:** `_record` checks the shape (jobs by name, each a table with a numeric string id) and names the file; `submit` reads it before writing anything; `main` turns any `ValidationError`, `FormatError` or `OSError` of write, submit and status into a usage error.
+
+## D-134 — the job script can differ from what the template and the study say
+- **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S4, S5 and S6); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/slurm.py:81 (`JobTemplate.pattern` took `[a-z_]+` only), :92 (`render` removed `@{key}\n` anywhere), src/polyequil/study/matrix.py:725 (`_site`)
+- **Symptom:** `@{Account}`, `@{cpus-per-task}` and `@{name1}` in a user's template were left in the script, contrary to the docstring; with an empty value, `X=@{setup}\nnext` became `X=next` and `@@{modules}\nnext` became `@next`; `account = "acct\ntouch /tmp/x"` wrote a command into the `#SBATCH` block, after which sbatch ignores the remaining directives; `modules = ["a; echo hi"]` ran `echo`.
+- **Repro:** `slurm.render(job, study, out, template="A @{Account} @{name}")` returned `"A @{Account} <name>"`.
+- **Impact:** a misspelt option or a dropped directive in a job, unnoticed until it ran.
+- **Regression test:** `test_regression_D134_misspelt_placeholders_and_line_joins_are_refused` and the property tests `test_a_template_renders_with_no_placeholder_left_or_is_refused` and `test_a_site_string_with_a_line_break_is_refused` (pinned by `@example`), tests/test_study_slurm.py
+- **Fix:** any `@{...}` is a placeholder (an unknown one is refused); a line is removed only when it consists of an empty placeholder; a newline or carriage return in `account`, `partition`, `mem_per_cpu`, `sbatch` or `modules` is refused, and module names are quoted.
+
 ## D-135 — reference_paths(download=True) raises a raw OSError when the cache folder cannot be made
 - **Found:** 2026-12-12, in the standards review of WP11 (reference-data loader, P5)
 - **Status:** fixed
@@ -1124,6 +1406,36 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** `test_regression_D150_an_os_error_of_a_set_is_reported` and the property test `test_main_turns_every_set_error_into_status_1` (ValidationError, FormatError, EnsembleError, OSError; the repro's OSError pinned), tests/test_orientational_susceptibility.py
 - **Fix:** `main` catches `(PolyequilError, OSError)` per set, as polyequil-artifacts does.
 
+## D-155 — msd returns a spurious displacement when the box changes between frames
+- **Found:** 2026-12-12, in the science review of `msd` (P7, WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`msd`, through `WindowData.unwrapped`: x + n L(t))
+- **Symptom:** in a box whose lengths change (NPT, a ramp, a compression), the unwrapped displacement between frames a and b contains n (L_b - L_a), which is not motion; it grows with the image count, not the lag, and msd returned it silently. g2 and C_ee are unaffected (intra-chain image differences scale like real separations).
+- **Repro:** beads frozen in fractional coordinates with image flag 1 in a box of 18 that grows by 3 % and shrinks back: g1 = g3 of order 0.3 sigma^2 at lag 1 with no bead moving (0.80 sigma^2 for a 3 % ramp in the review's 100 x 50 probe); expected: refuse.
+- **Impact:** any MSD of a varying-box window; the study's productions are NVT in a fixed box, so no number so far.
+- **Regression test:** tests/test_dynamics.py::test_regression_D155_msd_refuses_a_box_that_changes; property `test_msd_runs_only_on_a_constant_box` (repro pinned by `@example`)
+- **Fix:** `msd` raises ValidationError naming the box lengths of frame 0 and of the first frame that differs; the constant-box condition is in `conventions.MSD` and the docstring. `end_to_end_autocorrelation` keeps accepting such windows. A correct NPT unwrap (accumulating x_b - x_a + (n_b - n_a) L_b frame to frame) is left for later.
+
+## D-156 — msd and end_to_end_autocorrelation match a lag to the wrong pairs of frames when times are large against their spacing
+- **Found:** 2026-12-12, in the SWE review of `msd` (P7, WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`_checked_window_and_pairs`; tolerance `LAG_RELATIVE_TOLERANCE` x max |t|)
+- **Symptom:** the lag tolerance is relative to the largest time, not to the frame spacing; once max |t| / spacing reaches about 1e9 a lag matched neighbouring pairs, including pairs with a negative time difference. A non-finite time made the tolerance infinite and matched every pair.
+- **Repro:** three frames at t = 1e7 + [0, 0.005, 0.01]: `msd(window, lags=[0.005])` gave origin_counts 7 (true 2) and `lags=[0.0]` gave MSD(0) = 11.7 instead of 0; times [0, 1, inf] with `lags=[1.0]` returned a number from 8 pairs.
+- **Impact:** a silently wrong MSD or C_ee on such grids (about 1e9 steps of per-step frames); none on the study's data (max t 2e4, spacing 5).
+- **Regression test:** tests/test_dynamics.py::test_regression_D156_lag_tolerance_wider_than_half_the_spacing and `test_refuses_a_non_window_and_bad_times`; property `test_lags_match_exactly_the_pairs_of_frames_that_far_apart` (an integer-step oracle, repro pinned by `@example`)
+- **Fix:** times must be finite; a window whose tolerance is not below half its smallest frame spacing is refused, naming both; only pairs with the end at or after the origin are matched; two lags that select the same pairs are refused.
+
+## D-157 — msd and end_to_end_autocorrelation let bad input escape as TypeError, ValueError or AssertionError
+- **Found:** 2026-12-12, in the SWE review of `msd` (P7, WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`_checked_lags`, the `kind` check, `_checked_window_and_pairs`, the asserts after the means)
+- **Symptom:** a 0-d `lags` array raised `TypeError: len() of unsized object`; `kind=["g1"]` raised `TypeError: unhashable type`; a window with no frames raised a bare ValueError from `np.max`; a NaN position fired the internal asserts (`AssertionError`), which name no value (AGENTS.md rule 5).
+- **Repro:** `msd(window, lags=np.array(1.0))`, `msd(window, lags=[1.0], kind=["g1"])`, a WindowData of zero frames, a window with positions[1, 2, 0] = nan.
+- **Impact:** unhelpful errors; no wrong number.
+- **Regression test:** tests/test_dynamics.py::test_regression_D157_bad_input_raises_validation_error, ::test_regression_D157_kind_that_is_not_a_string; property `test_a_non_finite_position_is_refused_by_name` (repro pinned by `@example`)
+- **Fix:** lags must be one-dimensional, `kind` a str, the window non-empty, positions and box bounds finite (the first bad frame and bead named), all checked before any arithmetic.
+
 ## D-175 — the module docstring of polyequil.artifact_response.driver breaks the Sphinx build
 - **Found:** 2026-12-12, while adding the `polyequil-artifacts` driver to the API reference (WP11, docs sync); present since the command was added (WP8, #41)
 - **Status:** fixed
@@ -1153,3 +1465,33 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** documentation only: `polyequil-chi`'s guide cannot be in the API reference; no run or number affected.
 - **Regression test:** `test_regression_D177_chi_usage_is_one_command_per_line` and `test_usage_blocks_hold_one_command_per_line`, now over every public module with a `Usage:` block (melts.cell excluded by name until D-176 is fixed), tests/test_docstrings.py
 - **Fix:** the example is one line, `polyequil-chi kg_runs/grest_N50_*_T0.6_P0 --temperature 0.8 --discard 30000`, the same line as open PR #39 (which logs this fix as its D-095), so #39 merges without a conflict in the driver and its automodule entries build.
+
+## D-185 — unbalanced quotes in the LAMMPS flags or launcher end plan in a traceback
+- **Found:** 2026-12-12, standards review of polyequil-study (WP10, P4, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:172 (`Lammps.command` split `flags` and `launcher` with `shlex.split`, unchecked)
+- **Symptom:** `flags = "-sf 'opt"` or `launcher = "srun '"` raised a bare `ValueError: No closing quotation` from `study_from_table`, which `main` does not turn into a usage error.
+- **Repro:** the example study with `flags = "-sf 'opt"`, then `polyequil-study plan`.
+- **Impact:** a traceback instead of a message naming the key; nothing submitted.
+- **Regression test:** `test_regression_D185_unbalanced_quotes_in_lammps_strings_are_refused` and the property test `test_any_lammps_string_is_used_or_refused_naming_its_key` (pinned by `@example(text="-sf 'opt")`), tests/test_study_matrix.py
+- **Fix:** `Lammps.__post_init__` splits both and raises `ValidationError` naming `lammps.flags` or `lammps.launcher`.
+
+## D-186 — the study's types and functions accept bad input or raise bare KeyErrors
+- **Found:** 2026-12-12, standards review of polyequil-study (WP10, P4, S5); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:172 (`Lammps`), :215 (`Resources`), :518 (`output_file`); src/polyequil/study/slurm.py:165 (`submission_script`)
+- **Symptom:** `Resources("25 hours", 0, 0, 0, "")` was accepted (`cores == 0`) and rendered as `#SBATCH --time=25 hours`; `Lammps("", ...)` was accepted; `output_file` of an unknown stage and `submission_script` of a job whose parent is not before it raised `KeyError`.
+- **Repro:** `slurm.submission_script(jobs[1:], out)` of the default study: `KeyError: 'N50_k0.0_fjc-melt'`.
+- **Impact:** only for callers of the Python API (the command builds these through `study_from_table`); a wrong script or a traceback, no wrong number.
+- **Regression test:** `test_regression_D186_the_studys_types_and_functions_refuse_bad_input` (tests/test_study_matrix.py) and `test_regression_D186_submit_sh_refuses_a_parent_outside_the_jobs` (tests/test_study_slurm.py); the property tests `test_resources_are_valid_or_refused` (pinned by `@example(time="25 hours", counts=(0, 0, 0))`) and `test_submit_sh_is_written_iff_every_parent_comes_first` (pinned by `@example(order=[1, 0, 2, 3, 4, 5])`)
+- **Fix:** `Lammps` and `Resources` check their values in `__post_init__`; `output_file` and `submission_script` raise `ValidationError` naming the stage or the parent.
+
+## D-187 — a misspelt key of a preparation table is ignored
+- **Found:** 2026-12-12, standards review of polyequil-study (WP10, P4, N2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py:789 (`_preparation`; the tables were read with `_get` only)
+- **Symptom:** a key beside `options`, such as `protocol = "auhl2003"` written as if it were a melt option, was accepted and ignored (every other table of the study file refuses unknown keys).
+- **Repro:** the default study table with `preparation.crude.x = 1`: accepted.
+- **Impact:** a run set prepared without what that key was meant to say, unnoticed.
+- **Regression test:** `test_regression_D187_an_unknown_key_of_a_preparation_is_refused` and the property test `test_a_preparation_takes_only_its_options` (pinned by `@example(key="x")`), tests/test_study_matrix.py
+- **Fix:** a preparation table may hold only `options`; any other key is refused, named.

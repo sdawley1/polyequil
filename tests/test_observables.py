@@ -2,8 +2,10 @@ import pytest
 
 import polyequil.observables as observables
 from polyequil.observables import (
+    autocorrelation,
     blocking,
     chain,
+    dynamics,
     extrapolation,
     number_density,
     pair,
@@ -12,11 +14,14 @@ from polyequil.observables import (
 )
 
 EXPORTED = {
+    "autocorrelation_time": autocorrelation,
     "block_average": blocking,
     "block_standard_error": blocking,
     "replica_consistency": blocking,
     "bond_angle_distribution": chain,
     "density": number_density,
+    "end_to_end_autocorrelation": dynamics,
+    "msd": dynamics,
     "msid": chain,
     "pair_correlation": pair,
     "radius_of_gyration": chain,

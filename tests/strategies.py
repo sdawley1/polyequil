@@ -1,5 +1,7 @@
 """Reusable Hypothesis strategies."""
 
+import copy
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -11,7 +13,14 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.results import ObservableResult, PointSet, SeparableAxes
 from polyequil.topology import ChainTopology, linear_chains
-from tests.conftest import random_walk_frame
+from tests.conftest import (
+    GREST_CELL,
+    STUDY_STAGES,
+    ar1_ensemble,
+    random_walk_frame,
+    study_table,
+    window_from_unwrapped,
+)
 
 finite = st.floats(
     -1e3, 1e3, allow_nan=False, allow_infinity=False, allow_subnormal=False
@@ -311,6 +320,85 @@ def analysis_option_cases(draw: st.DrawFn) -> dict[str, Any]:
         "short_separation": draw(st.integers(1, n)),
         "k_fit": draw(st.sampled_from([0.9, 1.0, 1.5, 2.0])) * np.sqrt(2.0) * first,
         "box": box,
+    }
+
+
+# ----- AR(1) ensembles (WP9 decorrelation times) -----
+
+
+@st.composite
+def ar1_cases(draw: st.DrawFn) -> tuple[float, np.ndarray]:
+    """An AR(1) coefficient and samples (n, M) of M stationary replicas (T7).
+
+    phi in [0, 0.8] (tau_int up to 4.5 spacings), n in [128, 512], M in [1, 5];
+    the noise comes from a drawn seed, so a failure replays.
+    """
+    phi = draw(st.floats(0.0, 0.8))
+    n = draw(st.integers(128, 512))
+    replicas = draw(st.integers(1, 5))
+    return phi, ar1_ensemble(phi, n, replicas, draw(st.integers(0, 2**32 - 1)))
+
+
+@st.composite
+def study_tables(draw: st.DrawFn, runs: Path) -> dict[str, Any]:
+    """Random valid polyequil-study tables of Kremer-Grest and Grest cells."""
+    stages = draw(st.lists(st.sampled_from(STUDY_STAGES[1:]), unique=True))
+    with_melt = draw(st.booleans())
+    stages = (["melt"] if with_melt else []) + stages
+    cells = []
+    for _ in range(draw(st.integers(1, 3))):
+        kappas = draw(st.lists(st.sampled_from([0.0, 0.5, 1.5, 2.5]), min_size=1,
+                               max_size=3, unique=True))  # fmt: skip
+        n_beads = draw(st.sampled_from([20, 50]))
+        preparations = draw(st.lists(st.sampled_from(["crude", "auhl2003"]),
+                                     min_size=1, unique=True))  # fmt: skip
+        cell: dict[str, Any] = (
+            copy.deepcopy(GREST_CELL) if draw(st.booleans()) else {"model": "kg"}
+        )
+        cell |= {"kappa": kappas, "n_beads": n_beads, "n_chains": 100}
+        cell |= {"preparation": preparations}
+        cell.setdefault("options", {})
+        cell["options"] |= {"chi": ["--discard", "10"]}
+        cell["options"] |= {"artifacts": ["--production", "10"]}
+        cells.append(cell)
+    # one cell per (model, n_beads): two would make the same run sets
+    cells = list({(c["model"], c["n_beads"]): c for c in cells}.values())
+    return study_table(runs, cell=cells, study={"runs": str(runs), "stages": stages})
+
+
+@st.composite
+def diffusing_windows(
+    draw: st.DrawFn, min_length: int = 1, max_length: int = 6, min_chains: int = 1
+) -> dict[str, Any]:
+    """Beads that each take Gaussian steps between frames on any time grid.
+
+    ``min_chains`` to five chains of ``min_length`` to ``max_length`` beads in a drawn
+    box; two to seven frames at strictly increasing steps times a timestep, so
+    the grid may be non-uniform; steps with a standard deviation of up to three
+    sigma per component, so beads cross the box. Keys: window, unwrapped
+    (F, n, 3), times, box, lags (distinct time differences that exist on the
+    grid, possibly 0).
+    """
+    sizes = st.integers(min_length, max_length)
+    topology = linear_chains(draw(st.lists(sizes, min_size=min_chains, max_size=5)))
+    box = draw(boxes())
+    dt = draw(st.sampled_from([0.005, 0.01, 1.0, 100.0]))
+    steps = sorted(draw(st.sets(st.integers(1, 40), min_size=1, max_size=6)))
+    times = np.array([0, *steps], dtype=np.float64) * dt
+    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    scale = draw(st.floats(0.1, 3.0))
+    n_frames, n = times.shape[0], topology.n_beads
+    moves = scale * rng.normal(size=(n_frames, n, 3))
+    moves[0] = box.lo + rng.uniform(0.0, 1.0, size=(n, 3)) * box.lengths
+    unwrapped = np.cumsum(moves, axis=0)
+    differences = sorted({b - a for a in [0, *steps] for b in [0, *steps] if b >= a})
+    lags = draw(st.lists(st.sampled_from(differences), min_size=1, unique=True))
+    return {
+        "window": window_from_unwrapped(unwrapped, topology, box, times),
+        "unwrapped": unwrapped,
+        "times": times,
+        "box": box,
+        "lags": [lag * dt for lag in lags],
     }
 
 

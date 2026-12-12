@@ -29,12 +29,16 @@ polyequil-kg = "polyequil.melts.models.kg:main"  # build and run Kremer-Grest me
 polyequil-chi = "polyequil.orientational_susceptibility.driver:main"
 # kappa_T of finished run sets, as a response
 polyequil-kappa-t = "polyequil.isothermal_compressibility.driver:main"
+# WP7: dense continuations of finished run sets, for the power analysis
+polyequil-power-analysis = "polyequil.power_analysis.driver:main"
 polyequil-grest = "polyequil.melts.models.grest:main"  # Grest's attractive melts
 polyequil-hsu-kremer = "polyequil.melts.models.hsu_kremer:main"  # the Hsu-Kremer model
 # WP8: branch finished run sets with artifacts, relax and produce them
 polyequil-artifacts = "polyequil.artifact_response.driver:main"
 # WP8: score the branched runs, lambda* per diagnostic (detection.json)
 polyequil-artifacts-analyse = "polyequil.artifact_response.analysis:main_analyse"
+# WP10: the study matrix as SLURM jobs (plan, write, submit, status)
+polyequil-study = "polyequil.study.driver:main"
 
 [project.optional-dependencies]
 # polyequil.io.atomistic: map all-atom trajectories to monomer beads by SMILES
