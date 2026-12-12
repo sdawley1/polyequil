@@ -131,6 +131,20 @@ from polyequil._run import (
     response_seed,
     write_json,
 )
+from polyequil.artifact_response._manifest import (
+    CONTROL,
+    DECIMALS,
+    LEVEL,
+    MANIFEST,
+    MANIFEST_SCHEMA,
+    NONE,
+    OPERATORS,
+    REFERENCE,
+    ROLES,
+    ZERO_BRANCHES,
+    amplitude_key,
+    branch_name,
+)
 from polyequil.artifact_response.estimate import (
     SCALES,
     amplitude_measure,
@@ -158,8 +172,6 @@ from polyequil.trajectory import Trajectory
 # ============================================================
 
 HERE = Path(__file__).resolve().parent  # this directory: relax.in
-MANIFEST = "artifacts.json"
-SCHEMA = 1  # of the manifest
 # Defaults [PILOT] (module docstring): relaxation, then production, tau.
 CAP = 0.01  # sigma per step, the capped stage
 CAPPED_TIME = 2.0
@@ -174,9 +186,9 @@ END_WINDOW = 5.0  # tau at the end of the free stage that T and P are averaged o
 ROOT_SEED = 20261212
 MIN_PARENTS = 2  # the fewest that give an error bar
 FEW_PARENTS = 8  # below this, the command warns
-DECIMALS = 4  # an amplitude is exact at this many decimals (its branch name)
-# Operator codes of the seed keys; "none" is a lambda = 0 branch.
-OPERATOR_CODES: dict[str, int] = {"none": 0, "align": 1, "stiffen": 2}
+# Operator codes of the seed keys (SEED_SCHEME), fixed so that seeds never
+# change; NONE is a lambda = 0 branch. The keys are NONE and OPERATORS.
+OPERATOR_CODES: dict[str, int] = {NONE: 0, "align": 1, "stiffen": 2}
 STAGE_MARK = "polyequil-artifacts: "  # relax.in prints it before each stage
 STAGES: tuple[str, ...] = ("capped stage", "free stage", "production")
 FENE_WARNING = "WARNING: FENE bond too long"
@@ -189,7 +201,8 @@ LAMMPS_VARIABLES: tuple[str, ...] = (
 )  # fmt: skip
 SEED_SCHEME = (
     "numpy SeedSequence(root_seed, spawn_key=(replica number, operator code "
-    "(none 0, align 1, stiffen 2), round(1e4 lambda), control ordinal (zero0 0, "
+    "(none 0, align 1, stiffen 2), round(1e4 lambda) (_manifest.amplitude_key), "
+    "control ordinal (zero0 0, "
     "zero1 1, levels 0), kind (velocity 0, Langevin 1)))" + SEED_STAGE
 )
 
@@ -202,10 +215,12 @@ SEED_SCHEME = (
 class Branch:
     """One branch of every parent: an operator at one amplitude, or lambda = 0.
 
-    ``operator`` is ``"none"``, ``"align"`` or ``"stiffen"``; ``role`` is
-    ``"reference"`` (zero0), ``"control"`` (zero1) or ``"level"``;
-    ``ordinal`` tells the two lambda = 0 branches apart (0 and 1; 0 for a
-    level).
+    ``operator`` is ``"none"`` (_manifest.NONE) or one of
+    _manifest.OPERATORS; ``role`` is one of _manifest.ROLES: ``"reference"``
+    (zero0), ``"control"`` (zero1) or ``"level"``; ``ordinal`` tells the two
+    lambda = 0 branches apart (0 and 1; 0 for a level). Raises
+    ValidationError unless the fields make one of those branches, named as
+    _manifest names it.
     """
 
     name: str
@@ -213,6 +228,16 @@ class Branch:
     amplitude: float
     role: str
     ordinal: int
+
+    def __post_init__(self) -> None:
+        if self.operator == NONE and self.amplitude == 0.0 and self.ordinal in (0, 1):
+            expected = (ZERO_BRANCHES[self.ordinal], ROLES[self.ordinal])
+        elif self.operator in OPERATORS and self.ordinal == 0:
+            expected = (branch_name(self.operator, self.amplitude), LEVEL)
+        else:
+            expected = None
+        if expected != (self.name, self.role):
+            raise ValidationError(f"not a branch of the manifest: {self!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,22 +250,23 @@ class Parent:
     root_seed: int  # seeds.json of the replica
     sha256: str  # of final.data
 
+    def __post_init__(self) -> None:
+        seed = self.root_seed
+        if not (isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0):
+            raise ValidationError(
+                f"{self.path}: root_seed must be an integer >= 0, got {seed!r}"
+            )
+        if not self.path.is_absolute():
+            raise ValidationError(f"a parent's path must be absolute, got {self.path}")
+        if len(self.sha256) != 64 or set(self.sha256) - set("0123456789abcdef"):
+            raise ValidationError(
+                f"{self.path}: not a SHA-256 hex digest: {self.sha256!r}"
+            )
+
 
 # ============================================================
 # PUBLIC API
 # ============================================================
-
-
-def branch_name(operator: str, amplitude: float) -> str:
-    """Return the directory name of a level's branch.
-
-    Examples
-    --------
-    >>> from polyequil.artifact_response.driver import branch_name
-    >>> branch_name("align", 0.025), branch_name("stiffen", 0.4)
-    ('align+0.0250', 'stiffen+0.4000')
-    """
-    return f"{operator}{amplitude:+.{DECIMALS}f}"
 
 
 def branches(amplitudes: Mapping[str, Sequence[float]]) -> list[Branch]:
@@ -270,26 +296,15 @@ def branches(amplitudes: Mapping[str, Sequence[float]]) -> list[Branch]:
     ['zero0', 'zero1', 'align+0.0500', 'align+0.1000']
     """
     found = [
-        Branch("zero0", "none", 0.0, "reference", 0),
-        Branch("zero1", "none", 0.0, "control", 1),
+        Branch(ZERO_BRANCHES[0], NONE, 0.0, REFERENCE, 0),
+        Branch(ZERO_BRANCHES[1], NONE, 0.0, CONTROL, 1),
     ]
     for operator, levels in amplitudes.items():
-        if operator not in SCALES:
-            raise ValidationError(
-                f"unknown operator {operator!r}; known: {', '.join(SCALES)}"
-            )
         if len(set(levels)) != len(levels):
             raise ValidationError(f"{operator}: a level is repeated in {list(levels)}")
         for level in sorted(levels):
-            exact = float(f"{level:.{DECIMALS}f}") == level
-            if not (math.isfinite(level) and level > 0.0 and exact):
-                raise ValidationError(
-                    f"{operator}: a level must be positive and exact at "
-                    f"{DECIMALS} decimals, got {level!r}"
-                )
-            found.append(
-                Branch(branch_name(operator, level), operator, level, "level", 0)
-            )
+            name = branch_name(operator, level)  # refuses what is not a level
+            found.append(Branch(name, operator, level, LEVEL, 0))
     return found
 
 
@@ -341,7 +356,7 @@ def branch_seeds(
     """
     if operator not in OPERATOR_CODES:
         raise ValidationError(f"unknown operator {operator!r}")
-    key = (replica, OPERATOR_CODES[operator], round(1e4 * amplitude), ordinal)
+    key = (replica, OPERATOR_CODES[operator], amplitude_key(amplitude), ordinal)
     return (
         response_seed(root_seed, (*key, 0), stage),
         response_seed(root_seed, (*key, 1), stage),
@@ -908,7 +923,7 @@ def _manifest(plan: dict[str, Any]) -> dict[str, Any]:
         relaxation[branch.name] = _pool_relaxation(summaries)
     topology = parents[0].frame.topology
     return {
-        "schema": SCHEMA,
+        "schema": MANIFEST_SCHEMA,
         "set": str(plan["set"]),
         "model": options["model"],
         "temperature": options["temperature"],
@@ -978,13 +993,13 @@ def _retained(
     """
     retained: dict[str, Any] = {}
     for branch in todo:
-        if branch.role != "level":
+        if branch.role != LEVEL:
             continue
         retained[branch.name] = {}
         for scale in SCALES[branch.operator]:
             level, base = (
                 _measures(out, trajectories[name], branch.operator, scale, axis)
-                for name in (branch.name, "zero0")
+                for name in (branch.name, ZERO_BRANCHES[0])
             )
             entry: dict[str, Any] = {}
             for when in ("t0", "final"):
