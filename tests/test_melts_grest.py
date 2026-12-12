@@ -123,6 +123,26 @@ def test_inside_the_wca_range_the_energy_is_wca_minus_a_constant(r, cutoff):
     )
 
 
+def test_regression_D210_tiny_distances_give_infinite_repulsion_not_nan():
+    """Both powers overflowed below about 1e-51 sigma and inf - inf was NaN."""
+    assert model.pair_energy(1e-60) == math.inf
+    assert model.pair_force(1e-60) == math.inf
+    energies = model.pair_energy(np.array([1e-60, 1e-30]), WCA_CUTOFF)
+    assert energies.tolist() == [math.inf, math.inf]
+
+
+@given(st.floats(1e-300, 0.8), cutoffs)
+@example(1e-60, 2.5)
+@example(1e-30, 2.5)
+def test_the_repulsion_grows_without_nan_as_beads_approach(r, cutoff):
+    """Below sigma the energy and the force are positive, possibly infinite,
+    never NaN, and grow as r shrinks (no overflow warning either)."""
+    energy, force = model.pair_energy(r, cutoff), model.pair_force(r, cutoff)
+    assert energy > 0.0 and force > 0.0
+    assert model.pair_energy(r / 2.0, cutoff) >= energy
+    assert model.pair_force(r / 2.0, cutoff) >= force
+
+
 @given(distances, cutoffs)
 def test_the_minimum_is_at_the_wca_cutoff(r, cutoff):
     depth = model.pair_energy(WCA_CUTOFF, cutoff)

@@ -1495,3 +1495,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a run set prepared without what that key was meant to say, unnoticed.
 - **Regression test:** `test_regression_D187_an_unknown_key_of_a_preparation_is_refused` and the property test `test_a_preparation_takes_only_its_options` (pinned by `@example(key="x")`), tests/test_study_matrix.py
 - **Fix:** a preparation table may hold only `options`; any other key is refused, named.
+
+## D-210 — Grest's pair_energy and pair_force return NaN for beads closer than about 1e-51 sigma
+- **Found:** 2026-12-12, while building the virial check of the dilute WCA fluid (WP7, test T9), which evaluates the WCA energy through `pair_energy`
+- **Status:** fixed
+- **Where:** src/polyequil/melts/models/grest/model.py (`pair_energy`, `pair_force`)
+- **Symptom:** the docstrings accept any positive, finite distance, but `4 (r^-12 - r^-6)` overflows both powers below about 1e-51 sigma and returns `inf - inf = NaN` (and `24 (2 r^-13 - r^-7)` likewise below about 1e-44), with overflow warnings from about 1e-26 sigma on. The limit is `+inf`.
+- **Repro:** `pair_energy(1e-60)` and `pair_force(1e-60)` return `nan` with a RuntimeWarning (expected `inf`).
+- **Impact:** none on the simulations (LAMMPS evaluates the pair style itself, and no table is made from these functions); a silent NaN for a caller that integrates the energy down to r = 0, such as a Mayer function, which must give exactly -1 there.
+- **Regression test:** `test_regression_D210_tiny_distances_give_infinite_repulsion_not_nan` and the property test `test_the_repulsion_grows_without_nan_as_beads_approach` (pinned by `@example(1e-60, 2.5)` and `@example(1e-30, 2.5)`), tests/test_melts_grest.py
+- **Fix:** both are written in `r^-6` alone, `4 r^-6 (r^-6 - 1)` and `24 r^-6 (2 r^-6 - 1) / r`, with overflow to `+inf` expected, so the result is `+inf` and never NaN.
