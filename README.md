@@ -120,6 +120,7 @@ command's `--help` is its full guide.
 | `polyequil-power-analysis` | Continue finished run sets densely (frames every 0.5 τ, no velocities) for the power analysis → `rep*/power_analysis/*_power_analysis.h5`, `power_analysis.json` |
 | `polyequil-artifacts` | Branch finished run sets with artifacts (WP8), relax and produce → `artifacts.json` (and `detection.json` with `--window` and `--k-fit`) |
 | `polyequil-artifacts-analyse` | Score a branched artifact set: paired scores and $\lambda^*$ per diagnostic → `detection.json` |
+| `polyequil-power-analyse` | Decorrelation times and detectable effects of the dense continuations, per diagnostic → `power.json` |
 
 ```bash
 uv run python -m polyequil.melts.cell.build_melt --n-beads 50 --dry-run   # system size, no LAMMPS needed
@@ -129,6 +130,7 @@ uv run polyequil-chi kg_runs/N50_k0.0_fjc                 # -> .../chi/chi.json
 uv run polyequil-power-analysis kg_runs/N50_k0.0_fjc      # -> .../power_analysis/power_analysis.json
 uv run polyequil-artifacts kg_runs/N50_k0.0_fjc --jobs 8  # -> .../artifacts/artifacts.json
 uv run polyequil-artifacts-analyse kg_runs/N50_k0.0_fjc/artifacts --window 100 1000 --k-fit 1.5  # -> .../detection.json
+uv run polyequil-power-analyse kg_runs/N50_k0.0_fjc --k-fit 1.5  # -> .../power_analysis/power.json
 uv run polyequil-grest --history isothermal --temperature 0.5 --switch-time 500
 ```
 
