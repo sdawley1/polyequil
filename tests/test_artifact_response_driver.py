@@ -1003,7 +1003,8 @@ def test_analyse_reads_the_manifest_the_command_writes(tmp_path):
     assert written["operators"]["stiffen"]["branches"] == ["zero1", "stiffen+0.1000"]
     for entry in written["operators"].values():
         assert set(entry["diagnostics"]) == {
-            "s0", "centred_s_q0", "msid_short", "msid_long", "rg2", "pressure",
+            "s0", "centred_s_q0", "axial_order", "msid_short", "msid_long",
+            "rg2", "pressure",
         }  # fmt: skip
     assert "pressure" not in written["not_scored"]
     # the pressure is the production's (the last thermo block), paired by parent
@@ -1177,5 +1178,6 @@ def test_polyequil_artifacts_runs_a_small_kremer_grest_set(tmp_path):
     assert detection["windows"] == [[1.0, 5.0], [10.0, 20.0]]
     for entry in detection["operators"].values():
         assert set(entry["diagnostics"]) == {
-            "s0", "centred_s_q0", "msid_short", "msid_long", "rg2", "pressure",
+            "s0", "centred_s_q0", "axial_order", "msid_short", "msid_long",
+            "rg2", "pressure",
         }  # fmt: skip

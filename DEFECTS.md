@@ -888,7 +888,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Repro:** `write_artifact_set(out, parents=2, levels=(("align", 0.05),))`, then `analyse(out, windows=[(0.1, 0.2), (0.3, 0.4)], k_fit=1.5)`: ValidationError "the combined standard error at amplitude 0.0 is zero".
 - **Impact:** no detection.json at all for the smallest accepted set.
 - **Regression test:** `test_regression_D086_two_parents_are_analysed_without_the_centred_s_q0` and the property test `test_one_diagnostic_never_aborts_the_others` (the repro, M = 2, pinned by `@example`), tests/test_artifact_response_analysis.py
-- **Fix:** the centred S_Q(0) is not scored below M = 3 (`conventions.S_Q_CENTRED_MIN_PARENTS`), and a diagnostic whose paired differences have exactly zero spread in some window is reported with the status `not_scored` and a reason naming the level and the windows; the other diagnostics are scored. `paired_detection` itself still refuses zero spread.
+- **Fix:** the centred S_Q(0) is not scored below M = 3 (`conventions.S_Q_CENTRED_MIN_PARENTS`), and a diagnostic whose paired differences have exactly zero spread in some window is reported with the status `not_scored` and a reason naming the level and the windows; the other diagnostics are scored. A set in which no diagnostic of any operator can be scored (as when zero1 is a copy of zero0) is still refused, a ValidationError, with no detection.json (`test_analyse_refuses_a_set_where_nothing_can_be_scored`). `paired_detection` itself still refuses zero spread.
 
 ## D-087 — analyse follows manifest paths out of the set and pairs logs by position only
 - **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, S5); never released

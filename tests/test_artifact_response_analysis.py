@@ -297,6 +297,22 @@ def test_one_diagnostic_never_aborts_the_others(parents, seed, key, flat):
     _strict(json.dumps(entry))
 
 
+def test_analyse_refuses_a_set_where_nothing_can_be_scored(tmp_path):
+    """One flat diagnostic gets a status; all of them flat is a broken set.
+
+    zero1 copied from zero0 file for file: every paired difference of the
+    control is exactly zero, as when the two lambda = 0 branches share
+    their seeds, so no detection.json is written.
+    """
+    out = tmp_path / "artifacts"
+    write_artifact_set(out, logs=False, levels=(("align", 0.05),))
+    for parent in ("rep000", "rep001", "rep002", "rep003"):
+        shutil.copy(out / "zero0" / parent / "traj.h5", out / "zero1" / parent)
+    with pytest.raises(ValidationError, match="no diagnostic can be scored"):
+        analyse(out, windows=WINDOWS, k_fit=K_FIT)
+    assert not (out / "detection.json").exists()
+
+
 # ----- error messages name the bad value -----
 
 

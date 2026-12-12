@@ -267,9 +267,11 @@ def analyse(
         ``chain_length`` other than the files', a listed file that does not
         exist or lies elsewhere than ``<branch>/<parent>/``, and a trajectory
         without ``root_seed``), a window is invalid as above, ``k_fit``,
-        ``short_separation`` or ``z`` is out of range, or a log has no thermo
-        row in a window. Once the manifest is read, a ``detection.json``
-        already in ``out`` is deleted, so a failure leaves none.
+        ``short_separation`` or ``z`` is out of range, a log has no thermo
+        row in a window, or no diagnostic of any operator can be scored (each
+        alone is reported as not scored). Once the manifest is read, a
+        ``detection.json`` already in ``out`` is deleted, so a failure leaves
+        none.
     FormatError
         If a trajectory is not a readable HDF5 file, or a log has no thermo
         block or no ``time`` or ``press`` column.
@@ -327,6 +329,7 @@ def analyse(
         operator: _operator_report(operator, entries, samples, reference, control, z)
         for operator, entries in levels.items()
     }
+    _check_scored(report["operators"])
     report["reported"] = {"mean_order_squared": order}
     if "logs" not in manifest:
         report["not_scored"]["pressure"] = NO_PRESSURE
@@ -959,6 +962,21 @@ def _score_diagnostic(
         z=z,
     )
     return {"status": "scored", **_diagnostic_report(detection, estimates, base)}
+
+
+def _check_scored(operators: Mapping[str, Mapping[str, Any]]) -> None:
+    """Raise if no diagnostic of any operator could be scored (a broken set)."""
+    entries = [
+        (operator, key, entry)
+        for operator, report in operators.items()
+        for key, entry in report["diagnostics"].items()
+    ]
+    if entries and all(entry["status"] != "scored" for _, _, entry in entries):
+        operator, key, entry = entries[0]
+        raise ValidationError(
+            "no diagnostic can be scored, as when the two lambda = 0 branches "
+            f"are copies; e.g. {operator} {key}: {entry['reason']}"
+        )
 
 
 def _no_spread(
