@@ -61,6 +61,9 @@ version and date.
   (no bending potential, our choice) and the published 0.5, 1.0, 1.5, 2.0
   only; `--help` and the package docstring say which settings are the papers'
   and which are ours, with one example command per history (WP7, #26).
+- `examples/check_equilibration.py` adds a g(r) panel (first versus last frame,
+  showing that local packing has relaxed before chain conformations) and
+  draws the figure in the `polyequil.plotting` house style (WP11).
 - `polyequil.plotting`: a house figure style. `use()` applies a matplotlib
   style sheet, a palette built only from the blue_orange gradient (a four-color
   line cycle that stays distinguishable for colour-blind readers, one-hue blue
@@ -216,6 +219,12 @@ version and date.
 
 ### Changed
 
+- README rewritten for users: what the package diagnoses, install (uv or pip), a
+  doctested quick start, examples, own trajectories, a section on running
+  simulations with LAMMPS (the five commands and `build_melt --dry-run`),
+  testing/CI, contributing, team and license. The density-index snippet
+  takes kappa_T from `polyequil-kappa-t`'s `kappa_T.json` instead of a
+  placeholder value (WP11).
 - The melt-building code is one package, `polyequil.melts`, in place of
   `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and
   `polyequil.hsu_kremer`: `cell/` (`build_melt`, `prepack`, `affine`,

@@ -567,7 +567,7 @@ def detection_threshold(
     controls fire by chance, so a summary of lambda*(t) must report how many
     slices are NaN and ``inf`` rather than drop them. When the diagnostics are
     indices sharing one measured response (kappa_T or chi), its error is
-    counted twice (D-059); compare the fluctuation side instead.
+    counted twice (D-060); compare the fluctuation side instead.
 
     Examples
     --------

@@ -562,16 +562,16 @@ def test_detection_does_not_depend_on_input_order(grid, random):
     assert _detect(shuffled) == _detect(grid)
 
 
-# ----- D-055 -----
+# ----- D-056 -----
 
 
-def test_regression_D055_a_non_finite_diagnostic_raises():
-    """D-055: a NaN control was read as not detected and gave lambda* = 0.1."""
+def test_regression_D056_a_non_finite_diagnostic_raises():
+    """D-056: a NaN control was read as not detected and gave lambda* = 0.1."""
     with pytest.raises(ValidationError, match=r"amplitude 0\.0"):
         _grid([0.0, 0.1], [np.nan, 9.0])
 
 
-_D055_GRID = {
+_D056_GRID = {
     "amplitudes": np.array([0.0, 0.1]),
     "values": np.array([[0.0], [9.0]]),
     "errors": np.ones((2, 1)),
@@ -588,8 +588,8 @@ _D055_GRID = {
     st.sampled_from([np.nan, np.inf, -np.inf]),
     st.integers(0, 4),
 )
-@example(grid=_D055_GRID, key="values", bad=np.nan, position=0)  # D-055 repro
-@example(grid=_D055_GRID, key="reference_value", bad=np.nan, position=0)
+@example(grid=_D056_GRID, key="values", bad=np.nan, position=0)  # D-056 repro
+@example(grid=_D056_GRID, key="reference_value", bad=np.nan, position=0)
 def test_a_non_finite_value_anywhere_raises(grid, key, bad, position):
     broken = dict(grid)
     broken[key] = grid[key].copy()
@@ -598,11 +598,11 @@ def test_a_non_finite_value_anywhere_raises(grid, key, bad, position):
         _detect(broken)
 
 
-# ----- D-056 -----
+# ----- D-057 -----
 
 
-def test_regression_D056_an_error_wider_than_its_value_sets_the_shape():
-    """D-056: an error wider than its value crashed with a bare ValueError."""
+def test_regression_D057_an_error_wider_than_its_value_sets_the_shape():
+    """D-057: an error wider than its value crashed with a bare ValueError."""
     result = detection_threshold(
         [Estimate(0.0, [1.0, 2.0]), Estimate(9.0, [1.0, 2.0])],
         [0.0, 0.1],
@@ -617,13 +617,13 @@ def test_regression_D056_an_error_wider_than_its_value_sets_the_shape():
 @given(detection_grids())
 @example(
     grid={
-        **_D055_GRID,
+        **_D056_GRID,
         "values": np.array([[0.0, 0.0], [9.0, 9.0]]),
         "errors": np.array([[1.0, 2.0], [1.0, 2.0]]),
         "reference_value": np.zeros(2),
         "reference_error": np.zeros(2) + 1e-2,
     }
-)  # D-056 repro, with the value written out in full
+)  # D-057 repro, with the value written out in full
 def test_a_value_shared_across_slices_equals_it_written_out(grid):
     # Same value in every slice, so it can be passed once (shape ()) or per slice.
     shared = dict(grid)
@@ -641,14 +641,14 @@ def test_a_value_shared_across_slices_equals_it_written_out(grid):
     assert result == _detect(shared)
 
 
-# ----- D-057 -----
+# ----- D-058 -----
 
 
 @pytest.mark.parametrize("reference_replicas", [16, 8])
-def test_regression_D057_control_rate_is_nominal_at_sixteen_replicas(
+def test_regression_D058_control_rate_is_nominal_at_sixteen_replicas(
     reference_replicas,
 ):
-    """D-057 and the WP8 acceptance test: the lambda = 0 control fires at alpha.
+    """D-058 and the WP8 acceptance test: the lambda = 0 control fires at alpha.
 
     Control and reference are each the mean and standard error of independent
     standard-normal replicas, as the study measures them; with a normal
@@ -678,7 +678,7 @@ def test_the_critical_value_exceeds_z_and_falls_with_more_replicas(grid, extra):
     assert np.all(many.critical <= few.critical * (1.0 + 1e-12))
 
 
-# ----- D-058 -----
+# ----- D-059 -----
 
 
 def _detection_fields(result):
@@ -696,8 +696,8 @@ def _detection_fields(result):
     } | {"alpha": result.alpha}
 
 
-def test_regression_D058_detection_copies_its_arrays():
-    """D-058: Detection froze the caller's own arrays in place."""
+def test_regression_D059_detection_copies_its_arrays():
+    """D-059: Detection froze the caller's own arrays in place."""
     fields = _detection_fields(_grid([0.0, 0.1], [0.0, 5.0]))
     rebuilt = Detection(**fields)
     assert fields["score"].flags.writeable
