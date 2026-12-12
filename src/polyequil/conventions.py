@@ -70,6 +70,13 @@ S_Q_NORMALIZATION: str = (
     "(3/10) sum_a |sum_s q_a(u_s) exp(-i k.r_s)|^2 / N_seg; equals "
     "<(sum_s P2(u_s.n))^2>/N_seg averaged over directions n; k = 0 included"
 )
+# design section 3, item 4: X_Q uses fluctuations about the ensemble mean <Q>
+S_Q_CENTRED: str = (
+    "(3/10) N_seg sum_jk (q_i - <q>)_jk^2 summed over replicas i and divided by "
+    "M - 1, q = Q / N_seg per replica at one time slice, <q> its mean across "
+    "the M replicas of that slice (unbiased); replica i contributes "
+    "(3/10) N_seg M / (M - 1) |q_i - <q>|^2"
+)
 
 # ----- chain statistics -----
 MSID_AVERAGE: str = (

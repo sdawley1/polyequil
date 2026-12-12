@@ -37,9 +37,10 @@ from scipy.stats import t as student_t
 
 # ----- local -----
 from polyequil._arrays import frozen_array
-from polyequil.conventions import DETECTION_Z
+from polyequil.conventions import DETECTION_Z, S_Q_CENTRED, S_Q_PREFACTOR
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
+from polyequil.results import SeparableAxes
 
 # ============================================================
 # CONSTANTS
@@ -522,6 +523,97 @@ def wlc_normalized_msid(x: ArrayLike) -> FloatArray:
     return y
 
 
+def centred_orientational_fluctuation(
+    order: TimeResolvedResult, *, n_segments: int
+) -> TimeResolvedResult:
+    """Return S_Q(0) about the ensemble mean order, at every time slice.
+
+    Per frame, S_Q(0) is ``(3/10) N_seg |q|^2`` with ``q = Q / N_seg`` the
+    mean segment order tensor (``conventions.S_Q_NORMALIZATION``). An aligned
+    or relaxing melt has a nonzero mean ``<q>``, which S_Q(0) counts as a
+    fluctuation; this returns the fluctuation about ``<q>`` instead, the
+    numerator of X_Q (``docs/design.md`` section 3, item 4). ``<q>`` is the
+    mean across the replicas of each slice, so the ``M / (M - 1)`` factor
+    makes the result unbiased (``conventions.S_Q_CENTRED``); ``|<q>|`` is
+    the separate anisotropy diagnostic.
+
+    Parameters
+    ----------
+    order : TimeResolvedResult
+        :func:`~polyequil.observables.structure.order_tensor` evaluated
+        frame by frame with ``retain_samples=True``. Not a window average:
+        averaging ``q`` in time before squaring removes the fluctuation.
+        Centre every branch the same way, the lambda = 0 ones included.
+    n_segments : int
+        N_seg, the number of segments ``order_tensor`` averaged, e.g.
+        ``topology.pairs_at_separation(n_s)[0].size``.
+
+    Returns
+    -------
+    TimeResolvedResult
+        Scalar values: ``samples`` holds each replica's contribution
+        ``(3/10) N_seg M / (M - 1) |q_i - <q>|^2``, and ``mean`` and the
+        deviations are taken over them, ready for :func:`estimate_from` or
+        :func:`paired_estimate`. The contributions share ``<q>``, so the
+        standard error is a few percent low for M near 16 and an absolute
+        interval is not Gaussian (the estimate is a scaled chi-squared).
+
+    Raises
+    ------
+    ValidationError
+        If ``order`` is not a frame result of 3 x 3 tensors with retained,
+        finite samples from at least 2 replicas, or ``n_segments`` is not a
+        positive int.
+
+    Examples
+    --------
+    Three replicas along one uniaxial direction, with ``q`` scaled by 0, 1/2
+    and 1, see ``tests/test_indices.py``; with no spread there is nothing:
+
+    >>> import numpy as np
+    >>> from polyequil.ensemble import TimeResolvedResult
+    >>> from polyequil.indices import centred_orientational_fluctuation
+    >>> from polyequil.results import SeparableAxes
+    >>> q = np.diag([-1.0, -1.0, 2.0]) / 3.0
+    >>> samples = np.array([[q, q]])  # one slice, two replicas, both aligned
+    >>> order = TimeResolvedResult(
+    ...     kind="frame", times=np.array([0.0]), mean=samples.mean(axis=1),
+    ...     standard_deviation=np.zeros((1, 3, 3)),
+    ...     standard_error=np.zeros((1, 3, 3)), replica_count=2,
+    ...     coordinates=SeparableAxes((("i", np.arange(3.0)), ("j", np.arange(3.0)))),
+    ...     metadata={}, samples=samples,
+    ... )
+    >>> centred_orientational_fluctuation(order, n_segments=100).mean.tolist()
+    [0.0]
+    """
+    q = _order_samples(order)
+    if isinstance(n_segments, bool) or not isinstance(n_segments, int | np.integer):
+        raise ValidationError(f"n_segments must be an int, got {n_segments!r}")
+    if n_segments < 1:
+        raise ValidationError(f"n_segments must be positive, got {n_segments}")
+    m = q.shape[1]
+    deviation = q - q.mean(axis=1, keepdims=True)
+    scale = S_Q_PREFACTOR * int(n_segments) * m / (m - 1)
+    contribution = scale * np.sum(deviation**2, axis=(2, 3))
+    spread = contribution.std(axis=1, ddof=1)
+    metadata = dict(order.metadata) | {
+        "quantity": "centred orientational fluctuation S_Q(0) about <Q>",
+        "normalization": S_Q_CENTRED,
+        "n_segments": int(n_segments),
+    }
+    return TimeResolvedResult(
+        kind=order.kind,
+        times=order.times,
+        mean=contribution.mean(axis=1),
+        standard_deviation=spread,
+        standard_error=spread / math.sqrt(m),
+        replica_count=m,
+        coordinates=SeparableAxes(()),
+        metadata=metadata,
+        samples=contribution,
+    )
+
+
 def paired_estimate(samples: ArrayLike, control: ArrayLike) -> Estimate:
     """Return the mean and standard error of per-parent differences.
 
@@ -735,6 +827,29 @@ def _numeric(values: ArrayLike, name: str) -> FloatArray:
     if array.dtype.kind not in "iuf":
         raise ValidationError(f"{name} must be real numbers, got {values!r}")
     return np.asarray(array, dtype=np.float64)
+
+
+def _order_samples(order: object) -> FloatArray:
+    """Return the ``(T, M, 3, 3)`` samples of an order-tensor result; validate."""
+    if not isinstance(order, TimeResolvedResult):
+        raise ValidationError(f"order must be a TimeResolvedResult, got {order!r}")
+    if order.kind != "frame":
+        raise ValidationError(
+            f"order must be evaluated frame by frame, got kind {order.kind!r}: "
+            "a window average of q before squaring removes the fluctuation"
+        )
+    if order.samples is None:
+        raise ValidationError(
+            "order has no samples; evaluate order_tensor with retain_samples=True"
+        )
+    q = np.asarray(order.samples, dtype=np.float64)
+    if q.shape[2:] != (3, 3):
+        raise ValidationError(f"order values must be (3, 3) tensors, got {q.shape[2:]}")
+    if q.shape[1] < 2:
+        raise ValidationError(f"centring needs at least 2 replicas, got {q.shape[1]}")
+    if not np.all(np.isfinite(q)):
+        raise ValidationError("order samples must be finite")
+    return q
 
 
 def _ratio_index(

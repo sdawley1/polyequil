@@ -196,6 +196,14 @@ def paired_samples(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray]:
 
 
 @st.composite
+def order_samples(draw: st.DrawFn) -> np.ndarray:
+    """Per-replica 3 x 3 tensors, shape ``(T, M, 3, 3)`` with M >= 2."""
+    shape = (draw(st.integers(1, 3)), draw(st.integers(2, 6)), 3, 3)
+    entry = st.floats(-1.0, 1.0, allow_nan=False, allow_subnormal=False)
+    return draw(hnp.arrays(np.float64, shape, elements=entry))
+
+
+@st.composite
 def equal_chain_frames(draw: st.DrawFn, min_beads: int = 3) -> ChainConfiguration:
     """Random-walk chains of one length (bond 0.97) in a drawn box, with velocities.
 

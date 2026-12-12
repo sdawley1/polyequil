@@ -6,15 +6,17 @@ import numpy as np
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
+from hypothesis.extra import numpy as hnp
 from scipy.stats import t as student_t
 from scipy.stats import ttest_rel
 
-from polyequil.conventions import DETECTION_Z
-from polyequil.ensemble import TrajectoryEnsemble
+from polyequil.conventions import DETECTION_Z, S_Q_PREFACTOR
+from polyequil.ensemble import TimeResolvedResult, TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.indices import (
     Detection,
     Estimate,
+    centred_orientational_fluctuation,
     density_index,
     detection_threshold,
     estimate_from,
@@ -24,6 +26,11 @@ from polyequil.indices import (
     wlc_normalized_msid,
 )
 from polyequil.observables import msid
+from polyequil.observables.structure import (
+    order_tensor,
+    orientational_structure_factor,
+)
+from polyequil.results import SeparableAxes
 from tests import observable_fixtures as fx
 from tests.conftest import chain_frame, frc_msid, per_chain_msid
 from tests.strategies import (
@@ -31,6 +38,7 @@ from tests.strategies import (
     detection_grids,
     estimate_arrays,
     not_real_numbers,
+    order_samples,
     paired_samples,
     small_contours,
 )
@@ -873,3 +881,183 @@ def test_paired_control_rate_is_nominal_at_sixteen_parents():
 def test_paired_estimate_refuses_bad_input(samples, control, match):
     with pytest.raises(ValidationError, match=match):
         paired_estimate(samples, control)
+
+
+# ----- centred orientational fluctuation (design section 3, item 4) -----
+
+TENSOR_AXES = SeparableAxes((("i", np.arange(3.0)), ("j", np.arange(3.0))))
+UNIAXIAL = np.diag([-1.0 / 3.0, -1.0 / 3.0, 2.0 / 3.0])
+
+
+def _order_result(samples, kind="frame"):
+    """An ensemble result of ``order_tensor`` holding the given samples."""
+    samples = np.asarray(samples, dtype=np.float64)
+    count = samples.shape[1]
+    sd = samples.std(axis=1, ddof=1) if count > 1 else None
+    times = np.arange(samples.shape[0], dtype=np.float64)
+    if kind == "window":
+        times = np.stack([times, times + 1.0], axis=1)
+    axes = TENSOR_AXES if samples.ndim == 4 else SeparableAxes((("i", np.arange(3.0)),))
+    return TimeResolvedResult(
+        kind=kind,
+        times=times,
+        mean=samples.mean(axis=1),
+        standard_deviation=sd,
+        standard_error=None if sd is None else sd / np.sqrt(count),
+        replica_count=count,
+        coordinates=axes,
+        metadata={"observable": "order_tensor"},
+        samples=samples,
+    )
+
+
+def _isotropic_order(rng, shape, n_segments):
+    """Order tensors of ``n_segments`` independent isotropic unit vectors."""
+    u = rng.normal(size=(*shape, n_segments, 3))
+    u /= np.linalg.norm(u, axis=-1, keepdims=True)
+    return np.einsum("...si,...sj->...ij", u, u) / n_segments - np.eye(3) / 3.0
+
+
+def test_centred_fluctuation_matches_hand_computation():
+    # q_i = a_i diag(-1/3, -1/3, 2/3), |diag|^2 = 2/3, a = (0, 1/2, 1):
+    # (3/10) 20 (3/2) |q_i - mean|^2 = 9 (1/6, 0, 1/6)
+    result = centred_orientational_fluctuation(
+        _order_result([[0.0 * UNIAXIAL, 0.5 * UNIAXIAL, UNIAXIAL]]), n_segments=20
+    )
+    np.testing.assert_allclose(result.samples, [[1.5, 0.0, 1.5]], atol=1e-14)
+    np.testing.assert_allclose(result.mean, [1.0], rtol=1e-14)
+    np.testing.assert_allclose(result.standard_error, [0.5], rtol=1e-14)
+    assert result.replica_count == 3
+    assert result.kind == "frame"
+
+
+def test_centred_fluctuation_of_isotropic_segments_is_one_fifth():
+    """T5: independent isotropic segments give S_Q(0) = (3/10)(2/3) = 1/5."""
+    rng = np.random.default_rng(10)
+    order = _isotropic_order(rng, (2000, 8), 50)
+    result = centred_orientational_fluctuation(_order_result(order), n_segments=50)
+    se = result.samples.std() / np.sqrt(result.samples.size)
+    assert abs(result.mean.mean() - 0.2) < 5.0 * se
+
+
+def test_centred_fluctuation_is_unbiased_for_four_replicas():
+    """The ddof = 1 trace is unbiased; the plug-in |<q>|^2 subtraction is not."""
+    rng = np.random.default_rng(11)
+    slices, replicas, sigma, n_seg = 100_000, 4, 0.1, 30
+    # five independent normal components in an orthonormal traceless basis
+    basis = np.array(
+        [
+            np.diag([1.0, -1.0, 0.0]) / np.sqrt(2.0),
+            np.diag([-1.0, -1.0, 2.0]) / np.sqrt(6.0),
+            (np.eye(3)[[0]].T @ np.eye(3)[[1]] + np.eye(3)[[1]].T @ np.eye(3)[[0]])
+            / np.sqrt(2.0),
+            (np.eye(3)[[0]].T @ np.eye(3)[[2]] + np.eye(3)[[2]].T @ np.eye(3)[[0]])
+            / np.sqrt(2.0),
+            (np.eye(3)[[1]].T @ np.eye(3)[[2]] + np.eye(3)[[2]].T @ np.eye(3)[[1]])
+            / np.sqrt(2.0),
+        ]
+    )
+    weights = rng.normal(0.0, sigma, (slices, replicas, 5)) + 0.3  # nonzero mean
+    order = np.einsum("tma,aij->tmij", weights, basis)
+    truth = S_Q_PREFACTOR * n_seg * 5 * sigma**2
+    result = centred_orientational_fluctuation(_order_result(order), n_segments=n_seg)
+    se = result.mean.std() / np.sqrt(slices)
+    assert abs(result.mean.mean() - truth) < 5.0 * se
+    plug_in = result.mean.mean() * (replicas - 1) / replicas
+    assert abs(plug_in - truth) > 20.0 * se
+
+
+@given(order_samples(), st.integers(1, 1000))
+def test_centred_fluctuation_matches_the_replica_variance(samples, n_seg):
+    result = centred_orientational_fluctuation(_order_result(samples), n_segments=n_seg)
+    expected = S_Q_PREFACTOR * n_seg * samples.var(axis=1, ddof=1).sum(axis=(-2, -1))
+    np.testing.assert_allclose(result.mean, expected, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(result.samples.mean(axis=1), result.mean, atol=1e-12)
+    assert np.all(result.samples >= 0.0)
+
+
+@given(
+    order_samples(),
+    st.integers(1, 100),
+    hnp.arrays(np.float64, (3, 3), elements=st.floats(-1.0, 1.0)),
+    st.randoms(use_true_random=False),
+)
+def test_centred_fluctuation_ignores_the_mean_order_and_the_frame(
+    samples, n_seg, shift, random
+):
+    result = centred_orientational_fluctuation(_order_result(samples), n_segments=n_seg)
+    shifted = centred_orientational_fluctuation(
+        _order_result(samples + shift), n_segments=n_seg
+    )
+    np.testing.assert_allclose(shifted.samples, result.samples, atol=1e-9)
+    rotation, _ = np.linalg.qr(np.array(random.sample(range(1, 100), 9)).reshape(3, 3))
+    rotated = np.einsum("ij,tmjk,lk->tmil", rotation, samples, rotation)
+    turned = centred_orientational_fluctuation(_order_result(rotated), n_segments=n_seg)
+    np.testing.assert_allclose(turned.samples, result.samples, atol=1e-9)
+    order = list(range(samples.shape[1]))
+    random.shuffle(order)
+    permuted = centred_orientational_fluctuation(
+        _order_result(samples[:, order]), n_segments=n_seg
+    )
+    np.testing.assert_allclose(permuted.samples, result.samples[:, order], atol=1e-12)
+
+
+def test_centred_fluctuation_agrees_with_the_structure_factor(tmp_path):
+    """Per replica, S_Q(0) = (3/10) N_seg |q|^2, so centring removes M/(M-1) of it."""
+    from tests.conftest import write_trajectory
+
+    paths = [
+        write_trajectory(tmp_path / f"r{k}.h5", seed=k, root_seed=k) for k in range(4)
+    ]
+    ensemble = TrajectoryEnsemble(paths)
+    order = ensemble.evaluate(order_tensor, retain_samples=True)
+    s_q = ensemble.evaluate(
+        orientational_structure_factor, retain_samples=True, k_max=0.0
+    )
+    n_seg = ensemble.topology.pairs_at_separation(1)[0].size
+    result = centred_orientational_fluctuation(order, n_segments=n_seg)
+    mean_order = order.mean
+    m = order.replica_count
+    expected = (
+        m
+        / (m - 1)
+        * (s_q.mean[:, 0] - S_Q_PREFACTOR * n_seg * np.sum(mean_order**2, axis=(1, 2)))
+    )
+    np.testing.assert_allclose(result.mean, expected, rtol=1e-10)
+    np.testing.assert_array_equal(result.times, order.times)
+    estimate = estimate_from(result)
+    np.testing.assert_array_equal(estimate.value, result.mean)
+
+
+def _without_samples():
+    order = _order_result(np.zeros((1, 2, 3, 3)))
+    return TimeResolvedResult(
+        kind=order.kind,
+        times=order.times,
+        mean=order.mean,
+        standard_deviation=order.standard_deviation,
+        standard_error=order.standard_error,
+        replica_count=order.replica_count,
+        coordinates=order.coordinates,
+        metadata={},
+    )
+
+
+@pytest.mark.parametrize(
+    ("make", "n_segments", "match"),
+    [
+        (lambda: "not a result", 10, "TimeResolvedResult"),
+        (_without_samples, 10, "retain_samples"),
+        (lambda: _order_result(np.zeros((1, 2, 3, 3)), kind="window"), 10, "frame"),
+        (lambda: _order_result(np.zeros((1, 2, 3))), 10, r"\(3, 3\)"),
+        (lambda: _order_result(np.zeros((1, 1, 3, 3))), 10, "at least 2 replicas"),
+        (lambda: _order_result(np.full((1, 2, 3, 3), np.nan)), 10, "finite"),
+        (lambda: _order_result(np.zeros((1, 2, 3, 3))), 0, "n_segments"),
+        (lambda: _order_result(np.zeros((1, 2, 3, 3))), True, "n_segments"),
+        (lambda: _order_result(np.zeros((1, 2, 3, 3))), 2.5, "n_segments"),
+    ],
+)
+def test_centred_fluctuation_refuses_bad_input(make, n_segments, match):
+    order = make()
+    with pytest.raises(ValidationError, match=match):
+        centred_orientational_fluctuation(order, n_segments=n_segments)
