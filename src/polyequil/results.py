@@ -51,11 +51,13 @@ class Coordinates(ABC):
         """Raise :class:`ValidationError` unless these coordinates fit ``shape``."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SeparableAxes(Coordinates):
     """A rectilinear grid: one bin-centre array per axis, optional bin edges.
 
     Zero axes describe a scalar; one axis a binned function such as MSID(n).
+    Two grids are equal when their names, centres and edges are exactly
+    equal; they are not hashable.
     """
 
     axes: tuple[tuple[str, FloatArray], ...] = ()
@@ -92,14 +94,26 @@ class SeparableAxes(Coordinates):
         """Return the bin edges for ``name``, or ``None`` when none were given."""
         return next((values for axis, values in self.edges if axis == name), None)
 
+    def __eq__(self, other: object) -> bool:
+        """Return whether names, centres and edges are exactly equal."""
+        if not isinstance(other, SeparableAxes):
+            return NotImplemented
+        return _coordinates_reason(self, other) is None
+
+    __hash__ = None  # type: ignore[assignment]
+
     def __reduce__(self) -> tuple[Any, ...]:
         """Rebuild through the constructor so arrays come back read-only."""
         return (type(self), (self.axes, self.edges))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class PointSet(Coordinates):
-    """``n`` scattered coordinates with named components; values axis 0 is ``n``."""
+    """``n`` scattered coordinates with named components; values axis 0 is ``n``.
+
+    Two point sets are equal when their points, component names and name are
+    exactly equal; they are not hashable.
+    """
 
     points: FloatArray
     components: tuple[str, ...]
@@ -129,12 +143,20 @@ class PointSet(Coordinates):
                 f"{self.points.shape[0]} points"
             )
 
+    def __eq__(self, other: object) -> bool:
+        """Return whether points, component names and name are exactly equal."""
+        if not isinstance(other, PointSet):
+            return NotImplemented
+        return _coordinates_reason(self, other) is None
+
+    __hash__ = None  # type: ignore[assignment]
+
     def __reduce__(self) -> tuple[Any, ...]:
         """Rebuild through the constructor so arrays come back read-only."""
         return (type(self), (self.points, self.components, self.name))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ObservableResult:
     """One task's value of an observable, with its coordinates.
 
@@ -142,7 +164,9 @@ class ObservableResult:
     so an undefined result stays visible in the ensemble mean. ``convention``
     holds exactly what must match for averaging to be valid (normalization,
     estimator, units, binning) and is compared across tasks. ``auxiliary`` and
-    ``provenance`` are task-specific, never compared, and never averaged.
+    ``provenance`` are task-specific, never compared across tasks, and never
+    averaged. ``==`` compares every field exactly (values with dtype and
+    shape, NaN matching NaN in the same place); results are not hashable.
     """
 
     values: NDArray[Any]
@@ -163,6 +187,17 @@ class ObservableResult:
         for name in ("convention", "auxiliary", "provenance"):
             frozen = freeze_mapping(getattr(self, name), role=f"observable {name}")
             object.__setattr__(self, name, frozen)
+
+    def __eq__(self, other: object) -> bool:
+        """Return whether every field is exactly equal, NaN matching NaN."""
+        if not isinstance(other, ObservableResult):
+            return NotImplemented
+        return self.coordinates == other.coordinates and all(
+            metadata_equal(getattr(self, name), getattr(other, name))
+            for name in ("values", "convention", "auxiliary", "provenance")
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
     def __reduce__(self) -> tuple[Any, ...]:
         """Rebuild through the constructor when crossing a process boundary.
@@ -247,7 +282,12 @@ def _frozen_coordinate(values: ArrayLike, name: str, *, ndim: int) -> FloatArray
 def _equal_array(left: NDArray[Any], right: NDArray[Any]) -> bool:
     """Exact equality treating NaNs in identical positions as equal."""
     if left.dtype.kind in "fc" and right.dtype.kind in "fc":
-        return bool(np.array_equal(left, right, equal_nan=True))
+        # Real and imaginary parts apart: equal_nan would match any complex
+        # NaNs (complex(nan, 1) == complex(nan, 2)).
+        return bool(
+            np.array_equal(left.real, right.real, equal_nan=True)
+            and np.array_equal(np.imag(left), np.imag(right), equal_nan=True)
+        )
     return bool(np.array_equal(left, right))
 
 

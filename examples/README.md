@@ -64,3 +64,20 @@ separations follow the shortest chain in the data, so no setting depends on
 N = 20.
 
 `tests/test_examples.py` runs this script on every `uv run pytest` and in CI.
+
+## `tutorial.ipynb`: a guided tour
+
+A notebook that walks through the package on the same three replicas,
+loaded with `polyequil.reference.reference_ensemble`: local diagnostics
+against time, block averaging inside one replica and the replica
+consistency check, S(k) and its small-k limit, and the orientational
+fluctuation S_Q(0) with the mean order tensor. It explains why the two
+indices need a response simulation (κ_T, χ) that the notebook cannot run.
+
+```bash
+uv sync --extra plot
+uv run --with jupyterlab jupyter lab examples/tutorial.ipynb   # about 10 s to run
+```
+
+It is committed without outputs; `tests/test_tutorial.py` checks that and
+runs its code cells on every `uv run pytest`. See `docs/tutorial.md`.
