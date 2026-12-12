@@ -453,8 +453,9 @@ def chain_relaxation_time(
     ``conventions.CHAIN_RELAXATION_TIME``: the rising crossing of g3, the
     mean-squared displacement of the chain centres, through the chain's own
     size, per replica, in one window. With the system's drift subtracted (the
-    default of :func:`~polyequil.observables.msd`) g3 of C chains is
-    (1 - 1/C) of theirs, so tau* is longer by about 1/C; not corrected.
+    default of :func:`~polyequil.observables.dynamics.msd`) g3 of C chains is
+    (1 - 1/C) of theirs, so tau* is longer by about 1/(alpha C), alpha the
+    local log-log slope of g3 (1/C when diffusive); not corrected.
 
     Parameters
     ----------
@@ -539,7 +540,10 @@ def end_to_end_relaxation_time(
         Index of the window; default 0.
     interpolation : str, optional
         Default ``"log-linear"``: near 1/e the first Rouse mode carries
-        99.98 % of C_ee, and one exponential is exact in it.
+        99.98 % of C_ee, and one exponential is exact in it. A log
+        interpolation refuses a bracket with C_ee <= 0, so one noisy replica
+        on a coarse grid stops the call: keep the lags around tau_ee no
+        coarser than a ratio of about 1.5.
 
     Returns
     -------

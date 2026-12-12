@@ -10,6 +10,11 @@ across-replica standard error of S0 is honest: it carries the shell-to-shell
 covariance and the fit error without any further modelling. The same fit
 applied to S_Q(k > 0) cross-checks the direct S_Q(0).
 
+How S0 depends on k_fit is measured by :func:`small_k_scan` (S0 and a at
+several k_fit from one evaluation, ``conventions.SMALL_K_SCAN``) and
+:func:`small_k_sensitivity` (the paired shift of each replica's S0 from the
+smallest k_fit, ``conventions.SMALL_K_SENSITIVITY``).
+
 Sam Dawley
 10/2026
 """
@@ -84,7 +89,12 @@ class SmallKSensitivity:
         exactly (0, 0) at the reference.
     significant : ArrayLike
         Bool (T, K): where ``abs(shift)`` exceeds ``critical_value`` times its
-        error. A shift that grows with k_fit is a term beyond k^2.
+        error. A shift that grows with k_fit beyond its paired errors is a
+        term beyond k^2. An unflagged k_fit is not shown to be unbiased: the
+        test detects only shifts above :attr:`detectable_shift`. Each flag is
+        one test at ``DETECTION_Z``, not corrected for the (K - 1) T
+        comparisons; the shifts share k_ref, so they are positively correlated
+        and equal signs across k_fit are expected by chance.
     spread : ArrayLike
         (T,): max - min over k_fit of the mean S0. Descriptive only: a range
         over correlated fits grows with noise and has no error bar; judge each
@@ -166,6 +176,15 @@ class SmallKSensitivity:
             raise ValidationError(
                 f"convention must be a non-empty str, got {self.convention!r}"
             )
+
+    @property
+    def detectable_shift(self) -> FloatArray:
+        """Return the smallest shift the rule flags, (T, K).
+
+        ``critical_value * shift.error``: compare it with ``s0.error`` before
+        widening the fit, since a bias of S0 below it goes unflagged.
+        """
+        return np.asarray(self.critical_value * self.shift.error, dtype=np.float64)
 
     def __eq__(self, other: object) -> bool:
         """Return whether every field is equal, NaN matching NaN."""
@@ -480,6 +499,18 @@ def small_k_sensitivity(
     with k_fit (``conventions.SMALL_K_SENSITIVITY``). The default reference is
     the smallest k_fit: fewest shells, so the noisiest fit but the least
     biased.
+
+    The reported sensitivity is the shift with its error. A flag is a strict
+    detection rule, so its absence does not license a larger k_fit: the rule
+    detects only shifts above ``detectable_shift`` (``critical_value`` times
+    the paired error, which the noisy reference dominates), and an S0 several
+    of its own standard errors off can go unflagged; compare
+    ``detectable_shift`` with ``s0.error``. The shift is relative to k_ref,
+    itself slightly biased, not to the true S0. Each flag is one test per
+    k_fit and time slice, not corrected for the (K - 1) T comparisons; the
+    shifts share k_ref and are positively correlated, so equal signs across
+    k_fit are expected by chance, and with one frame per replica false flags
+    lean negative, the sign a positive k^4 term gives.
 
     Parameters
     ----------

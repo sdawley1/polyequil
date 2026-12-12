@@ -335,6 +335,10 @@ def test_sensitivity_hand_case():
     assert (got.reference, got.replica_count) == (0, 3)
     assert got.convention == SMALL_K_SENSITIVITY
     np.testing.assert_array_equal(got.k_fit, [0.7, 1.1, 1.5])
+    np.testing.assert_allclose(
+        got.detectable_shift, critical_value(3) * got.shift.error, rtol=1e-15
+    )
+    assert got.detectable_shift.shape == (1, 3)
     other = small_k_sensitivity(_scan_result(HAND_S0), reference=2)
     np.testing.assert_allclose(other.shift.value, [[-1.5, -1.0, 0.0]], rtol=1e-12)
 

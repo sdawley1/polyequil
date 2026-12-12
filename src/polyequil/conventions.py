@@ -156,7 +156,9 @@ CROSSING_TIME: str = (
     "M >= 2; it is the mean of the replicas' crossings, which differs from the "
     "crossing of the mean curve at second order in the replica noise; the "
     "interpolation error is the same in every replica, so it is not in the "
-    "standard error: the bracketing lags bound it"
+    "standard error: the bracketing lags bound it; on a noisy curve the first "
+    "crossing is a first-passage time, early when replicas recross "
+    "(crossing_count > 1), and more so the denser the lags"
 )
 END_TO_END_RELAXATION_LEVEL: float = 0.36787944117144233  # exp(-1)
 CHAIN_RELAXATION_TIME: str = (
@@ -164,7 +166,8 @@ CHAIN_RELAXATION_TIME: str = (
     "(MSD_KINDS, MSD) and <R_g^2> the same replica's mean over chains and over "
     "the frames of the same window; with the system's centre of mass subtracted "
     "g3 is (1 - 1/C) of the chains' own for C independent chains, so tau* is "
-    "longer by about 1/C, not corrected; a Rouse chain of N beads has tau* = "
+    "longer by about 1/(alpha C), alpha the local log-log slope of g3 (1/C "
+    "when diffusive), not corrected; a Rouse chain of N beads has tau* = "
     "tau_R (N^2 - 1) sin^2(pi / 2N) / 3, which tends to (pi^2 / 12) tau_R"
 )
 END_TO_END_RELAXATION_TIME: str = (
@@ -332,7 +335,13 @@ SMALL_K_SENSITIVITY: str = (
     "beyond k^2; significant where |shift| exceeds the two-sided t_(M-1) "
     "quantile at DETECTION_Z (POWER_ANALYSIS) times that error; spread = max - "
     "min over k_fit of the mean S0, descriptive only: a range over correlated "
-    "fits grows with noise and has no error bar"
+    "fits grows with noise and has no error bar; the shift with its error is "
+    "the reported sensitivity, and an unflagged k_fit is not shown to be "
+    "unbiased: the smallest detectable shift is the quantile times the paired "
+    "error, to compare with the error of S0; the shift is relative to k_ref, "
+    "not to the true S0; one test per k_fit and time slice, not corrected for "
+    "the (K - 1) T comparisons, and the shifts share k_ref, so they are "
+    "positively correlated and equal signs are expected by chance"
 )
 
 # ----- equilibrium indices (k_B = 1, LJ units) -----

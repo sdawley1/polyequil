@@ -96,8 +96,10 @@ version and date.
 - `small_k_scan` fits S0 and a at several k_fit from one evaluation of the
   shells, and `small_k_sensitivity` (type `SmallKSensitivity`) reports S0 per
   k_fit with its across-replica error and the paired shift from the smallest
-  k_fit, flagged where it exceeds the t_(M-1) quantile at `DETECTION_Z`;
-  conventions `SMALL_K_SCAN` and `SMALL_K_SENSITIVITY` (WP5, #PR).
+  k_fit, flagged where it exceeds the t_(M-1) quantile at `DETECTION_Z`,
+  with the smallest shift that rule detects (`detectable_shift`), since an
+  unflagged k_fit is not shown to be unbiased; conventions `SMALL_K_SCAN` and
+  `SMALL_K_SENSITIVITY` (WP5, #PR).
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)
   is branched twice at lambda = 0 (zero0, the reference, and zero1, the
