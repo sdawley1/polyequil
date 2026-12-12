@@ -151,6 +151,18 @@ INDEX_ERROR_PROPAGATION: str = (
     "first order, independent errors in numerator and response"
 )
 
+# ----- detection of preparation artifacts (docs/design.md section 2) -----
+DETECTION_Z: float = 3.0  # standard errors a diagnostic must differ by
+DETECTION_SCORE: str = (
+    "z = |d(lambda) - d_ref| / sqrt(se^2 + se_ref^2), the artifact and reference "
+    "replica sets independent"
+)
+DETECTION_THRESHOLD: str = (
+    "lambda* = smallest tested lambda > 0 from which every larger tested lambda "
+    "has z > z*; inf if the largest is not detected; NaN where the lambda = 0 "
+    "control has z > z* (a false positive)"
+)
+
 # ----- responses measured on finished productions -----
 # A response run has the thermostat of the production it branches from. The
 # kinetic temperature averaged over all runs of a set may differ from the

@@ -1,3 +1,4 @@
+import math
 from decimal import Decimal, localcontext
 
 import numpy as np
@@ -10,6 +11,7 @@ from polyequil.errors import ValidationError
 from polyequil.indices import (
     Estimate,
     density_index,
+    detection_threshold,
     estimate_from,
     normalized_msid,
     orientational_index,
@@ -18,7 +20,12 @@ from polyequil.indices import (
 from polyequil.observables import msid
 from tests import observable_fixtures as fx
 from tests.conftest import chain_frame, frc_msid, per_chain_msid
-from tests.strategies import contours, not_real_numbers, small_contours
+from tests.strategies import (
+    contours,
+    detection_grids,
+    not_real_numbers,
+    small_contours,
+)
 
 positive = st.floats(1e-3, 1e3, allow_nan=False, allow_infinity=False)
 # Relative errors: exactly zero, or far enough above the subnormal range that
@@ -280,3 +287,201 @@ def test_scalar_inputs_that_are_not_real_numbers_raise_validation_error(value):
         orientational_index(Estimate(0.2, 0.0), temperature=value, chi=Estimate(0.1, 0))
     with pytest.raises(ValidationError):
         normalized_msid([1.0], [1], contour_per_bond=value, kuhn_length=1.0)
+
+
+# ----- detection_threshold (WP8) -----
+
+
+def _detect(grid, z=3.0):
+    """Run detection_threshold on a ``detection_grids`` draw."""
+    diagnostics = [
+        Estimate(v, e) for v, e in zip(grid["values"], grid["errors"], strict=True)
+    ]
+    reference = Estimate(grid["reference_value"], grid["reference_error"])
+    return detection_threshold(
+        diagnostics, grid["amplitudes"], reference=reference, z=z
+    )
+
+
+def _grid(amplitudes, values, error=1.0, reference=0.0):
+    """Diagnostics with one error, against an exact reference value."""
+    diagnostics = [Estimate(v, error) for v in values]
+    return detection_threshold(
+        diagnostics, amplitudes, reference=Estimate(reference, 0.0)
+    )
+
+
+def test_detection_score_matches_hand_computation():
+    result = detection_threshold(
+        [Estimate(0.1, 0.03), Estimate(0.5, 0.04)],
+        [0.0, 0.2],
+        reference=Estimate(0.0, 0.03),
+    )
+    np.testing.assert_allclose(result.z, [0.1 / np.hypot(0.03, 0.03), 0.5 / 0.05])
+    assert result.detected.tolist() == [False, True]
+    assert float(result.lambda_star) == 0.2
+    assert not result.false_positive
+
+
+def test_lambda_star_is_the_first_level_of_the_detected_tail():
+    result = _grid([0.0, 0.1, 0.2, 0.4], [0.0, 2.0, 4.0, 8.0])
+    assert float(result.lambda_star) == 0.2
+
+
+def test_lambda_star_skips_a_detection_that_a_larger_level_loses():
+    result = _grid([0.0, 0.1, 0.2, 0.4], [0.0, 4.0, 2.0, 8.0])
+    assert result.detected.tolist() == [False, True, False, True]
+    assert float(result.lambda_star) == 0.4
+
+
+def test_lambda_star_is_infinite_when_the_largest_level_is_not_detected():
+    result = _grid([0.0, 0.1, 0.2], [0.0, 4.0, 1.0])
+    assert float(result.lambda_star) == np.inf
+
+
+def test_a_detected_control_is_a_false_positive_with_undefined_lambda_star():
+    values = [np.array([0.0, 5.0]), np.array([4.0, 5.0]), np.array([8.0, 8.0])]
+    result = _grid([0.0, 0.1, 0.2], values)
+    assert result.false_positive.tolist() == [False, True]
+    assert result.lambda_star[0] == 0.1
+    assert np.isnan(result.lambda_star[1])
+
+
+def test_detection_inputs_in_any_order_are_sorted_by_amplitude():
+    result = _grid([0.4, 0.0, 0.2, 0.1], [8.0, 0.0, 4.0, 2.0])
+    assert result.amplitudes.tolist() == [0.0, 0.1, 0.2, 0.4]
+    assert result.detected.tolist() == [False, False, True, True]
+    assert float(result.lambda_star) == 0.2
+
+
+def test_detection_result_is_read_only():
+    result = _grid([0.0, 0.1], [0.0, 4.0])
+    for array in (result.amplitudes, result.z, result.detected, result.lambda_star):
+        with pytest.raises(ValueError, match="read-only"):
+            array[...] = 0
+
+
+@pytest.mark.parametrize(
+    ("amplitudes", "match"),
+    [
+        ([0.1, 0.2], "control"),
+        ([0.0, 0.0], "distinct"),
+        ([0.0, -0.1], "non-negative"),
+        ([0.0, np.inf], "finite"),
+        ([[0.0, 0.1]], "1-D"),
+        (["0", "0.1"], "real numbers"),
+    ],
+)
+def test_detection_refuses_bad_amplitudes(amplitudes, match):
+    with pytest.raises(ValidationError, match=match):
+        detection_threshold(
+            [Estimate(0.0, 1.0), Estimate(1.0, 1.0)],
+            amplitudes,
+            reference=Estimate(0.0, 1.0),
+        )
+
+
+def test_detection_refuses_a_control_alone():
+    with pytest.raises(ValidationError, match="level above 0"):
+        detection_threshold([Estimate(0.0, 1.0)], [0.0], reference=Estimate(0.0, 1.0))
+
+
+def test_detection_refuses_a_count_mismatch():
+    with pytest.raises(ValidationError, match="3 diagnostics for 2 amplitudes"):
+        detection_threshold(
+            [Estimate(0.0, 1.0)] * 3, [0.0, 0.1], reference=Estimate(0.0, 1.0)
+        )
+
+
+def test_detection_refuses_shapes_that_do_not_broadcast():
+    with pytest.raises(ValidationError, match="broadcast"):
+        detection_threshold(
+            [Estimate([0.0, 1.0], 1.0), Estimate([0.0, 1.0, 2.0], 1.0)],
+            [0.0, 0.1],
+            reference=Estimate(0.0, 1.0),
+        )
+
+
+def test_detection_refuses_a_zero_combined_error():
+    with pytest.raises(ValidationError, match="combined standard error"):
+        detection_threshold(
+            [Estimate(0.0, 0.0), Estimate(1.0, 1.0)],
+            [0.0, 0.1],
+            reference=Estimate(0.0, 0.0),
+        )
+
+
+@pytest.mark.parametrize("z", [0.0, -3.0, np.nan, np.inf, "3"])
+def test_detection_refuses_a_bad_z(z):
+    with pytest.raises(ValidationError, match="z"):
+        detection_threshold(
+            [Estimate(0.0, 1.0), Estimate(1.0, 1.0)],
+            [0.0, 0.1],
+            reference=Estimate(0.0, 1.0),
+            z=z,
+        )
+
+
+@given(detection_grids())
+def test_lambda_star_is_a_tested_level_infinity_or_nan_where_the_control_fires(grid):
+    result = _detect(grid)
+    star = result.lambda_star
+    tested = np.isin(star, result.amplitudes[1:])
+    assert np.all(tested | np.isinf(star) | np.isnan(star))
+    np.testing.assert_array_equal(np.isnan(star), result.false_positive)
+    # Every level from lambda* up is detected; the one below it is not.
+    for t in np.flatnonzero(tested):
+        k = int(np.flatnonzero(result.amplitudes == star[t])[0])
+        assert result.detected[k:, t].all()
+        assert k == 1 or not result.detected[k - 1, t]
+
+
+@given(detection_grids(), st.floats(-1e3, 1e3), st.floats(1e-2, 1e2))
+def test_detection_is_unchanged_by_shifting_and_scaling_the_diagnostic(
+    grid, shift, scale
+):
+    moved = dict(grid)
+    for key in ("values", "reference_value"):
+        moved[key] = (grid[key] + shift) * scale
+    for key in ("errors", "reference_error"):
+        moved[key] = grid[key] * scale
+    before, after = _detect(grid), _detect(moved)
+    np.testing.assert_allclose(after.z, before.z, rtol=1e-6, atol=1e-6)
+    # Rounding can tip a score sitting exactly at z; compare away from it.
+    clear = np.abs(before.z - 3.0) > 1e-6
+    np.testing.assert_array_equal(after.detected[clear], before.detected[clear])
+
+
+@given(detection_grids(), st.floats(0.5, 3.0), st.floats(0.0, 3.0))
+def test_raising_z_never_lowers_lambda_star(grid, z, extra):
+    low, high = _detect(grid, z), _detect(grid, z + extra)
+    both = ~np.isnan(low.lambda_star) & ~np.isnan(high.lambda_star)
+    assert np.all(high.lambda_star[both] >= low.lambda_star[both])
+    assert np.all(high.false_positive <= low.false_positive)
+
+
+@given(detection_grids(), st.randoms(use_true_random=False))
+def test_detection_does_not_depend_on_input_order(grid, random):
+    order = list(range(grid["amplitudes"].size))
+    random.shuffle(order)
+    shuffled = dict(grid)
+    for key in ("amplitudes", "values", "errors"):
+        shuffled[key] = grid[key][order]
+    before, after = _detect(grid), _detect(shuffled)
+    np.testing.assert_array_equal(after.amplitudes, before.amplitudes)
+    np.testing.assert_array_equal(after.z, before.z)
+    np.testing.assert_array_equal(after.lambda_star, before.lambda_star)
+
+
+def test_false_positive_rate_at_the_control_matches_the_normal_tail():
+    """WP8 acceptance: at lambda = 0 the control fires at the nominal rate."""
+    rng = np.random.default_rng(8)
+    slices, z = 400_000, 3.0
+    reference = Estimate(rng.normal(0.0, 0.03, slices), 0.03)
+    control = Estimate(rng.normal(0.0, 0.04, slices), 0.04)
+    far = Estimate(np.full(slices, 10.0), 0.04)
+    result = detection_threshold([control, far], [0.0, 0.5], reference=reference, z=z)
+    nominal = math.erfc(z / math.sqrt(2.0))  # two-sided normal tail
+    sigma = math.sqrt(nominal * (1.0 - nominal) / slices)
+    assert abs(result.false_positive.mean() - nominal) < 4.0 * sigma
+    np.testing.assert_array_equal(np.isnan(result.lambda_star), result.false_positive)

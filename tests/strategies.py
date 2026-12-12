@@ -134,3 +134,32 @@ def run_sets(draw: st.DrawFn) -> dict[str, Any]:
         "timestep": draw(st.sampled_from([0.002, 0.005, 0.01])),
         "damping": draw(st.sampled_from([None, 0.5, 2.0])),
     }
+
+
+@st.composite
+def detection_grids(draw: st.DrawFn) -> dict[str, np.ndarray]:
+    """A lambda grid with diagnostics and a reference, for ``detection_threshold``.
+
+    Two to five distinct amplitudes including the control 0, in drawn order,
+    each with one to four time slices; values in [-10, 10] and standard errors
+    in [0.01, 1], so every combined error is positive.
+    """
+    levels = draw(
+        st.lists(
+            st.sampled_from([0.05, 0.1, 0.2, 0.4, 0.8, 1.6]),
+            min_size=1,
+            max_size=4,
+            unique=True,
+        )
+    )
+    amplitudes = np.array(draw(st.permutations([0.0, *levels])))
+    shape = (amplitudes.size, draw(st.integers(1, 4)))
+    value = st.floats(-10.0, 10.0, allow_nan=False, allow_subnormal=False)
+    error = st.floats(0.01, 1.0)
+    return {
+        "amplitudes": amplitudes,
+        "values": draw(hnp.arrays(np.float64, shape, elements=value)),
+        "errors": draw(hnp.arrays(np.float64, shape, elements=error)),
+        "reference_value": draw(hnp.arrays(np.float64, shape[1:], elements=value)),
+        "reference_error": draw(hnp.arrays(np.float64, shape[1:], elements=error)),
+    }

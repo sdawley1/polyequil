@@ -28,7 +28,7 @@ from polyequil.errors import (
     ValidationError,
 )
 from polyequil.execution import ExecutionPolicy
-from polyequil.indices import Estimate
+from polyequil.indices import Detection, Estimate
 from polyequil.results import ObservableResult, PointSet, SeparableAxes
 from polyequil.topology import ChainTopology, linear_chains
 from polyequil.trajectory import FrameRef, Trajectory, TrajectoryWindow, WindowData
@@ -39,6 +39,7 @@ __all__ = [
     "Box",
     "ChainConfiguration",
     "ChainTopology",
+    "Detection",
     "EnsembleError",
     "Estimate",
     "ExecutionPolicy",

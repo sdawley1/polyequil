@@ -11,7 +11,10 @@ treating the two sides as independent.
 
 The module also holds the normalized MSID and its worm-like-chain reference
 (``conventions.MSID_NORMALIZATION``, ``conventions.WLC_NORMALIZED_MSID``),
-which, like the indices, act on results rather than on frames.
+which, like the indices, act on results rather than on frames, and
+:func:`detection_threshold`, the smallest artifact amplitude lambda* at which a
+diagnostic departs from its equilibrium reference (``docs/design.md``
+section 2; ``conventions.DETECTION_THRESHOLD``).
 
 Sam Dawley
 10/2026
@@ -22,6 +25,7 @@ Sam Dawley
 # ============================================================
 
 # ----- standard library -----
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +34,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
+from polyequil.conventions import DETECTION_Z
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
 
@@ -47,6 +52,7 @@ WLC_SERIES_BELOW: float = 1e-3
 # ============================================================
 
 FloatArray = NDArray[np.float64]
+BoolArray = NDArray[np.bool_]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -99,6 +105,45 @@ class Estimate:
         for name, array in (("value", value), ("error", error)):
             array.setflags(write=False)
             object.__setattr__(self, name, array)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Detection:
+    """The scores and threshold amplitude returned by :func:`detection_threshold`.
+
+    All arrays are read-only. ``L`` is the number of amplitudes and ``S`` the
+    shape of one diagnostic (e.g. one entry per time slice).
+
+    Attributes
+    ----------
+    amplitudes : FloatArray
+        Artifact amplitudes, shape (L,), ascending; ``amplitudes[0] == 0`` is
+        the control.
+    z : FloatArray
+        Score of each level against the reference, shape ``(L, *S)``
+        (``conventions.DETECTION_SCORE``).
+    detected : BoolArray
+        ``z > z_threshold``, shape ``(L, *S)``.
+    lambda_star : FloatArray
+        Shape S. A tested amplitude, or ``inf`` where the largest amplitude
+        is not detected, or NaN where the control is detected (lambda* is
+        undefined there) (``conventions.DETECTION_THRESHOLD``).
+    false_positive : BoolArray
+        ``detected[0]``: the control departs from the reference, shape S.
+    z_threshold : float
+        The number of standard errors that counts as a detection.
+    """
+
+    amplitudes: FloatArray
+    z: FloatArray
+    detected: BoolArray
+    lambda_star: FloatArray
+    false_positive: BoolArray
+    z_threshold: float
+
+    def __post_init__(self) -> None:
+        for name in ("amplitudes", "z", "detected", "lambda_star", "false_positive"):
+            getattr(self, name).setflags(write=False)
 
 
 # ============================================================
@@ -376,6 +421,99 @@ def wlc_normalized_msid(x: ArrayLike) -> FloatArray:
     return y
 
 
+def detection_threshold(
+    diagnostics: Sequence[Estimate],
+    amplitudes: ArrayLike,
+    *,
+    reference: Estimate,
+    z: float = DETECTION_Z,
+) -> Detection:
+    """Return the smallest artifact amplitude lambda* that a diagnostic detects.
+
+    Each diagnostic, measured on replicas prepared with artifact amplitude
+    lambda, is scored against the equilibrium reference as
+    ``|d - d_ref| / sqrt(se^2 + se_ref^2)`` (``conventions.DETECTION_SCORE``).
+    lambda* is the smallest tested lambda > 0 from which every larger tested
+    lambda scores above ``z``; tested levels only, without interpolation
+    (``conventions.DETECTION_THRESHOLD``). The lambda = 0 control is
+    required: where it scores above ``z`` (a false positive, at a rate of
+    about 0.27 % for z = 3 in equilibrium), lambda* is NaN.
+
+    Parameters
+    ----------
+    diagnostics : Sequence[Estimate]
+        One diagnostic per amplitude (e.g. ``X_Q`` from
+        :func:`orientational_index`), in the order of ``amplitudes``.
+    amplitudes : ArrayLike
+        Artifact amplitudes, 1-D, finite, non-negative and distinct, in any
+        order; must contain 0 (the control) and a level above 0.
+    reference : Estimate
+        The diagnostic of the equilibrium reference, from replicas independent
+        of those of ``diagnostics``; broadcastable against each of them.
+    z : float, optional
+        Standard errors that count as a detection (default
+        ``conventions.DETECTION_Z`` = 3).
+
+    Returns
+    -------
+    Detection
+        Sorted amplitudes, scores, detections, lambda* (``inf`` where the
+        largest amplitude is not detected, NaN where the control is) and the
+        false positives.
+
+    Raises
+    ------
+    ValidationError
+        If ``amplitudes`` is not as described, its length differs from that
+        of ``diagnostics``, the diagnostics and the reference do not
+        broadcast, any combined standard error is zero, or ``z`` is not
+        positive and finite.
+
+    Examples
+    --------
+    An orientational index at four amplitudes, two time slices, against
+    ``X_Q = 0 +/- 0.01``. In the second slice, lambda = 0.1 departs but 0.2
+    does not, so lambda* is the start of the detected tail, 0.4:
+
+    >>> from polyequil.indices import Estimate, detection_threshold
+    >>> result = detection_threshold(
+    ...     [Estimate([0.00, 0.01], 0.02), Estimate([0.03, 0.08], 0.02),
+    ...      Estimate([0.09, 0.05], 0.02), Estimate([0.20, 0.15], 0.02)],
+    ...     [0.0, 0.1, 0.2, 0.4],
+    ...     reference=Estimate(0.0, 0.01),
+    ... )
+    >>> result.lambda_star.tolist(), result.false_positive.tolist()
+    ([0.2, 0.4], [False, False])
+    """
+    levels = _amplitudes(amplitudes)
+    if len(diagnostics) != levels.size:
+        raise ValidationError(
+            f"{len(diagnostics)} diagnostics for {levels.size} amplitudes"
+        )
+    threshold = _positive(z, "z")
+    try:
+        shape = np.broadcast_shapes(
+            reference.value.shape, *(d.value.shape for d in diagnostics)
+        )
+    except ValueError as exc:
+        raise ValidationError(
+            "the diagnostics and the reference do not broadcast"
+        ) from exc
+    order = np.argsort(levels)
+    scores = np.empty((levels.size, *shape))
+    for row, index in enumerate(order):
+        scores[row] = _score(diagnostics[index], reference)
+    detected = scores > threshold
+    return Detection(
+        amplitudes=levels[order],
+        z=scores,
+        detected=detected,
+        lambda_star=_monotone_onset(levels[order], detected),
+        false_positive=detected[0].copy(),
+        z_threshold=threshold,
+    )
+
+
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
@@ -420,3 +558,49 @@ def _ratio_index(
         fluctuation.error / denominator, ratio * response.error / response.value
     )
     return Estimate(ratio - 1.0, error)
+
+
+def _amplitudes(amplitudes: ArrayLike) -> FloatArray:
+    """Return the artifact amplitudes; raise unless valid for detection."""
+    levels = _numeric(amplitudes, "amplitudes")
+    if levels.ndim != 1:
+        raise ValidationError(f"amplitudes must be 1-D, got shape {levels.shape}")
+    if not np.all(np.isfinite(levels)):
+        raise ValidationError(f"amplitudes must be finite, got {amplitudes!r}")
+    if np.any(levels < 0.0):
+        raise ValidationError(f"amplitudes must be non-negative, got {amplitudes!r}")
+    if np.unique(levels).size != levels.size:
+        raise ValidationError(f"amplitudes must be distinct, got {amplitudes!r}")
+    if not np.any(levels == 0.0):
+        raise ValidationError(
+            f"amplitudes must include 0, the control, got {amplitudes!r}"
+        )
+    if levels.size < 2:
+        raise ValidationError("amplitudes need a level above 0, not the control alone")
+    return levels
+
+
+def _score(diagnostic: Estimate, reference: Estimate) -> FloatArray:
+    """Return ``|d - d_ref| / sqrt(se^2 + se_ref^2)``; raise on a zero error."""
+    combined = np.hypot(diagnostic.error, reference.error)
+    if np.any(combined == 0.0):
+        raise ValidationError(
+            "a combined standard error is zero, so the score is undefined"
+        )
+    score: FloatArray = np.abs(diagnostic.value - reference.value) / combined
+    return score
+
+
+def _monotone_onset(levels: FloatArray, detected: BoolArray) -> FloatArray:
+    """Return lambda*: the first level of the detected tail; inf or NaN otherwise.
+
+    ``levels`` is ascending with the control first; ``detected`` has the
+    level axis first.
+    """
+    # tail[k] is true when level k and every larger level are detected.
+    tail = np.logical_and.accumulate(detected[::-1], axis=0)[::-1]
+    tail[0] = False  # the control is never lambda*
+    onset = np.argmax(tail, axis=0)
+    star = np.where(tail[-1], levels[onset], np.inf)
+    star[detected[0]] = np.nan
+    return star
