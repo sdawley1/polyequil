@@ -750,36 +750,6 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** none yet
 - **Fix:** pending
 
-## D-075 — output_lock lets a filesystem's lock failure escape as a traceback
-- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S6); present since `output_lock` was added (PR C)
-- **Status:** fixed
-- **Where:** src/polyequil/_run.py (`output_lock`: only BlockingIOError is caught); src/polyequil/artifact_response/driver.py (`main` catches ValidationError and FormatError only)
-- **Symptom:** on a filesystem without flock (ENOLCK on NFS, ENOSYS on Lustre), or a directory that cannot be made, `output_lock` raises a bare OSError and `polyequil-artifacts` ends with a traceback instead of naming the directory and exiting 1 (AGENTS.md rule 5).
-- **Repro:** `fcntl.flock` raising `OSError(errno.ENOLCK, ...)`: `with output_lock(out): pass` raises OSError.
-- **Impact:** an unhelpful crash on cluster filesystems; no wrong number.
-- **Regression test:** `test_regression_D075_a_lock_the_filesystem_refuses_is_a_validation_error` and the property test `test_output_lock_raises_only_validation_errors`, tests/test_run.py; `test_main_reports_an_os_error_and_exits_1`, tests/test_artifact_response_driver.py
-- **Fix:** `output_lock` converts any other OSError from making the directory, opening the lock file or locking it into a ValidationError naming the directory, and its docstring says the lock is only as good as the filesystem's flock; `driver.main` also reports an OSError of a set and exits 1.
-
-## D-084 — chi.json and kappa_T.json can hold Infinity, which is not JSON
-- **Found:** 2026-12-12, while fixing D-070 (WP8, PR C); present since the chi and kappa_T commands were added (WP7)
-- **Status:** open
-- **Where:** src/polyequil/orientational_susceptibility/estimate.py (`isotropy_z` = ±inf when the difference has zero error); src/polyequil/isothermal_compressibility/estimate.py (`_paired_t`: ±inf for a paired difference of zero spread), written by `_run.write_json` without `strict`
-- **Symptom:** the two records write the token `Infinity` or `-Infinity` in those cases, which strict JSON readers refuse.
-- **Repro:** a chi run whose two directions give a difference with zero standard error: chi.json holds `"isotropy_z": Infinity`.
-- **Impact:** those records may not be readable outside Python, in edge cases only; the numbers are right.
-- **Regression test:** none yet
-- **Fix:** pending; each command must encode its infinity as null with a status (as the artifact manifest does) and then write strict, which changes the records' format, so it is left to the owner of those commands.
-
-## D-078 — largest_admissible and apply_operator return placeholders for bad input
-- **Found:** 2026-12-12, in the standards review of the WP8 artifact runs (PR C, S1); present since they were added (PR C)
-- **Status:** fixed
-- **Where:** src/polyequil/artifact_response/driver.py (`largest_admissible`, `apply_operator`)
-- **Symptom:** `largest_admissible` returned 0.0 for an unknown operator and for NaN, and -0.3 for -0.3; `apply_operator(frame, "none", 0.3)` returned the frame unchanged (AGENTS.md rule 5: no placeholder for an undefined result).
-- **Repro:** `largest_admissible(frame, "shear", 0.3)` gives 0.0; `largest_admissible(frame, "align", nan)` gives 0.0; `apply_operator(frame, "none", 0.3) is frame`.
-- **Impact:** the pre-flight message could name a wrong limit for a bad call; the driver itself only passed valid levels, so no run was affected.
-- **Regression test:** `test_regression_D078_bad_operator_inputs_are_refused_not_placeholders` and the property test `test_largest_admissible_is_accepted_and_the_next_step_is_not`, tests/test_artifact_response_driver.py
-- **Fix:** `largest_admissible` refuses an operator outside OPERATORS and an amplitude that is not positive and finite, and raises the operator's own error if it refuses the frame at lambda = 0; `apply_operator` refuses `"none"` with an amplitude other than 0. Both have full Parameters/Returns/Raises sections.
-
 ## D-074 — a re-run reuses finished runs of another parent or set
 - **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S1); present since the driver was added (PR C)
 - **Status:** fixed
@@ -789,6 +759,16 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** wrong trajectories paired with the wrong parents, silently; every score of such a set is wrong.
 - **Regression test:** `test_regression_D074_a_finished_run_of_another_parent_is_not_reused` and the property test `test_a_run_is_reused_only_if_its_parent_and_seeds_match`, tests/test_artifact_response_driver.py
 - **Fix:** a finished run is kept only if its seeds.json records the planned parent_sha256, velocity_seed and langevin_seed; otherwise the set is refused before anything is written, naming every such run. options.json also records the resolved set path, so another set is refused by its options.
+
+## D-075 — output_lock lets a filesystem's lock failure escape as a traceback
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S6); present since `output_lock` was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/_run.py (`output_lock`: only BlockingIOError is caught); src/polyequil/artifact_response/driver.py (`main` catches ValidationError and FormatError only)
+- **Symptom:** on a filesystem without flock (ENOLCK on NFS, ENOSYS on Lustre), or a directory that cannot be made, `output_lock` raises a bare OSError and `polyequil-artifacts` ends with a traceback instead of naming the directory and exiting 1 (AGENTS.md rule 5).
+- **Repro:** `fcntl.flock` raising `OSError(errno.ENOLCK, ...)`: `with output_lock(out): pass` raises OSError.
+- **Impact:** an unhelpful crash on cluster filesystems; no wrong number.
+- **Regression test:** `test_regression_D075_a_lock_the_filesystem_refuses_is_a_validation_error` and the property test `test_output_lock_raises_only_validation_errors`, tests/test_run.py; `test_main_reports_an_os_error_and_exits_1`, tests/test_artifact_response_driver.py
+- **Fix:** `output_lock` converts any other OSError from making the directory, opening the lock file or locking it into a ValidationError naming the directory, and its docstring says the lock is only as good as the filesystem's flock; `driver.main` also reports an OSError of a set and exits 1.
 
 ## D-076 — a redone run keeps the outputs of an earlier attempt
 - **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S8); present since the driver was added (PR C)
@@ -809,6 +789,36 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a set that cannot be completed without deleting runs by hand; an errored run accepted.
 - **Regression test:** `test_regression_D077_a_run_is_finished_only_with_its_files_and_status` and the property test `test_a_run_is_finished_exactly_with_restart_data_and_staged_log`, tests/test_artifact_response_driver.py
 - **Fix:** `_finished` requires a non-empty final.restart and final.data and a log.lammps naming the three stages; `_execute` also requires LAMMPS's exit status 0 and prints it otherwise.
+
+## D-078 — largest_admissible and apply_operator return placeholders for bad input
+- **Found:** 2026-12-12, in the standards review of the WP8 artifact runs (PR C, S1); present since they were added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`largest_admissible`, `apply_operator`)
+- **Symptom:** `largest_admissible` returned 0.0 for an unknown operator and for NaN, and -0.3 for -0.3; `apply_operator(frame, "none", 0.3)` returned the frame unchanged (AGENTS.md rule 5: no placeholder for an undefined result).
+- **Repro:** `largest_admissible(frame, "shear", 0.3)` gives 0.0; `largest_admissible(frame, "align", nan)` gives 0.0; `apply_operator(frame, "none", 0.3) is frame`.
+- **Impact:** the pre-flight message could name a wrong limit for a bad call; the driver itself only passed valid levels, so no run was affected.
+- **Regression test:** `test_regression_D078_bad_operator_inputs_are_refused_not_placeholders` and the property test `test_largest_admissible_is_accepted_and_the_next_step_is_not`, tests/test_artifact_response_driver.py
+- **Fix:** `largest_admissible` refuses an operator outside OPERATORS and an amplitude that is not positive and finite, and raises the operator's own error if it refuses the frame at lambda = 0; `apply_operator` refuses `"none"` with an amplitude other than 0. Both have full Parameters/Returns/Raises sections.
+
+## D-079 — the relaxation cap quenches every branch and does not scale with the timestep
+- **Found:** 2026-12-12, in the science review of the WP8 artifact runs (PR C, F4); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`CAP = 0.01` sigma per step, `--cap`, `relaxation_summary`); conventions.ARTIFACT_RELAXATION; the driver docstring ("0.01 keeps every branch below T = 1.04")
+- **Symptom:** the cap of 0.01 sigma per step is a speed of 1 sigma / tau at dt = 0.01, below the thermal rms speed (1.73 at T = 1), so every branch, lambda = 0 included, was quenched to T = 0.17 in the capped stage; nothing recorded the lowest temperature, so the peak-temperature check could not see it, and the docstring presented the cap as the one that avoids a thermal shock. At dt = 0.005 (the attractive models) the same cap halved the speed limit.
+- **Repro:** the pilot logs at cap 0.01 and dt = 0.01: the capped stage's lowest T is 0.17 in every run, lambda = 0 included; the same `--cap 0.01` on a set at dt = 0.005 is a speed limit of 2 sigma / tau, twice as loose.
+- **Impact:** every branch starts its free stage far from the production's temperature; near T_g (attractive models) a quench of that depth could change the structure the branches start from. The relaxation is recorded as gentler than it is.
+- **Regression test:** `test_regression_D079_the_cap_is_a_speed_and_the_quench_is_recorded` and the property test `test_the_cap_per_step_is_the_speed_times_the_timestep`, tests/test_artifact_response_driver.py
+- **Fix:** the cap is a speed, `--cap-speed` (sigma / tau, `conventions.ARTIFACT_CAP_SPEED`), passed to relax.in as speed x dt; the default, 2 sigma / tau, is the least-quenching cap of a re-pilot (1, 2, 3 sigma / tau) that kept the free stage and the production free of FENE warnings; `relaxation_summary` records `min_temperature` and the manifest pools it; zero0's end T and P are compared with the parent production (`ARTIFACT_END_CHECK`); `ARTIFACT_RELAXATION` is built from the constants.
+
+## D-080 — bonds locked by the relaxation below the FENE warning go unnoticed
+- **Found:** 2026-12-12, in the science review of the WP8 artifact runs (PR C, F2); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (the only bond check was the FENE warning, at 0.95 R0 = 1.425 sigma)
+- **Symptom:** stiffen 0.2 at k_theta = 1.5 left 3 bonds locked at 1.32 to 1.38 sigma through the whole production in 2 of 4 parents (thermal maximum 1.09 to 1.17 in clean runs), below the FENE warning, so the set was accepted. The re-pilot found the same at every stiffen level from 0.125 to 0.2, at every cap, in 1 to 3 of 8 parents, k_theta = 0 included.
+- **Repro:** the review's pilot, stiffen+0.2000 of the k_theta = 1.5 parents rep000 and rep002 at cap 0.01: longest bond 1.37 and 1.35 sigma at t = 0, still above 1.31 at every frame of 100 tau.
+- **Impact:** a second artifact (a few locked, near-broken bonds) rides along with the intended one; the stiffen levels the default list held were not the clean ones.
+- **Regression test:** `test_regression_D080_a_bond_held_beyond_the_thermal_bound_refuses_the_set` and the property test `test_long_bonds_name_exactly_the_runs_beyond_the_bound`, tests/test_artifact_response_driver.py
+- **Fix:** each run's longest bond at t = 0 and at the end of its production is recorded in the manifest (`relaxation[branch]["longest_bond"]`, in parent order), and a run beyond `conventions.ARTIFACT_BOND_BOUND` (1.25 sigma: above every one of 15 251 frames of the pilot's clean runs, at most 1.235, and below every frame of every locked run, at least 1.313) refuses the set, naming every such run. The default stiffen levels are now those the re-pilot found clean (0.025 to 0.1).
 
 ## D-081 — a frame grid that is not whole numbers of its intervals misses the end of the production
 - **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, N6); present since the driver was added (PR C)
@@ -840,22 +850,12 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** `test_regression_D083_levels_in_another_order_are_the_same_options` and the property test `test_recorded_amplitudes_do_not_depend_on_the_order_given`, tests/test_artifact_response_driver.py
 - **Fix:** the levels are sorted before they are recorded and compared.
 
-## D-079 — the relaxation cap quenches every branch and does not scale with the timestep
-- **Found:** 2026-12-12, in the science review of the WP8 artifact runs (PR C, F4); present since the driver was added (PR C)
-- **Status:** fixed
-- **Where:** src/polyequil/artifact_response/driver.py (`CAP = 0.01` sigma per step, `--cap`, `relaxation_summary`); conventions.ARTIFACT_RELAXATION; the driver docstring ("0.01 keeps every branch below T = 1.04")
-- **Symptom:** the cap of 0.01 sigma per step is a speed of 1 sigma / tau at dt = 0.01, below the thermal rms speed (1.73 at T = 1), so every branch, lambda = 0 included, was quenched to T = 0.17 in the capped stage; nothing recorded the lowest temperature, so the peak-temperature check could not see it, and the docstring presented the cap as the one that avoids a thermal shock. At dt = 0.005 (the attractive models) the same cap halved the speed limit.
-- **Repro:** the pilot logs at cap 0.01 and dt = 0.01: the capped stage's lowest T is 0.17 in every run, lambda = 0 included; the same `--cap 0.01` on a set at dt = 0.005 is a speed limit of 2 sigma / tau, twice as loose.
-- **Impact:** every branch starts its free stage far from the production's temperature; near T_g (attractive models) a quench of that depth could change the structure the branches start from. The relaxation is recorded as gentler than it is.
-- **Regression test:** `test_regression_D079_the_cap_is_a_speed_and_the_quench_is_recorded` and the property test `test_the_cap_per_step_is_the_speed_times_the_timestep`, tests/test_artifact_response_driver.py
-- **Fix:** the cap is a speed, `--cap-speed` (sigma / tau, `conventions.ARTIFACT_CAP_SPEED`), passed to relax.in as speed x dt; the default, 2 sigma / tau, is the least-quenching cap of a re-pilot (1, 2, 3 sigma / tau) that kept the free stage and the production free of FENE warnings; `relaxation_summary` records `min_temperature` and the manifest pools it; zero0's end T and P are compared with the parent production (`ARTIFACT_END_CHECK`); `ARTIFACT_RELAXATION` is built from the constants.
-
-## D-080 — bonds locked by the relaxation below the FENE warning go unnoticed
-- **Found:** 2026-12-12, in the science review of the WP8 artifact runs (PR C, F2); present since the driver was added (PR C)
-- **Status:** fixed
-- **Where:** src/polyequil/artifact_response/driver.py (the only bond check was the FENE warning, at 0.95 R0 = 1.425 sigma)
-- **Symptom:** stiffen 0.2 at k_theta = 1.5 left 3 bonds locked at 1.32 to 1.38 sigma through the whole production in 2 of 4 parents (thermal maximum 1.09 to 1.17 in clean runs), below the FENE warning, so the set was accepted. The re-pilot found the same at every stiffen level from 0.125 to 0.2, at every cap, in 1 to 3 of 8 parents, k_theta = 0 included.
-- **Repro:** the review's pilot, stiffen+0.2000 of the k_theta = 1.5 parents rep000 and rep002 at cap 0.01: longest bond 1.37 and 1.35 sigma at t = 0, still above 1.31 at every frame of 100 tau.
-- **Impact:** a second artifact (a few locked, near-broken bonds) rides along with the intended one; the stiffen levels the default list held were not the clean ones.
-- **Regression test:** `test_regression_D080_a_bond_held_beyond_the_thermal_bound_refuses_the_set` and the property test `test_long_bonds_name_exactly_the_runs_beyond_the_bound`, tests/test_artifact_response_driver.py
-- **Fix:** each run's longest bond at t = 0 and at the end of its production is recorded in the manifest (`relaxation[branch]["longest_bond"]`, in parent order), and a run beyond `conventions.ARTIFACT_BOND_BOUND` (1.25 sigma: above every one of 15 251 frames of the pilot's clean runs, at most 1.235, and below every frame of every locked run, at least 1.313) refuses the set, naming every such run. The default stiffen levels are now those the re-pilot found clean (0.025 to 0.1).
+## D-084 — chi.json and kappa_T.json can hold Infinity, which is not JSON
+- **Found:** 2026-12-12, while fixing D-070 (WP8, PR C); present since the chi and kappa_T commands were added (WP7)
+- **Status:** open
+- **Where:** src/polyequil/orientational_susceptibility/estimate.py (`isotropy_z` = ±inf when the difference has zero error); src/polyequil/isothermal_compressibility/estimate.py (`_paired_t`: ±inf for a paired difference of zero spread), written by `_run.write_json` without `strict`
+- **Symptom:** the two records write the token `Infinity` or `-Infinity` in those cases, which strict JSON readers refuse.
+- **Repro:** a chi run whose two directions give a difference with zero standard error: chi.json holds `"isotropy_z": Infinity`.
+- **Impact:** those records may not be readable outside Python, in edge cases only; the numbers are right.
+- **Regression test:** none yet
+- **Fix:** pending; each command must encode its infinity as null with a status (as the artifact manifest does) and then write strict, which changes the records' format, so it is left to the owner of those commands.
