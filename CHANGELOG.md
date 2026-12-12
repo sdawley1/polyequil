@@ -417,6 +417,35 @@ version and date.
   model-free window variance from the block curve; `indices` still computes
   the t critical value itself instead of calling `critical_value`
   (WP9, #48).
+- `polyequil-power-analyse` (`polyequil.power_analysis.analysis`: `analyse`,
+  `diagnostic_power`, `production_grid`, `check_options`, `main`,
+  `print_report`): reads the dense continuations of
+  `polyequil-power-analysis` and writes `power.json` (strict JSON, schema 1,
+  with the SHA-256 of the manifest read) beside their manifest. Per
+  diagnostic (S(k_min), S0 with `--k-fit`, the centred S_Q(0), q_aa, the
+  MSID at each separation, R_g^2, the pressure of the logs): tau_int with
+  its status, the single-frame s.d. across replicas, and, only from a
+  `resolved` tau_int, the Ornstein-Uhlenbeck sigma_d per `--window` summed
+  over the frames the WP8 test averages (D-170), the detectable effect per
+  `--replicas` M and, for an `--effect`, the parents and the window that
+  detect it, labelled approximate (`model_accuracy`, D-171); the centred
+  S_Q(0) carries sqrt((M - 1) / (M - 2)) at each M (D-173). `below_spacing`
+  gives a bracket of sigma_d, `window_sensitive` an upper bound on tau_int;
+  any other status writes null, never an extrapolation. `--detection` takes
+  the measured sigma_d of a WP8 control (zero1 - zero0) of the same model,
+  temperature, N and options (D-172), which is then preferred; a malformed
+  file is refused (D-166, D-167). Options go to `power_options.json`
+  before any work, with the output directory locked; a rerun of
+  `polyequil-power-analysis` removes `power.json` (D-168). The manifest's
+  sizes are checked against the files before use (D-174). Conventions
+  `POWER_ANALYSIS_SPREAD`, `POWER_ANALYSIS_MEASURED`,
+  `POWER_ANALYSIS_WINDOW`; `WINDOW_VARIANCE` now states the frame sums and
+  that the model is approximate for several modes. `estimate` gains
+  `frame_window_variance`, `frame_paired_sd`, `ou_time` and
+  `required_window(..., spacing=)`; `polyequil._run` gains `check_finite`
+  and `non_finite`. Chain-scale tau_int (R_g^2, MSID at N - 1) from the
+  parents' productions is not built (D-165); worker processes outlive a
+  SIGTERM of `--jobs` (D-169, open) (WP9, #51).
 
 ### Changed
 

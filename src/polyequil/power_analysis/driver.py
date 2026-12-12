@@ -156,6 +156,9 @@ STAGE = "power_analysis"  # the run's folder in its production, and OUT's in the
 SUFFIX = "_power_analysis"  # ends the name of every trajectory (before .h5)
 MANIFEST = "power_analysis.json"
 MANIFEST_SCHEMA = 1
+# polyequil-power-analyse's report beside the manifest; removed with it when
+# the stage reruns, since it describes the continuations it replaces (D-168)
+POWER = "power.json"
 # Defaults, tau (module docstring)
 RUN_TIME = 500.0
 DUMP_EVERY = 0.5
@@ -684,7 +687,8 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
         print(plan["unfinished"], flush=True)
     with output_lock(out):
         _record_options(plan)
-        (out / MANIFEST).unlink(missing_ok=True)
+        for stale in (MANIFEST, POWER):
+            (out / stale).unlink(missing_ok=True)
         todo = _start_runs(a, plan)
         print(
             f"{set_dir}: {len(plan['productions'])} productions, {len(todo)} runs "

@@ -287,12 +287,17 @@ a run set in its own ensemble, with a new Langevin seed, and stores frames
 every 0.5 τ (no velocities) for 500 τ by default, from which the
 decorrelation times of the power analysis are measured (WP9). Its `--help`
 is its user's guide; the text is the docstring of the driver below.
+`polyequil-power-analyse` reads those continuations and writes `power.json`:
+the decorrelation time, single-frame spread and detectable effects of each
+diagnostic (`polyequil.power_analysis.analysis`).
 
 ```{eval-rst}
 .. automodule:: polyequil.power_analysis
    :no-members:
 
 .. automodule:: polyequil.power_analysis.driver
+
+.. automodule:: polyequil.power_analysis.analysis
 ```
 
 ## Study matrix and SLURM: `polyequil.study`
