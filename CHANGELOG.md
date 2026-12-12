@@ -503,8 +503,9 @@ version and date.
   built on `main`, with its pull requests, and what is not built; the API
   reference documents `polyequil.artifact_response` and its driver
   (`polyequil-artifacts --help`); `docs/dev/style.md` §6 lists the
-  dependencies, groups, coverage and docs job as they are; a test checks
-  that every console script's `main` takes an argument list (D-126) (WP11, #PR).
+  dependencies, groups, coverage and docs job as they are, and §7 states
+  the console-script contract (`main(argv)`; `--help` exits 0, a usage
+  error 2), which a test checks for every command (D-126) (WP11, #PR).
 
 ### Fixed
 
@@ -628,6 +629,8 @@ version and date.
 - D-175: the module docstring of `polyequil.artifact_response.driver` is
   valid reStructuredText (one command per usage line), so the Sphinx build
   passes with the module in the API reference (WP11, #PR).
+- D-177: the same for `polyequil.orientational_susceptibility.driver`
+  (`polyequil-chi`), so its module can join the API reference (WP11, #PR).
 
 ## [0.1.0] - 2026-11-25
 
