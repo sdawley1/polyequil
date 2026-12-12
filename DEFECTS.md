@@ -732,13 +732,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-071 — chain_statistics raises a bare ZeroDivisionError when every chain closes on itself
 - **Found:** 2026-12-12, while building the WP8 retained-amplitude estimators (PR C), which call it
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `float(...) / r2` with r2 = <R^2> = 0)
 - **Symptom:** a cell whose chains all end where they start (<R^2> = 0) raises ZeroDivisionError instead of a ValidationError naming the cause (AGENTS.md rule 5); `cell_measurements` inherits it.
 - **Repro:** `chain_statistics(np.array([[[0, 0, 0], [1, 0, 0], [0, 0, 0.0]]]))` raises ZeroDivisionError.
 - **Impact:** degenerate cells only (no melt has <R^2> = 0); a bare exception, no wrong number. `artifact_response.estimate.amplitude_measure` catches it and raises a ValidationError.
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_melts_kg.py::test_regression_D071_closed_chains_raise_a_validation_error (the repro, and one open chain among closed ones still measured) and the property test `test_chain_statistics_refuse_every_cell_whose_chains_all_close` (the repro's shape pinned by `@example`); `test_measures_refuse_what_they_cannot_measure` in tests/test_artifact_response_estimate.py still passes on the closed chain
+- **Fix:** `chain_statistics` raises ValidationError naming `<R^2> = 0` before the division (listed under Raises of it and of `affine.cell_measurements`). `amplitude_measure` no longer catches ZeroDivisionError (dead after the change): it re-raises the ValidationError with its operator and scale, keeping the "not finite" message its test pins; the `r2 > 0` branch of `_measure` became an assertion.
 
 ## D-072 — iter_dump raises a bare ValueError for a frame header that is not numeric
 - **Found:** 2026-12-12, while building the WP8 artifact runs (PR C): a stand-in for LAMMPS wrote box bounds as `np.float64(0.0)`
@@ -999,3 +999,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a stored or wrapped position on hi; a cell list or file writer that assumes [lo, hi) can misplace one bead. `io.lammps` uses `Box.wrap` when it stores frames read from a dump; `observables.number_density` already guards against it (it clamps the slab index).
 - **Regression test:** none yet
 - **Fix:** pending (clip to [lo, nextafter(hi, lo)] as D-065 does, or compute the image and subtract it, then clip)
+
+## D-098 — chain_statistics returns a NaN bond cosine for a zero-length bond
+- **Found:** 2026-12-12, while fixing D-071 (P1, WP4 open defects); not fixed there
+- **Status:** open
+- **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `bonds / np.linalg.norm(bonds, ...)`)
+- **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and `"mean_bond_cosine": nan`, with no error naming the bond (AGENTS.md rule 5). The docstring does not say NaN can be returned.
+- **Repro:** `chain_statistics(np.array([[[0, 0, 0], [0, 0, 0], [0, 0, 1.0]]]))` returns `mean_bond_cosine` nan after "invalid value encountered in divide"; expected a ValidationError naming the zero-length bond, or a documented NaN.
+- **Impact:** degenerate cells only (a built cell has bonds near 0.97). `amplitude_measure` turns the NaN into a "not finite" ValidationError on the angle scale; on the chain scale the cosine is unused, so raising inside `chain_statistics` would change that function's behaviour, which is why it was left for a decision.
+- **Regression test:** none yet
+- **Fix:** pending (raise ValidationError naming the chain and bond, after checking that no caller measures cells with coincident beads on purpose)
