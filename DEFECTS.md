@@ -722,13 +722,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-070 — write_json writes NaN and Infinity, which are not JSON
 - **Found:** 2026-12-12, while building the WP8 artifact runs (PR C); present since `_run.write_json` was added (WP7)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/_run.py (`write_json`: `json.dumps` with its default `allow_nan=True`)
 - **Symptom:** a non-finite float is written as the bare tokens `NaN`, `Infinity` or `-Infinity`, which strict JSON readers (jq, JavaScript, many other languages) refuse; Python's own reader takes them back, so the round trip hides it.
 - **Repro:** `write_json(path, {"z": float("nan")})` writes `"z": NaN`; `jq . path` fails.
 - **Impact:** chi.json (e.g. `isotropy_z` when the two directions' errors are zero) and kappa_T.json may not be readable outside Python. The manifest of polyequil-artifacts is not affected: it encodes a non-finite value as null with a status and is written with non-finite numbers refused.
-- **Regression test:** none yet
-- **Fix:** pending; changing `write_json` to refuse non-finite numbers would make chi and kappa_T stop where they now write a NaN, so each caller must first say what its NaN means.
+- **Regression test:** `test_regression_D070_strict_json_refuses_non_finite_numbers` and the property test `test_strict_json_is_written_exactly_when_every_number_is_finite`, tests/test_run.py
+- **Fix:** `write_json(..., strict=True)` refuses a non-finite number with a ValidationError naming the file and writes nothing; the manifest of polyequil-artifacts is written with it, replacing the driver's own check (one strict writer). The default stays non-strict, conservatively: chi.json (`isotropy_z`) and kappa_T.json (`t_against_last_age`) can hold an infinity that means "exactly zero error", and making the default strict would make those commands stop after their runs. Their encoding is D-084.
 
 ## D-071 — chain_statistics raises a bare ZeroDivisionError when every chain closes on itself
 - **Found:** 2026-12-12, while building the WP8 retained-amplitude estimators (PR C), which call it
@@ -749,3 +749,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a malformed file is reported without its name and frame, and escapes callers that catch FormatError (`convert_lammps` and the commands that call it); no wrong number.
 - **Regression test:** none yet
 - **Fix:** pending
+
+## D-075 — output_lock lets a filesystem's lock failure escape as a traceback
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S6); present since `output_lock` was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/_run.py (`output_lock`: only BlockingIOError is caught); src/polyequil/artifact_response/driver.py (`main` catches ValidationError and FormatError only)
+- **Symptom:** on a filesystem without flock (ENOLCK on NFS, ENOSYS on Lustre), or a directory that cannot be made, `output_lock` raises a bare OSError and `polyequil-artifacts` ends with a traceback instead of naming the directory and exiting 1 (AGENTS.md rule 5).
+- **Repro:** `fcntl.flock` raising `OSError(errno.ENOLCK, ...)`: `with output_lock(out): pass` raises OSError.
+- **Impact:** an unhelpful crash on cluster filesystems; no wrong number.
+- **Regression test:** `test_regression_D075_a_lock_the_filesystem_refuses_is_a_validation_error` and the property test `test_output_lock_raises_only_validation_errors`, tests/test_run.py; `test_main_reports_an_os_error_and_exits_1`, tests/test_artifact_response_driver.py
+- **Fix:** `output_lock` converts any other OSError from making the directory, opening the lock file or locking it into a ValidationError naming the directory, and its docstring says the lock is only as good as the filesystem's flock; `driver.main` also reports an OSError of a set and exits 1.
+
+## D-084 — chi.json and kappa_T.json can hold Infinity, which is not JSON
+- **Found:** 2026-12-12, while fixing D-070 (WP8, PR C); present since the chi and kappa_T commands were added (WP7)
+- **Status:** open
+- **Where:** src/polyequil/orientational_susceptibility/estimate.py (`isotropy_z` = ±inf when the difference has zero error); src/polyequil/isothermal_compressibility/estimate.py (`_paired_t`: ±inf for a paired difference of zero spread), written by `_run.write_json` without `strict`
+- **Symptom:** the two records write the token `Infinity` or `-Infinity` in those cases, which strict JSON readers refuse.
+- **Repro:** a chi run whose two directions give a difference with zero standard error: chi.json holds `"isotropy_z": Infinity`.
+- **Impact:** those records may not be readable outside Python, in edge cases only; the numbers are right.
+- **Regression test:** none yet
+- **Fix:** pending; each command must encode its infinity as null with a status (as the artifact manifest does) and then write strict, which changes the records' format, so it is left to the owner of those commands.

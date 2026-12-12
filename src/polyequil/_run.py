@@ -252,7 +252,7 @@ def read_json(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def write_json(path: Path, data: dict[str, Any]) -> None:
+def write_json(path: Path, data: dict[str, Any], *, strict: bool = False) -> None:
     """Write data to path as JSON, replacing the file in one step.
 
     Parameters
@@ -261,6 +261,19 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
         File to write.
     data : dict[str, Any]
         JSON-serialisable content.
+    strict : bool, optional
+        Refuse a non-finite number, so that the file is strict JSON (D-070).
+        Off by default, where a NaN or infinity is written as the token
+        ``NaN``, ``Infinity`` or ``-Infinity``, which Python reads back but
+        strict readers (jq, JavaScript) refuse: chi.json and kappa_T.json
+        still write them (D-084). A record meant for other readers, such as
+        the manifest of polyequil-artifacts, encodes a non-finite value as
+        null with a status and is written strict.
+
+    Raises
+    ------
+    ValidationError
+        If ``strict`` and a number is not finite; nothing is written.
 
     Examples
     --------
@@ -270,8 +283,12 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
     ...     sorted(path.name for path in Path(tmp).iterdir())
     ['seeds.json']
     """
+    try:
+        text = json.dumps(data, indent=2, allow_nan=not strict)
+    except ValueError as exc:
+        raise ValidationError(f"{path}: a number is not finite ({exc})") from None
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(data, indent=2) + "\n")
+    temporary.write_text(text + "\n")
     os.replace(temporary, path)
 
 
@@ -386,7 +403,10 @@ def output_lock(out: Path) -> Iterator[None]:
 
     The lock is an advisory lock (``fcntl.flock``) on ``out/.lock``, which
     the operating system releases when the process ends, however it ends:
-    a killed invocation leaves no stale lock.
+    a killed invocation leaves no stale lock. It is only as good as the
+    filesystem's flock: on a network filesystem that does not share flock
+    between hosts, two invocations on different hosts are not kept apart,
+    and one that does not support it (ENOLCK, ENOSYS) is refused.
 
     Parameters
     ----------
@@ -396,7 +416,8 @@ def output_lock(out: Path) -> Iterator[None]:
     Raises
     ------
     ValidationError
-        If another process holds the directory.
+        If another process holds the directory, or the filesystem refuses the
+        lock or the lock file (D-075).
 
     Examples
     --------
@@ -406,14 +427,20 @@ def output_lock(out: Path) -> Iterator[None]:
     ...         (Path(tmp) / "out").is_dir()
     True
     """
-    out.mkdir(parents=True, exist_ok=True)
-    with (out / LOCK).open("a") as handle:
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        handle = (out / LOCK).open("a")
+    except OSError as exc:
+        raise ValidationError(f"cannot lock {out}: {exc}") from None
+    with handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValidationError(
                 f"{out} is in use by another invocation; wait for it to end"
             ) from None
+        except OSError as exc:  # e.g. ENOLCK on NFS, ENOSYS on Lustre
+            raise ValidationError(f"cannot lock {out}: {exc}") from None
         try:
             yield
         finally:

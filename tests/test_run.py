@@ -1,7 +1,10 @@
 """Tests of the helpers the LAMMPS commands share (polyequil._run)."""
 
+import errno
+import fcntl
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -9,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil import _run, conventions
@@ -26,6 +29,47 @@ def script(path: Path, body: str) -> list[str]:
     path.write_text(f"#!{sys.executable}\n{body}")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return [str(path)]
+
+
+def _strict(text):
+    """Parse JSON as a strict reader does: NaN and Infinity are not JSON."""
+    return json.loads(text, parse_constant=pytest.fail)
+
+
+def test_regression_D070_strict_json_refuses_non_finite_numbers(tmp_path):
+    """D-070: write_json wrote NaN and Infinity, which strict readers refuse.
+
+    With strict=True it refuses them, naming the file, and writes nothing;
+    the nearby edge: a nested infinity, and a finite record that parses."""
+    path = tmp_path / "record.json"
+    for bad in ({"z": float("nan")}, {"a": {"b": [1.0, -float("inf")]}}):
+        with pytest.raises(ValidationError, match=r"record\.json.*not finite"):
+            _run.write_json(path, bad, strict=True)
+        assert not path.exists() and not list(tmp_path.iterdir())
+    _run.write_json(path, {"a": {"b": [1.0, -2.5]}}, strict=True)
+    assert _strict(path.read_text()) == {"a": {"b": [1.0, -2.5]}}
+
+
+@example({"z": [0.5, float("nan")]})
+@given(
+    st.dictionaries(
+        st.text(max_size=4),
+        st.lists(st.floats(allow_nan=True, allow_infinity=True), max_size=3),
+        max_size=4,
+    )
+)
+def test_strict_json_is_written_exactly_when_every_number_is_finite(
+    tmp_path_factory, data
+):
+    path = tmp_path_factory.mktemp("strict") / "record.json"
+    finite = all(np.isfinite(v).all() for v in data.values())
+    if finite:
+        _run.write_json(path, data, strict=True)
+        assert _strict(path.read_text()) == data
+    else:
+        with pytest.raises(ValidationError, match="not finite"):
+            _run.write_json(path, data, strict=True)
+        assert not path.exists()
 
 
 @given(records)
@@ -304,3 +348,51 @@ def test_output_lock_refuses_a_second_holder(tmp_path):
         assert done.returncode == 3 and "another" in done.stdout
     with _run.output_lock(out):  # released on leaving
         pass
+
+
+def _failing_flock(error):
+    """A stand-in for fcntl.flock that raises ``error`` when asked to lock."""
+
+    def flock(handle, operation):
+        if operation != fcntl.LOCK_UN:
+            raise error
+
+    return flock
+
+
+def test_regression_D075_a_lock_the_filesystem_refuses_is_a_validation_error(
+    tmp_path, monkeypatch
+):
+    """D-075: flock failing with ENOLCK (NFS) or ENOSYS (Lustre) escaped
+    output_lock as a bare OSError; it is a ValidationError naming the
+    directory. The nearby edge: a held lock still says so."""
+    out = tmp_path / "out"
+    for code in (errno.ENOLCK, errno.ENOSYS):
+        monkeypatch.setattr(fcntl, "flock", _failing_flock(OSError(code, "no")))
+        with (
+            pytest.raises(ValidationError, match=r"cannot lock .*out"),
+            _run.output_lock(out),
+        ):
+            pass
+    monkeypatch.setattr(fcntl, "flock", _failing_flock(BlockingIOError()))
+    with (
+        pytest.raises(ValidationError, match="another invocation"),
+        _run.output_lock(out),
+    ):
+        pass
+
+
+@example(errno.ENOLCK)
+@given(st.sampled_from(sorted(errno.errorcode)))
+def test_output_lock_raises_only_validation_errors(tmp_path_factory, code):
+    out = tmp_path_factory.mktemp("lock") / "out"
+    original = fcntl.flock
+    fcntl.flock = _failing_flock(OSError(code, os.strerror(code)))
+    try:
+        with (
+            pytest.raises(ValidationError, match=re.escape(str(out))),
+            _run.output_lock(out),
+        ):
+            pass
+    finally:
+        fcntl.flock = original
