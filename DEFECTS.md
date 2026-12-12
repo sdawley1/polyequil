@@ -1049,3 +1049,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a run LAMMPS reported as failed used as data.
 - **Regression test:** `test_regression_D112_a_run_that_exited_non_zero_is_run_again` and the property test `test_a_run_is_finished_only_with_exit_status_0` (pinned by `@example`), tests/test_power_analysis_driver.py
 - **Fix:** `_execute` records the exit status in the run's seeds.json; a run is finished only with status 0.
+
+## D-125 — the response commands leave their LAMMPS runs behind on SIGTERM
+- **Found:** 2026-12-12, while writing the SLURM job template (WP10, polyequil-study); not a regression
+- **Status:** open
+- **Where:** src/polyequil/isothermal_compressibility/driver.py, src/polyequil/orientational_susceptibility/driver.py, src/polyequil/power_analysis/driver.py, src/polyequil/artifact_response/driver.py (no SIGTERM handler; the melt driver has one, `_Session.on_signal`)
+- **Symptom:** SIGTERM (what `sbatch --signal=B:TERM@120` and the job script's trap send before a time limit) ends the Python process at once with the default action; the LAMMPS subprocesses it started keep running, unwatched, until SLURM kills the job at the limit. The flock of `output_lock` is released by the kernel, so no stale lock is left, and an unfinished run is run again by the next invocation (a run is finished only with final.restart and exit status 0).
+- **Repro:** `polyequil-kappa-t <set> --lammps <lmp> &`, then `kill -TERM %1` while a run is going: the `lmp` processes are still in `ps`.
+- **Impact:** wasted core time between the signal and the job's end (at most the 120 s of the template), and LAMMPS still writing files of a run the next invocation starts again; no wrong number found. Outside SLURM, Ctrl-C reaches the whole process group and stops the runs.
+- **Regression test:** none yet (open)
+- **Fix:** none yet. Proposed: one handler in `polyequil._run` shared by the four commands (terminate the running LAMMPS processes, exit 128 + signal), as `melts.driver._Session` does; or start the command in its own process group in the job template and signal the group (needs care with the melt driver, which handles TERM itself).
+
+## D-126 — polyequil-kappa-t's main takes no argument list
+- **Found:** 2026-12-12, while checking the commands' parsers for the study driver (WP10); not a regression
+- **Status:** open
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`main()` reads `sys.argv` only)
+- **Symptom:** every other command's entry point is `main(argv: Sequence[str] | None = None)`; `polyequil-kappa-t`'s cannot be called in-process with an argument list, so tests and drivers must patch `sys.argv` or use the private `_parser`.
+- **Repro:** `from polyequil.isothermal_compressibility.driver import main; main(["--help"])`: TypeError.
+- **Impact:** an inconsistent public contract; no wrong result.
+- **Regression test:** none yet (open)
+- **Fix:** none yet: `main(argv=None)` passing argv to `parse_args`, as the other commands do.
