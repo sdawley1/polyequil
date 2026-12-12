@@ -113,6 +113,7 @@ command's `--help` is its full guide.
 | `polyequil-kg` | Build and run Kremer–Grest melts (six preparation protocols, `--protocol`) |
 | `polyequil-grest` | Grest's attractive model (2016), with a thermal history (`--history`) |
 | `polyequil-hsu-kremer` | Hsu–Kremer attractive model (2019), same options |
+| `polyequil-study` | The study matrix as SLURM jobs (Princeton clusters as placeholders): `plan`, `write`, `submit` (idempotent, dependencies by job id), `status` |
 | `polyequil-kappa-t` | $\kappa_T$ of finished run sets → `kappa_T.json` |
 | `polyequil-chi` | $\chi$ of finished run sets → `chi.json` |
 | `polyequil-power-analysis` | Continue finished run sets densely (frames every 0.5 τ, no velocities) for the power analysis → `rep*/power_analysis/*_power_analysis.h5`, `power_analysis.json` |

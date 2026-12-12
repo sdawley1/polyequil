@@ -10,6 +10,22 @@ version and date.
 
 ### Added
 
+- `polyequil.study` and the command `polyequil-study` (`example`, `plan`,
+  `write`, `submit`, `status`): the design section 4 matrix as SLURM jobs.
+  A study file (TOML) names the cells (model, stiffnesses, N, chains,
+  preparations, temperatures); each run set gets a melt job and one job
+  per later stage (kappa-t, chi, power-analysis, artifacts,
+  artifacts-analyse) and temperature, with `--dependency=afterok:` on the
+  ids `sbatch --parsable` returned. Every command line is checked with
+  the command's own parser when the study is read, and the set names come
+  from the new `melts.driver.set_directories`. One template
+  (`study/templates/job.slurm`) with `module purge`/`module load`, the
+  Python set-up, the user's LAMMPS binary, flags and launcher, and SIGTERM
+  forwarded before the time limit. `submit` skips what is done or queued,
+  records each id at once in `jobs.json` and refuses `CHANGE_ME`; the
+  shipped Princeton (Della, Stellar, Tiger) example marks every cluster
+  fact as a placeholder. chi's `--discard` and the artifacts'
+  `--production` must be given outside N = 50 Kremer-Grest (WP10, #PR).
 - `polyequil.power_analysis` and the command `polyequil-power-analysis`: the
   dense continuation of the power analysis. Every finished production of a
   run set (any model; one temperature per invocation) is continued from its
