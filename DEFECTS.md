@@ -719,3 +719,143 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** results cannot be compared in tests or deduplicated; no number is wrong.
 - **Regression test:** none yet
 - **Fix:** pending
+
+## D-070 — write_json writes NaN and Infinity, which are not JSON
+- **Found:** 2026-12-12, while building the WP8 artifact runs (PR C); present since `_run.write_json` was added (WP7)
+- **Status:** fixed
+- **Where:** src/polyequil/_run.py (`write_json`: `json.dumps` with its default `allow_nan=True`)
+- **Symptom:** a non-finite float is written as the bare tokens `NaN`, `Infinity` or `-Infinity`, which strict JSON readers (jq, JavaScript, many other languages) refuse; Python's own reader takes them back, so the round trip hides it.
+- **Repro:** `write_json(path, {"z": float("nan")})` writes `"z": NaN`; `jq . path` fails.
+- **Impact:** chi.json (e.g. `isotropy_z` when the two directions' errors are zero) and kappa_T.json may not be readable outside Python. The manifest of polyequil-artifacts is not affected: it encodes a non-finite value as null with a status and is written with non-finite numbers refused.
+- **Regression test:** `test_regression_D070_strict_json_refuses_non_finite_numbers` and the property test `test_strict_json_is_written_exactly_when_every_number_is_finite`, tests/test_run.py
+- **Fix:** `write_json(..., strict=True)` refuses a non-finite number with a ValidationError naming the file and writes nothing; the manifest of polyequil-artifacts is written with it, replacing the driver's own check (one strict writer). The default stays non-strict, conservatively: chi.json (`isotropy_z`) and kappa_T.json (`t_against_last_age`) can hold an infinity that means "exactly zero error", and making the default strict would make those commands stop after their runs. Their encoding is D-084.
+
+## D-071 — chain_statistics raises a bare ZeroDivisionError when every chain closes on itself
+- **Found:** 2026-12-12, while building the WP8 retained-amplitude estimators (PR C), which call it
+- **Status:** open
+- **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `float(...) / r2` with r2 = <R^2> = 0)
+- **Symptom:** a cell whose chains all end where they start (<R^2> = 0) raises ZeroDivisionError instead of a ValidationError naming the cause (AGENTS.md rule 5); `cell_measurements` inherits it.
+- **Repro:** `chain_statistics(np.array([[[0, 0, 0], [1, 0, 0], [0, 0, 0.0]]]))` raises ZeroDivisionError.
+- **Impact:** degenerate cells only (no melt has <R^2> = 0); a bare exception, no wrong number. `artifact_response.estimate.amplitude_measure` catches it and raises a ValidationError.
+- **Regression test:** none yet
+- **Fix:** pending
+
+## D-072 — iter_dump raises a bare ValueError for a frame header that is not numeric
+- **Found:** 2026-12-12, while building the WP8 artifact runs (PR C): a stand-in for LAMMPS wrote box bounds as `np.float64(0.0)`
+- **Status:** open
+- **Where:** src/polyequil/io/lammps.py (`_read_dump_table`: `int(lines[3])` and `np.array(..., dtype=np.float64)` of the box bounds)
+- **Symptom:** a dump whose atom count or box bounds are not numbers raises ValueError ("could not convert string to float") instead of the FormatError naming the frame that every other malformed header gets (AGENTS.md rule 5).
+- **Repro:** a one-frame dump with the bound line `np.float64(0.0) 10.0`: `list(iter_dump(path, topology, dt=0.01))` raises ValueError.
+- **Impact:** a malformed file is reported without its name and frame, and escapes callers that catch FormatError (`convert_lammps` and the commands that call it); no wrong number.
+- **Regression test:** none yet
+- **Fix:** pending
+
+## D-074 — a re-run reuses finished runs of another parent or set
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S1); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_start_runs`: skipped every run whose final.restart existed)
+- **Symptom:** a finished run was reused without checking that it was branched from this set's parent with these seeds: after a parent's production was redone (another final.data), or with another set given the same --out, the manifest named the new set but listed trajectories branched from the old frames.
+- **Repro:** run a set with --out X; rewrite rep001/final.data; run again: exit 0, and the rep001 runs keep the old parent_sha256.
+- **Impact:** wrong trajectories paired with the wrong parents, silently; every score of such a set is wrong.
+- **Regression test:** `test_regression_D074_a_finished_run_of_another_parent_is_not_reused` and the property test `test_a_run_is_reused_only_if_its_parent_and_seeds_match`, tests/test_artifact_response_driver.py
+- **Fix:** a finished run is kept only if its seeds.json records the planned parent_sha256, velocity_seed and langevin_seed; otherwise the set is refused before anything is written, naming every such run. options.json also records the resolved set path, so another set is refused by its options.
+
+## D-075 — output_lock lets a filesystem's lock failure escape as a traceback
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S6); present since `output_lock` was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/_run.py (`output_lock`: only BlockingIOError is caught); src/polyequil/artifact_response/driver.py (`main` catches ValidationError and FormatError only)
+- **Symptom:** on a filesystem without flock (ENOLCK on NFS, ENOSYS on Lustre), or a directory that cannot be made, `output_lock` raises a bare OSError and `polyequil-artifacts` ends with a traceback instead of naming the directory and exiting 1 (AGENTS.md rule 5).
+- **Repro:** `fcntl.flock` raising `OSError(errno.ENOLCK, ...)`: `with output_lock(out): pass` raises OSError.
+- **Impact:** an unhelpful crash on cluster filesystems; no wrong number.
+- **Regression test:** `test_regression_D075_a_lock_the_filesystem_refuses_is_a_validation_error` and the property test `test_output_lock_raises_only_validation_errors`, tests/test_run.py; `test_main_reports_an_os_error_and_exits_1`, tests/test_artifact_response_driver.py
+- **Fix:** `output_lock` converts any other OSError from making the directory, opening the lock file or locking it into a ValidationError naming the directory, and its docstring says the lock is only as good as the filesystem's flock; `driver.main` also reports an OSError of a set and exits 1.
+
+## D-076 — a redone run keeps the outputs of an earlier attempt
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S8); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_write_start`; `_convert` skips an existing traj.h5)
+- **Symptom:** a run started again (its final.restart missing) kept the traj.h5, final.data and log.lammps of the earlier attempt; `_convert` then skipped the existing traj.h5, so the manifest could list the old trajectory with the new log.
+- **Repro:** finish a set; delete one run's final.restart; re-run: its old traj.h5 is kept, and a killed attempt leaves it beside half a dump.
+- **Impact:** a trajectory that does not belong to the run's log and seeds; wrong scores, silently.
+- **Regression test:** `test_regression_D076_a_redone_run_leaves_no_stale_outputs` (a killed run: half a dump and a log, status 1) and the property test `test_clearing_a_run_removes_its_outputs_only`, tests/test_artifact_response_driver.py
+- **Fix:** `_write_start` removes every file a run writes (RUN_OUTPUTS: log.lammps, traj.lammpstrj, traj.h5, traj.h5.tmp, final.data, final.restart) before the run starts.
+
+## D-077 — a run counts as finished with final.restart alone, whatever LAMMPS returned
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, N3); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_start_runs`, `_execute`: `(run / RESTART).exists()`)
+- **Symptom:** a run with a final.restart but no log.lammps (or an empty restart) was taken as finished, and the manifest then stopped with FileNotFoundError; a LAMMPS that exited with an error status was taken as finished if the restart existed.
+- **Repro:** finish a set, delete one run's log.lammps, re-run: FileNotFoundError instead of redoing the run.
+- **Impact:** a set that cannot be completed without deleting runs by hand; an errored run accepted.
+- **Regression test:** `test_regression_D077_a_run_is_finished_only_with_its_files_and_status` and the property test `test_a_run_is_finished_exactly_with_restart_data_and_staged_log`, tests/test_artifact_response_driver.py
+- **Fix:** `_finished` requires a non-empty final.restart and final.data and a log.lammps naming the three stages; `_execute` also requires LAMMPS's exit status 0 and prints it otherwise.
+
+## D-078 — largest_admissible and apply_operator return placeholders for bad input
+- **Found:** 2026-12-12, in the standards review of the WP8 artifact runs (PR C, S1); present since they were added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`largest_admissible`, `apply_operator`)
+- **Symptom:** `largest_admissible` returned 0.0 for an unknown operator and for NaN, and -0.3 for -0.3; `apply_operator(frame, "none", 0.3)` returned the frame unchanged (AGENTS.md rule 5: no placeholder for an undefined result).
+- **Repro:** `largest_admissible(frame, "shear", 0.3)` gives 0.0; `largest_admissible(frame, "align", nan)` gives 0.0; `apply_operator(frame, "none", 0.3) is frame`.
+- **Impact:** the pre-flight message could name a wrong limit for a bad call; the driver itself only passed valid levels, so no run was affected.
+- **Regression test:** `test_regression_D078_bad_operator_inputs_are_refused_not_placeholders` and the property test `test_largest_admissible_is_accepted_and_the_next_step_is_not`, tests/test_artifact_response_driver.py
+- **Fix:** `largest_admissible` refuses an operator outside OPERATORS and an amplitude that is not positive and finite, and raises the operator's own error if it refuses the frame at lambda = 0; `apply_operator` refuses `"none"` with an amplitude other than 0. Both have full Parameters/Returns/Raises sections.
+
+## D-079 — the relaxation cap quenches every branch and does not scale with the timestep
+- **Found:** 2026-12-12, in the science review of the WP8 artifact runs (PR C, F4); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`CAP = 0.01` sigma per step, `--cap`, `relaxation_summary`); conventions.ARTIFACT_RELAXATION; the driver docstring ("0.01 keeps every branch below T = 1.04")
+- **Symptom:** the cap of 0.01 sigma per step is a speed of 1 sigma / tau at dt = 0.01, below the thermal rms speed (1.73 at T = 1), so every branch, lambda = 0 included, was quenched to T = 0.17 in the capped stage; nothing recorded the lowest temperature, so the peak-temperature check could not see it, and the docstring presented the cap as the one that avoids a thermal shock. At dt = 0.005 (the attractive models) the same cap halved the speed limit.
+- **Repro:** the pilot logs at cap 0.01 and dt = 0.01: the capped stage's lowest T is 0.17 in every run, lambda = 0 included; the same `--cap 0.01` on a set at dt = 0.005 is a speed limit of 2 sigma / tau, twice as loose.
+- **Impact:** every branch starts its free stage far from the production's temperature; near T_g (attractive models) a quench of that depth could change the structure the branches start from. The relaxation is recorded as gentler than it is.
+- **Regression test:** `test_regression_D079_the_cap_is_a_speed_and_the_quench_is_recorded` and the property test `test_the_cap_per_step_is_the_speed_times_the_timestep`, tests/test_artifact_response_driver.py
+- **Fix:** the cap is a speed, `--cap-speed` (sigma / tau, `conventions.ARTIFACT_CAP_SPEED`), passed to relax.in as speed x dt; the default, 2 sigma / tau, is the least-quenching cap of a re-pilot (1, 2, 3 sigma / tau) that kept the free stage and the production free of FENE warnings; `relaxation_summary` records `min_temperature` and the manifest pools it; zero0's end T and P are compared with the parent production (`ARTIFACT_END_CHECK`); `ARTIFACT_RELAXATION` is built from the constants.
+
+## D-080 — bonds locked by the relaxation below the FENE warning go unnoticed
+- **Found:** 2026-12-12, in the science review of the WP8 artifact runs (PR C, F2); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (the only bond check was the FENE warning, at 0.95 R0 = 1.425 sigma)
+- **Symptom:** stiffen 0.2 at k_theta = 1.5 left 3 bonds locked at 1.32 to 1.38 sigma through the whole production in 2 of 4 parents (thermal maximum 1.09 to 1.17 in clean runs), below the FENE warning, so the set was accepted. The re-pilot found the same at every stiffen level from 0.125 to 0.2, at every cap, in 1 to 3 of 8 parents, k_theta = 0 included.
+- **Repro:** the review's pilot, stiffen+0.2000 of the k_theta = 1.5 parents rep000 and rep002 at cap 0.01: longest bond 1.37 and 1.35 sigma at t = 0, still above 1.31 at every frame of 100 tau.
+- **Impact:** a second artifact (a few locked, near-broken bonds) rides along with the intended one; the stiffen levels the default list held were not the clean ones.
+- **Regression test:** `test_regression_D080_a_bond_held_beyond_the_thermal_bound_refuses_the_set` and the property test `test_long_bonds_name_exactly_the_runs_beyond_the_bound`, tests/test_artifact_response_driver.py
+- **Fix:** each run's longest bond at t = 0 and at the end of its production is recorded in the manifest (`relaxation[branch]["longest_bond"]`, in parent order), and a run beyond `conventions.ARTIFACT_BOND_BOUND` (1.25 sigma: above every one of 15 251 frames of the pilot's clean runs, at most 1.235, and below every frame of every locked run, at least 1.313) refuses the set, naming every such run. The default stiffen levels are now those the re-pilot found clean (0.025 to 0.1).
+
+## D-081 — a frame grid that is not whole numbers of its intervals misses the end of the production
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, N6); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_steps`)
+- **Symptom:** with a production that is not a whole number of slow frame intervals (production 22, slow every 5) the last frame was at 20, not at the end, so the retained amplitude "at the end" was measured early; a dense part that is not a whole number of its intervals gave the stand-in for LAMMPS another grid than relax.in's stride2.
+- **Repro:** `--production 22 --slow-every 5`: the last frame is at t = 20.
+- **Impact:** lambda_eff at the end measured before the end; tests whose stand-in grid differs from the real one.
+- **Regression test:** `test_regression_D081_a_frame_grid_that_misses_the_end_is_refused` and the property test `test_frame_grids_are_accepted_exactly_when_their_parts_divide`, tests/test_artifact_response_driver.py
+- **Fix:** `_steps` refuses a grid unless the production and the dense part are whole numbers of the slow interval and the dense part a whole number of its own interval, before anything is written.
+
+## D-082 — late FENE warnings refuse the set naming only the first run
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, N1); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_manifest` called `relaxation_summary` run by run)
+- **Symptom:** a FENE warning after the capped stage in several runs refused the set naming only the first log, so the others were found one invocation at a time.
+- **Repro:** four runs of one level with a warning in the production: the message names one.
+- **Impact:** slow diagnosis only; no wrong number.
+- **Regression test:** `test_regression_D082_every_run_with_late_fene_warnings_is_named` and the property test `test_relaxations_name_exactly_the_runs_with_late_warnings`, tests/test_artifact_response_driver.py
+- **Fix:** `_relaxations` reads every run's log and refuses the set naming every run with a late warning.
+
+## D-083 — levels given in another order are taken for other options
+- **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, N2); present since the driver was added (PR C)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_check_values`: the levels recorded as given)
+- **Symptom:** options.json recorded the levels in the order given, so a re-run with the same levels in another order was refused as other options.
+- **Repro:** `--align-amplitudes 0.1 0.05`, then `--align-amplitudes 0.05 0.1`: refused.
+- **Impact:** a needless refusal; no wrong number.
+- **Regression test:** `test_regression_D083_levels_in_another_order_are_the_same_options` and the property test `test_recorded_amplitudes_do_not_depend_on_the_order_given`, tests/test_artifact_response_driver.py
+- **Fix:** the levels are sorted before they are recorded and compared.
+
+## D-084 — chi.json and kappa_T.json can hold Infinity, which is not JSON
+- **Found:** 2026-12-12, while fixing D-070 (WP8, PR C); present since the chi and kappa_T commands were added (WP7)
+- **Status:** open
+- **Where:** src/polyequil/orientational_susceptibility/estimate.py (`isotropy_z` = ±inf when the difference has zero error); src/polyequil/isothermal_compressibility/estimate.py (`_paired_t`: ±inf for a paired difference of zero spread), written by `_run.write_json` without `strict`
+- **Symptom:** the two records write the token `Infinity` or `-Infinity` in those cases, which strict JSON readers refuse.
+- **Repro:** a chi run whose two directions give a difference with zero standard error: chi.json holds `"isotropy_z": Infinity`.
+- **Impact:** those records may not be readable outside Python, in edge cases only; the numbers are right.
+- **Regression test:** none yet
+- **Fix:** pending; each command must encode its infinity as null with a status (as the artifact manifest does) and then write strict, which changes the records' format, so it is left to the owner of those commands.

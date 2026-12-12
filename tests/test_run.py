@@ -1,7 +1,10 @@
 """Tests of the helpers the LAMMPS commands share (polyequil._run)."""
 
+import errno
+import fcntl
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -9,21 +12,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil import _run, conventions
 from polyequil.errors import ValidationError
+from tests.strategies import json_records as records
 from tests.strategies import temperatures
 
 REPO = Path(__file__).resolve().parents[1]
 PACKAGE = REPO / "src" / "polyequil"
-
-records = st.dictionaries(
-    st.text(max_size=8),
-    st.one_of(st.integers(), st.floats(allow_nan=False), st.text(max_size=8)),
-    max_size=5,
-)
 
 
 def script(path: Path, body: str) -> list[str]:
@@ -31,6 +29,47 @@ def script(path: Path, body: str) -> list[str]:
     path.write_text(f"#!{sys.executable}\n{body}")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return [str(path)]
+
+
+def _strict(text):
+    """Parse JSON as a strict reader does: NaN and Infinity are not JSON."""
+    return json.loads(text, parse_constant=pytest.fail)
+
+
+def test_regression_D070_strict_json_refuses_non_finite_numbers(tmp_path):
+    """D-070: write_json wrote NaN and Infinity, which strict readers refuse.
+
+    With strict=True it refuses them, naming the file, and writes nothing;
+    the nearby edge: a nested infinity, and a finite record that parses."""
+    path = tmp_path / "record.json"
+    for bad in ({"z": float("nan")}, {"a": {"b": [1.0, -float("inf")]}}):
+        with pytest.raises(ValidationError, match=r"record\.json.*not finite"):
+            _run.write_json(path, bad, strict=True)
+        assert not path.exists() and not list(tmp_path.iterdir())
+    _run.write_json(path, {"a": {"b": [1.0, -2.5]}}, strict=True)
+    assert _strict(path.read_text()) == {"a": {"b": [1.0, -2.5]}}
+
+
+@example({"z": [0.5, float("nan")]})
+@given(
+    st.dictionaries(
+        st.text(max_size=4),
+        st.lists(st.floats(allow_nan=True, allow_infinity=True), max_size=3),
+        max_size=4,
+    )
+)
+def test_strict_json_is_written_exactly_when_every_number_is_finite(
+    tmp_path_factory, data
+):
+    path = tmp_path_factory.mktemp("strict") / "record.json"
+    finite = all(np.isfinite(v).all() for v in data.values())
+    if finite:
+        _run.write_json(path, data, strict=True)
+        assert _strict(path.read_text()) == data
+    else:
+        with pytest.raises(ValidationError, match="not finite"):
+            _run.write_json(path, data, strict=True)
+        assert not path.exists()
 
 
 @given(records)
@@ -224,3 +263,136 @@ def test_a_response_seed_is_the_numpy_stream_of_its_key(root, key, stage):
 def test_a_response_seed_refuses_what_is_not_a_count(root, key, stage):
     with pytest.raises(ValidationError, match="seed"):
         _run.response_seed(root, key, stage)
+
+
+# ----- lammps_command, record_options, output_lock -----
+
+
+def test_lammps_command_runs_the_script_quietly_with_every_variable():
+    command = _run.lammps_command(
+        "mpirun -np 2 lmp", Path("/x/relax.in"), {"dt": 0.01, "model": Path("/m")}
+    )
+    assert command == [
+        "mpirun", "-np", "2", "lmp", "-in", "/x/relax.in", "-nocite", "-screen",
+        "none", "-log", "log.lammps", "-var", "dt", "0.01", "-var", "model", "/m",
+    ]  # fmt: skip
+
+
+@given(
+    st.dictionaries(
+        st.from_regex(r"[a-z]{1,6}", fullmatch=True),
+        st.one_of(st.integers(), st.text(max_size=8)),
+    )
+)
+def test_lammps_command_passes_each_variable_once_in_order(variables):
+    command = _run.lammps_command("lmp", Path("in.lmp"), variables)
+    pairs = command[command.index("log.lammps") + 1 :]
+    assert pairs[0::3] == ["-var"] * len(variables)
+    assert pairs[1::3] == list(variables)
+    assert pairs[2::3] == [str(value) for value in variables.values()]
+
+
+def test_lammps_command_refuses_an_empty_command():
+    with pytest.raises(ValidationError, match="LAMMPS command"):
+        _run.lammps_command("  ", Path("in.lmp"), {})
+
+
+def test_record_options_writes_the_first_and_refuses_others(tmp_path):
+    path = tmp_path / "out" / "options.json"
+    _run.record_options(path, {"a": 1, "b": [0.1]})
+    assert json.loads(path.read_text()) == {"a": 1, "b": [0.1]}
+    _run.record_options(path, {"a": 1, "b": [0.1]})  # the same options again
+    with pytest.raises(ValidationError, match=r"other options .*'a': \(1, 2\)"):
+        _run.record_options(path, {"a": 2, "b": [0.1]})
+    path.write_text("{")
+    with pytest.raises(ValidationError, match="not a readable JSON object"):
+        _run.record_options(path, {"a": 1})
+
+
+def test_record_options_fills_in_what_older_records_lack(tmp_path):
+    path = tmp_path / "options.json"
+    path.write_text(json.dumps({"a": 1}))
+    _run.record_options(path, {"a": 1, "new": 3}, defaults={"new": 3})
+    with pytest.raises(ValidationError, match="other options"):
+        _run.record_options(path, {"a": 1, "new": 4}, defaults={"new": 3})
+
+
+@given(records, records)
+def test_record_options_accepts_exactly_the_recorded_options(tmp_path_factory, a, b):
+    path = tmp_path_factory.mktemp("options") / "options.json"
+    _run.record_options(path, a)
+    # only the present options are compared: a record may hold more
+    if all(name in a and a[name] == value for name, value in b.items()):
+        _run.record_options(path, b)
+    else:
+        with pytest.raises(ValidationError, match="other options"):
+            _run.record_options(path, b)
+
+
+def test_output_lock_refuses_a_second_holder(tmp_path):
+    out = tmp_path / "out"
+    with _run.output_lock(out):
+        assert out.is_dir()
+        # a second process, as a second invocation would be
+        code = (
+            "import sys; from pathlib import Path; from polyequil import _run\n"
+            "from polyequil.errors import ValidationError\n"
+            "try:\n"
+            f"    with _run.output_lock(Path({str(out)!r})): sys.exit(0)\n"
+            "except ValidationError as exc:\n"
+            "    print(exc); sys.exit(3)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True
+        )
+        assert done.returncode == 3 and "another" in done.stdout
+    with _run.output_lock(out):  # released on leaving
+        pass
+
+
+def _failing_flock(error):
+    """A stand-in for fcntl.flock that raises ``error`` when asked to lock."""
+
+    def flock(handle, operation):
+        if operation != fcntl.LOCK_UN:
+            raise error
+
+    return flock
+
+
+def test_regression_D075_a_lock_the_filesystem_refuses_is_a_validation_error(
+    tmp_path, monkeypatch
+):
+    """D-075: flock failing with ENOLCK (NFS) or ENOSYS (Lustre) escaped
+    output_lock as a bare OSError; it is a ValidationError naming the
+    directory. The nearby edge: a held lock still says so."""
+    out = tmp_path / "out"
+    for code in (errno.ENOLCK, errno.ENOSYS):
+        monkeypatch.setattr(fcntl, "flock", _failing_flock(OSError(code, "no")))
+        with (
+            pytest.raises(ValidationError, match=r"cannot lock .*out"),
+            _run.output_lock(out),
+        ):
+            pass
+    monkeypatch.setattr(fcntl, "flock", _failing_flock(BlockingIOError()))
+    with (
+        pytest.raises(ValidationError, match="another invocation"),
+        _run.output_lock(out),
+    ):
+        pass
+
+
+@example(errno.ENOLCK)
+@given(st.sampled_from(sorted(errno.errorcode)))
+def test_output_lock_raises_only_validation_errors(tmp_path_factory, code):
+    out = tmp_path_factory.mktemp("lock") / "out"
+    original = fcntl.flock
+    fcntl.flock = _failing_flock(OSError(code, os.strerror(code)))
+    try:
+        with (
+            pytest.raises(ValidationError, match=re.escape(str(out))),
+            _run.output_lock(out),
+        ):
+            pass
+    finally:
+        fcntl.flock = original

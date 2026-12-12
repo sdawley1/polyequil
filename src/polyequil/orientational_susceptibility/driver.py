@@ -137,8 +137,9 @@ from numpy.typing import NDArray
 from polyequil._run import (
     SEED_STAGE,
     default_jobs,
+    lammps_command,
     lammps_info,
-    read_json,
+    record_options,
     response_seed,
     temperature_check,
     temperature_warning,
@@ -790,33 +791,20 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
 def _record_options(path: Path, options: dict[str, Any]) -> None:
     """Write the options of a set's first invocation, or refuse other ones.
 
-    Written before any run starts, so that the runs of an invocation that
-    failed or was stopped are never reused under other options (D-016).
+    polyequil._run.record_options, with the strengths of a record rounded as
+    the present ones are (D-054) and the options added later filled in.
     """
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, options)
-        return
-    recorded = read_json(path)
-    if recorded is None:
-        raise ValidationError(
-            f"{path} is not a readable JSON object; use another --out"
-        )
-    recorded = OPTIONS_ADDED_LATER | recorded
-    try:
-        recorded["strengths"] = [round_strength(s) for s in recorded["strengths"]]
-    except (KeyError, TypeError, ValidationError):
-        raise ValidationError(
-            f"{path} records no list of field strengths; use another --out"
-        ) from None
-    changed = {
-        k: (recorded.get(k), v) for k, v in options.items() if recorded.get(k) != v
-    }
-    if changed:
-        raise ValidationError(
-            f"{path} was made with other options (recorded, now): {changed}; "
-            "use another --out"
-        )
+
+    def rounded(recorded: dict[str, Any]) -> dict[str, Any]:
+        try:
+            strengths = [round_strength(s) for s in recorded["strengths"]]
+        except (KeyError, TypeError, ValidationError):
+            raise ValidationError(
+                f"{path} records no list of field strengths; use another --out"
+            ) from None
+        return recorded | {"strengths": strengths}
+
+    record_options(path, options, defaults=OPTIONS_ADDED_LATER, normalise=rounded)
 
 
 def _log_ends(run: Path) -> tuple[str, str]:
@@ -874,10 +862,9 @@ def _commands(
                 "tdamp": repr(production.damping),
             }  # fmt: skip
             assert tuple(values) == LAMMPS_VARIABLES, "one value per variable"
-            command = [*shlex.split(a.lammps), "-in", str(HERE / "response.in")]
-            command += ["-nocite", "-screen", "none", "-log", "log.lammps"]
-            for name, value in (values | forcefield).items():
-                command += ["-var", name, str(value)]
+            command = lammps_command(
+                a.lammps, HERE / "response.in", values | forcefield
+            )
             todo.append((run, command))
     return todo
 

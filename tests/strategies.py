@@ -34,6 +34,17 @@ not_positive_finite = st.one_of(
     st.floats(max_value=0.0, allow_nan=False),
     st.sampled_from([float("nan"), float("inf"), "0.5", None, True]),
 )
+# Artifact amplitudes lambda the operators act on, and the stretch axis of align.
+artifact_levels = st.floats(0.01, 0.4, allow_nan=False)
+stretch_axes = st.integers(0, 2)
+# An artifact amplitude in units of 1e-4 (an exact branch amplitude), up to 2.
+amplitude_steps = st.integers(1, 20_000)
+# JSON objects of plain values: what a run record holds.
+json_records = st.dictionaries(
+    st.text(max_size=8),
+    st.one_of(st.integers(), st.floats(allow_nan=False), st.text(max_size=8)),
+    max_size=5,
+)
 
 
 @st.composite

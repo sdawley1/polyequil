@@ -1,0 +1,91 @@
+# Branch run of WP8: one artifact level (or lambda = 0), one parent.
+#
+# Starts from initial.data, the parent's last production frame after the
+# artifact operator (polyequil.artifacts) has acted on it, written by
+# polyequil-artifacts (driver.py in this directory) with fresh velocities
+# drawn here. Every branch, lambda = 0 included, goes through exactly these
+# lines: no branch is special-cased.
+#
+# Sequence:
+#   1. read_data, then the model's forcefield.in (the one file the
+#      production included: melts/models/<model>).
+#   2. velocity create at temp with the velocity seed vseed.
+#   3. fix langevin at temp with damping time tdamp and the seed lseed,
+#      zero yes: the production's thermostat (stages/production.in for
+#      Kremer-Grest, stages/nvt.in for the other models).
+#   4. Capped stage: capsteps steps of fix nve/limit, no bead moving more than
+#      cap sigma per step (the driver's speed cap, sigma / tau, times dt),
+#      which removes the overlaps an operator leaves without a thermal shock;
+#      a cap below the thermal speed also cools the melt, which the free
+#      stage brings back (conventions.ARTIFACT_RELAXATION).
+#   5. Free stage: freesteps steps of fix nve.
+#   6. reset_timestep 0: t = 0 is the end of the relaxation.
+#   7. Production: the thermo columns of stages/production.in; frames every
+#      dumpevery steps until step fastuntil (cut back to nprod if beyond it),
+#      then every slowevery steps, t = 0 included (id mol type x y z ix iy iz,
+#      %.12g).
+#   8. write_data final.data, then write_restart final.restart: the driver
+#      takes a run whose final.restart exists as finished, so it comes last.
+#
+# Every warning is printed (thermo_modify warn always), and a line
+# "polyequil-artifacts: <stage>" starts each stage, so that the driver can
+# count the FENE warnings of each stage: they are allowed in the capped stage
+# only. The relaxation logs thermo every relaxthermo steps, the production
+# every thermoevery steps.
+#
+# Required variables (pass with -var NAME VALUE):
+#   datafile  the branch's initial.data
+#   model     directory holding the model's forcefield.in, and what that file
+#             uses: ktheta (bending stiffness), tables and the model's own
+#   temp      temperature of the thermostat     tdamp   its damping time, tau
+#   vseed     velocity seed                     lseed   Langevin seed
+#   dt        timestep, tau (the production's)
+#   cap       largest displacement per step of the capped stage, sigma
+#             (the speed cap times dt)
+#   capsteps  steps of the capped stage         freesteps  of the free stage
+#   relaxthermo   steps between thermo lines of the relaxation
+#   nprod     production steps                  thermoevery  between its thermo lines
+#   dumpevery fastuntil slowevery   the frame grid of the production, steps
+#
+# Run from inside the directory that holds initial.data and is to hold the run.
+
+units       lj
+atom_style  angle
+boundary    p p p
+read_data   ${datafile}
+
+include     "${model}/forcefield.in"
+
+timestep    ${dt}
+velocity    all create ${temp} ${vseed} dist gaussian mom yes rot no
+fix         thermostat all langevin ${temp} ${temp} ${tdamp} ${lseed} zero yes
+
+thermo_style custom step time temp press pe ebond eangle
+thermo_modify norm yes flush yes warn always
+thermo      ${relaxthermo}
+
+print       "polyequil-artifacts: capped stage"
+fix         integrate all nve/limit ${cap}
+run         ${capsteps}
+
+print       "polyequil-artifacts: free stage"
+unfix       integrate
+fix         integrate all nve
+run         ${freesteps}
+
+print       "polyequil-artifacts: production"
+reset_timestep 0
+thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond eangle density
+thermo_modify norm yes flush yes warn always
+thermo      ${thermoevery}
+
+# stride2 refuses a dense part that ends after the run does (D-021).
+variable    fastend equal ${fastuntil}*(${fastuntil}<${nprod})+${nprod}*(${fastuntil}>=${nprod})
+variable    dumpnext equal stride2(0,${nprod},${slowevery},0,${fastend},${dumpevery})
+dump        traj all custom 1 traj.lammpstrj id mol type x y z ix iy iz
+dump_modify traj sort id format float %.12g every v_dumpnext first yes
+
+run         ${nprod}
+
+write_data    final.data
+write_restart final.restart

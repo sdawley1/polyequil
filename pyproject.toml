@@ -31,6 +31,8 @@ polyequil-chi = "polyequil.orientational_susceptibility.driver:main"
 polyequil-kappa-t = "polyequil.isothermal_compressibility.driver:main"
 polyequil-grest = "polyequil.melts.models.grest:main"  # Grest's attractive melts
 polyequil-hsu-kremer = "polyequil.melts.models.hsu_kremer:main"  # the Hsu-Kremer model
+# WP8: branch finished run sets with artifacts, relax and produce them
+polyequil-artifacts = "polyequil.artifact_response.driver:main"
 
 [project.optional-dependencies]
 # polyequil.io.atomistic: map all-atom trajectories to monomer beads by SMILES

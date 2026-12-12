@@ -29,6 +29,8 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.artifacts
 
+.. automodule:: polyequil.artifact_response.estimate
+
 .. automodule:: polyequil.conventions
 
 .. automodule:: polyequil.errors
