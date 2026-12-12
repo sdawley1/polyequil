@@ -106,15 +106,15 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-011 — pair_correlation invariance test assumes distances are bit-identical under an axis permutation
 - **Found:** 2026-12-08, while working on WP7 (`polyequil.kg`); unrelated to it
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/test_pair.py (`test_invariant_under_axis_permutation_reversal_and_images`)
 - **Symptom:** the test requires equal `pair_counts` after permuting the box axes. Permuting the axes changes the order in which the squared components are summed, so a distance can differ in its last bit. The test frames have bonds of exactly 0.97 and the `binnings` strategy can draw `r_max = 0.97`, which puts every bonded pair on the last bin edge: one pair then falls inside for one axis order and outside for another.
 - **Repro:** Hypothesis found it in the default `dev` profile: 7 beads in chains of 2, 2 and 3, `binning=(0.97, 1)`, `axes=[0, 2, 1]`, `image_shift=0` gives `pair_counts` `[3]` against `[2]`. Once found, the example is replayed from the local `.hypothesis` database on every run.
 - **Also seen (2026-12-08):** the same knife edge in a second test of that file, `test_histogram_matches_a_brute_force_double_loop` (and, in later runs the same day, in `test_counts_do_not_depend_on_the_block_size` and `test_invariant_under_translation_and_lattice_shifts`, again with `r_max = 0.97`): with `binning=(0.97, 1)` (9 beads in chains of 2, 5 and 2) the histogram and the test's double loop disagree by one bonded pair that sits on the bin edge, because the two compute the distance in a different order of operations. Found by Hypothesis during a full-suite run and replayed from the local database since.
 - **Also seen (2026-12-11):** `test_invariant_under_translation_and_lattice_shifts` again in a full-suite run of the `dev` profile, with `binning=(0.97, 1)`, two beads in one chain, box lo = (-1, 0, 2), lengths (6, 7, 8), `shift=[0, 0, 0]`, `seed=0`: g(r) 87.889 against 0 (the one bonded pair inside for one frame and outside for the translated one).
 - **Impact:** a test that fails intermittently (and then persistently on that machine). `pair_correlation` itself counts each pair consistently within one call; only the cross-orientation comparison at a knife-edge distance is affected.
-- **Regression test:** none yet.
-- **Fix:** — (options: keep `r_max` and the bin edges off the bond length in the strategy, or compare counts only away from bin edges; changes a WP4 test, so not done here)
+- **Regression test:** tests/test_pair.py::test_regression_D011_bonds_on_the_last_bin_edge, and the four tests above with the recorded repros pinned by `@example` (frames from `random_walk_frame` with chains 2, 2, 3 / seed 5, chains 2, 5, 2 / seed 7, and one chain of 2 / seed 1, all with `binning=(0.97, 1)`)
+- **Fix:** the test claimed more than holds: a pair whose distance equals a bin edge to rounding may fall on either side, depending on the order of the arithmetic. The pair-count comparisons in tests/test_pair.py now go through a bracket: below each edge e, the counted pairs lie between the reference count below e (1 - 1e-12) and below e (1 + 1e-12), which is equality wherever no pair lies within 1e-12 of an edge; g(r) values are compared in the bins whose counts agree. The strategy still draws `r_max = 0.97`, so the tie stays exercised. `pair_correlation` is unchanged.
 
 ## D-012 — prepack's shell structure factor averaged wavevectors of different length in a box that is not cubic
 - **Found:** 2026-12-08, physics review of `polyequil.kg` (WP7)
@@ -238,7 +238,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-024 — the brute-force reference of the pair_correlation test rounds a pair at exactly r_max to the other side
 - **Found:** 2026-12-10, running the default suite while working on WP7 (Grest model); not caused by that work (no file of `polyequil.observables` or tests/test_pair.py is changed on the branch). The cause was found in review the same day.
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/test_pair.py (`test_histogram_matches_a_brute_force_double_loop` with `brute_force_counts`, and the `binnings` strategy with the chains of tests/strategies.py)
 - **Symptom:** the test requires `pair_counts` to equal a double loop that keeps a pair if `r < r_max`. The chains of tests/strategies.py have bonds of exactly 0.97 and `binnings` can draw `r_max = 0.97`, so every bonded pair sits on the last bin edge to within 1e-15. `pair_correlation` and the double loop compute the distance by different arithmetic, and one such pair can fall inside for one and outside for the other: in the frame Hypothesis found (31 beads, box lo = (-1, 0, 2), lengths = (6, 7, 8), binning (0.97, 1)) the counts were [31] against [32]. The same knife edge as D-011, in a second comparison.
 - **Repro:** two unbonded beads 0.97 apart, `r_max = 0.97`, `n_bins = 1`, 2000 random orientations and positions; the count of `pair_correlation` differs from `r < r_max` in 59 of them (the same loop through the test's own `brute_force_counts` and wrapped positions: 55 of 2000):
@@ -265,8 +265,8 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
   print(different)  # 59
   ```
 - **Impact:** a test that fails at random (Hypothesis must draw `r_max = 0.97`; it does not reproduce from a clean example database) and then on every run on the machine that found it, where the example is replayed. Not a wrong g(r): a pair whose distance equals a bin edge to rounding belongs to either side, and `pair_correlation` counts each pair once.
-- **Regression test:** none yet.
-- **Fix:** not fixed; it belongs with D-011, to the owner of the pair_correlation tests (keep `r_max` and the bin edges off the bond length in the strategy, or compare counts away from bin edges).
+- **Regression test:** tests/test_pair.py::test_regression_D024_a_pair_at_r_max_is_counted_on_either_side (the repro above, 500 orientations), and `test_histogram_matches_a_brute_force_double_loop` / `test_counts_do_not_depend_on_the_block_size` with the chains 2, 5, 2 / seed 7 frame pinned by `@example`
+- **Fix:** with D-011: the brute-force comparison checks that the counts of `pair_correlation` lie in the bracket of the reference distances at each bin edge (relative tie width 1e-12), instead of requiring equality with `r < r_max` at a tie.
 
 ## D-025 — stage.in's `ptemp ${tstop}` is ignored: every stage keeps the barostat reference temperature of the switch-on
 - **Found:** 2026-12-10, by the physics review of the shared attractive layer (WP7); confirmed here
@@ -572,13 +572,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-055 — linear_strain returns a positive strain for a box that shrinks by one ulp
 - **Found:** 2026-12-11, while working on WP11 (README rewrite); unrelated to it
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/volume.py (`linear_strain`), seen in tests/test_melts_volume.py (`test_linear_strain_takes_the_volume_to_the_target`)
 - **Symptom:** the docstring says the strain is positive only if the box grows, and the property test asserts that sign. `(target / volume)^(1/3) - 1` rounds up when target and volume differ in the last bit.
 - **Repro:** `linear_strain(1.0000000000000002, 1.0)` returns `2.220446049250313e-16`; expected a value <= 0. Hypothesis finds it in the default `dev` profile on main 4bec367 and replays it from the local database.
 - **Impact:** a strain of order 1e-16 with the wrong sign; no physical effect on any box. The full local `uv run pytest` fails on this test once Hypothesis has found the example.
-- **Regression test:** none yet.
-- **Fix:** — (options: return 0 when the two volumes agree to rounding, or relax the sign check in the test to a tolerance)
+- **Regression test:** tests/test_melts_volume.py::test_regression_D055_strain_has_the_sign_of_the_volume_change (the repro, its mirror and a one-ulp shrink at 1000), and the property test `test_linear_strain_takes_the_volume_to_the_target` with both pinned by `@example`
+- **Fix:** `math.cbrt` is not correctly rounded and differs between libm versions: on macOS arm64 with Python 3.12 in 2026-12 the repro gives -1.1e-16 (right) but its mirror `linear_strain(1.0, 1.0000000000000002)` gives 0.0 for a growing box. The strain is now computed as `(target - volume) / volume / (c^2 + c + 1)` with `c = cbrt(target / volume)`, the identity c - 1 = (c^3 - 1) / (c^2 + c + 1): the numerator carries the exact sign of target - volume, equal volumes give exactly 0.0, and the value changes by at most a few ulp. The sign assertion of the property test is unchanged.
 
 ## D-056 — detection_threshold reads a NaN diagnostic or reference as "not detected"
 - **Found:** 2026-12-11, in the software and standards reviews of detection_threshold (WP8, #37); never released
@@ -692,13 +692,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-067 — the test helper frame_from_unwrapped can store a position on the upper box face
 - **Found:** 2026-12-11, in the software review of the artifact operators (WP8, #38), next to D-065
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/conftest.py (`frame_from_unwrapped`: the wrapping of D-065)
 - **Symptom:** an unwrapped coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
 - **Repro:** as D-065, through `frame_from_unwrapped`.
 - **Impact:** test inputs only; `unwrapped()` is right, so no test result changes unless it checks [lo, hi).
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_configuration.py::test_regression_D067_D096_helpers_store_positions_below_the_upper_face (the D-065 repro, and box lo = 3, L = 6.5 with x = the float below 3, stored as 9.5 = hi before), and the property test `test_helpers_store_positions_in_the_half_open_box` with both pinned by `@example`
+- **Fix:** a shared helper `tests.conftest.wrapped_with_images` clips the wrapped coordinate to [lo, the largest float below hi], as `artifacts._with_positions` does (D-065); `frame_from_unwrapped` and `point_configuration` (D-096) use it. Where the clip moves a coordinate, `unwrapped()` differs from the input by one ulp of hi.
 
 ## D-068 — Estimate takes True as 1.0 and raises bare errors for strings and complex numbers
 - **Found:** 2026-12-12, in the review planning the WP8 paired estimates (PR B); present since `Estimate` was added (WP5)
@@ -712,13 +712,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-069 — result types compare by identity or raise on comparison
 - **Found:** 2026-12-12, in the review planning the WP8 paired estimates (PR B)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/results.py (`SeparableAxes`, `ObservableResult`: default dataclass `__eq__` on array fields); src/polyequil/ensemble.py (`TimeResolvedResult`, `eq=False`)
 - **Symptom:** `==` on two equal `SeparableAxes` (and so on `ObservableResult`s holding them) raises "truth value of an array ... is ambiguous"; two equal `TimeResolvedResult`s compare unequal. docs/dev/style.md section 4 asks data types for an explicit `__eq__`.
 - **Repro:** `SeparableAxes((("k", np.arange(2.0)),)) == SeparableAxes((("k", np.arange(2.0)),))` raises ValueError; two `TimeResolvedResult`s built from the same arguments compare False.
 - **Impact:** results cannot be compared in tests or deduplicated; no number is wrong.
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_results.py::test_regression_D069_equal_coordinates_and_results_compare_equal and tests/test_ensemble.py::test_regression_D069_results_built_alike_compare_equal (the two repros, with unequal neighbours); the property tests `test_result_equality_is_an_equivalence_that_sees_every_field` (tests/test_results.py) and `test_time_resolved_equality_is_an_equivalence_that_sees_every_field` (tests/test_ensemble.py), each with its repro pinned by `@example`: reflexive, symmetric, equal after a pickle round trip, unequal after changing any one drawn field
+- **Fix:** `SeparableAxes`, `PointSet`, `ObservableResult` and `TimeResolvedResult` are `eq=False` dataclasses with an explicit `__eq__` (every field exactly equal; arrays with dtype and shape, NaN matching NaN in the same place, through the existing `_coordinates_reason` and `_metadata.metadata_equal`; `NotImplemented` for other types) and `__hash__ = None`, as `indices.Estimate`. No code in src/ or tests/ hashed these objects or relied on identity equality (grep for sets, dict keys, caches and `==`/`is` on results); `results_compatible` keeps its `is` shortcut. After review: complex arrays compare real and imaginary parts apart (NumPy's `equal_nan` matched any two complex NaNs), in `_metadata._arrays_equal` and `results._equal_array`; `TimeResolvedResult.__eq__` returns a plain bool for a NumPy `replica_count`, and the property test also perturbs `replica_count`.
 
 ## D-070 — write_json writes NaN and Infinity, which are not JSON
 - **Found:** 2026-12-12, while building the WP8 artifact runs (PR C); present since `_run.write_json` was added (WP7)
@@ -732,23 +732,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-071 — chain_statistics raises a bare ZeroDivisionError when every chain closes on itself
 - **Found:** 2026-12-12, while building the WP8 retained-amplitude estimators (PR C), which call it
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `float(...) / r2` with r2 = <R^2> = 0)
 - **Symptom:** a cell whose chains all end where they start (<R^2> = 0) raises ZeroDivisionError instead of a ValidationError naming the cause (AGENTS.md rule 5); `cell_measurements` inherits it.
 - **Repro:** `chain_statistics(np.array([[[0, 0, 0], [1, 0, 0], [0, 0, 0.0]]]))` raises ZeroDivisionError.
 - **Impact:** degenerate cells only (no melt has <R^2> = 0); a bare exception, no wrong number. `artifact_response.estimate.amplitude_measure` catches it and raises a ValidationError.
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_melts_kg.py::test_regression_D071_closed_chains_raise_a_validation_error (the repro, and one open chain among closed ones still measured) and the property test `test_chain_statistics_refuse_every_cell_whose_chains_all_close` (the repro's shape pinned by `@example`); `test_measures_refuse_what_they_cannot_measure` in tests/test_artifact_response_estimate.py still passes on the closed chain
+- **Fix:** `chain_statistics` raises ValidationError naming `<R^2> = 0` before the division (listed under Raises of it and of `affine.cell_measurements`). `amplitude_measure` no longer catches ZeroDivisionError (dead after the change): it re-raises the ValidationError with its operator and scale, keeping the "not finite" message its test pins; the `r2 > 0` branch of `_measure` became an assertion.
 
 ## D-072 — iter_dump raises a bare ValueError for a frame header that is not numeric
 - **Found:** 2026-12-12, while building the WP8 artifact runs (PR C): a stand-in for LAMMPS wrote box bounds as `np.float64(0.0)`
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/io/lammps.py (`_read_dump_table`: `int(lines[3])` and `np.array(..., dtype=np.float64)` of the box bounds)
 - **Symptom:** a dump whose atom count or box bounds are not numbers raises ValueError ("could not convert string to float") instead of the FormatError naming the frame that every other malformed header gets (AGENTS.md rule 5).
 - **Repro:** a one-frame dump with the bound line `np.float64(0.0) 10.0`: `list(iter_dump(path, topology, dt=0.01))` raises ValueError.
 - **Impact:** a malformed file is reported without its name and frame, and escapes callers that catch FormatError (`convert_lammps` and the commands that call it); no wrong number.
-- **Regression test:** none yet
-- **Fix:** pending
+- **Regression test:** tests/test_lammps.py::test_regression_D072_non_numeric_frame_header_is_a_format_error (the repro, and as nearby edges a timestep `abc`, an atom count `7.0` and an atom row `1,5`) and the property test `test_any_non_numeric_header_or_row_token_is_a_format_error` (any non-numeric token in the timestep, atom-count, bounds or an atom row; the repro pinned by `@example`)
+- **Fix:** `_read_dump_table` reads the timestep and atom count through `_header_int` and the bounds through `_header_bounds`, which raise `FormatError("<path> frame <i>: ... is not numeric/an integer: <text>")`; `_numeric_table` (atom rows of dumps and every section of data files) raises FormatError naming the section (D-099). `read_log` already skips rows that are not numbers. `io.atomistic` (`_read_lammps_atoms`, `_iter_atom_dump`, so `convert_lammps_atomistic`) shares `_numeric_table` and `_read_dump_table` and gets the same FormatErrors.
 
 ## D-073 — analyse trusted the manifest's chain length for the long-n MSID
 - **Found:** 2026-12-12, while writing the WP8 analysis of branched artifact runs (PR D); never released
@@ -969,6 +969,90 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** an unhelpful failure, and the other sets of one invocation skipped; no wrong number.
 - **Regression test:** `test_regression_D094_an_analysis_failure_names_the_set_and_exits_1` and the property test `test_main_turns_every_package_error_into_exit_1` (the repro's EnsembleError pinned by `@example`), tests/test_artifact_response_driver.py
 - **Fix:** `main` reports any package error (PolyequilError) of a set, as `main_analyse` does, and goes on to the next set.
+
+## D-095 — linear_strain returns inf, or exactly -1, when the volume ratio leaves the float range
+- **Found:** 2026-12-12, while fixing D-055 (WP4 open defects, P1); the -1 side in the science review of that fix
+- **Status:** fixed
+- **Where:** src/polyequil/melts/volume.py (`linear_strain`)
+- **Symptom:** both volumes pass the positive-and-finite check, but `target / volume` overflows and the strain is returned as inf; on the other side a ratio below about 1e-48 gives exactly -1.0, an edge scale factor `1 + strain` of zero. Both are non-physical results from validated inputs (AGENTS.md rule 5).
+- **Repro:** `linear_strain(1e-300, 1e300)` returns `inf`, and `linear_strain(1.0, 1e-50)` returns `-1.0`; expected a ValidationError for both.
+- **Impact:** none in practice (no melt has such volumes); a silent non-finite or degenerate result.
+- **Regression test:** tests/test_melts_volume.py::test_regression_D095_ratio_beyond_a_strain_raises (both repros, 1.7e308 / 1e-10 and 1e-300 / 1e300) and the property test `test_a_ratio_beyond_the_float_range_raises_either_way` (the first repro pinned by `@example`); `test_linear_strain_references_and_validation` checks that 1e-100 to 1e200 and 1e30 to 1 still give their strains
+- **Fix:** `linear_strain` raises ValidationError naming both volumes when the cube root of their ratio is not finite, or when the strain is <= -1.
+
+## D-096 — the test helper point_configuration can store a position on the upper box face
+- **Found:** 2026-12-12, while fixing D-067 (WP4 open defects, P1): the same wrapping, copied
+- **Status:** fixed
+- **Where:** tests/conftest.py (`point_configuration`: `positions - floor((x - lo) / L) L`)
+- **Symptom:** as D-067: a coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
+- **Repro:** box lo = 3, L = 6.5, a point with x = 2.9999999999999996 (the float below lo): stored x = 9.5 = hi.
+- **Impact:** test inputs only (the pair-correlation and structure-factor tests use it); `unwrapped()` is right.
+- **Regression test:** tests/test_configuration.py::test_regression_D067_D096_helpers_store_positions_below_the_upper_face (parametrized over both helpers) and `test_helpers_store_positions_in_the_half_open_box`
+- **Fix:** `point_configuration` stores through `wrapped_with_images`, the one clipped wrap of both helpers.
+
+## D-097 — Box.wrap can return a coordinate equal to the upper face
+- **Found:** 2026-12-12, while fixing D-067 (WP4 open defects, P1); not fixed there (public behaviour, outside the package's scope)
+- **Status:** open
+- **Where:** src/polyequil/box.py (`Box.wrap`: `lo + (f - floor(f)) L`)
+- **Symptom:** the docstring promises every finite coordinate in [lo, lo + L). The guard sets a fractional part of exactly 1.0 to 0, but a fractional part just below 1 can still round to hi in `lo + f L`.
+- **Repro:** `Box(lo=[3.0] * 3, lengths=[6.5] * 3).wrap([[2.9999999999999996, 3.0, 3.0]])` returns x = 9.5 = hi; expected a value < 9.5. A random search over boxes with integer lo and half-integer L finds such cases readily.
+- **Impact:** a stored or wrapped position on hi; a cell list or file writer that assumes [lo, hi) can misplace one bead. `io.lammps` uses `Box.wrap` when it stores frames read from a dump; `observables.number_density` already guards against it (it clamps the slab index).
+- **Regression test:** none yet
+- **Fix:** pending (clip to [lo, nextafter(hi, lo)] as D-065 does, or compute the image and subtract it, then clip)
+
+## D-098 — chain_statistics returns a NaN bond cosine for a zero-length bond
+- **Found:** 2026-12-12, while fixing D-071 (WP4 open defects, P1); not fixed there
+- **Status:** open
+- **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `bonds / np.linalg.norm(bonds, ...)`)
+- **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and `"mean_bond_cosine": nan`, with no error naming the bond (AGENTS.md rule 5). The docstring does not say NaN can be returned.
+- **Repro:** `chain_statistics(np.array([[[0, 0, 0], [0, 0, 0], [0, 0, 1.0]]]))` returns `mean_bond_cosine` nan after "invalid value encountered in divide"; expected a ValidationError naming the zero-length bond, or a documented NaN.
+- **Impact:** degenerate cells only (a built cell has bonds near 0.97). `amplitude_measure` turns the NaN into a "not finite" ValidationError on the angle scale; on the chain scale the cosine is unused, so raising inside `chain_statistics` would change that function's behaviour, which is why it was left for a decision.
+- **Regression test:** none yet
+- **Fix:** pending (raise ValidationError naming the chain and bond, after checking that no caller measures cells with coincident beads on purpose)
+
+## D-099 — read_data raises a bare ValueError for a section row that is not numeric
+- **Found:** 2026-12-12, while fixing D-072 (WP4 open defects, P1): the same unguarded conversion in `_numeric_table`, shared by data files and dump atom rows
+- **Status:** fixed
+- **Where:** src/polyequil/io/lammps.py (`_numeric_table`: `np.array(..., dtype=np.float64)`)
+- **Symptom:** an Atoms, Bonds or Angles row with a token that is not a number raised ValueError ("could not convert string to float") without the file or section, instead of a FormatError (AGENTS.md rule 5); the same for a dump atom row.
+- **Repro:** a data file whose atom 7 row reads `7 8 one ...`: `read_data(path)` raises ValueError.
+- **Impact:** a malformed file reported without its name, escaping callers that catch FormatError; no wrong number.
+- **Regression test:** tests/test_lammps.py::test_regression_D099_non_numeric_data_row_is_a_format_error and the property test `test_any_non_numeric_token_in_a_data_atoms_row_is_a_format_error` (the repro pinned by `@example`), and the atom-row cases of `test_any_non_numeric_header_or_row_token_is_a_format_error`
+- **Fix:** `_numeric_table` raises `FormatError("<where>: a row is not numeric (...)")`, naming the file and section (or frame).
+
+## D-100 — iter_dump lets bad box bounds and column lines escape as unnamed errors
+- **Found:** 2026-12-12, in the standards and software reviews of the P1 open-defect fixes (WP4 open defects, P1)
+- **Status:** fixed
+- **Where:** src/polyequil/io/lammps.py (`_read_dump_table`: `Box.from_bounds` of the bounds, `columns.index("id")`, the column lookup of `_frame_coordinates`)
+- **Symptom:** a bound line `nan 10`, `0 inf` or one with hi <= lo raised ValidationError from `Box` without the file or frame; an `ITEM: ATOMS` line without an `id` column raised a bare `ValueError: 'id' is not in list`; more column names than numbers per row raised IndexError. The `iter_dump` Raises section promises a FormatError naming the frame (AGENTS.md rule 5).
+- **Repro:** a one-frame dump with the bound line `nan 10.0`: `list(iter_dump(path, topology, dt=0.01))` raises "ValidationError: box lo must contain only finite values"; with `ITEM: ATOMS x y z ix iy iz vx vy vz idx type`, ValueError.
+- **Impact:** a malformed file reported without its name and frame, escaping callers that catch FormatError only (`melts/driver.py`); `io.atomistic._iter_atom_dump` shares the reader. No wrong number.
+- **Regression test:** tests/test_lammps.py::test_regression_D100_malformed_bounds_and_columns_are_format_errors (the repro, inf, lo == hi, hi < lo, no id column, a column name too many) and the property test `test_any_bound_pair_that_is_no_box_is_a_format_error` (the repro and lo == hi pinned by `@example`)
+- **Fix:** `_bounds_box` turns (3, 2) bounds into a Box and raises `FormatError("<where>: box bounds must be finite with hi > lo, ...")`; `_read_dump_table` raises FormatError for a missing `id` column and for column names that do not match the rows.
+
+## D-101 — read_data raises KeyError or IndexError for a missing or malformed bound line
+- **Found:** 2026-12-12, in the standards and software reviews of the P1 open-defect fixes (WP4 open defects, P1)
+- **Status:** fixed
+- **Where:** src/polyequil/io/lammps.py (`read_data`: `header[f"{a}lo {a}hi"][0]`); the same copy in src/polyequil/io/atomistic.py (`_read_lammps_atoms`)
+- **Symptom:** a data file without an `xlo xhi` line, or whose line reads `abc 10 xlo xhi` (the D-072 repro moved to a data file), raised `KeyError: 'xlo xhi'`; `0.0 xlo xhi` raised IndexError; non-finite bounds or hi <= lo raised ValidationError without the path.
+- **Repro:** the data file of tests/test_lammps.py with its x bound line deleted: `read_data(path)` raises KeyError.
+- **Impact:** a malformed data file reported as a bare exception, escaping callers that catch FormatError; no wrong number.
+- **Regression test:** tests/test_lammps.py::test_regression_D101_data_file_bounds_line_missing_or_malformed (missing, `abc 10.0`, one number, three numbers, nan, lo == hi) and the property test `test_any_data_bounds_line_that_is_no_box_is_a_format_error` (the missing line pinned by `@example`)
+- **Fix:** `_data_bounds` requires exactly two numbers before each `alo ahi` keyword and raises FormatError naming the file; the box goes through `_bounds_box` (D-100). `io.atomistic` uses the same two helpers.
+
+## D-102 — the LAMMPS readers still let other malformed inputs through as bare errors or silent casts
+- **Found:** 2026-12-12, in the software review of the P1 open-defect fixes (WP4 open defects, P1); not fixed there
+- **Status:** open
+- **Where:** src/polyequil/io/lammps.py (`_frame_coordinates`, `read_data`, `_index_rows`, `read_log`), and `io.atomistic`, which shares them
+- **Symptom:** none of these give a FormatError naming the file (AGENTS.md rule 5):
+  - a position `nan` (dump or data file without images): `AssertionError: image reconstruction stayed finite` from `make_whole`, an assert tripped by user input; `inf` gives a RuntimeWarning, then the same;
+  - an image column `0.5`, `nan` or `1e30`, a bond index `nan`, a log step `nan`: cast to int silently (a RuntimeWarning only);
+  - Atoms rows with 2 columns: IndexError; with 5 columns: ValidationError without the path;
+  - non-UTF-8 bytes in a dump, data or log file: UnicodeDecodeError.
+- **Repro:** `read_data` of a data file without image flags whose first atom row has x = `nan` raises AssertionError; an image column `0.5` in a dump is read as image 0.
+- **Impact:** malformed files only; a silently truncated image flag would put a bead one box away in `unwrapped()` (a wrong number); the rest are unnamed failures.
+- **Regression test:** none yet
+- **Fix:** pending (validate positions finite and image/index columns integral before casting; check the Atoms row width against the style; open text files with an explicit encoding and turn UnicodeDecodeError into FormatError)
 
 ## D-135 — reference_paths(download=True) raises a raw OSError when the cache folder cannot be made
 - **Found:** 2026-12-12, in the standards review of WP11 (reference-data loader, P5)
