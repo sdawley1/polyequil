@@ -1,5 +1,6 @@
 """Observables: pure functions of one frame or window returning ObservableResult."""
 
+from polyequil.observables.autocorrelation import autocorrelation_time
 from polyequil.observables.blocking import (
     block_average,
     block_standard_error,
@@ -22,6 +23,7 @@ from polyequil.observables.structure import (
 from polyequil.observables.window import window_mean
 
 __all__ = [
+    "autocorrelation_time",
     "block_average",
     "block_standard_error",
     "bond_angle_distribution",

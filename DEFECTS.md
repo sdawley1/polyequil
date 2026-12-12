@@ -1134,6 +1134,106 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** `test_regression_D112_a_run_that_exited_non_zero_is_run_again` and the property test `test_a_run_is_finished_only_with_exit_status_0` (pinned by `@example`), tests/test_power_analysis_driver.py
 - **Fix:** `_execute` records the exit status in the run's seeds.json; a run is finished only with status 0.
 
+## D-115 — autocorrelation_time resolves a decorrelation time from a run shorter than it
+- **Found:** 2026-12-12, while adding the refusal of windows shorter than tau_int (P3, `wp9-decorrelation-power`, after the P2 science review found R_g^2 still correlated ~0.45 at 500 tau)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`autocorrelation_time`, the status rule)
+- **Symptom:** for one replica (rarely two) of a series whose exponential correlation time equals the run or exceeds it, the autocovariance centred on the series' own mean falls through zero early, Sokal's window closes on that false decay and n >= 20 tau_hat holds, so the status is "resolved" with tau_int about 20 samples where the truth is hundreds. Measured on n = 512, tau = 0.5n..5n: 16-20 % of single replicas, 0-0.5 % of pairs, none of 4 or 16 replicas; in every case the block scan of the same replicas found no plateau.
+- **Repro:** `autocorrelation_time(ar1_ensemble(exp(-1/512), 512, 1, seed=3))` returns tau = 13.6 (W = 69), status "resolved"; expected a ValidationError (the exact tau_int is ~512 samples, longer than the run). Nearby edge: two replicas, `ar1_ensemble(exp(-1/256), 512, 2, seed=57)`, tau = 25.3 "resolved".
+- **Impact:** a power analysis (WP9) fed this tau_int would choose windows and replica counts an order of magnitude too small for chain-scale diagnostics; no released result used it (new code on this branch).
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D115_a_run_shorter_than_tau_is_not_resolved, and the property test `test_a_window_shorter_than_tau_never_resolves` (the repro pinned by `@example`)
+- **Fix:** with fewer than 8 replicas (`AUTOCORRELATION_PLATEAU_REPLICAS`), a component where no replica's block scan finds a plateau is not resolved; it raises unless `allow_unresolved` (status "no_plateau" since D-119, first "too_short"). The block scan is the independent check that the run is long against the correlation. In the measurement above no replica found a plateau in any of the 1800 slow ensembles. Requiring a plateau in every replica instead was rejected: the scan misses about 1 % of plateaus, so it refused 17 % of ensembles of sixteen good AR(1) replicas (phi = 0.8, n = 2048). **Correction (review, 2026-12-12):** the cost stated here first ("2-37 % of good AR(1) series of 100-450 tau_int refused" for one replica) holds only near n = 2^k. The scan needs about 64 blocks of a few tau_int, and its levels make it depend on n modulo a power of two: one good series at tau_int ~ 10 samples converges in 0 % of cases at n = 1000 or 1023, 62 % at n = 1024, 16 % at n = 2047 and 92 % at n = 2048. So the gate really sets the minimum length at 100-400 tau_int, and with every M it refused good production-size series (D-119). It is now applied only below 8 replicas, where it is needed.
+
+## D-116 — one anticorrelated replica gives a negative error and an opaque failure
+- **Found:** 2026-12-12, in the science and SWE reviews of P3 (`wp9-decorrelation-power`)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`autocorrelation_time`, the Madras-Sokal error of one replica)
+- **Symptom:** for one replica the error is `tau sqrt(2 (2W + 1) / n)`, negative when tau(W) < 0, so `Estimate` raised "an error must be finite and non-negative" even with `allow_unresolved=True`. A single replica of an anticorrelated diagnostic (pressure is the obvious one) could not be analysed at all.
+- **Repro:** `autocorrelation_time(np.tile([1.0, -1.0], 50), allow_unresolved=True)`, and a single AR(1) replica at phi = -0.9, n = 2048: ValidationError "an error must be finite and non-negative".
+- **Impact:** a refusal with a misleading message; no wrong number.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D116_one_anticorrelated_replica_has_a_non_negative_error, and the property test `test_one_replica_of_any_ar1_returns_an_error_bar` (phi = -0.9 pinned by `@example`)
+- **Fix:** the error uses |tau|. The docstring and `conventions.AUTOCORRELATION_TIME` now say that under "below_spacing" only tau_int < spacing is supported; the value itself may be negative and is not an estimate.
+
+## D-117 — detection_power returns NaN for a large noncentrality
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`_power`, reached from `detection_power`)
+- **Symptom:** scipy's `nct.sf` returns NaN from nu ~ 1e10 (scipy 1.13 to 1.18), so `detection_power` returned NaN where its docstring promises a value in [alpha, 1). A near-zero `paired_sd` (two control branches that barely differ) reaches it with an ordinary effect.
+- **Repro:** `detection_power(1e12, 1.0, 16)` returns nan; expected 1.0.
+- **Impact:** a silent NaN from a public function (AGENTS.md rule 5).
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D117_a_huge_noncentrality_has_power_one, and the property test `test_detection_power_is_always_a_probability` (the repro pinned by `@example`)
+- **Fix:** beyond nu = `NU_SATURATION` (1e6) times t_c the power is 1 to rounding for every dof >= 1 and is returned as 1.0; a non-finite value short of that raises ValidationError (D-124).
+
+## D-118 — an oscillating autocorrelation is reported "resolved" with an error bar that excludes its bias
+- **Found:** 2026-12-12, in the science review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`autocorrelation_time`, the status rule; the `consistent` docstring)
+- **Symptom:** for Re z of a complex AR(1) (rho_j = r^j cos j theta, the sound mode of the plan's reference table) Sokal's window closes where tau(W) is still swinging. At r = 0.9, theta = 0.2 (exact tau_int 2.07; n = 8192, M = 16), tau came out 2.69 +- 0.05, "resolved", 13 standard errors high, and `consistent` was True in up to half the ensembles. The docstring said the block value is then "the better one", but it is further from the truth (2.91).
+- **Repro:** `autocorrelation_time(complex_ar1_ensemble(0.9, 0.2, 8192, 16, seed=0))` returns status "resolved".
+- **Impact:** an overestimate of tau (conservative: n_eff too small by up to 10-20 times for S(k_min) or P) labelled as trustworthy.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D118_an_oscillating_autocorrelation_is_not_resolved, and the property test `test_oscillating_autocorrelations_are_never_resolved` (the repro pinned by `@example`); the complex AR(1) reference is `conftest.complex_ar1_ensemble`.
+- **Fix:** a window-sensitivity check, max |tau(W') - tau(W)| over W' in [W, 2W] in jackknife errors (median 20-400 for the oscillating cases, about 1 for a monotone decay; above 3 in 1-4 % of good AR(1) ensembles). Above `DETECTION_Z` the status is "window_sensitive" (reported, not refused) and `consistent` is False. The docstring now says that for an oscillating rho neither value is tau_int and both overestimate it.
+
+## D-119 — the D-115 plateau gate refuses good production-size series
+- **Found:** 2026-12-12, in the science and SWE reviews of P3
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`_status`); `conventions.AUTOCORRELATION_TIME`
+- **Symptom:** the gate of D-115 asked for a block plateau in some replica at every M. That needs n of 100-400 tau_int, depending on n modulo a power of two, not the documented 20 tau_int. With 16 replicas of 1000 frames, AR(1) at phi = 0.9 (tau 9.5, n = 105 tau) was refused in 386 of 400 components, though its estimate was good (mean 9.50 over 40 seeds). The plan's own R_g^2 case (n = 100, tau = 3.5 frames, M = 16) resolved in 0 of 300 ensembles. The refusal was labelled "too_short", indistinguishable from a genuine D-115 case.
+- **Repro:** `autocorrelation_time(ar1_ensemble(0.9, 1000, 16, seed=0))` raises "too short ... 20 tau_int = 214.8" next to "1000 samples".
+- **Impact:** the function refused almost every chain-scale series it was written for; it failed closed, so no wrong number.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D119_production_size_series_resolve, and the property test `test_many_replicas_of_a_long_enough_series_are_never_refused` (the repro pinned by `@example`); `test_chain_scale_series_on_the_100_tau_grid` records the plan's case.
+- **Fix:** the science reviewer's measured rule. The plateau gate applies only below `AUTOCORRELATION_PLATEAU_REPLICAS` = 8 replicas, with its own status "no_plateau" and message; for every M the length rule is n >= 20 (tau + 2 se) (`AUTOCORRELATION_LENGTH_MARGIN`), which passes nothing at tau >= n / 8 for M = 8-16 and removes most of the selection of a low tau at the boundary. At n = 100, M = 16: tau = 3.5 frames resolves in 63 % of ensembles (median tau_hat / tau 0.90), tau = 6 frames is refused in 99 %.
+
+## D-120 — the window helpers raise bare errors or return NaN at extreme scales
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`window_variance`, `paired_window_sd`, `required_window`)
+- **Symptom:** finite positive inputs gave ZeroDivisionError (`window_variance(1.0, 1e200, 1.0)`, `required_window(1e-200, 1.0, 1.0, 16)`), OverflowError (`window_variance(1e200, 1.0, 1.0)`, `required_window(1e-150, 1.0, 1.0, 16)`), or NaN (`window_variance(1.0, 1e-200, 1e200)`, `paired_window_sd(1.0, 1e-300, 0.0, 1e300)`). The first is even a representable answer (sigma^2).
+- **Repro:** as listed.
+- **Impact:** bare Python errors and a silent NaN from public functions.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D120_extreme_window_arguments_never_raise_bare_errors, and the property test `test_window_helpers_return_a_finite_number_or_raise` (two repros pinned by `@example`)
+- **Fix:** the window integrals are divided by x^order before they are summed (finite for any small x), squares are products, and a ratio or result outside the floating-point range raises ValidationError naming it. `required_window(1e-150, ...)` now returns its fast-limit value.
+
+## D-121 — autocorrelation_time raises bare errors on some inputs and fails at extreme scales
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`_samples`, `autocorrelation_time`, `_input`)
+- **Symptom:** samples of shape (10, 0) raised ValueError from a reshape; `window="a"` or `None` raised TypeError; samples times 1e200 overflowed the autocovariance ("an error must be finite and non-negative") and times 1e-170 underflowed it ("a component has zero variance", next to a comment saying that cannot happen); `spacing=True` was accepted as 1.0 and `allow_unresolved="no"` as True.
+- **Repro:** as listed.
+- **Impact:** bare errors and misleading messages; arguments silently misread.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D121_bad_arguments_raise_validation_errors, and the property test `test_tau_is_invariant_under_extreme_scales` (the 1e200 repro pinned by `@example`)
+- **Fix:** empty samples are refused before the reshape; the window, spacing and `allow_unresolved` are type-checked; samples are centred on the pooled mean and scaled to unit range before the FFT (every estimate is affine-invariant), and an overflow in that average raises ValidationError.
+
+## D-122 — AutocorrelationTime compares a float window equal to an int one and constructs from junk
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/observables/autocorrelation.py (`AutocorrelationTime.__post_init__`, `__eq__`)
+- **Symptom:** `__post_init__` only froze the arrays, so `window="junk"`, `spacing=-1.0` or `replica_count=0` constructed, and `__eq__` used `np.array_equal`, so a float `window` compared equal to an int one, unlike the dtype-exact equality of the other result types (D-069).
+- **Repro:** `AutocorrelationTime(**{**fields, "spacing": -1.0})` constructs.
+- **Impact:** an invalid result could exist; equality looser than the package's convention.
+- **Regression test:** tests/test_autocorrelation.py::test_regression_D122_result_fields_are_coerced_and_validated, and the property test `test_equality_requires_matching_dtypes_after_coercion` (`window` pinned by `@example`)
+- **Fix:** every array field is coerced to its dtype and shape (`frozen_array`), the status to one of `STATUSES`, the scalars are validated, and `__eq__` also compares dtypes.
+
+## D-123 — the declared scipy floor warns on the default path of the power helper
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`_power`)
+- **Symptom:** on scipy 1.13.0 (the floor in pyproject.toml), `detectable_effect(1.0, 4)` emits "RuntimeWarning: divide by zero encountered in _nct_sf", which `filterwarnings = error` turns into five test failures. The values agree with later scipy to 3e-12; CI's lock (1.17.1, 1.18.1) is silent.
+- **Repro:** scipy 1.13.0: `detectable_effect(1.0, 4)` warns. Simulated in the test by an `nct.sf` that divides by zero.
+- **Impact:** test failures on the oldest supported scipy; no wrong number.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D123_scipy_division_warnings_are_silenced; property test: `test_detection_power_is_always_a_probability` runs the same path for any effect (`@example` pinned)
+- **Fix:** `nct.sf` runs under `np.errstate(divide="ignore")`.
+
+## D-124 — a large z for few replicas gives an untrustworthy number or an internal error
+- **Found:** 2026-12-12, in the SWE review of P3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`_power`, `_noncentrality`)
+- **Symptom:** `detectable_effect(1.0, 2, z=5.0)` took 1.9 s and emitted 228 RuntimeWarnings from scipy's Boost series ("Error in function cdf(non_central_t_distribution)"), then returned a number; `z=8, M=2` raised "no noncentrality reaches power 0.5" from a branch marked `# pragma: no cover` as impossible.
+- **Repro:** as listed.
+- **Impact:** a number computed from series that did not converge; a misleading message.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D124_a_large_z_for_few_replicas_raises_cleanly, and the `slow` property test `test_detectable_effect_has_its_power_or_raises_for_any_z` (z = 5 and 8 at M = 2 pinned by `@example`); `test_a_bracket_that_never_reaches_the_power_raises` covers the bracket's failure branch.
+- **Fix:** a convergence warning, or a NaN short of saturation (D-117), raises ValidationError naming t_c and the degrees of freedom; the bracket failure raises a ValidationError naming t_c, and the pragma is gone.
+
 ## D-125 — the response commands leave their LAMMPS runs behind on SIGTERM
 - **Found:** 2026-12-12, while writing the SLURM job template (WP10, polyequil-study); not a regression
 - **Status:** open

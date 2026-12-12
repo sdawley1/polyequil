@@ -363,6 +363,37 @@ version and date.
   written to a strict JSON record as null with a status that keeps its sign
   and reason (`"+inf: ..."`); used by polyequil-chi and polyequil-kappa-t
   (WP7, #43).
+- `polyequil.observables.autocorrelation_time`: the integrated
+  autocorrelation time tau_int of each component of a diagnostic, from
+  samples of M replicas (`TimeResolvedResult.samples` or an (n, M, ...)
+  array). The autocovariance is averaged over replicas centred on their
+  pooled mean and summed up to Sokal's self-consistent window (c = 5); the
+  error is the delete-one-replica jackknife (M - 1 degrees of freedom). A
+  window that does not close, a series shorter than 20 (tau_int + 2 s.e.),
+  or, below 8 replicas, one in which no replica's block scan finds a plateau
+  (D-115) raises unless `allow_unresolved=True`; an oscillating
+  autocorrelation (`window_sensitive`) and a time below one sampling
+  interval are reported as unresolved. The block scan of `block_average` is
+  reported beside it as a cross-check with a `consistent` flag, and a paired
+  t of the two halves as a drift check. Conventions `AUTOCORRELATION_TIME`,
+  `AUTOCORRELATION_WINDOW`, `AUTOCORRELATION_MIN_LENGTH`,
+  `AUTOCORRELATION_LENGTH_MARGIN`, `AUTOCORRELATION_PLATEAU_REPLICAS`
+  (WP9, #48).
+- `polyequil.power_analysis.estimate`: the power of the paired artifact
+  test at z = `DETECTION_Z` from the noncentral t with M - 1 degrees of
+  freedom (`critical_value`, `detection_power`), the smallest detectable
+  effect, and the replicas or window an effect needs
+  (`detectable_effect`, `required_replicas`, `required_window`; default
+  power `DETECTION_POWER` = 0.5), with the window variance and the paired
+  s.d. of two branches of one parent frame for an exponentially correlated
+  diagnostic (`window_variance`, `paired_window_sd`; a lower bound on the
+  paired s.d. for a multi-mode diagnostic in a window shorter than tau_int,
+  where the measured control s.d. must be used). Conventions
+  `POWER_ANALYSIS`, `WINDOW_VARIANCE`, `DETECTION_POWER`. Not yet built: the
+  replica-means estimate of tau_int (n Var(means) / sigma^2) and a
+  model-free window variance from the block curve; `indices` still computes
+  the t critical value itself instead of calling `critical_value`
+  (WP9, #48).
 
 ### Changed
 

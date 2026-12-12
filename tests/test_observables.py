@@ -2,6 +2,7 @@ import pytest
 
 import polyequil.observables as observables
 from polyequil.observables import (
+    autocorrelation,
     blocking,
     chain,
     dynamics,
@@ -13,6 +14,7 @@ from polyequil.observables import (
 )
 
 EXPORTED = {
+    "autocorrelation_time": autocorrelation,
     "block_average": blocking,
     "block_standard_error": blocking,
     "replica_consistency": blocking,
