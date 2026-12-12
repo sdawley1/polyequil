@@ -187,10 +187,43 @@ STIFFNESS_OPERATOR: str = (
     "fitted rigidly onto where it was (least squares, Kabsch)"
 )
 ARTIFACT_CONTROL: str = (
-    "every amplitude branches from the same parent frames; scores are paired "
-    "per-replica differences on the fluctuation side; the false-positive control "
-    "is a second lambda = 0 branch with other thermostat seeds; t = 0 is the end "
-    "of the relaxation and is excluded"
+    "every amplitude branches from the same parent frames, one per independent "
+    "replica; every branch draws its own velocity and Langevin seeds, the two "
+    "lambda = 0 branches included, so these are independent from the branch "
+    "point; the first (zero0) is the reference every level is paired against "
+    "(per-parent differences, PAIRED_ESTIMATE), the second (zero1) the "
+    "false-positive control; t = 0 is the end of the relaxation, dumped (the "
+    "retained amplitude is measured on it) and excluded from scoring"
+)
+# Amplitudes polyequil-artifacts runs by default, per operator. [PILOT] Our
+# choice of levels, doubling up to the largest that a relaxation pilot passed
+# (12/2026; the Kremer-Grest melts of N = 50, k_theta = 0 and 1.5, 100 chains,
+# 8 parents, ARTIFACT_RELAXATION, then 100 tau of production): align at 0.2
+# left no FENE warning at all; stiffen at 0.3 and 0.4 left bonds stretched past
+# 0.95 R0 in 3 to 4 of the 8 parents, still appearing 60 to 80 tau into the
+# production, which a thermal melt never does (58 k_B T above the bond's
+# minimum), while 0.2 left none after the capped stage. align is refused above
+# about 0.27 on these frames (the FENE limit).
+ARTIFACT_DEFAULT_AMPLITUDES: dict[str, tuple[float, ...]] = {
+    "align": (0.025, 0.05, 0.1, 0.2),
+    "stiffen": (0.025, 0.05, 0.1, 0.2),
+}
+ARTIFACT_RELAXATION: str = (
+    "fresh velocities at the production's temperature, then capped steps of "
+    "fix nve/limit (no bead moving more than the cap per step) and free steps "
+    "of fix nve, both under the production's Langevin thermostat, force field "
+    "and timestep; FENE warnings allowed in the capped stage only; defaults "
+    "2 tau capped at 0.01 sigma per step and 18 tau free"
+)
+RETAINED_AMPLITUDE: str = (
+    "lambda_eff, in units of the nominal lambda, from a per-parent difference "
+    "against the zero0 branch of the same parent, mean and standard error over "
+    "parents (PAIRED_ESTIMATE); align, chain: (1/3) ln(<R_a^2> / <R_perp^2>) of "
+    "the end-to-end vectors, R_perp^2 per transverse component; align, bond: "
+    "lambda <P2(u.e_a)> / isotropic_bond_order(lambda) of the bonds; stiffen, "
+    "angle: ln((1 + c) / (1 - c)), c the mean bond-angle cosine; stiffen, chain: "
+    "ln <R^2(N - 1)>; exact for the operator's own output on chain (align) and "
+    "angle (stiffen)"
 )
 
 PAIRED_ESTIMATE: str = (

@@ -719,3 +719,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** results cannot be compared in tests or deduplicated; no number is wrong.
 - **Regression test:** none yet
 - **Fix:** pending
+
+## D-070 — write_json writes NaN and Infinity, which are not JSON
+- **Found:** 2026-12-12, while building the WP8 artifact runs (PR C); present since `_run.write_json` was added (WP7)
+- **Status:** open
+- **Where:** src/polyequil/_run.py (`write_json`: `json.dumps` with its default `allow_nan=True`)
+- **Symptom:** a non-finite float is written as the bare tokens `NaN`, `Infinity` or `-Infinity`, which strict JSON readers (jq, JavaScript, many other languages) refuse; Python's own reader takes them back, so the round trip hides it.
+- **Repro:** `write_json(path, {"z": float("nan")})` writes `"z": NaN`; `jq . path` fails.
+- **Impact:** chi.json (e.g. `isotropy_z` when the two directions' errors are zero) and kappa_T.json may not be readable outside Python. The manifest of polyequil-artifacts is not affected: it encodes a non-finite value as null with a status and is written with non-finite numbers refused.
+- **Regression test:** none yet
+- **Fix:** pending; changing `write_json` to refuse non-finite numbers would make chi and kappa_T stop where they now write a NaN, so each caller must first say what its NaN means.
+
+## D-071 — chain_statistics raises a bare ZeroDivisionError when every chain closes on itself
+- **Found:** 2026-12-12, while building the WP8 retained-amplitude estimators (PR C), which call it
+- **Status:** open
+- **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `float(...) / r2` with r2 = <R^2> = 0)
+- **Symptom:** a cell whose chains all end where they start (<R^2> = 0) raises ZeroDivisionError instead of a ValidationError naming the cause (AGENTS.md rule 5); `cell_measurements` inherits it.
+- **Repro:** `chain_statistics(np.array([[[0, 0, 0], [1, 0, 0], [0, 0, 0.0]]]))` raises ZeroDivisionError.
+- **Impact:** degenerate cells only (no melt has <R^2> = 0); a bare exception, no wrong number. `artifact_response.estimate.amplitude_measure` catches it and raises a ValidationError.
+- **Regression test:** none yet
+- **Fix:** pending
