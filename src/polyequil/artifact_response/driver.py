@@ -100,8 +100,10 @@ Analysis. With --window (repeated) and --k-fit, the command also scores the
 set once the manifest is written (polyequil.artifact_response.analysis,
 the same as polyequil-artifacts-analyse OUT): every level and zero1 against
 zero0 by paired per-parent differences, per window, into OUT/detection.json;
---short-separation and --z go with them. The analysis options are recorded
-with the others, before any run. A failed analysis keeps the manifest, so
+--short-separation and --z go with them. The analysis options are checked
+before any run but are not part of the run options in options.json: a
+re-run with other analysis options reuses every run and analyses again, and
+detection.json records them. A failed analysis keeps the manifest, so
 polyequil-artifacts-analyse can be run on it again.
 
 Seeds. A run's velocity and Langevin seeds follow from --root-seed, the
@@ -1045,7 +1047,6 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
         "ktheta": ktheta, "root_seed": a.root_seed,
         "segment_bonds": a.segment_bonds, "model": first.model,
         "temperature": first.temperature, "set": str(set_dir),
-        "analysis": a.analysis,
     }  # fmt: skip
     return {
         "set": set_dir,
@@ -1076,10 +1077,7 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
             flush=True,
         )
     with output_lock(out):
-        # a record made before the analysis options existed had no analysis
-        record_options(
-            out / "options.json", plan["options"], defaults={"analysis": None}
-        )
+        _record_options(out, plan["options"])
         (out / MANIFEST).unlink(missing_ok=True)
         todo = _start_runs(a, plan)
         print(
@@ -1101,6 +1099,22 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
         _print_report(set_dir, record)
         if a.analysis is not None:  # analyse reads the manifest just written
             _analyse(set_dir, out, a.analysis)
+
+
+def _record_options(out: Path, options: dict[str, Any]) -> None:
+    """Record the run options, or refuse others, naming the analysis command.
+
+    The analysis options are not among them (D-092): they change no run, and
+    a finished set can be analysed again with any.
+    """
+    try:
+        record_options(out / "options.json", options)
+    except ValidationError as exc:
+        raise ValidationError(
+            f"{exc}. The analysis options (--window, --k-fit, "
+            "--short-separation, --z) are not among them: to analyse the "
+            f"finished set with others, run polyequil-artifacts-analyse {out}"
+        ) from None
 
 
 def _analyse(set_dir: Path, out: Path, options: Mapping[str, Any]) -> None:

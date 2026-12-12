@@ -939,3 +939,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** harder diagnosis of a bad input; no wrong number.
 - **Regression test:** `test_regression_D091_errors_name_the_bad_value` (NaN and, the nearby edge, -inf; also the grid start and the report) and the property test `test_a_non_finite_input_is_named_with_its_index` (the repro pinned by `@example`), plus `test_too_few_parents_are_named`, tests/test_artifact_response_analysis.py
 - **Fix:** each message names the value and its index or JSON path (one walker, `_non_finite`, serves the manifest check and the report), the number of parents, the first time of the grid and both root seeds. The grid's time tolerance is now TIME_TOLERANCE_IN_STEPS times the manifest's timestep, the tolerance the pressure windows use, instead of a bare 1e-9.
+
+## D-092 — the analysis options are part of a run set's identity, so a bad window cannot be corrected
+- **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/driver.py (`_plan` recorded `analysis` among the options of options.json; `_run_set`)
+- **Symptom:** polyequil-artifacts recorded --window, --k-fit, --short-separation and --z with the run options and refused any other value on a re-run. A set run without them could not be analysed by a re-run with them, and a set run with a bad window could not be re-run with a good one, though the analysis changes no run.
+- **Repro:** run a set without --window; run it again with `--window 0.5 1 --window 2 3 --k-fit 1.5`: exit 1, "was made with other options ... {'analysis': (None, {...})}".
+- **Impact:** a needless refusal; the only way out was another --out (every run done again) or polyequil-artifacts-analyse, which the message did not name. No wrong number.
+- **Regression test:** `test_regression_D092_analysis_options_are_not_part_of_the_run_identity` and the property test `test_the_recorded_options_do_not_depend_on_the_analysis_options` (the repro pinned by `@example`), tests/test_artifact_response_driver.py. `test_analysis_options_are_recorded_before_the_first_run` asserted the refusal, the defect itself, and is replaced by the regression test.
+- **Fix:** options.json no longer holds the analysis options (a record of an earlier version that holds them is still read: only the present options are compared); detection.json records them (`windows` and `options`). A refusal of other run options names polyequil-artifacts-analyse, which analyses a finished set with any options.

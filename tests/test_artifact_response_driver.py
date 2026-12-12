@@ -1080,11 +1080,6 @@ def test_command_analyses_the_set_after_the_manifest(tmp_path):
     done = run(set_dir, fake, *ANALYSIS, *extra, env=env_with(**JITTER))
     assert done.returncode == 0, done.stderr
     out = set_dir / "artifacts"
-    recorded = json.loads((out / "options.json").read_text())["analysis"]
-    assert recorded == {
-        "windows": [[0.5, 1.0], [2.0, 3.0]], "k_fit": 1.5,
-        "short_separation": 3, "z": 2.5,
-    }  # fmt: skip
     written = json.loads(
         (out / "detection.json").read_text(), parse_constant=pytest.fail
     )
@@ -1102,22 +1097,72 @@ def test_without_window_and_k_fit_the_command_does_not_analyse(tmp_path):
     set_dir, fake = fake_set(tmp_path)
     assert run(set_dir, fake, env=env_with(**JITTER)).returncode == 0
     out = set_dir / "artifacts"
-    assert json.loads((out / "options.json").read_text())["analysis"] is None
+    assert "analysis" not in json.loads((out / "options.json").read_text())
     assert (out / "artifacts.json").exists()
     assert not (out / "detection.json").exists()
 
 
-def test_analysis_options_are_recorded_before_the_first_run(tmp_path):
+def test_regression_D092_analysis_options_are_not_part_of_the_run_identity(tmp_path):
+    """D-092: the analysis options were recorded with the run options, so a
+    set run without --window could not be analysed by a re-run with it. They
+    are not part of the runs' identity; the nearby edges: another window on a
+    later re-run is analysed too, and another run option is still refused,
+    naming polyequil-artifacts-analyse."""
     set_dir, fake = fake_set(tmp_path)
-    env = env_with(FAKE_FAIL="zero1/rep002", **JITTER)
-    assert run(set_dir, fake, *ANALYSIS, env=env).returncode == 1
+    env = env_with(**JITTER)
+    assert run(set_dir, fake, env=env).returncode == 0
     out = set_dir / "artifacts"
-    recorded = json.loads((out / "options.json").read_text())["analysis"]
-    assert recorded["windows"] == [[0.5, 1.0], [2.0, 3.0]]
-    assert not (out / "artifacts.json").exists()
-    assert not (out / "detection.json").exists()
-    refused = run(set_dir, fake, "--window", "0.5", "1", "--k-fit", "1.5", env=env)
+    again = run(set_dir, fake, *ANALYSIS, env=env)
+    assert again.returncode == 0, again.stderr
+    assert "0 runs to do" in again.stdout
+    assert "analysis" not in json.loads((out / "options.json").read_text())
+    written = json.loads((out / "detection.json").read_text())
+    assert written["windows"] == [[0.5, 1.0], [2.0, 3.0]]
+    other = run(set_dir, fake, "--window", "2", "3", "--k-fit", "2", env=env)
+    assert other.returncode == 0, other.stderr
+    written = json.loads((out / "detection.json").read_text())
+    assert written["windows"] == [[2.0, 3.0]] and written["options"]["k_fit"] == 2.0
+    refused = run(set_dir, fake, "--cap-speed", "3", *ANALYSIS, env=env)
     assert refused.returncode == 1 and "other options" in refused.stderr
+    assert "polyequil-artifacts-analyse" in refused.stderr
+
+
+@pytest.fixture(scope="module")
+def planned_set(tmp_path_factory):
+    return fake_set(tmp_path_factory.mktemp("planned"))
+
+
+@example(windows=[(0.5, 1.0), (2.0, 3.0)], k_fit=1.5, short=None, z=None)
+@given(
+    st.lists(
+        st.tuples(st.sampled_from([0.5, 1.0, 2.0]), st.sampled_from([0.0, 1.0])).map(
+            lambda pair: (pair[0], pair[0] + pair[1])
+        ),
+        min_size=1,
+        max_size=2,
+    ),
+    st.sampled_from([1.5, 2.0, 4.0]),
+    st.sampled_from([None, 1, 3]),
+    st.sampled_from([None, 2.0, 3.0]),
+)
+@settings(max_examples=10, deadline=None)
+def test_the_recorded_options_do_not_depend_on_the_analysis_options(
+    planned_set, windows, k_fit, short, z
+):
+    set_dir, fake = planned_set
+    base = [str(set_dir), "--lammps", str(fake), *LEVELS, *SHORT]
+    analysis = [w for t0, t1 in windows for w in ("--window", str(t0), str(t1))]
+    analysis += ["--k-fit", str(k_fit)]
+    analysis += [] if short is None else ["--short-separation", str(short)]
+    analysis += [] if z is None else ["--z", str(z)]
+    plans = []
+    for argv in (base, [*base, *analysis]):
+        ap = driver._parser()
+        a = ap.parse_args(argv)
+        driver._check_values(ap, a)
+        plans.append(driver._plan(a, set_dir.resolve())["options"])
+    assert plans[0] == plans[1]
+    assert "analysis" not in plans[0]
 
 
 def test_a_failed_analysis_exits_1_and_keeps_the_manifest(tmp_path):
