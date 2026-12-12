@@ -1,5 +1,6 @@
 """Tests of the helpers the LAMMPS commands share (polyequil._run)."""
 
+import argparse
 import errno
 import fcntl
 import json
@@ -429,3 +430,35 @@ def test_from_finite_or_null_refuses_a_pair_no_record_holds():
     for pair in [(None, None), (None, "inf: why"), (None, "zero"), (1.0, "+inf: x")]:
         with pytest.raises(FormatError, match=re.escape(repr(pair[1]))):
             _run.from_finite_or_null(*pair)
+
+
+# ----- usage_errors (shared by melts.driver.set_directories and the study) -----
+
+
+def test_usage_errors_turns_a_usage_error_into_a_validation_error(capsys):
+    ap = argparse.ArgumentParser(prog="cmd")
+    ap.add_argument("--n", type=int)
+    match = r"^here: cmd: error: argument --n"
+    with pytest.raises(ValidationError, match=match), _run.usage_errors("here"):
+        ap.parse_args(["--n", "x"])
+    assert capsys.readouterr().err == ""  # the usage text is not printed
+    with _run.usage_errors("here"):
+        assert ap.parse_args(["--n", "3"]).n == 3
+
+
+@given(argv=st.lists(st.sampled_from(["--n", "3", "x", "-h", "--m"]), max_size=4))
+@example(argv=["--n"])
+def test_usage_errors_parses_or_refuses_as_argparse_does(argv):
+    ap = argparse.ArgumentParser(prog="cmd", add_help=False)
+    ap.add_argument("--n", type=int)
+    try:
+        expected = ap.parse_args(argv)
+    except SystemExit:
+        expected = None
+    if expected is None:
+        match = r"^where: cmd: error: "
+        with pytest.raises(ValidationError, match=match), _run.usage_errors("where"):
+            ap.parse_args(argv)
+    else:
+        with _run.usage_errors("where"):
+            assert ap.parse_args(argv) == expected

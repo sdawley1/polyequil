@@ -392,6 +392,7 @@ from polyequil._run import (
     default_jobs,
     lammps_info,
     read_json,
+    usage_errors,
     write_json,
 )
 from polyequil.errors import FormatError, ValidationError
@@ -736,6 +737,48 @@ def truncate_dump(path: Path, last_step: int) -> None:
                 break
             end = start
     os.truncate(path, end)
+
+
+def set_directories(model: Model, argv: Sequence[str]) -> list[Path]:
+    """Return the run-set directories an invocation would make; makes nothing.
+
+    One directory per distinct --kappa, in the order given, under --runs as
+    given (not resolved): the names main gives the sets, so a job script
+    that runs the command and the jobs that read its sets cannot disagree.
+    The options are checked as main checks them before it looks for LAMMPS.
+
+    Parameters
+    ----------
+    model : Model
+        The model whose command would be run.
+    argv : Sequence[str]
+        Its command-line arguments.
+
+    Returns
+    -------
+    list[Path]
+        The run-set directories, one per stiffness.
+
+    Raises
+    ------
+    ValidationError
+        If the command would stop with a usage error; the message is the
+        command's own.
+
+    Examples
+    --------
+    >>> from polyequil.melts.models.kg import MODEL
+    >>> argv = ["--runs", "runs", "--kappa", "0", "1.5", "--n-chains", "100"]
+    >>> [path.as_posix() for path in set_directories(MODEL, argv)]
+    ['runs/N50_k0.0_fjc', 'runs/N50_k1.5_fjc']
+    """
+    ap = _parser(model)
+    with usage_errors(f"{ap.prog} {shlex.join(argv)}"):
+        a = ap.parse_args(list(argv))
+        _check_values(ap, a)
+        if model.switch_on:
+            _check_history(ap, a)
+    return [a.runs / _set_name(model, a, kappa) for kappa in dict.fromkeys(a.kappa)]
 
 
 def main(model: Model, argv: Sequence[str] | None = None) -> None:

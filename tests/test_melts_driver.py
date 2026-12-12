@@ -1608,3 +1608,43 @@ def test_regression_D034_a_model_s_provenance_hashes_the_shared_run_helpers(
     hashed = read(runs / SET / "rep000/seeds.json")["provenance"]["sha256"]
     helpers = Path(driver.__file__).parents[1] / "_run.py"
     assert hashed["../_run.py"] == hashlib.sha256(helpers.read_bytes()).hexdigest()
+
+
+# ============================================================
+# set_directories: the sets an invocation makes, named before it runs
+# ============================================================
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ("--kappa", "0", "1.5"),
+        ("--kappa", "0.5", "--start-kuhn-length", "--protocol", "auhl2003"),
+        ("--kappa", "1.5", "--alignment", "0.2"),
+    ],
+)
+def test_set_directories_are_the_sets_the_melt_command_makes(tmp_path, lmp, extra):
+    """polyequil-kg with a stand-in for LAMMPS makes exactly the directories
+    set_directories names for the same argument list, without running."""
+    from polyequil.melts.models import kg
+
+    runs = tmp_path / "runs"
+    argv = ["--runs", str(runs), "--n-chains", "40", "--n-beads", "20"]
+    argv += ["--lammps", str(lmp), "--jobs", "1", "--production-steps", "1000"]
+    argv += ["--replicas", "1", *extra]
+    named = driver.set_directories(kg.MODEL, argv)
+    assert not runs.exists()  # naming makes nothing
+    driver.main(kg.MODEL, argv)
+    assert sorted(named) == sorted(runs.iterdir())
+
+
+def test_set_directories_of_a_model_with_a_switch_on_name_the_history(toy):
+    argv = ["--runs", "/r", "--kappa", "0", "0", "2", "--n-beads", "20"]
+    argv += [*ISOTHERMAL, "--switch-time", "5"]
+    named = driver.set_directories(toy[0], argv)
+    assert named == [Path("/r") / SET, Path("/r") / SET.replace("k0.0", "k2.0")]
+
+
+def test_set_directories_refuses_what_the_command_refuses(toy):
+    with pytest.raises(ValidationError, match="--switch-time"):
+        driver.set_directories(toy[0], ["--runs", "/r", *ISOTHERMAL])

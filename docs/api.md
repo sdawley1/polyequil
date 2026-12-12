@@ -287,3 +287,77 @@ is its user's guide; the text is the docstring of the driver below.
 
 .. automodule:: polyequil.power_analysis.driver
 ```
+
+## Study matrix and SLURM: `polyequil.study`
+
+The command `polyequil-study` runs the matrix of design section 4 on a SLURM
+cluster as batch jobs: one job per command on one run set at one
+temperature (the melt, then `polyequil-kappa-t`, `polyequil-chi`,
+`polyequil-power-analysis`, `polyequil-artifacts` and optionally
+`polyequil-artifacts-analyse`), each depending on its set's melt by job id.
+Every LAMMPS input file ships with the package; you supply the cluster
+account, the modules and Python environment, the path to your LAMMPS
+executable and its performance flags. On the login node it only reads the
+study file, writes scripts and calls `sbatch`/`squeue`.
+
+**On Princeton Research Computing clusters (Della, Stellar, Tiger).** The
+shipped example is written for them, but every cluster fact in it (account,
+module names and versions, partition, scratch path, time limits, cores) is a
+**placeholder to confirm** with the cluster's documentation and
+`module avail`; values to fill in are marked `CHANGE_ME`, and `submit`
+refuses a script that still holds one.
+
+```bash
+# 1. Install polyequil on the cluster, in a conda env (module load anaconda3/...)
+#    or a uv venv, and check the commands are on PATH: polyequil-kg --help
+# 2. Build or locate LAMMPS: MOLECULE always; CLASS2 for --protocol gamers and
+#    svaneborg2016 (plus fix gjf for svaneborg2016); PYTHON for polyequil-chi's
+#    Python field, or build the plugin against the same LAMMPS source:
+cmake -S <polyequil>/src/polyequil/orientational_susceptibility/fix_orient_field \
+      -B plugin_build -D LAMMPS_HEADER_DIR=<lammps>/src
+cmake --build plugin_build        # -> plugin_build/orient_field_plugin.so
+# 3. Write and check a study
+polyequil-study example > study.toml   # edit every CHANGE_ME
+polyequil-study plan study.toml        # jobs, dependencies, estimated wall time
+polyequil-study write study.toml --out study_jobs
+polyequil-study submit study.toml --out study_jobs --dry-run
+polyequil-study submit study.toml --out study_jobs --test-only   # first real check
+# 4. Submit, and submit again whenever a job timed out or failed: what is
+#    done or still queued is skipped; the commands resume their runs
+polyequil-study submit study.toml --out study_jobs
+polyequil-study status study.toml --out study_jobs
+```
+
+`[lammps] flags` are appended to every LAMMPS command (e.g. `-sf opt`,
+`-sf omp -pk omp 4` with `threads = 4` and `cores_per_run = 4`, or Kokkos
+`-k on t 4 -sf kk`, which chi accepts only with the plugin); accelerated
+styles must leave the physics unchanged, so compare a short run with and
+without them. `launcher` (e.g. `srun --exact -n 4`) runs each LAMMPS on
+several ranks. A job runs `cores / cores_per_run` LAMMPS runs at once.
+Outside the piloted cell (Kremer-Grest, N = 50, T = 1, $k_\theta \le 1.5$)
+the study must give `polyequil-chi --discard` and
+`polyequil-artifacts --production` itself; chi near or below $T_g$ cannot be
+measured this way, which the study cannot check. Sets of one stiffness made
+by two preparations share their replicas' seeds (the melt's seed scheme), so
+replica $r$ of each is a common-random-number pair: compare them pairwise,
+not as two independent groups. A stage counts as done when its record
+(`kappa_T.json`, `chi.json`, ...) exists; after changing a stage's options,
+delete its record. `plan` prints notes for fewer than 16 replicas with chi
+or the artifacts, and for models whose cost is not measured.
+After a time limit, the job script has passed SIGTERM to the command two
+minutes before, and the melt commands stop cleanly and remove their
+`.lock` files. A melt killed harder leaves them, and the next melt skips
+those replicas: `status` and `submit` name them, to be deleted when no job
+runs there. The other commands lock with `flock`, which leaves nothing
+behind (their LAMMPS runs outlive the signal: DEFECTS.md D-125).
+
+```{eval-rst}
+.. automodule:: polyequil.study
+   :no-members:
+
+.. automodule:: polyequil.study.matrix
+
+.. automodule:: polyequil.study.slurm
+
+.. automodule:: polyequil.study.driver
+```

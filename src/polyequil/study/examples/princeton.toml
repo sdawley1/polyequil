@@ -1,0 +1,132 @@
+# polyequil-study: an example study for the Princeton Research Computing
+# clusters (Della, Stellar, Tiger).
+#
+# PLACEHOLDERS. Every value marked CHANGE_ME, and every module name,
+# partition, time limit and core count below, is an example to confirm
+# against your cluster's documentation and `module avail`, not a fact about
+# the cluster. `polyequil-study submit` refuses a script that still holds
+# CHANGE_ME; `polyequil-study plan study.toml` shows the jobs and an estimate
+# of their wall time before anything is written.
+#
+# What you supply: the account, the modules, the Python environment, the
+# path to your LAMMPS executable and its performance flags. Everything LAMMPS
+# reads (the .in files of every model, protocol and stage) ships with
+# polyequil.
+
+[site]
+# sbatch --account. "" leaves the line out (your default account).
+account = "CHANGE_ME"
+# sbatch --partition. "" leaves the line out, so the cluster chooses (on
+# several Princeton clusters it routes a job by its time limit: check).
+partition = ""
+# `module purge`, then `module load` each of these, in order. EXAMPLES: load
+# the compiler and MPI your LAMMPS was built with, and anaconda3 if your
+# Python environment is a conda one. Find the names with `module avail`.
+modules = ["anaconda3/CHANGE_ME", "openmpi/gcc/CHANGE_ME"]
+# Shell lines after the modules: activate the environment polyequil is
+# installed in, e.g. "conda activate polyequil" or
+# "source /home/<netid>/polyequil/.venv/bin/activate" (uv).
+setup = ["conda activate CHANGE_ME"]
+# Extra #SBATCH options, verbatim, e.g. "--mail-type=FAIL",
+# "--mail-user=<netid>@princeton.edu", "--constraint=<feature>".
+sbatch = []
+
+[lammps]
+# REQUIRED: the path to your LAMMPS executable. It needs the MOLECULE
+# package; --protocol gamers and svaneborg2016 need CLASS2 (svaneborg2016
+# also fix gjf); polyequil-chi needs PYTHON, or the plugin below.
+binary = "/home/CHANGE_ME/lammps/build/lmp"
+# Performance flags added to every LAMMPS command, e.g. "-sf opt",
+# "-sf omp -pk omp 4" (then threads = 4 and cores_per_run = 4), or
+# "-k on t 4 -sf kk" (Kokkos; chi then needs the plugin). Accelerated styles
+# must leave the physics unchanged; compare a short run with and without.
+flags = ""
+# A launcher for runs of several MPI ranks, e.g. "srun --exact -n 4" (then
+# cores_per_run = 4 and the job's ntasks at least 4). "" runs each LAMMPS as
+# one serial process: the default, one process per core and replica.
+launcher = ""
+cores_per_run = 1  # cores of one LAMMPS run (ranks x threads)
+threads = 1        # OMP_NUM_THREADS of each run
+# orient_field_plugin.so, built against your LAMMPS (docs/api.md, section
+# "Study matrix and SLURM"), for polyequil-chi; "" uses the Python field
+# (fix python/invoke).
+plugin = ""
+
+[study]
+# Absolute, without white space: every run set is made here.
+runs = "/scratch/gpfs/CHANGE_ME/polyequil_study"
+replicas = 16  # design section 4; the power analysis may ask for more
+# root_seed = 20261202  # melt seeds; leave out for polyequil-kg's default
+stages = ["melt", "kappa-t", "chi", "power-analysis", "artifacts"]
+
+# One table per stage. A job runs its set's replicas side by side, one
+# LAMMPS run per cores_per_run cores (--jobs = cores / cores_per_run): 16
+# cores run 16 replicas at once. Times are PLACEHOLDERS: `plan` prints an
+# estimate from a cost measured on a laptop core, for N = 50 and 100 chains.
+# A job that runs out of time is resubmitted by `polyequil-study submit`
+# and resumes.
+[resources.melt]
+time = "12:00:00"
+cpus_per_task = 16
+
+[resources.kappa-t]
+time = "12:00:00"
+cpus_per_task = 16
+
+[resources.chi]
+time = "24:00:00"
+cpus_per_task = 16
+
+[resources.power-analysis]
+time = "2:00:00"
+cpus_per_task = 16
+
+[resources.artifacts]
+time = "12:00:00"
+cpus_per_task = 16
+
+[resources.artifacts-analyse]
+time = "4:00:00"
+cpus_per_task = 4
+
+# Preparations: options of the melt command, by name.
+[preparation.crude]
+options = []  # freely jointed walks + fast_pushoff: the known-bad control
+
+[preparation.auhl2003]
+options = ["--start-kuhn-length", "--protocol", "auhl2003"]
+
+# One table per cell; kappa and preparation are crossed. k_theta = 0 and
+# 1.5 are settled; the third level waits for the stiffness pilot (2.5 or 2.0),
+# and above 1.5 the cell must give chi's --discard and the artifacts'
+# --production itself (their defaults were piloted up to 1.5).
+# The sets of one stiffness made by two preparations share their replicas'
+# seeds: replica r of each is a common-random-number pair, not an
+# independent sample (compare them pairwise, never as two groups of 16).
+[[cell]]
+model = "kg"
+kappa = [0.0, 1.5]
+n_beads = 50
+n_chains = 100  # required: without it the melt command builds 5e4 beads
+preparation = ["crude", "auhl2003"]
+# options.melt = ["--production-steps", "2000000"]
+# lambda* (detection.json) needs the stage "artifacts-analyse" in [study]
+# stages and its [PILOT] window and k_fit here, e.g.:
+# options.artifacts-analyse = ["--window", "100", "1000", "--k-fit", "1.5"]
+
+# An attractive model needs its thermal history and the temperatures whose
+# productions the later stages read; outside N = 50 Kremer-Grest, chi's
+# --discard and the artifacts' --production must be given ([PILOT] values).
+# chi cannot be measured this way near or below T_g (polyequil-chi --help):
+# the study does not know T_g, so keep chi's temperatures well above it.
+# [[cell]]
+# model = "grest"
+# kappa = [1.5]
+# n_beads = 50
+# n_chains = 100
+# preparation = ["crude"]
+# temperatures = [0.6]
+# options.melt = ["--history", "isothermal", "--temperature", "0.6",
+#                 "--switch-time", "1000", "--hold-time", "5000"]
+# options.chi = ["--discard", "CHANGE_ME"]
+# options.artifacts = ["--production", "CHANGE_ME"]

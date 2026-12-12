@@ -1,5 +1,7 @@
 """Reusable Hypothesis strategies."""
 
+import copy
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -11,7 +13,14 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.results import ObservableResult, PointSet, SeparableAxes
 from polyequil.topology import ChainTopology, linear_chains
-from tests.conftest import ar1_ensemble, random_walk_frame, window_from_unwrapped
+from tests.conftest import (
+    GREST_CELL,
+    STUDY_STAGES,
+    ar1_ensemble,
+    random_walk_frame,
+    study_table,
+    window_from_unwrapped,
+)
 
 finite = st.floats(
     -1e3, 1e3, allow_nan=False, allow_infinity=False, allow_subnormal=False
@@ -328,6 +337,33 @@ def ar1_cases(draw: st.DrawFn) -> tuple[float, np.ndarray]:
     n = draw(st.integers(128, 512))
     replicas = draw(st.integers(1, 5))
     return phi, ar1_ensemble(phi, n, replicas, draw(st.integers(0, 2**32 - 1)))
+
+
+@st.composite
+def study_tables(draw: st.DrawFn, runs: Path) -> dict[str, Any]:
+    """Random valid polyequil-study tables of Kremer-Grest and Grest cells."""
+    stages = draw(st.lists(st.sampled_from(STUDY_STAGES[1:]), unique=True))
+    with_melt = draw(st.booleans())
+    stages = (["melt"] if with_melt else []) + stages
+    cells = []
+    for _ in range(draw(st.integers(1, 3))):
+        kappas = draw(st.lists(st.sampled_from([0.0, 0.5, 1.5, 2.5]), min_size=1,
+                               max_size=3, unique=True))  # fmt: skip
+        n_beads = draw(st.sampled_from([20, 50]))
+        preparations = draw(st.lists(st.sampled_from(["crude", "auhl2003"]),
+                                     min_size=1, unique=True))  # fmt: skip
+        cell: dict[str, Any] = (
+            copy.deepcopy(GREST_CELL) if draw(st.booleans()) else {"model": "kg"}
+        )
+        cell |= {"kappa": kappas, "n_beads": n_beads, "n_chains": 100}
+        cell |= {"preparation": preparations}
+        cell.setdefault("options", {})
+        cell["options"] |= {"chi": ["--discard", "10"]}
+        cell["options"] |= {"artifacts": ["--production", "10"]}
+        cells.append(cell)
+    # one cell per (model, n_beads): two would make the same run sets
+    cells = list({(c["model"], c["n_beads"]): c for c in cells}.values())
+    return study_table(runs, cell=cells, study={"runs": str(runs), "stages": stages})
 
 
 @st.composite

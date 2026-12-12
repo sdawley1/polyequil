@@ -25,6 +25,30 @@ version and date.
 - `examples/tutorial.ipynb` and `docs/tutorial.md`: a guided tour on
   `kg_N20_k0`, committed without outputs and run by `tests/test_tutorial.py`
   (WP11, #45).
+- `polyequil.study` and the command `polyequil-study` (`example`, `plan`,
+  `write`, `submit`, `status`): the design section 4 matrix as SLURM jobs.
+  A study file (TOML) names the cells (model, stiffnesses, N, chains,
+  preparations, temperatures); each run set gets a melt job and one job
+  per later stage (kappa-t, chi, power-analysis, artifacts,
+  artifacts-analyse) and temperature, with `--dependency=afterok:` on the
+  ids `sbatch --parsable` returned. Every command line is checked with
+  the command's own parser when the study is read, and the set names come
+  from the new `melts.driver.set_directories`. One template
+  (`study/templates/job.slurm`) with `module purge`/`module load`, the
+  Python set-up, the user's LAMMPS binary, flags and launcher, and SIGTERM
+  forwarded before the time limit. `submit` asks squeue first, skips what
+  is done or queued, cancels and resubmits a queued job whose parent is
+  submitted again, records each id at once in `jobs.json` and refuses
+  `CHANGE_ME`; the shipped Princeton (Della, Stellar, Tiger) example marks
+  every cluster fact as a placeholder. `polyequil._run.usage_errors` now
+  checks another command's options for both the melt driver and the study,
+  and the kappa-t, chi and artifacts drivers name their output folders and
+  records (`RECORD`, `FOLDER`). chi's `--discard` and the artifacts'
+  `--production` must be given outside N = 50 Kremer-Grest at
+  k_theta <= 1.5; a cell's temperatures must be productions of its
+  history; chi needs the plugin with a launcher or Kokkos/GPU flags; the
+  wall-time estimate follows each command's options and timestep
+  (WP10, #49).
 - `polyequil.power_analysis` and the command `polyequil-power-analysis`: the
   dense continuation of the power analysis. Every finished production of a
   run set (any model; one temperature per invocation) is continued from its
