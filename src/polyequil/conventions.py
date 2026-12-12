@@ -151,6 +151,20 @@ INDEX_ERROR_PROPAGATION: str = (
     "first order, independent errors in numerator and response"
 )
 
+# ----- detection of preparation artifacts (docs/design.md section 2) -----
+DETECTION_Z: float = 3.0  # normal standard errors; sets alpha = erfc(z / sqrt 2)
+DETECTION_SCORE: str = (
+    "t = |d(lambda) - d_ref| / sqrt(se^2 + se_ref^2), the artifact and reference "
+    "replica sets independent; detected when t exceeds the two-sided Student t "
+    "quantile at alpha with Welch-Satterthwaite degrees of freedom from the "
+    "replica counts"
+)
+DETECTION_THRESHOLD: str = (
+    "lambda* = smallest tested lambda > 0 from which every larger tested lambda "
+    "is detected; inf if the largest is not detected; NaN where the lambda = 0 "
+    "control is detected (a false positive)"
+)
+
 # ----- responses measured on finished productions -----
 # A response run has the thermostat of the production it branches from. The
 # kinetic temperature averaged over all runs of a set may differ from the

@@ -10,6 +10,13 @@ version and date.
 
 ### Added
 
+- `polyequil.indices.detection_threshold` and `Detection`: the sensitivity
+  lambda*, the smallest tested artifact amplitude from which every larger
+  one departs from the equilibrium reference, per time slice. Each score is
+  compared with the two-sided Welch t quantile at the normal tail beyond
+  z = `conventions.DETECTION_Z`, with degrees of freedom from the replica
+  counts, so the false-positive rate is nominal at M = 16; the lambda = 0
+  control's false positives are reported and lambda* is NaN there (WP8, #37).
 - `polyequil.orientational_susceptibility` and the command `polyequil-chi`:
   the susceptibility chi of finished Kremer-Grest run sets, measured as the
   response of the mean bond order to an aligning field of three strengths and

@@ -579,3 +579,63 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a strain of order 1e-16 with the wrong sign; no physical effect on any box. The full local `uv run pytest` fails on this test once Hypothesis has found the example.
 - **Regression test:** none yet.
 - **Fix:** — (options: return 0 when the two volumes agree to rounding, or relax the sign check in the test to a tolerance)
+
+## D-056 — detection_threshold reads a NaN diagnostic or reference as "not detected"
+- **Found:** 2026-12-11, in the software and standards reviews of detection_threshold (WP8, #37); never released
+- **Status:** fixed
+- **Where:** src/polyequil/indices.py (`_score`, `detection_threshold`: `scores > threshold`)
+- **Symptom:** `Estimate` accepts a non-finite value, a NaN score compares False against the threshold, so the level counts as a clean non-detection.
+- **Repro:** `detection_threshold([Estimate(nan, 1), Estimate(9, 1)], [0, 0.1], reference=Estimate(0, 1))` returns lambda* = 0.1 and no false positive although the control was never tested; a NaN reference returns lambda* = inf ("undetectable"). Expected: ValidationError.
+- **Impact:** a failed diagnostic (e.g. a NaN slice upstream) silently turns into a sensitivity.
+- **Regression test:** `test_regression_D056_a_non_finite_diagnostic_raises`, tests/test_indices.py
+- **Fix:** `_detection_shape` raises ValidationError naming the amplitude (or the reference) whose value is not finite.
+
+## D-057 — detection_threshold crashes when an error is wider than its value
+- **Found:** 2026-12-11, in the software review of detection_threshold (WP8, #37); never released
+- **Status:** fixed
+- **Where:** src/polyequil/indices.py (`detection_threshold`: the output shape broadcasts the values only)
+- **Symptom:** `Estimate` allows an error that broadcasts wider than its value; the scores then do not fit the pre-allocated array.
+- **Repro:** `detection_threshold([Estimate(0.0, [1.0, 2.0]), Estimate(9.0, [1.0, 2.0])], [0, 0.1], reference=Estimate(0.0, 1.0))` raises a bare `ValueError: setting an array element with a sequence`. Expected: a result over two slices (or ValidationError for shapes that do not broadcast).
+- **Impact:** a crash with an exception type the package promises not to raise; no wrong number.
+- **Regression test:** `test_regression_D057_an_error_wider_than_its_value_sets_the_shape`, tests/test_indices.py
+- **Fix:** the score shape broadcasts the errors as well as the values; shapes that do not broadcast raise ValidationError naming them.
+
+## D-058 — the false-positive rate of detection_threshold is twice nominal at M = 16
+- **Found:** 2026-12-11, in the scientific review of detection_threshold (WP8, #37); never released
+- **Status:** fixed
+- **Where:** src/polyequil/indices.py (`detection_threshold`: a normal threshold z on a score whose errors are estimated); tests/test_indices.py (the acceptance test passed the true sigma as the error, so it could not see this)
+- **Symptom:** with errors estimated from M replicas the score is a Welch t, not a normal: the lambda = 0 control fires more often than the nominal erfc(3 / sqrt 2) = 0.27 %, and more so for small M or a negligible reference error.
+- **Repro:** 200 000 slices, control and reference each the mean and standard error of 16 standard-normal draws: false-positive rate 0.55 % (seed 57), expected 0.27 %.
+- **Impact:** in WP10 the control would fire at two to three times the stated rate, readable as residual non-equilibrium; every lambda* is biased low by the same excess.
+- **Regression test:** `test_regression_D058_control_rate_is_nominal_at_sixteen_replicas`, tests/test_indices.py
+- **Fix:** the score is compared with the two-sided Student t quantile at alpha = erfc(z / sqrt 2) with Welch-Satterthwaite degrees of freedom from the new required `replicas` and `reference_replicas`; the acceptance test now draws 16 replicas per slice (rates 0.25 % and 0.27 % against 0.27 %, reference of 16 and of 8 replicas).
+
+## D-059 — Detection freezes the caller's arrays and does not survive pickling
+- **Found:** 2026-12-11, in the software and standards reviews of detection_threshold (WP8, #37); never released
+- **Status:** fixed
+- **Where:** src/polyequil/indices.py (`Detection.__post_init__`)
+- **Symptom:** the constructor calls `setflags(write=False)` on the arrays it is given instead of copying them, validates nothing (a list raises AttributeError), and has no `__eq__` or `__reduce__` (docs/dev/style.md section 4), so a pickled result comes back writable.
+- **Repro:** `a = np.zeros(2); Detection(a, ...)` leaves `a.flags.writeable` False; `pickle.loads(pickle.dumps(result)).score.flags.writeable` is True.
+- **Impact:** a caller's own array becomes read-only as a side effect; results passed between processes lose their immutability.
+- **Regression test:** `test_regression_D059_detection_copies_its_arrays`, tests/test_indices.py
+- **Fix:** `Detection` copies and checks every field with `frozen_array` and has `__eq__` and `__reduce__`, like `Box`.
+
+## D-060 — a response measured once is counted twice in the detection score
+- **Found:** 2026-12-11, in the scientific review of detection_threshold (WP8, #37)
+- **Status:** open (deferred to the WP8 artifact-operator PR, by decision of the maintainer)
+- **Where:** src/polyequil/indices.py (`detection_threshold`, `_score`), when the diagnostics are indices (`density_index`, `orientational_index`) sharing one kappa_T or chi
+- **Symptom:** the shared response's error cancels in d(lambda) - d_ref but enters the combined standard error of both, so the score is too small.
+- **Repro:** S with 5 % error, a shared chi with 2 % error: control rate 0.12 % (5 % error: 0.004 %) instead of 0.27 % (reviewer's simulation).
+- **Impact:** a conservative test and lambda* biased high, wherever indices with one shared response are compared. Comparing the fluctuation side (S0, S_Q(0)) instead avoids it. Whether the artifact replicas are disjoint from the reference ones is also open: if the operators act on the reference configurations, the lambda = 0 control is the reference itself.
+- **Regression test:** to be written with the fix
+- **Fix:** to be decided with the artifact operators
+
+## D-061 — Estimate compares by identity and comes back writable from a pickle
+- **Found:** 2026-12-11, in the standards review of detection_threshold (WP8, #37); present since `Estimate` was added (WP5)
+- **Status:** open
+- **Where:** src/polyequil/indices.py (`Estimate`)
+- **Symptom:** docs/dev/style.md section 4 asks data types for an explicit `__eq__` and a `__reduce__` through the constructor; `Estimate` has neither (`eq=False`).
+- **Repro:** `pickle.loads(pickle.dumps(Estimate(1.0, 0.1))).value.flags.writeable` is True; `Estimate(1, 0) == Estimate(1, 0)` is False.
+- **Impact:** an Estimate passed between processes can be modified; equal estimates do not compare equal. No number is wrong.
+- **Regression test:** to be written with the fix
+- **Fix:** pending
