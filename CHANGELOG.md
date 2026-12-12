@@ -422,7 +422,7 @@ version and date.
   `required_window(..., spacing=)`; `polyequil._run` gains `check_finite`
   and `non_finite`. Chain-scale tau_int (R_g^2, MSID at N - 1) from the
   parents' productions is not built (D-165); worker processes outlive a
-  SIGTERM of `--jobs` (D-169, open) (WP9, #PR).
+  SIGTERM of `--jobs` (D-169, open) (WP9, #51).
 
 ### Changed
 
