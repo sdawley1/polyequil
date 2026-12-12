@@ -207,9 +207,9 @@ def paired_samples(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray]:
 
 
 @st.composite
-def order_samples(draw: st.DrawFn) -> np.ndarray:
-    """Per-replica 3 x 3 tensors, shape ``(T, M, 3, 3)`` with M >= 2."""
-    shape = (draw(st.integers(1, 3)), draw(st.integers(2, 6)), 3, 3)
+def order_samples(draw: st.DrawFn, min_parents: int = 2) -> np.ndarray:
+    """Per-replica 3 x 3 tensors, shape ``(T, M, 3, 3)`` with M >= min_parents."""
+    shape = (draw(st.integers(1, 3)), draw(st.integers(min_parents, 6)), 3, 3)
     entry = st.floats(-1.0, 1.0, allow_nan=False, allow_subnormal=False)
     return draw(hnp.arrays(np.float64, shape, elements=entry))
 

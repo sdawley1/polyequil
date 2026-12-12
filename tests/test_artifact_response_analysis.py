@@ -12,6 +12,7 @@ from scipy.stats import ttest_rel
 from polyequil.artifact_response.analysis import (
     _diagnostic_report,
     _mean_order_squared,
+    _mean_order_squared_error,
     _score_diagnostic,
     analyse,
     main_analyse,
@@ -290,7 +291,15 @@ def test_one_diagnostic_never_aborts_the_others(parents, seed, key, flat):
 
 WINDOWS = [(0.1, 0.2), (0.3, 0.4)]
 K_FIT = 1.5  # two or more shells of every (aligned) 6 x 7 x 8 box lie below it
-DIAGNOSTICS = ("s0", "centred_s_q0", "msid_short", "msid_long", "rg2", "pressure")
+DIAGNOSTICS = (
+    "s0",
+    "centred_s_q0",
+    "axial_order",
+    "msid_short",
+    "msid_long",
+    "rg2",
+    "pressure",
+)
 
 
 def _strict(text):
@@ -393,6 +402,7 @@ def _frame_references(out, manifest, names):
                 t.window(*w).load(), frame_observable=structure_factor, k_fit=K_FIT
             ).values[0]
         ),
+        "axial_order": per_window(lambda t, w: _window_mean(t, order_tensor, w)[2, 2]),
         "centred_s_q0": {n: _centred_by_loop(files[n]) for n in names},
         "pressure": {
             n: np.array([manifest["pressure"][n][:, r].mean(axis=1) for r in rows])
@@ -434,8 +444,27 @@ def test_analyse_scores_each_operator_on_its_own(tmp_path):
     write_artifact_set(out, logs=False, levels=(("align", 0.05), ("stiffen", 0.1)))
     report = analyse(out, windows=WINDOWS[:1], k_fit=K_FIT)
     assert set(report["operators"]) == {"align", "stiffen"}
-    stiffen = report["operators"]["stiffen"]["diagnostics"]["rg2"]
-    assert stiffen["amplitudes"] == [0.0, 0.1]
+    stiffen = report["operators"]["stiffen"]["diagnostics"]
+    assert stiffen["rg2"]["amplitudes"] == [0.0, 0.1]
+    assert stiffen["axial_order"]["status"] == "not_scored"
+    assert "no axis" in stiffen["axial_order"]["reason"]
+    assert report["operators"]["align"]["diagnostics"]["axial_order"]["status"] == (
+        "scored"
+    )
+
+
+def test_analyse_finds_the_order_along_the_align_axis(artifact_set):
+    """align stretches along z: q_zz rises, by more at the larger level."""
+    out, _ = artifact_set
+    report = analyse(out, windows=WINDOWS, k_fit=K_FIT)
+    entry = report["operators"]["align"]["diagnostics"]["axial_order"]
+    control, small, large = np.array(entry["difference"]["value"])
+    assert np.all(small > 0.0) and np.all(large > small)
+    assert np.all(np.abs(control) < small)
+    assert report["conventions"]["axial_order"].startswith("q_aa")
+    reported = report["reported"]["mean_order_squared"]["align+0.1000"]
+    assert len(reported["value"]) == len(reported["error"]) == len(WINDOWS)
+    assert all(e > 0.0 for e in reported["error"])
 
 
 @pytest.mark.parametrize(
@@ -506,6 +535,9 @@ def _bad_name(manifest):
         (lambda m: m.update(chain_length="6"), "chain_length must be an int"),
         (lambda m: m.update(segment_bonds=0), "segment_bonds must be an int"),
         (lambda m: m.update(timestep=-0.01), "timestep must be positive"),
+        (lambda m: m.pop("axis"), "axis"),
+        (lambda m: m.update(axis=3), "axis must be 0, 1 or 2"),
+        (lambda m: m.update(axis=True), "axis must be 0, 1 or 2"),
     ],
 )
 def test_analyse_refuses_an_inconsistent_manifest(artifact_set, change, match):
@@ -628,3 +660,52 @@ def test_lambda_star_is_reported_as_a_number_or_null_with_its_status():
     ]
     assert report["control"] == {"fired": 1, "windows": 3}
     _strict(json.dumps(report))
+
+
+def _jackknife_by_loop(q, w):
+    """Jackknife standard error of window w's debiased |<q>|^2, parent by parent."""
+    m = q.shape[1]
+    left_out = [
+        _mean_order_squared(np.delete(q[w : w + 1], i, axis=1))[0] for i in range(m)
+    ]
+    return math.sqrt((m - 1) / m * np.sum((left_out - np.mean(left_out)) ** 2))
+
+
+@given(order_samples(min_parents=3))
+@example(np.repeat(np.eye(3)[None, None] / 3.0, 3, axis=1))
+def test_mean_order_squared_error_is_the_jackknife_over_parents(q):
+    got = _mean_order_squared_error(q)
+    for w in range(q.shape[0]):
+        np.testing.assert_allclose(
+            got[w], _jackknife_by_loop(q, w), rtol=1e-7, atol=1e-12
+        )
+    same = np.repeat(q[:, :1], q.shape[1], axis=1)
+    np.testing.assert_allclose(_mean_order_squared_error(same), 0.0, atol=1e-12)
+
+
+def test_mean_order_squared_error_is_not_available_below_three_parents():
+    assert _mean_order_squared_error(np.zeros((2, 2, 3, 3))) == [None, None]
+
+
+@pytest.mark.parametrize(("parents", "mean"), [(3, 0.0), (4, 0.05), (8, 0.3)])
+def test_mean_order_squared_error_is_conservative(parents, mean):
+    """Efron-Stein: the jackknife variance is at least the true one on average.
+
+    20 000 sets of M parents whose five order components have sd 0.1 and a
+    common mean; the mean jackknife variance must not fall below the spread
+    of the estimate by more than four standard errors of their ratio.
+    """
+    rng = np.random.default_rng(parents)
+    sets = 20_000
+    q = np.zeros((sets, parents, 9))  # |q|^2 is basis-free: five entries suffice
+    q[..., :5] = rng.normal(mean, 0.1, (sets, parents, 5))
+    q = q.reshape(sets, parents, 3, 3)
+    estimate = np.array(_mean_order_squared(q))
+    variance = np.array(_mean_order_squared_error(q)) ** 2
+    ratio = variance.mean() / estimate.var(ddof=1)
+    deviation = (estimate - estimate.mean()) ** 2
+    error = ratio * math.sqrt(
+        variance.var() / variance.mean() ** 2 / sets
+        + deviation.var() / deviation.mean() ** 2 / sets
+    )
+    assert ratio > 1.0 - 4.0 * error, (ratio, error)

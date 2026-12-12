@@ -14,8 +14,11 @@ cancels from it (DEFECTS.md D-060). lambda* is in nominal lambda.
 
 :func:`analyse` reads the manifest ``artifacts.json`` that the run driver
 writes and scores, per operator and per time window, S0, the centred
-S_Q(0), the MSID at a short separation and at N - 1, R_g^2 and, where the
-manifest lists logs, the pressure, into ``detection.json``. X_rho and X_Q
+S_Q(0), the signed order q_aa along the align axis (``align`` only: it is
+the one diagnostic first order in the align lambda, since centring removes
+the mean order and chain sizes change as lambda^2), the MSID at a short
+separation and at N - 1, R_g^2 and, where the manifest lists logs, the
+pressure, into ``detection.json``. X_rho and X_Q
 are not scored separately: the paired score is unchanged when every branch
 is divided by one positive response, so they are aliases of S0 and the
 centred S_Q(0). The density is constant by construction in NVT (the
@@ -48,9 +51,11 @@ from numpy.typing import ArrayLike, NDArray
 from polyequil._run import read_json, write_json
 from polyequil.conventions import (
     ARTIFACT_CONTROL,
+    AXIAL_ORDER,
     DETECTION_PAIRED_SCORE,
     DETECTION_THRESHOLD,
     DETECTION_Z,
+    MEAN_ORDER_SQUARED,
     PAIRED_ESTIMATE,
     S_Q_CENTRED,
     S_Q_CENTRED_MIN_PARENTS,
@@ -92,6 +97,14 @@ NOT_SCORED = {
     "g(r)": "deferred: a vector diagnostic needs a rule for combining its bins",
 }
 NO_PRESSURE = "not available: the manifest lists no logs"
+NOT_SCORED_FOR = {
+    "stiffen": {
+        "axial_order": "not scored: stiffen has no axis, so the order along the "
+        "align axis has no first-order response (its paired differences have "
+        "mean zero by symmetry)",
+    },
+}
+AXES = (0, 1, 2)
 
 # ============================================================
 # TYPES
@@ -196,7 +209,9 @@ def analyse(
     parent ``i``'s in every branch), one frame grid starting at t = 0 in
     every file, and finite numbers only. Each diagnostic is then averaged
     over each window within each parent, never across parents, and scored by
-    :func:`paired_detection`, one operator at a time.
+    :func:`paired_detection`, one operator at a time. The order q_aa along
+    the manifest's ``axis`` is scored for ``align`` only and reported as not
+    scored for ``stiffen``, which has no axis.
 
     Parameters
     ----------
@@ -231,8 +246,9 @@ def analyse(
         status ``undetected`` or ``control_fired``), the control's count of
         detections, and the across-parent standard deviation of ``zero0``
         (the lambda = 0 spread). Also the aliases, what is not scored, the
-        debiased squared mean order tensor of every branch (reported, not
-        scored), and
+        debiased squared mean order tensor of every branch with its jackknife
+        error over parents (reported, not scored; null below three parents;
+        ``conventions.MEAN_ORDER_SQUARED``), and
         ``retained`` copied from the manifest.
 
     Raises
@@ -274,6 +290,7 @@ def analyse(
         "short_separation": int(short_separation),
         "long_separation": int(manifest["chain_length"]) - 1,
         "segment_bonds": int(manifest["segment_bonds"]),
+        "axis": int(manifest["axis"]),
         "z": float(z),
     }
     samples, order = {}, {}
@@ -287,7 +304,7 @@ def analyse(
             )
     report = _report(manifest, root, axis, options)
     report["operators"] = {
-        operator: _operator_report(entries, samples, reference, control, z)
+        operator: _operator_report(operator, entries, samples, reference, control, z)
         for operator, entries in levels.items()
     }
     report["reported"] = {"mean_order_squared": order}
@@ -448,7 +465,7 @@ def _read_manifest(root: Path) -> dict[str, Any]:
             f"{path}: schema {manifest.get('schema')!r}, this reads {MANIFEST_SCHEMA}"
         )
     required = ("parents", "branches", "trajectories", "retained")
-    for key in (*required, "chain_length", "segment_bonds", "timestep"):
+    for key in (*required, "chain_length", "segment_bonds", "timestep", "axis"):
         if key not in manifest:
             raise ValidationError(f"{path} has no {key!r}")
     _check_finite(manifest)
@@ -473,7 +490,7 @@ def _read_manifest(root: Path) -> dict[str, Any]:
 
 
 def _check_sizes(manifest: Mapping[str, Any]) -> None:
-    """Raise unless the chain length, segment and timestep are usable."""
+    """Raise unless the chain length, segment, timestep and axis are usable."""
     for key, least in (("chain_length", 3), ("segment_bonds", 1)):
         value = manifest[key]
         if isinstance(value, bool) or not isinstance(value, int) or value < least:
@@ -484,6 +501,9 @@ def _check_sizes(manifest: Mapping[str, Any]) -> None:
     step = manifest["timestep"]
     if isinstance(step, bool) or not isinstance(step, int | float) or step <= 0:
         raise ValidationError(f"the manifest's timestep must be positive, got {step!r}")
+    axis = manifest["axis"]
+    if isinstance(axis, bool) or axis not in AXES:
+        raise ValidationError(f"the manifest's axis must be 0, 1 or 2, got {axis!r}")
 
 
 def _check_finite(manifest: Mapping[str, Any]) -> None:
@@ -628,7 +648,7 @@ def _branch_samples(
     frames: Sequence[tuple[int, int]],
     options: Mapping[str, Any],
     execution: ExecutionPolicy | None,
-) -> tuple[dict[str, FloatArray], list[float]]:
+) -> tuple[dict[str, FloatArray], dict[str, list[float | None]]]:
     """Return each diagnostic per window and parent, (W, M), and the mean order."""
     run: dict[str, Any] = {
         "windows": axis.tolist(),
@@ -660,14 +680,21 @@ def _branch_samples(
     n_segments = ensemble.topology.pairs_at_separation(options["segment_bonds"])[0]
     centred = centred_orientational_fluctuation(order, n_segments=n_segments.size)
     rows = np.cumsum([0, *(b - a for a, b in frames)])
+    q = _per_window(_samples(order), rows)
+    axis = options["axis"]
     samples = {
         "s0": _samples(s0)[..., 0],
         "centred_s_q0": _per_window(_samples(centred), rows),
+        "axial_order": q[..., axis, axis],
         "msid_short": _samples(chain)[..., 0],
         "msid_long": _samples(chain)[..., 1],
         "rg2": _samples(rg2),
     }
-    return samples, _mean_order_squared(_per_window(_samples(order), rows))
+    reported: dict[str, list[float | None]] = {
+        "value": list(_mean_order_squared(q)),
+        "error": _mean_order_squared_error(q),
+    }
+    return samples, reported
 
 
 def _samples(result: Any) -> FloatArray:
@@ -688,6 +715,29 @@ def _mean_order_squared(q: FloatArray) -> list[float]:
     spread = q.var(axis=1, ddof=1).sum(axis=(1, 2))
     debiased: FloatArray = np.sum(mean**2, axis=(1, 2)) - spread / m
     return [float(value) for value in debiased]
+
+
+def _mean_order_squared_error(q: FloatArray) -> list[float | None]:
+    """Return the jackknife error over parents of :func:`_mean_order_squared`.
+
+    Leaving parent i out, the debiased |<q>|^2 is the U statistic
+    ``(|S - q_i|^2 - (P - |q_i|^2)) / ((M - 1)(M - 2))`` with S the sum of
+    q and P that of |q|^2; the jackknife variance is ``(M - 1) / M`` times
+    the sum of squared deviations of these (``conventions.MEAN_ORDER_SQUARED``).
+    None for every window below three parents, where no leave-one-out
+    estimate exists. q has shape (W, M, 3, 3).
+    """
+    m = q.shape[1]
+    if m < 3:
+        return [None] * q.shape[0]
+    flat = q.reshape(q.shape[0], m, -1)
+    left_sum = flat.sum(axis=1, keepdims=True) - flat
+    squares = np.sum(flat * flat, axis=2)
+    left_squares = squares.sum(axis=1, keepdims=True) - squares
+    left_out = (np.sum(left_sum**2, axis=2) - left_squares) / ((m - 1) * (m - 2))
+    deviation = left_out - left_out.mean(axis=1, keepdims=True)
+    variance = (m - 1) / m * np.sum(deviation**2, axis=1)
+    return [math.sqrt(float(v)) for v in variance]
 
 
 def _pressure(
@@ -733,7 +783,8 @@ def _report(
             "control": ARTIFACT_CONTROL,
             "centred_s_q0": S_Q_CENTRED,
             "centred_s_q0_paired": S_Q_CENTRED_PAIRED,
-            "mean_order_squared": "|q_bar|^2 - tr Cov(q) / M of window-mean q",
+            "axial_order": AXIAL_ORDER,
+            "mean_order_squared": MEAN_ORDER_SQUARED,
         },
         "aliases": dict(ALIASES),
         "not_scored": dict(NOT_SCORED),
@@ -742,6 +793,7 @@ def _report(
 
 
 def _operator_report(
+    operator: str,
     entries: Sequence[tuple[float, str]],
     samples: Mapping[str, Mapping[str, FloatArray]],
     reference: str,
@@ -752,7 +804,11 @@ def _operator_report(
     amplitudes = [amplitude for amplitude, _ in entries]
     names = [name for _, name in entries]
     diagnostics = {}
+    skipped = NOT_SCORED_FOR.get(operator, {})
     for key, base in samples[reference].items():
+        if key in skipped:
+            diagnostics[key] = {"status": "not_scored", "reason": skipped[key]}
+            continue
         levels = np.stack([samples[name][key] for name in names])
         diagnostics[key] = _score_diagnostic(
             key, levels, base, samples[control][key], amplitudes, z

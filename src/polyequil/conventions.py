@@ -294,6 +294,22 @@ S_Q_CENTRED_PAIRED: str = (
     "(S_Q_CENTRED), its standard error multiplied by sqrt((M - 1) / (M - 2)) "
     "because the contributions share <q>; not scored below M = 3"
 )
+AXIAL_ORDER: str = (
+    "q_aa = <(u.e_a)^2> - 1/3 = (2/3) <P2(u.e_a)> of the order tensor q = Q / "
+    "N_seg (order_tensor, segment_bonds), a the align axis of the manifest; per "
+    "parent, the mean over a window's frames; signed and first order in the "
+    "align lambda; scored for align only (stiffen has no axis)"
+)
+# The jackknife variance of a symmetric statistic is high in expectation
+# (Efron and Stein, Ann. Stat. 9, 586, 1981): by about 4 % at M = 4 when <q> is
+# resolved, up to a factor 3 to 4 when <q> = 0 at M = 3 or 4 (our simulation),
+# so the error bar is conservative. Reported, never scored.
+MEAN_ORDER_SQUARED: str = (
+    "|<q>|^2 estimated by |q_bar|^2 - tr Cov(q) / M of the window-mean q of M "
+    "parents (Cov with M - 1), equal to sum_{i != j} q_i:q_j / (M (M - 1)), "
+    "unbiased; standard error by the jackknife over parents (leave one out, "
+    "variance (M - 1) / M sum_i (D_(i) - D_mean)^2), from M = 3; conservative"
+)
 
 # ----- responses measured on finished productions -----
 # A response run has the thermostat of the production it branches from. The
