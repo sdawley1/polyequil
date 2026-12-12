@@ -259,58 +259,7 @@ def test_analyse_matches_frame_by_frame_references(artifact_set):
     report = analyse(out, windows=WINDOWS, k_fit=K_FIT)
     diagnostics = report["operators"]["align"]["diagnostics"]
     names = ["zero0", "zero1", "align+0.0500", "align+0.1000"]
-    files = {
-        n: [Trajectory(out / p) for p in manifest["trajectories"][n]] for n in names
-    }
-    rg2 = {
-        n: np.array(
-            [
-                [_window_mean(t, radius_of_gyration, w) for t in files[n]]
-                for w in WINDOWS
-            ]
-        )
-        for n in names
-    }
-    msid_long = {
-        n: np.array(
-            [
-                [_window_mean(t, msid, w, separations=[5])[0] for t in files[n]]
-                for w in WINDOWS
-            ]
-        )
-        for n in names
-    }
-    s0 = {
-        n: np.array(
-            [
-                [
-                    small_k_limit(
-                        t.window(*w).load(),
-                        frame_observable=structure_factor,
-                        k_fit=K_FIT,
-                    ).values[0]
-                    for t in files[n]
-                ]
-                for w in WINDOWS
-            ]
-        )
-        for n in names
-    }
-    sq0 = {n: _centred_by_loop(files[n]) for n in names}
-    times = manifest["log_times"]
-    pressure = {}
-    for n in names:
-        rows = [(times >= a - 1e-9) & (times <= b + 1e-9) for a, b in WINDOWS]
-        pressure[n] = np.array(
-            [manifest["pressure"][n][:, r].mean(axis=1) for r in rows]
-        )
-    references = {
-        "rg2": rg2,
-        "msid_long": msid_long,
-        "s0": s0,
-        "centred_s_q0": sq0,
-        "pressure": pressure,
-    }
+    references = _frame_references(out, manifest, names)
     for key, samples in references.items():
         for row, name in enumerate(names[1:]):
             expected = paired_estimate(samples[name], samples["zero0"])
@@ -319,6 +268,38 @@ def test_analyse_matches_frame_by_frame_references(artifact_set):
             np.testing.assert_allclose(got["error"][row], expected.error, rtol=1e-9)
         spread = samples["zero0"].std(axis=1, ddof=1)
         np.testing.assert_allclose(diagnostics[key]["zero_spread"], spread, rtol=1e-9)
+
+
+def _frame_references(out, manifest, names):
+    """Every scored diagnostic of every branch, (W, M), by frame-by-frame loops."""
+    files = {
+        n: [Trajectory(out / p) for p in manifest["trajectories"][n]] for n in names
+    }
+
+    def per_window(value):
+        return {
+            n: np.array([[value(t, w) for t in files[n]] for w in WINDOWS])
+            for n in names
+        }
+
+    times = manifest["log_times"]
+    rows = [(times >= a - 1e-9) & (times <= b + 1e-9) for a, b in WINDOWS]
+    return {
+        "rg2": per_window(lambda t, w: _window_mean(t, radius_of_gyration, w)),
+        "msid_long": per_window(
+            lambda t, w: _window_mean(t, msid, w, separations=[5])[0]
+        ),
+        "s0": per_window(
+            lambda t, w: small_k_limit(
+                t.window(*w).load(), frame_observable=structure_factor, k_fit=K_FIT
+            ).values[0]
+        ),
+        "centred_s_q0": {n: _centred_by_loop(files[n]) for n in names},
+        "pressure": {
+            n: np.array([manifest["pressure"][n][:, r].mean(axis=1) for r in rows])
+            for n in names
+        },
+    }
 
 
 def _centred_by_loop(trajectories):
