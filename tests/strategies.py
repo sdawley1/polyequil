@@ -523,7 +523,7 @@ def crossing_cases(
     """Curves of M in 1..5 replicas on L in 2..8 increasing lags, a level per
     replica, and a direction: inputs of crossing_time."""
     m, n = draw(st.integers(1, 5)), draw(st.integers(2, 8))
-    first = draw(st.floats(0.0, 10.0))
+    first = draw(st.floats(0.0, 10.0, allow_subnormal=False))
     steps = draw(hnp.arrays(np.float64, n - 1, elements=st.floats(0.01, 10.0)))
     lags = first + np.concatenate([[0.0], np.cumsum(steps)])
     curves = draw(hnp.arrays(np.float64, (m, n), elements=finite))

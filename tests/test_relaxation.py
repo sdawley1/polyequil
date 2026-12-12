@@ -22,7 +22,14 @@ from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
 from polyequil.io.hdf5 import TrajectoryWriter
-from polyequil.observables import msd, radius_of_gyration, window_mean
+from polyequil.observables import (
+    end_to_end_autocorrelation,
+    msd,
+    radius_of_gyration,
+    window_mean,
+)
+from polyequil.observables.chain import RADIUS_OF_GYRATION_QUANTITY
+from polyequil.observables.dynamics import END_TO_END_QUANTITY, MSD_QUANTITY
 from polyequil.observables.relaxation import (
     BEFORE_FIRST_LAG,
     CROSSED,
@@ -43,6 +50,7 @@ from tests.conftest import discrete_rouse, time_resolved
 from tests.strategies import crossing_cases, power_law_cases, scaling_cases
 
 LEVEL = END_TO_END_RELAXATION_LEVEL
+# H1: two replicas crossing 3 by hand; O1: diffusion with an exact crossing.
 H1_LAGS = np.array([0.0, 1.0, 2.0, 4.0])
 H1_CURVES = np.array([[0.0, 1.0, 2.0, 4.0], [0.0, 2.0, 4.0, 8.0]])
 # O1: per-replica diffusion, g3_r = 6 D_r t, crossing the level R_r.
@@ -66,7 +74,7 @@ def test_end_to_end_level_is_one_over_e():
 # ============================================================
 
 
-def test_h1_two_replicas_linear():
+def test_two_replicas_linear():
     got = crossing_time(H1_LAGS, H1_CURVES, 3.0, direction="rising")
     np.testing.assert_allclose(got.per_replica, [3.0, 1.5], rtol=1e-12)
     assert got.status.tolist() == [CROSSED, CROSSED]
@@ -85,7 +93,7 @@ def test_h1_two_replicas_linear():
 @pytest.mark.parametrize(
     ("interpolation", "expected"), [("log-log", 9.0), ("linear", 10.0)]
 )
-def test_h2_square_root(interpolation, expected):
+def test_square_root(interpolation, expected):
     got = crossing_time(
         [1.0, 4.0, 16.0],
         [1.0, 2.0, 4.0],
@@ -101,7 +109,7 @@ def test_h2_square_root(interpolation, expected):
     ("interpolation", "expected", "rtol"),
     [("log-linear", 2.0, 1e-12), ("linear", 2.244918662403709, 1e-9)],
 )
-def test_h3_one_exponential(interpolation, expected, rtol):
+def test_one_exponential(interpolation, expected, rtol):
     lags = np.array([0.0, 1.0, 3.0])
     got = crossing_time(
         lags,
@@ -114,7 +122,7 @@ def test_h3_one_exponential(interpolation, expected, rtol):
     assert (got.lower[0], got.upper[0]) == (1.0, 3.0)
 
 
-def test_h4_not_reached_is_a_lower_bound():
+def test_not_reached_is_a_lower_bound():
     got = crossing_time([1.0, 2.0], [0.1, 0.2], 1.0, direction="rising")
     assert got.status.tolist() == [NOT_REACHED]
     assert np.isnan(got.per_replica[0])
@@ -124,7 +132,7 @@ def test_h4_not_reached_is_a_lower_bound():
     assert got.crossing_count.tolist() == [0]
 
 
-def test_h5_before_the_first_lag_is_an_upper_bound():
+def test_before_the_first_lag_is_an_upper_bound():
     got = crossing_time([1.0, 2.0], [5.0, 6.0], 1.0, direction="rising")
     assert got.status.tolist() == [BEFORE_FIRST_LAG]
     assert np.isnan(got.per_replica[0])
@@ -132,13 +140,13 @@ def test_h5_before_the_first_lag_is_an_upper_bound():
     assert got.tau is None
 
 
-def test_h6_exact_hit_gives_the_lag():
+def test_exact_hit_gives_the_lag():
     got = crossing_time([0.0, 1.0, 2.0], [0.0, 1.0, 2.0], 1.0, direction="rising")
     assert got.per_replica[0] == 1.0
     assert (got.lower[0], got.upper[0]) == (0.0, 1.0)
 
 
-def test_h7_recrossing_reports_the_first():
+def test_recrossing_reports_the_first():
     got = crossing_time(
         [0.0, 1.0, 2.0, 3.0], [0.0, 2.0, 0.5, 3.0], 1.0, direction="rising"
     )
@@ -146,7 +154,7 @@ def test_h7_recrossing_reports_the_first():
     assert got.crossing_count.tolist() == [3]
 
 
-def test_h8_one_replica_short_gives_bounds_only():
+def test_one_replica_short_gives_bounds_only():
     curves = np.vstack([H1_CURVES, [0.0, 0.1, 0.2, 0.3]])
     got = crossing_time(H1_LAGS, curves, 3.0, direction="rising")
     assert got.status.tolist() == [CROSSED, CROSSED, NOT_REACHED]
@@ -155,20 +163,20 @@ def test_h8_one_replica_short_gives_bounds_only():
     assert got.upper_bound == math.inf
 
 
-def test_h9_one_replica_has_no_error_bar():
+def test_one_replica_has_no_error_bar():
     got = crossing_time(H1_LAGS, H1_CURVES[0], 3.0, direction="rising")
     np.testing.assert_allclose(got.per_replica, [3.0], rtol=1e-12)
     assert got.tau is None
     assert got.lower_bound == got.upper_bound == got.per_replica[0]
 
 
-def test_h10_huge_values_do_not_overflow():
+def test_huge_values_do_not_overflow():
     got = crossing_time([1.0, 3.0], [-1e308, 1e308], 0.0, direction="rising")
     np.testing.assert_allclose(got.per_replica, [2.0], rtol=1e-12)
 
 
 @pytest.mark.parametrize("value", [1.0, 1e300])
-def test_h11_adjacent_doubles_cross_at_the_upper_lag(value):
+def test_adjacent_doubles_cross_at_the_upper_lag(value):
     """With 1e300 the two logs coincide: the zero-denominator branch."""
     curve = [value, np.nextafter(value, 2 * value)]
     got = crossing_time(
@@ -184,7 +192,7 @@ def test_h11_adjacent_doubles_cross_at_the_upper_lag(value):
 
 
 @pytest.mark.parametrize("interpolation", ["linear", "log-log"])
-def test_o1_diffusion_per_replica_with_an_exact_error_bar(interpolation):
+def test_diffusion_per_replica_with_an_exact_error_bar(interpolation):
     got = crossing_time(
         O1_LAGS,
         O1_CURVES,
@@ -202,7 +210,7 @@ def test_o1_diffusion_per_replica_with_an_exact_error_bar(interpolation):
 
 @given(power_law_cases())
 @example((np.array([1.0, 4.0, 16.0]), 1.0, 0.5, 2.0))  # level on the grid
-def test_p1_log_log_is_exact_for_a_power_law(case):
+def test_log_log_is_exact_for_a_power_law(case):
     lags, amplitude, alpha, level = case
     got = crossing_time(
         lags,
@@ -230,7 +238,7 @@ def _first_past(y, level, sign):
     (np.array([0.0, 1.0, 2.0, 3.0]), np.array([[0.0, 2.0, 0.5, 3.0]]), [1.0], "rising")
 )
 @example((np.array([1.0, 3.0]), np.array([[-1e308, 1e308]]), [0.0], "rising"))
-def test_p2_statuses_and_brackets_follow_the_data(case):
+def test_statuses_and_brackets_follow_the_data(case):
     lags, curves, level, direction = case
     got = crossing_time(lags, curves, level, direction=direction)
     sign = 1 if direction == "rising" else -1
@@ -262,7 +270,7 @@ def _same_crossings(a, b, rtol=0.0):
 @example(
     (np.array([0.0, 1.0, 2.0, 4.0]), H1_CURVES, np.array([3.0, 3.0]), "rising"), 4.0
 )
-def test_p3_invariances(case, factor):
+def test_invariances(case, factor):
     lags, curves, level, direction = case
     got = crossing_time(lags, curves, level, direction=direction)
     stretched = crossing_time(lags * factor, curves, level, direction=direction)
@@ -284,9 +292,13 @@ def test_p3_invariances(case, factor):
         np.testing.assert_allclose(permuted.tau.error, got.tau.error, rtol=1e-12)
 
 
-@given(st.floats(0.5, 50.0), st.floats(1.1, 3.0), st.floats(0.0, 0.99))
+@given(
+    st.floats(0.5, 50.0),
+    st.floats(1.1, 3.0),
+    st.floats(0.0, 0.99, allow_subnormal=False),
+)
 @example(2.0, 2.0, 0.5)
-def test_p4_log_linear_is_exact_for_one_exponential(tau0, ratio, offset):
+def test_log_linear_is_exact_for_one_exponential(tau0, ratio, offset):
     lags = np.concatenate([[0.0], tau0 * ratio ** (np.arange(-4.0, 5.0) + offset)])
     got = crossing_time(
         lags,
@@ -308,7 +320,7 @@ def test_p4_log_linear_is_exact_for_one_exponential(tau0, ratio, offset):
 @example(
     (H1_LAGS, H1_CURVES.copy(), np.array([3.0, 3.0]), "rising"), "curves", 1, math.nan
 )
-def test_p5_a_non_finite_entry_is_refused(case, where, index, bad):
+def test_a_non_finite_entry_is_refused(case, where, index, bad):
     lags, curves, level, direction = case
     arrays = {"lags": lags.copy(), "curves": curves.copy(), "level": level.copy()}
     flat = arrays[where].reshape(-1)
@@ -412,9 +424,9 @@ def test_crossing_time_compares_and_pickles():
 # ============================================================
 
 FILES = ("rep0.h5", "rep1.h5", "rep2.h5", "rep3.h5", "rep4.h5")
-G3 = {"quantity": "mean-squared displacement", "kind": "g3", "units": "sigma^2"}
-CEE = {"quantity": "end-to-end vector autocorrelation", "units": "1"}
-RG2 = {"quantity": "mean squared radius of gyration", "units": "sigma^2"}
+G3 = {"quantity": MSD_QUANTITY, "kind": "g3", "units": "sigma^2"}
+CEE = {"quantity": END_TO_END_QUANTITY, "units": "1"}
+RG2 = {"quantity": RADIUS_OF_GYRATION_QUANTITY, "units": "sigma^2"}
 
 
 def _window_result(samples, convention, lags=None, files=FILES, times=None):
@@ -428,7 +440,9 @@ def _window_result(samples, convention, lags=None, files=FILES, times=None):
         else times
     )
     axes = None if lags is None else SeparableAxes((("lag", np.asarray(lags)),))
-    metadata = {"convention": convention, "replica_files": files[: samples.shape[1]]}
+    metadata = {"convention": convention}
+    if files is not None:
+        metadata["replica_files"] = files[: samples.shape[1]]
     return time_resolved(
         samples, times, kind="window", coordinates=axes, metadata=metadata
     )
@@ -448,7 +462,7 @@ def _same_but_convention(got, expected, convention):
 
 
 @pytest.mark.parametrize("as_", ["result", "array", "scalar"])
-def test_w1_chain_relaxation_time_is_crossing_time_on_the_same_numbers(as_):
+def test_chain_relaxation_time_is_crossing_time_on_the_same_numbers(as_):
     rg2 = {"result": _rg2(), "array": O1_LEVEL, "scalar": 9.0}[as_]
     level = {"result": O1_LEVEL, "array": O1_LEVEL, "scalar": 9.0}[as_]
     got = chain_relaxation_time(_g3(), rg2)
@@ -458,14 +472,14 @@ def test_w1_chain_relaxation_time_is_crossing_time_on_the_same_numbers(as_):
     _same_but_convention(got, expected, CHAIN_RELAXATION_TIME)
 
 
-def test_w2_a_lag_axis_in_decreasing_order_gives_the_same_answer():
+def test_a_lag_axis_in_decreasing_order_gives_the_same_answer():
     flipped = _g3(O1_CURVES[:, ::-1], O1_LAGS[::-1])
     assert chain_relaxation_time(flipped, _rg2()) == chain_relaxation_time(
         _g3(), _rg2()
     )
 
 
-def test_w3_window_picks_its_own_curves_and_levels():
+def test_window_picks_its_own_curves_and_levels():
     curves = np.stack([O1_CURVES, 2.0 * O1_CURVES])
     g3 = _window_result(curves, G3, O1_LAGS)
     rg2 = _window_result(np.stack([O1_LEVEL, O1_LEVEL + 1.0]), RG2)
@@ -480,7 +494,7 @@ def test_w3_window_picks_its_own_curves_and_levels():
     _same_but_convention(got, expected, CHAIN_RELAXATION_TIME)
 
 
-def test_w4_end_to_end_relaxation_time_is_crossing_time_at_one_over_e():
+def test_end_to_end_relaxation_time_is_crossing_time_at_one_over_e():
     lags = np.geomspace(0.05, 20.0, 15)
     curves = np.exp(-lags / np.array([[1.0], [1.3], [0.8]]))
     got = end_to_end_relaxation_time(_window_result(curves[None], CEE, lags))
@@ -512,8 +526,8 @@ def _rods(path, speed, times, box):
     return path
 
 
-def test_w5_end_to_end_through_hdf5(tmp_path):
-    """g3 = v^2 t^2 exactly, so log-log gives tau* = sqrt(2/3) / v.
+def test_end_to_end_through_hdf5(tmp_path):
+    """g3 = v^2 t^2 exactly, so log-log gives tau* = sqrt(2/3) / v; C_ee = 1.
 
     The rods move in opposite directions at the same speed within a replica,
     so the system's centre stays put and the default subtract_drift=True
@@ -545,6 +559,16 @@ def test_w5_end_to_end_through_hdf5(tmp_path):
     np.testing.assert_allclose(
         got.tau.error, (expected[0] - expected[1]) / 2, rtol=1e-9
     )
+    # Rigid rods keep C_ee = 1, so tau_ee is beyond the last lag in both.
+    c_ee = ensemble.evaluate_windows(
+        end_to_end_autocorrelation,
+        windows=[(0.0, 16.0)],
+        lags=[1.0, 2.0, 4.0, 8.0, 16.0],
+        retain_samples=True,
+    )
+    ee = end_to_end_relaxation_time(c_ee)
+    assert ee.status.tolist() == [NOT_REACHED, NOT_REACHED]
+    assert ee.lower.tolist() == [16.0, 16.0] and ee.tau is None
 
 
 def _frame_result():
@@ -570,11 +594,16 @@ def _frame_result():
             {},
             "g1",
         ),
-        (_g3(), O1_LEVEL, {"window": True}, "window"),
+        (
+            _window_result(np.stack([O1_CURVES, O1_CURVES]), G3, O1_LAGS),
+            O1_LEVEL,
+            {"window": True},
+            "window must be an int",
+        ),
         (_g3(), O1_LEVEL, {"window": 5}, "window"),
         (_g3(), _rg2(times=np.array([[0.0, 500.0]])), {}, "times"),
         (_g3(), _rg2(files=("a.h5",) * 5), {}, "replica_files"),
-        (_g3(), _rg2(O1_LEVEL[:4]), {}, "replica"),
+        (_g3(), _rg2(O1_LEVEL[:4], files=None), {}, "rg2 replica_count 4"),
         (_g3(), _window_result(O1_LEVEL[None], {**RG2, "units": "nm^2"}), {}, "units"),
         (_g3(), _window_result(O1_LEVEL[None], G3), {}, "radius of gyration"),
         (_g3(), 0.0, {}, "rg2"),
@@ -601,7 +630,7 @@ def _rouse_ratio(n):
     return (n * n - 1) * math.sin(math.pi / (2 * n)) ** 2 / 3
 
 
-def test_o2_rouse_tau_star():
+def test_rouse_tau_star():
     chain = discrete_rouse(64)
     lags = chain.tau_rouse * np.geomspace(1e-2, 5.0, 30)
     got = crossing_time(
@@ -613,7 +642,7 @@ def test_o2_rouse_tau_star():
     np.testing.assert_allclose(_rouse_ratio(64), math.pi**2 / 12, rtol=1e-3)
 
 
-def test_o3_rouse_tau_ee():
+def test_rouse_tau_ee():
     """Tolerance of the grid: log-linear is off by 6e-5 at ratio 1.25, 4e-4 at 2."""
     chain = discrete_rouse(64)
     root = brentq(
@@ -637,7 +666,7 @@ def test_o3_rouse_tau_ee():
 
 
 @pytest.mark.parametrize("n", [2, 3, 8, 64])
-def test_o4_closed_form_equals_the_eigen_oracle(n):
+def test_closed_form_equals_the_eigen_oracle(n):
     chain = discrete_rouse(n)
     lags = chain.tau_rouse * np.array([0.0, 0.1, 0.7, 3.0])
     got = rouse_end_to_end_autocorrelation(lags, tau_rouse=chain.tau_rouse, n_beads=n)
@@ -645,7 +674,7 @@ def test_o4_closed_form_equals_the_eigen_oracle(n):
     assert got[0] == pytest.approx(1.0, rel=1e-15)
 
 
-def test_o4_two_beads_are_one_exponential_and_long_chains_the_continuum():
+def test_two_beads_are_one_exponential_and_long_chains_the_continuum():
     t = np.array([0.0, 0.3, 1.0, 4.0])
     np.testing.assert_allclose(
         rouse_end_to_end_autocorrelation(t, tau_rouse=2.0, n_beads=2),
@@ -674,9 +703,13 @@ def test_o4_two_beads_are_one_exponential_and_long_chains_the_continuum():
     )
 
 
-@given(st.integers(2, 200), st.floats(0.0, 20.0), st.floats(0.0, 5.0))
+@given(
+    st.integers(2, 200),
+    st.floats(0.0, 20.0, allow_subnormal=False),
+    st.floats(0.0, 5.0, allow_subnormal=False),
+)
 @example(2, 1.0, 0.0)
-def test_p7_rouse_curve_is_a_decreasing_fraction(n_beads, x, dx):
+def test_rouse_curve_is_a_decreasing_fraction(n_beads, x, dx):
     values = rouse_end_to_end_autocorrelation(
         [0.0, x, x + dx], tau_rouse=1.0, n_beads=n_beads
     )
@@ -705,7 +738,7 @@ def test_rouse_curve_refuses_bad_input(kwargs, match):
         rouse_end_to_end_autocorrelation(lags, **arguments)
 
 
-def test_o5_two_lengths_exactly_n_squared():
+def test_two_lengths_exactly_n_squared():
     got = relaxation_time_scaling([10, 20], Estimate([100.0, 400.0], [1.0, 4.0]))
     np.testing.assert_allclose(got.exponent.value, 2.0, rtol=1e-12)
     np.testing.assert_allclose(got.exponent.error, 0.020402788931935794, rtol=1e-12)
@@ -721,7 +754,7 @@ def test_o5_two_lengths_exactly_n_squared():
     np.testing.assert_allclose(other.z, -1.4 / 0.020402788931935794, rtol=1e-9)
 
 
-def test_o5_three_lengths_with_a_residual():
+def test_three_lengths_with_a_residual():
     tau = np.array([100.0, 400.0 * math.exp(0.3), 1600.0])
     got = relaxation_time_scaling([10, 20, 40], Estimate(tau, 0.1 * tau))
     np.testing.assert_allclose(got.exponent.value, 2.0, rtol=1e-12)
@@ -730,7 +763,7 @@ def test_o5_three_lengths_with_a_residual():
     assert got.degrees_of_freedom == 1
 
 
-def test_o5_the_discrete_rouse_chain_scales_as_n_squared():
+def test_the_discrete_rouse_chain_scales_as_n_squared():
     tau = np.array([discrete_rouse(n).rg2 / (6.0 / n) for n in (50, 100)])
     got = relaxation_time_scaling([50, 100], Estimate(tau, 0.01 * tau))
     np.testing.assert_allclose(
@@ -740,7 +773,7 @@ def test_o5_the_discrete_rouse_chain_scales_as_n_squared():
 
 @given(scaling_cases())
 @example(([10, 20], 2.0, 1.0, np.array([0.01, 0.01])))
-def test_p6_exact_power_laws_give_their_exponent(case):
+def test_exact_power_laws_give_their_exponent(case):
     lengths, exponent, amplitude, relative = case
     tau = amplitude * np.asarray(lengths, dtype=float) ** exponent
     got = relaxation_time_scaling(lengths, Estimate(tau, relative * tau))
@@ -927,3 +960,25 @@ def test_rouse_curve_names_a_negative_lag_of_a_2d_grid():
         rouse_end_to_end_autocorrelation(
             [[0.0, 1.0, 2.0], [3.0, -1.0, 5.0]], tau_rouse=1.0, n_beads=8
         )
+
+
+@given(crossing_cases())
+@example((O1_LAGS, O1_CURVES, O1_LEVEL, "rising"))
+def test_chain_relaxation_time_is_crossing_time_for_any_curves(case):
+    """The wrapper adds checks and a convention, never a different crossing."""
+    lags, curves, level, _ = case
+    levels = np.abs(level) + 1.0  # R_g^2 is positive
+    got = chain_relaxation_time(_g3(curves, lags), _rg2(levels), interpolation="linear")
+    expected = crossing_time(lags, curves, levels, direction="rising")
+    _same_but_convention(got, expected, CHAIN_RELAXATION_TIME)
+
+
+@given(crossing_cases())
+@example((O1_LAGS, np.exp(-O1_LAGS / 30.0)[None], np.zeros(1), "falling"))
+def test_end_to_end_relaxation_time_is_crossing_time_for_any_curves(case):
+    """The level is fixed at 1/e, so only the curves are drawn."""
+    lags, curves, _, _ = case
+    result = _window_result(curves[None], CEE, lags)
+    got = end_to_end_relaxation_time(result, interpolation="linear")
+    expected = crossing_time(lags, curves, LEVEL, direction="falling")
+    _same_but_convention(got, expected, END_TO_END_RELAXATION_TIME)

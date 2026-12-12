@@ -688,8 +688,13 @@ def _scan_samples(
             f"the sensitivity needs at least two replicas, got {result.replica_count}"
         )
     samples = np.asarray(result.samples, dtype=np.float64)
-    if not np.all(np.isfinite(samples)):
-        raise ValidationError("result samples must be finite")
+    bad = ~np.isfinite(samples)
+    if bad.any():
+        where = np.argwhere(bad)[0].tolist()
+        raise ValidationError(
+            f"result samples must be finite, got {samples[tuple(where)]} at "
+            f"(time, replica, k_fit, parameter) index {where}"
+        )
     s0: FloatArray = samples[..., 0]
     return s0, np.asarray(axes.axes[0][1], dtype=np.float64)
 

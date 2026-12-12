@@ -217,7 +217,7 @@ def test_scan_of_a_noiseless_quadratic_recovers_it_at_every_k_fit():
 
 
 def test_each_scan_row_is_the_single_fit_at_that_k_fit():
-    """Finding 6 of the plan: equal to round-off, not bit for bit."""
+    """Equal to round-off, not bit for bit: the two evaluate at different k_max."""
     result = _scan(frame_observable=structure_factor)
     for row, k_fit in zip(result.values, K_FITS, strict=True):
         single = small_k_limit(CONFIG, frame_observable=structure_factor, k_fit=k_fit)
@@ -436,7 +436,7 @@ def _with_nan():
         (_limit_result(), 0, "k_fit"),
         (_scan_result(HAND_S0), 3, "reference"),
         (_scan_result(HAND_S0), True, "reference"),
-        (_with_nan(), 0, "finite"),
+        (_with_nan(), 0, r"nan at .* index \[0, 1, 2, 0\]"),
     ],
 )
 def test_sensitivity_refuses_bad_input(result, reference, match):
@@ -460,3 +460,14 @@ def test_sensitivity_type_checks_compares_and_pickles():
     back = pickle.loads(pickle.dumps(got))
     assert back == got and not back.spread.flags.writeable
     assert not back.significant.flags.writeable
+
+
+def test_scan_evaluates_the_observable_once_at_the_largest_k_fit():
+    calls = []
+
+    def counted(config, *, threads=1, k_max):
+        calls.append(k_max)
+        return structure_factor(config, threads=threads, k_max=k_max)
+
+    small_k_scan(CONFIG, frame_observable=counted, k_fits=K_FITS)
+    assert calls == [K_FITS[-1]]

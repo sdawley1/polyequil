@@ -55,6 +55,8 @@ from polyequil.conventions import (
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
+from polyequil.observables.chain import RADIUS_OF_GYRATION_QUANTITY
+from polyequil.observables.dynamics import END_TO_END_QUANTITY, MSD_QUANTITY
 from polyequil.results import SeparableAxes
 
 # ============================================================
@@ -68,9 +70,6 @@ STATUSES: tuple[str, ...] = (CROSSED, NOT_REACHED, BEFORE_FIRST_LAG)
 DIRECTIONS: tuple[str, str] = ("rising", "falling")
 # expected= of relaxation_time_scaling for tau_ee: the exact finite-N Rouse value.
 ROUSE_END_TO_END: str = "rouse_ee"
-MSD_QUANTITY: str = "mean-squared displacement"
-END_TO_END_QUANTITY: str = "end-to-end vector autocorrelation"
-RG2_QUANTITY: str = "mean squared radius of gyration"
 
 FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
@@ -1035,7 +1034,7 @@ def _chain_size(
     checked = _checked_window_result(rg2, "rg2", window)
     convention, reference = _convention_of(checked), _convention_of(g3)
     pairs = {
-        "quantity": (convention.get("quantity"), RG2_QUANTITY),
+        "quantity": (convention.get("quantity"), RADIUS_OF_GYRATION_QUANTITY),
         "times": (checked.times.tolist(), g3.times.tolist()),
         "replica_count": (checked.replica_count, m),
         "units": (convention.get("units"), reference.get("units")),
