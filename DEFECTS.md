@@ -572,13 +572,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-055 — linear_strain returns a positive strain for a box that shrinks by one ulp
 - **Found:** 2026-12-11, while working on WP11 (README rewrite); unrelated to it
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/volume.py (`linear_strain`), seen in tests/test_melts_volume.py (`test_linear_strain_takes_the_volume_to_the_target`)
 - **Symptom:** the docstring says the strain is positive only if the box grows, and the property test asserts that sign. `(target / volume)^(1/3) - 1` rounds up when target and volume differ in the last bit.
 - **Repro:** `linear_strain(1.0000000000000002, 1.0)` returns `2.220446049250313e-16`; expected a value <= 0. Hypothesis finds it in the default `dev` profile on main 4bec367 and replays it from the local database.
 - **Impact:** a strain of order 1e-16 with the wrong sign; no physical effect on any box. The full local `uv run pytest` fails on this test once Hypothesis has found the example.
-- **Regression test:** none yet.
-- **Fix:** — (options: return 0 when the two volumes agree to rounding, or relax the sign check in the test to a tolerance)
+- **Regression test:** tests/test_melts_volume.py::test_regression_D055_strain_has_the_sign_of_the_volume_change (the repro, its mirror and a one-ulp shrink at 1000), and the property test `test_linear_strain_takes_the_volume_to_the_target` with both pinned by `@example`
+- **Fix:** `math.cbrt` is not correctly rounded and differs between libm versions: on macOS arm64 with Python 3.12 in 2026-12 the repro gives -1.1e-16 (right) but its mirror `linear_strain(1.0, 1.0000000000000002)` gives 0.0 for a growing box. The strain is now computed as `(target - volume) / volume / (c^2 + c + 1)` with `c = cbrt(target / volume)`, the identity c - 1 = (c^3 - 1) / (c^2 + c + 1): the numerator carries the exact sign of target - volume, equal volumes give exactly 0.0, and the value changes by at most a few ulp. The sign assertion of the property test is unchanged.
 
 ## D-056 — detection_threshold reads a NaN diagnostic or reference as "not detected"
 - **Found:** 2026-12-11, in the software and standards reviews of detection_threshold (WP8, #37); never released
@@ -969,3 +969,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** an unhelpful failure, and the other sets of one invocation skipped; no wrong number.
 - **Regression test:** `test_regression_D094_an_analysis_failure_names_the_set_and_exits_1` and the property test `test_main_turns_every_package_error_into_exit_1` (the repro's EnsembleError pinned by `@example`), tests/test_artifact_response_driver.py
 - **Fix:** `main` reports any package error (PolyequilError) of a set, as `main_analyse` does, and goes on to the next set.
+
+## D-095 — linear_strain returns inf when the volume ratio overflows
+- **Found:** 2026-12-12, while fixing D-055 (WP7 open defects, P1)
+- **Status:** fixed
+- **Where:** src/polyequil/melts/volume.py (`linear_strain`)
+- **Symptom:** both volumes pass the positive-and-finite check, but `target / volume` overflows and the strain is returned as inf, a non-finite number from validated inputs (AGENTS.md rule 5).
+- **Repro:** `linear_strain(1e-300, 1e300)` returns `inf`; expected a ValidationError.
+- **Impact:** none in practice (no melt has such volumes); a silent non-finite result.
+- **Regression test:** tests/test_melts_volume.py::test_linear_strain_references_and_validation (the repro raises "overflows"; 1e-100 to 1e200 still gives 1e100)
+- **Fix:** `linear_strain` raises ValidationError naming both volumes when the cube root of their ratio is not finite.

@@ -43,6 +43,8 @@ def test_mean_volume_reference_and_validation():
 
 
 @given(volumes, volumes)
+@example(1.0000000000000002, 1.0)  # D-055
+@example(1.0, 1.0000000000000002)
 def test_linear_strain_takes_the_volume_to_the_target(volume, target):
     strain = linear_strain(volume, target)
     assert volume * (1.0 + strain) ** 3 == pytest.approx(target, rel=1e-9)
@@ -50,6 +52,18 @@ def test_linear_strain_takes_the_volume_to_the_target(volume, target):
     # going there and back is the identity on the edge length
     back = linear_strain(target, volume)
     assert (1.0 + strain) * (1.0 + back) == pytest.approx(1.0, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("volume", "target"),
+    [(1.0000000000000002, 1.0), (1.0, 1.0000000000000002), (1000.0, 999.9999999999999)],
+)
+def test_regression_D055_strain_has_the_sign_of_the_volume_change(volume, target):
+    """D-055: a box that shrinks by one ulp got a positive strain from cbrt."""
+    strain = linear_strain(volume, target)
+    assert (strain > 0.0) == (target > volume)
+    assert (strain < 0.0) == (target < volume) or strain == 0.0
+    assert abs(strain) <= 4e-16
 
 
 def test_linear_strain_references_and_validation():
@@ -60,6 +74,9 @@ def test_linear_strain_references_and_validation():
     for volume, target in [(0.0, 1.0), (1.0, -1.0), (math.nan, 1.0), (1.0, math.inf)]:
         with pytest.raises(ValidationError, match="positive"):
             linear_strain(volume, target)
+    with pytest.raises(ValidationError, match="overflows"):
+        linear_strain(1e-300, 1e300)
+    assert linear_strain(1e-100, 1e200) == pytest.approx(1e100, rel=1e-14)
 
 
 @given(volumes, st.floats(0.01, 2.0), st.integers(1, 10**7))
