@@ -209,7 +209,11 @@ use `if __name__ == "__main__":` directly with `argparse`, arguments grouped
 by `# ----- label -----` comments, and `__main__` banners between steps.
 Scripts call library functions; they do not contain analysis logic. If a
 console entry point is needed, it is a `main()` function in the package
-registered under `[project.scripts]`.
+registered under `[project.scripts]`, with this contract (tested for every
+command in `tests/test_console_scripts.py`): `main(argv: Sequence[str] | None
+= None)` parses `argv` (`sys.argv` only when it is None) with `argparse`, and
+`--help` and usage errors end in `SystemExit`, with code 0 and 2. A command
+with subcommands tests each of them itself.
 
 ## 8. Template
 
