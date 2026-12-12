@@ -970,18 +970,18 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** `test_regression_D094_an_analysis_failure_names_the_set_and_exits_1` and the property test `test_main_turns_every_package_error_into_exit_1` (the repro's EnsembleError pinned by `@example`), tests/test_artifact_response_driver.py
 - **Fix:** `main` reports any package error (PolyequilError) of a set, as `main_analyse` does, and goes on to the next set.
 
-## D-095 — linear_strain returns inf when the volume ratio overflows
-- **Found:** 2026-12-12, while fixing D-055 (WP7 open defects, P1)
+## D-095 — linear_strain returns inf, or exactly -1, when the volume ratio leaves the float range
+- **Found:** 2026-12-12, while fixing D-055 (WP4 open defects, P1); the -1 side in the science review of that fix
 - **Status:** fixed
 - **Where:** src/polyequil/melts/volume.py (`linear_strain`)
-- **Symptom:** both volumes pass the positive-and-finite check, but `target / volume` overflows and the strain is returned as inf, a non-finite number from validated inputs (AGENTS.md rule 5).
-- **Repro:** `linear_strain(1e-300, 1e300)` returns `inf`; expected a ValidationError.
-- **Impact:** none in practice (no melt has such volumes); a silent non-finite result.
-- **Regression test:** tests/test_melts_volume.py::test_linear_strain_references_and_validation (the repro raises "overflows"; 1e-100 to 1e200 still gives 1e100)
-- **Fix:** `linear_strain` raises ValidationError naming both volumes when the cube root of their ratio is not finite.
+- **Symptom:** both volumes pass the positive-and-finite check, but `target / volume` overflows and the strain is returned as inf; on the other side a ratio below about 1e-48 gives exactly -1.0, an edge scale factor `1 + strain` of zero. Both are non-physical results from validated inputs (AGENTS.md rule 5).
+- **Repro:** `linear_strain(1e-300, 1e300)` returns `inf`, and `linear_strain(1.0, 1e-50)` returns `-1.0`; expected a ValidationError for both.
+- **Impact:** none in practice (no melt has such volumes); a silent non-finite or degenerate result.
+- **Regression test:** tests/test_melts_volume.py::test_regression_D095_ratio_beyond_a_strain_raises (both repros, 1.7e308 / 1e-10 and 1e-300 / 1e300) and the property test `test_a_ratio_beyond_the_float_range_raises_either_way` (the first repro pinned by `@example`); `test_linear_strain_references_and_validation` checks that 1e-100 to 1e200 and 1e30 to 1 still give their strains
+- **Fix:** `linear_strain` raises ValidationError naming both volumes when the cube root of their ratio is not finite, or when the strain is <= -1.
 
 ## D-096 — the test helper point_configuration can store a position on the upper box face
-- **Found:** 2026-12-12, while fixing D-067 (P1, WP4 open defects): the same wrapping, copied
+- **Found:** 2026-12-12, while fixing D-067 (WP4 open defects, P1): the same wrapping, copied
 - **Status:** fixed
 - **Where:** tests/conftest.py (`point_configuration`: `positions - floor((x - lo) / L) L`)
 - **Symptom:** as D-067: a coordinate a hair below lo is stored as hi with image -1, outside [lo, hi).
@@ -991,7 +991,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Fix:** `point_configuration` stores through `wrapped_with_images`, the one clipped wrap of both helpers.
 
 ## D-097 — Box.wrap can return a coordinate equal to the upper face
-- **Found:** 2026-12-12, while fixing D-067 (P1, WP4 open defects); not fixed there (public behaviour, outside the package's scope)
+- **Found:** 2026-12-12, while fixing D-067 (WP4 open defects, P1); not fixed there (public behaviour, outside the package's scope)
 - **Status:** open
 - **Where:** src/polyequil/box.py (`Box.wrap`: `lo + (f - floor(f)) L`)
 - **Symptom:** the docstring promises every finite coordinate in [lo, lo + L). The guard sets a fractional part of exactly 1.0 to 0, but a fractional part just below 1 can still round to hi in `lo + f L`.
@@ -1001,7 +1001,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Fix:** pending (clip to [lo, nextafter(hi, lo)] as D-065 does, or compute the image and subtract it, then clip)
 
 ## D-098 — chain_statistics returns a NaN bond cosine for a zero-length bond
-- **Found:** 2026-12-12, while fixing D-071 (P1, WP4 open defects); not fixed there
+- **Found:** 2026-12-12, while fixing D-071 (WP4 open defects, P1); not fixed there
 - **Status:** open
 - **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `bonds / np.linalg.norm(bonds, ...)`)
 - **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and `"mean_bond_cosine": nan`, with no error naming the bond (AGENTS.md rule 5). The docstring does not say NaN can be returned.
@@ -1011,7 +1011,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Fix:** pending (raise ValidationError naming the chain and bond, after checking that no caller measures cells with coincident beads on purpose)
 
 ## D-099 — read_data raises a bare ValueError for a section row that is not numeric
-- **Found:** 2026-12-12, while fixing D-072 (P1, WP4 open defects): the same unguarded conversion in `_numeric_table`, shared by data files and dump atom rows
+- **Found:** 2026-12-12, while fixing D-072 (WP4 open defects, P1): the same unguarded conversion in `_numeric_table`, shared by data files and dump atom rows
 - **Status:** fixed
 - **Where:** src/polyequil/io/lammps.py (`_numeric_table`: `np.array(..., dtype=np.float64)`)
 - **Symptom:** an Atoms, Bonds or Angles row with a token that is not a number raised ValueError ("could not convert string to float") without the file or section, instead of a FormatError (AGENTS.md rule 5); the same for a dump atom row.

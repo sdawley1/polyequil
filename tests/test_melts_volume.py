@@ -48,7 +48,11 @@ def test_mean_volume_reference_and_validation():
 def test_linear_strain_takes_the_volume_to_the_target(volume, target):
     strain = linear_strain(volume, target)
     assert volume * (1.0 + strain) ** 3 == pytest.approx(target, rel=1e-9)
-    assert (strain > 0) == (target > volume) or strain == 0.0
+    if volume == target:
+        assert strain == 0.0
+    else:  # the exact sign of the change, never zero (D-055)
+        assert strain != 0.0
+        assert math.copysign(1.0, strain) == math.copysign(1.0, target - volume)
     # going there and back is the identity on the edge length
     back = linear_strain(target, volume)
     assert (1.0 + strain) * (1.0 + back) == pytest.approx(1.0, rel=1e-12)
@@ -61,8 +65,8 @@ def test_linear_strain_takes_the_volume_to_the_target(volume, target):
 def test_regression_D055_strain_has_the_sign_of_the_volume_change(volume, target):
     """D-055: a box that shrinks by one ulp got a positive strain from cbrt."""
     strain = linear_strain(volume, target)
-    assert (strain > 0.0) == (target > volume)
-    assert (strain < 0.0) == (target < volume) or strain == 0.0
+    assert strain != 0.0
+    assert math.copysign(1.0, strain) == math.copysign(1.0, target - volume)
     assert abs(strain) <= 4e-16
 
 
@@ -74,9 +78,36 @@ def test_linear_strain_references_and_validation():
     for volume, target in [(0.0, 1.0), (1.0, -1.0), (math.nan, 1.0), (1.0, math.inf)]:
         with pytest.raises(ValidationError, match="positive"):
             linear_strain(volume, target)
-    with pytest.raises(ValidationError, match="overflows"):
-        linear_strain(1e-300, 1e300)
     assert linear_strain(1e-100, 1e200) == pytest.approx(1e100, rel=1e-14)
+    assert linear_strain(1e30, 1.0) == pytest.approx(-1.0 + 1e-10, rel=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("volume", "target", "match"),
+    [
+        (1e-300, 1e300, "overflows"),
+        (1e-10, 1.7e308, "overflows"),
+        (1e300, 1e-300, "-1"),
+        (1.0, 1e-50, "-1"),
+    ],
+)
+def test_regression_D095_ratio_beyond_a_strain_raises(volume, target, match):
+    """D-095: a ratio that overflowed gave inf; one too small for a strain
+    above -1 gave exactly -1.0, a box of zero size (review P1)."""
+    with pytest.raises(ValidationError, match=match):
+        linear_strain(volume, target)
+
+
+@given(st.integers(1, 300), st.integers(9, 308))
+@example(300, 300)  # D-095 repro: 1e-300 to 1e300
+def test_a_ratio_beyond_the_float_range_raises_either_way(small, large):
+    """Volumes 10^-small and 10^large with large + small >= 309: the ratio
+    overflows one way, and the other way leaves no strain above -1."""
+    large = max(large, 309 - small)
+    with pytest.raises(ValidationError, match="overflows"):
+        linear_strain(10.0**-small, 10.0**large)
+    with pytest.raises(ValidationError, match="-1"):
+        linear_strain(10.0**large, 10.0**-small)
 
 
 @given(volumes, st.floats(0.01, 2.0), st.integers(1, 10**7))

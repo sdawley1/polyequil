@@ -320,7 +320,8 @@ def linear_strain(volume: float, target: float) -> float:
     Raises
     ------
     ValidationError
-        If a volume is not positive and finite, or their ratio overflows.
+        If a volume is not positive and finite, their ratio overflows, or it
+        is so small (below about 1e-48) that the strain rounds to -1.
 
     Examples
     --------
@@ -338,4 +339,9 @@ def linear_strain(volume: float, target: float) -> float:
     # cbrt(r) - 1 cancels near r = 1 and can round to the wrong sign; the
     # identity c - 1 = (c^3 - 1) / (c^2 + c + 1) keeps the exact sign of
     # target - volume in the numerator.
-    return (target - volume) / volume / (root * root + root + 1.0)
+    strain = (target - volume) / volume / (root * root + root + 1.0)
+    if strain <= -1.0:  # an edge scale factor 1 + strain of zero
+        raise ValidationError(
+            f"target / volume is too small for a strain above -1: {target} / {volume}"
+        )
+    return strain
