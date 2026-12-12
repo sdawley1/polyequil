@@ -1555,3 +1555,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** unrealistic inputs only; a bare exception (or NaN under -O) instead of a `ValidationError` naming the value. Not ported code; no heteromorph counterpart.
 - **Regression test:** tests/test_relaxation.py::test_regression_D205_extreme_inputs_raise_validation_errors and the property test `test_scaling_gives_a_finite_result_or_a_validation_error` (pinned by `@example(-200, 20)`)
 - **Fix:** the fit runs under `np.errstate` and refuses a spread, slope or chi2 that is not finite and positive with a `ValidationError` naming the weights; lengths that do not fit int64 and a `tau_rouse` beyond the float range are refused by name; t / tau_R overflowing to inf gives C_ee = 0 without a warning.
+
+## D-206 — `crossing_time` reads a masked array as plain data and raises a bare ValueError on ragged curves
+- **Found:** 2026-12-12, SWE review of the relaxation times (WP5, P10, N2 and N3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`_real_array`, called for lags, curves and level, and the error messages of `_checked_curves`)
+- **Symptom:** a `np.ma.MaskedArray` was accepted and its masked values were used as data; ragged `curves` (`[[0, 10], [1]]`) raised NumPy's `ValueError`, not `ValidationError`. The messages printed whole arrays (50 kB for 50 replicas of 200 lags).
+- **Repro:** `crossing_time([0, 1], np.ma.masked_array([[0, 10]], mask=[[False, True]]), 5.0, direction="rising")` returned a crossing at the masked point; `crossing_time([0, 1], [[0, 10], [1]], 5.0, direction="rising")` → `ValueError: setting an array element with a sequence`.
+- **Impact:** a curve with masked (invalid) lags crossed at a point the caller had excluded, with no warning. Not ported code; no heteromorph counterpart.
+- **Regression test:** tests/test_relaxation.py::test_regression_D206_ragged_and_masked_curves_are_refused and the property test `test_a_masked_input_is_refused` (pinned by an `@example` of the H1 curves)
+- **Fix:** masked arrays and ragged inputs are refused by name; the messages give the count and the first offending index and value instead of the whole array.

@@ -895,3 +895,35 @@ def test_scaling_gives_a_finite_result_or_a_validation_error(decade, second):
         return
     assert math.isfinite(got.z) and math.isfinite(got.chi2)
     assert math.isfinite(float(got.exponent.value))
+
+
+def test_regression_D206_ragged_and_masked_curves_are_refused():
+    """D-206: ragged curves raised NumPy's ValueError; a mask was ignored."""
+    with pytest.raises(ValidationError, match="rectangular"):
+        crossing_time([0.0, 1.0], [[0.0, 10.0], [1.0]], 5.0, direction="rising")
+    masked = np.ma.masked_array([[0.0, 10.0]], mask=[[False, True]])
+    with pytest.raises(ValidationError, match="masked"):
+        crossing_time([0.0, 1.0], masked, 5.0, direction="rising")
+    big = np.ones((50, 200))
+    big[7, 3] = np.nan
+    with pytest.raises(ValidationError, match=r"index \[7, 3\]") as error:
+        crossing_time(np.arange(200.0), big, 5.0, direction="rising")
+    assert len(str(error.value)) < 200
+
+
+@given(crossing_cases(), st.sampled_from(["lags", "curves", "level"]))
+@example((H1_LAGS, H1_CURVES, np.array([3.0, 3.0]), "rising"), "curves")
+def test_a_masked_input_is_refused(case, where):
+    """D-206: a masked array is never read as if the mask were not there."""
+    lags, curves, level, direction = case
+    arrays = {"lags": lags, "curves": curves, "level": level}
+    arrays[where] = np.ma.masked_array(arrays[where])
+    with pytest.raises(ValidationError, match="masked"):
+        crossing_time(**arrays, direction=direction)
+
+
+def test_rouse_curve_names_a_negative_lag_of_a_2d_grid():
+    with pytest.raises(ValidationError, match=r"-1\.0 at flat index 4"):
+        rouse_end_to_end_autocorrelation(
+            [[0.0, 1.0, 2.0], [3.0, -1.0, 5.0]], tau_rouse=1.0, n_beads=8
+        )

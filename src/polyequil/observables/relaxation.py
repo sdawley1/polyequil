@@ -630,7 +630,10 @@ def rouse_end_to_end_autocorrelation(
     """
     t = _real_array(lags, "lags")
     if np.any(t < 0.0):
-        raise ValidationError(f"lags must not be negative, got {t.tolist()}")
+        i = _first(t < 0.0)
+        raise ValidationError(
+            f"lags must not be negative, got {t.reshape(-1)[i]} at flat index {i}"
+        )
     real = isinstance(tau_rouse, int | float | np.integer | np.floating)
     real = real and not isinstance(tau_rouse, bool | np.bool_)
     try:  # D-205: an int beyond the float range is not finite
@@ -760,7 +763,7 @@ def _crossing(
     if interpolation != "linear" and np.any(levels <= 0.0):
         raise ValidationError(
             f"a {interpolation} interpolation needs a positive level, got "
-            f"{levels.tolist()}"
+            f"{levels[_first(levels <= 0.0)]}"
         )
     m = y.shape[0]
     per_replica = np.full(m, np.nan)
@@ -810,13 +813,32 @@ def _checked_choice(direction: str, interpolation: str) -> int:
 
 def _real_array(values: ArrayLike, name: str) -> FloatArray:
     """Return ``values`` as float64; refuse booleans, strings and non-finite."""
-    raw = np.asarray(values)
+    if isinstance(values, np.ma.MaskedArray):  # D-206: a mask would be ignored
+        raise ValidationError(
+            f"{name} must not be a masked array; drop the masked lags"
+        )
+    try:
+        raw = np.asarray(values)
+    except ValueError as exc:  # D-206: ragged rows
+        raise ValidationError(
+            f"{name} must be a rectangular array of real numbers"
+        ) from exc
     if raw.dtype.kind not in "iuf":
         raise ValidationError(f"{name} must be real numbers, got dtype {raw.dtype}")
     array = np.asarray(raw, dtype=np.float64)
-    if not np.all(np.isfinite(array)):
-        raise ValidationError(f"{name} must be finite, got {array.tolist()}")
+    bad = ~np.isfinite(array)
+    if bad.any():
+        where = np.argwhere(bad)[0].tolist()
+        raise ValidationError(
+            f"{name} must be finite: {int(bad.sum())} of {array.size} entries are "
+            f"not, the first at index {where} ({array[tuple(where)]})"
+        )
     return array
+
+
+def _first(mask: BoolArray) -> int:
+    """Return the flat index of the first True entry of a mask."""
+    return int(np.argmax(mask.reshape(-1)))
 
 
 def _checked_curves(
@@ -829,9 +851,15 @@ def _checked_curves(
             f"lags must be 1-D with at least 2 entries, got {t.shape}"
         )
     if np.any(t < 0.0):
-        raise ValidationError(f"lags must not be negative, got {t.tolist()}")
+        i = _first(t < 0.0)
+        raise ValidationError(
+            f"lags must not be negative, got {t.reshape(-1)[i]} at flat index {i}"
+        )
     if np.any(np.diff(t) <= 0.0):
-        raise ValidationError(f"lags must be strictly increasing, got {t.tolist()}")
+        i = _first(np.diff(t) <= 0.0)
+        raise ValidationError(
+            f"lags must be strictly increasing, got {t[i]} then {t[i + 1]} at index {i}"
+        )
     y = _real_array(curves, "curves")
     if y.ndim == 1:
         y = y[None, :]
@@ -996,7 +1024,8 @@ def _chain_size(
         ok = levels.dtype.kind in "iuf" and levels.shape in {(), (m,)}
         if not ok or not np.all(np.isfinite(levels)) or np.any(levels <= 0):
             raise ValidationError(
-                f"rg2 must be positive and finite, a scalar or ({m},), got {rg2!r}"
+                f"rg2 must be positive and finite, a scalar or ({m},), got "
+                f"{np.array2string(levels, threshold=6)} of shape {levels.shape}"
             )
         return np.array(np.broadcast_to(levels.astype(np.float64), (m,)))
     checked = _checked_window_result(rg2, "rg2", window)
