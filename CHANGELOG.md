@@ -471,12 +471,19 @@ version and date.
   (kappa_T) is written as null, with `isotropy_z_status` or the list
   `per_age.t_against_last_age_status` beside it (`"+inf: ..."`, `"-inf:
   ..."`; null for a finite value); every other key, including `pooled`, is
-  unchanged. A file of before (no `schema`) may hold the token Infinity.
+  unchanged. A null value is never agreement (a null `isotropy_z` is the
+  largest disagreement of the two directions): read its status. A file of
+  before (no `schema`) may hold the token Infinity.
   polyequil-kappa-t records its options in `OUT/options.json` before the
   first run, as polyequil-chi does; an output directory made before that is
   re-run with the options of its `kappa_T.json`. Both commands lock their
-  output directory (`OUT/.lock`). `polyequil.isothermal_compressibility.driver.main`
-  takes `argv` like the other commands (WP7, #PR).
+  output directory (`OUT/.lock`); polyequil-kappa-t reports a set whose
+  directory is in use on stderr, goes on to the next set and exits 1, while
+  a refusal of its options (and of the set) still exits 2 and stops, as
+  before. Both remove the `chi.json` or `kappa_T.json` of before when they
+  take a set up. polyequil-kappa-t prints failed runs on stderr.
+  `polyequil.isothermal_compressibility.driver.main` takes `argv` like the
+  other commands (WP7, #PR).
 
 ### Fixed
 
@@ -556,6 +563,18 @@ version and date.
   modulus that is not positive, an unreadable log) on stderr naming the set,
   goes on to the next set and exits 1, instead of ending with a traceback
   (WP7, #PR).
+- D-146: `polyequil-kappa-t` reports a log without a column the fit reads,
+  and a two-point bulk modulus of 0, naming the set, instead of ending with
+  a KeyError or ZeroDivisionError traceback (WP7, #PR).
+- D-147: a set whose `polyequil-kappa-t` output directory is in use no
+  longer stops the command before the sets after it (WP7, #PR).
+- D-148: `polyequil-kappa-t` refuses an output directory holding runs that
+  neither `options.json` nor `kappa_T.json` describes, instead of recording
+  the present options as theirs (WP7, #PR).
+- D-149: a re-run of `polyequil-chi` or `polyequil-kappa-t` that fails no
+  longer leaves the `chi.json` or `kappa_T.json` of before (WP7, #PR).
+- D-150: `polyequil-chi` reports any package error or OSError of a set,
+  naming it, and goes on, instead of ending with a traceback (WP7, #PR).
 
 ## [0.1.0] - 2026-11-25
 
