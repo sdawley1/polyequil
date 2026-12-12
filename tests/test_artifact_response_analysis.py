@@ -423,6 +423,9 @@ def _bad_name(manifest):
         ),
         (lambda m: m["branches"][2].update(amplitude=-0.05), "amplitude"),
         (lambda m: m["branches"][2].update(role="other"), "role"),
+        (lambda m: m.update(chain_length="6"), "chain_length must be an int"),
+        (lambda m: m.update(segment_bonds=0), "segment_bonds must be an int"),
+        (lambda m: m.update(timestep=-0.01), "timestep must be positive"),
     ],
 )
 def test_analyse_refuses_an_inconsistent_manifest(artifact_set, change, match):
@@ -444,6 +447,43 @@ def test_analyse_refuses_branches_on_different_time_grids(artifact_set, tmp_path
     shutil.copy(odd, out / manifest["trajectories"]["zero1"][0])
     with pytest.raises(ValidationError, match="time grid"):
         analyse(out, windows=WINDOWS, k_fit=K_FIT)
+
+
+@pytest.fixture(scope="module")
+def shared_set(tmp_path_factory):
+    out = tmp_path_factory.mktemp("shared") / "artifacts"
+    write_artifact_set(out, logs=False, levels=(("align", 0.05),))
+    return out
+
+
+def test_regression_D073_a_chain_length_the_files_do_not_have_is_refused(shared_set):
+    """D-073: chain_length 5 for chains of 6 gave MSID(n = 4) labelled N - 1."""
+    original = (shared_set / "artifacts.json").read_text()
+    try:
+        _rewrite(shared_set, lambda m: m.update(chain_length=5))
+        with pytest.raises(ValidationError, match=r"chain_length 5 .* \[6\]"):
+            analyse(shared_set, windows=WINDOWS, k_fit=K_FIT, short_separation=1)
+    finally:
+        (shared_set / "artifacts.json").write_text(original)
+
+
+@given(st.one_of(st.integers(3, 5), st.integers(7, 60)))
+@example(5)
+def test_analyse_refuses_any_chain_length_but_the_files(shared_set, length):
+    original = (shared_set / "artifacts.json").read_text()
+    try:
+        _rewrite(shared_set, lambda m: m.update(chain_length=length))
+        with pytest.raises(ValidationError, match=f"chain_length {length} "):
+            analyse(shared_set, windows=WINDOWS, k_fit=K_FIT, short_separation=1)
+    finally:
+        (shared_set / "artifacts.json").write_text(original)
+
+
+@pytest.mark.parametrize("n", [0, 5, 6, True])
+def test_analyse_refuses_a_short_separation_out_of_range(artifact_set, n):
+    out, _ = artifact_set
+    with pytest.raises(ValidationError, match="short_separation"):
+        analyse(out, windows=WINDOWS, k_fit=K_FIT, short_separation=n)
 
 
 def test_analyse_refuses_a_missing_manifest(tmp_path):

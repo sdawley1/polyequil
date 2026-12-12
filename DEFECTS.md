@@ -750,6 +750,16 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** none yet
 - **Fix:** pending
 
+## D-073 — analyse trusted the manifest's chain length for the long-n MSID
+- **Found:** 2026-12-12, while writing the WP8 analysis of branched artifact runs (PR D); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`, `_ensembles`)
+- **Symptom:** the long MSID is taken at n = `chain_length` - 1 from artifacts.json; a manifest whose `chain_length` is below the chains in the files gave the MSID at a smaller n, labelled N - 1, with no error. A larger one failed inside the ensemble as an `EnsembleError`, not a `ValidationError` naming the field; `segment_bonds` 0 and a separation equal to N - 1 likewise failed late or not at all.
+- **Repro:** the test set of `write_artifact_set` (chains of 6 beads) with `"chain_length": 5` in artifacts.json: `analyse` scored `msid_long` at n = 4.
+- **Impact:** a wrong separation in detection.json for a manifest inconsistent with its files; no released result.
+- **Regression test:** `test_regression_D073_a_chain_length_the_files_do_not_have_is_refused` and the property test `test_analyse_refuses_any_chain_length_but_the_files` (the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** every branch's chain lengths must equal the manifest's `chain_length`; `chain_length` (at least 3), `segment_bonds` (at least 1) and `timestep` (positive) are checked with the manifest, and `short_separation` must be below N - 1, all before anything is computed.
+
 ## D-074 — a re-run reuses finished runs of another parent or set
 - **Found:** 2026-12-12, in the software review of the WP8 artifact runs (PR C, S1); present since the driver was added (PR C)
 - **Status:** fixed

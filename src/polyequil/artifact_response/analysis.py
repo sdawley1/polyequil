@@ -233,9 +233,9 @@ def analyse(
     Raises
     ------
     ValidationError
-        If the manifest is missing or inconsistent as above, a window is
-        invalid as above, ``k_fit``, ``short_separation`` or ``z`` is out of
-        range, a log has no thermo row in a window, or a branch's paired
+        If the manifest is missing or inconsistent as above (including a
+        ``chain_length`` other than the files'), a window is invalid as
+        above, ``k_fit``, ``short_separation`` or ``z`` is out of range, a log has no thermo row in a window, or a branch's paired
         differences have no spread.
     FormatError
         If a log has no thermo block or no ``time`` or ``press`` column.
@@ -257,6 +257,11 @@ def analyse(
     _check_options(k_fit, short_separation, z)
     manifest = _read_manifest(root)
     reference, control, levels = _roles(manifest["branches"])
+    if short_separation >= manifest["chain_length"] - 1:
+        raise ValidationError(
+            f"short_separation must be below N - 1 = {manifest['chain_length'] - 1}, "
+            f"got {short_separation}"
+        )
     ensembles = _ensembles(root, manifest)
     frames = _window_frames(ensembles[reference].trajectories[0], axis)
     options = {
@@ -445,6 +450,7 @@ def _read_manifest(root: Path) -> dict[str, Any]:
         if key not in manifest:
             raise ValidationError(f"{path} has no {key!r}")
     _check_finite(manifest)
+    _check_sizes(manifest)
     parents = manifest["parents"]
     if not isinstance(parents, list) or len(parents) < 2:
         raise ValidationError(f"{path}: a paired score needs at least 2 parents")
@@ -462,6 +468,20 @@ def _read_manifest(root: Path) -> dict[str, Any]:
                     f"{len(parents)} parents"
                 )
     return manifest
+
+
+def _check_sizes(manifest: Mapping[str, Any]) -> None:
+    """Raise unless the chain length, segment and timestep are usable."""
+    for key, least in (("chain_length", 3), ("segment_bonds", 1)):
+        value = manifest[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < least:
+            raise ValidationError(
+                f"the manifest's {key} must be an int of at least {least}, "
+                f"got {value!r}"
+            )
+    step = manifest["timestep"]
+    if isinstance(step, bool) or not isinstance(step, int | float) or step <= 0:
+        raise ValidationError(f"the manifest's timestep must be positive, got {step!r}")
 
 
 def _check_finite(manifest: Mapping[str, Any]) -> None:
@@ -554,6 +574,12 @@ def _ensembles(
             _check_grid(trajectory, first[0] if first else trajectory)
         first = first or files
         ensembles[name] = TrajectoryEnsemble(files)
+        lengths = ensembles[name].topology.chain_lengths
+        if np.any(lengths != manifest["chain_length"]):
+            raise ValidationError(
+                f"the manifest's chain_length {manifest['chain_length']} does not "
+                f"match branch {name!r}: chains of {sorted(set(lengths.tolist()))}"
+            )
     return ensembles
 
 
