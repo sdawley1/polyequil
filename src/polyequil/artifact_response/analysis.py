@@ -58,6 +58,12 @@ from polyequil.artifact_response._manifest import (
     ROLES,
     branch_name,
 )
+from polyequil.artifact_response.vector import (
+    VECTOR_RULES,
+    bonferroni_critical,
+    max_abs_t,
+    sign_flip_critical,
+)
 from polyequil.box import Box
 from polyequil.conventions import (
     ARTIFACT_CONTROL,
@@ -71,6 +77,7 @@ from polyequil.conventions import (
     S_Q_CENTRED,
     S_Q_CENTRED_MIN_PARENTS,
     S_Q_CENTRED_PAIRED,
+    VECTOR_RULE,
 )
 from polyequil.ensemble import TimeResolvedResult, TrajectoryEnsemble
 from polyequil.errors import FormatError, PolyequilError, ValidationError
@@ -80,6 +87,7 @@ from polyequil.indices import (
     Estimate,
     centred_orientational_fluctuation,
     detection_threshold,
+    onset_amplitude,
     paired_estimate,
 )
 from polyequil.io.lammps import read_log
@@ -125,6 +133,7 @@ COPIED = ("relaxation", "parent_check")
 # ============================================================
 
 FloatArray = NDArray[np.float64]
+IntArray = NDArray[np.intp]
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +171,23 @@ class AnalysedSet:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValidationError(f"{name} must be an int >= 1, got {value!r}")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class VectorDetection:
+    """The detection of a vector diagnostic by :func:`paired_vector_detection`.
+
+    ``detection`` has the shapes of a scalar diagnostic's (score, critical
+    value and detections ``(L + 1, T)``, lambda* ``(T,)``), with ``alpha``
+    the family-wise level; ``bin`` is the bin of the largest |t| of each
+    branch and slice, ``(L + 1, T)``; ``family`` the bins scored, B; ``rule``
+    the critical value used (``vector.VECTOR_RULES``).
+    """
+
+    detection: Detection
+    bin: IntArray
+    family: int
+    rule: str
 
 
 # ============================================================
@@ -241,6 +267,116 @@ def paired_detection(
         reference_replicas=parents,
         z=z,
     )
+
+
+def paired_vector_detection(
+    levels: ArrayLike,
+    base: ArrayLike,
+    control: ArrayLike,
+    amplitudes: ArrayLike,
+    *,
+    z: float = DETECTION_Z,
+    rule: str = VECTOR_RULE,
+) -> VectorDetection:
+    """Return lambda* of a vector diagnostic, such as g(r), by its largest |t|.
+
+    The control and each level are differenced from ``base`` parent by
+    parent; each bin has the paired t of :func:`paired_detection`, and the
+    branch is scored by ``T = max_b |t_b|`` against a critical value that
+    holds the false-positive probability of the whole vector at
+    ``alpha = erfc(z / sqrt 2)``, the alpha of a scalar diagnostic
+    (``conventions.DETECTION_VECTOR_SCORE``, a prototype): ``bonferroni``
+    (:func:`~polyequil.artifact_response.vector.bonferroni_critical`, any M)
+    or ``sign_flip``
+    (:func:`~polyequil.artifact_response.vector.sign_flip_critical`, exact,
+    from ``sign_flip_min_parents(alpha)`` to ``SIGN_FLIP_MAX_PARENTS``
+    parents). lambda* follows :func:`~polyequil.indices.onset_amplitude`
+    ("any bin detected"). With one bin and ``bonferroni`` this is
+    :func:`paired_detection`.
+
+    Parameters
+    ----------
+    levels : ArrayLike
+        The artifact levels, shape ``(L, T, M, B)``.
+    base, control : ArrayLike
+        ``zero0`` and ``zero1``, shape ``(T, M, B)``.
+    amplitudes : ArrayLike
+        As in :func:`paired_detection`.
+    z : float, optional
+        As in :func:`~polyequil.indices.detection_threshold`.
+    rule : str, optional
+        ``"bonferroni"`` (default, ``conventions.VECTOR_RULE``) or
+        ``"sign_flip"``.
+
+    Returns
+    -------
+    VectorDetection
+        With amplitudes ``[0, *sorted(amplitudes)]``; row 0 is the control.
+
+    Raises
+    ------
+    ValidationError
+        As :func:`paired_detection`; also if the branches are not 4-D and
+        3-D as above, the rule is unknown, ``sign_flip`` has too few or too
+        many parents, or a bin's paired differences have no spread in some
+        branch (the message names the amplitude and the bin).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from polyequil.artifact_response.analysis import paired_vector_detection
+    >>> rng = np.random.default_rng(0)
+    >>> base = rng.normal(size=(1, 8, 5))
+    >>> control = base + 0.1 * rng.normal(size=base.shape)
+    >>> level = base + 0.1 * rng.normal(size=base.shape)
+    >>> level[..., 3] += 1.0
+    >>> result = paired_vector_detection(level[None], base, control, [0.1])
+    >>> result.detection.lambda_star.tolist(), result.bin[1].tolist()
+    ([0.1], [3])
+    """
+    stack, reference, spare, amplitude = _branches(levels, base, control, amplitudes)
+    if reference.ndim != 3:
+        raise ValidationError(
+            "a vector diagnostic has branches of shape (T, M, B), got "
+            f"{reference.shape}"
+        )
+    if rule not in VECTOR_RULES:
+        raise ValidationError(f"rule must be one of {VECTOR_RULES}, got {rule!r}")
+    if not (
+        isinstance(z, int | float) and not isinstance(z, bool) and 0 < z < math.inf
+    ):
+        raise ValidationError(f"z must be positive and finite, got {z!r}")
+    alpha = math.erfc(z / math.sqrt(2.0))
+    tested = np.concatenate([[0.0], amplitude])
+    if np.unique(tested).size != tested.size:
+        raise ValidationError(f"amplitudes must be distinct, got {amplitude.tolist()}")
+    order = np.argsort(tested)
+    branches = [spare, *stack]
+    shape = (tested.size, reference.shape[0])
+    score, critical = np.empty(shape), np.empty(shape)
+    where = np.empty(shape, dtype=np.intp)
+    for row, index in enumerate(order):
+        difference = branches[index] - reference
+        try:
+            score[row], where[row], _ = max_abs_t(difference)
+        except ValidationError as exc:
+            raise ValidationError(f"at lambda = {tested[index]:g}: {exc}") from None
+        critical[row] = (
+            bonferroni_critical(alpha, reference.shape[1], reference.shape[2])
+            if rule == "bonferroni"
+            else sign_flip_critical(difference, alpha)
+        )
+    detected = score > critical
+    detection = Detection(
+        amplitudes=tested[order],
+        score=score,
+        critical=critical,
+        detected=detected,
+        lambda_star=onset_amplitude(tested[order], detected),
+        false_positive=detected[0],
+        alpha=alpha,
+    )
+    return VectorDetection(detection, where, int(reference.shape[2]), rule)
 
 
 def analyse(
