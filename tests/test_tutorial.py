@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 
+import matplotlib
 import pytest
 
 from tests.conftest import REPO
@@ -62,7 +63,14 @@ def test_notebook_runs_and_prints_the_documented_numbers(notebook, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     env = {k: v for k, v in os.environ.items() if k != "POLYEQUIL_REFERENCE"}
-    env |= {"MPLBACKEND": "Agg", "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    env |= {
+        "MPLBACKEND": "Agg",
+        # On Linux matplotlib caches fonts under $XDG_CACHE_HOME/matplotlib
+        # unless MPLCONFIGDIR is set. Point it at this process's (warm) cache:
+        # out of the loader's cache, and no 10 s font-list rebuild per run.
+        "MPLCONFIGDIR": matplotlib.get_cachedir(),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+    }
     done = subprocess.run(
         [sys.executable, str(script)],
         cwd=work,
@@ -76,10 +84,17 @@ def test_notebook_runs_and_prints_the_documented_numbers(notebook, tmp_path):
     out = done.stdout
     assert "M = 3 replicas, 70 frames each" in out
     assert "critical t for z = 3 with 2 degrees of freedom: 19.2" in out
-    # examples/README.md and trajectories/ex/README.md: the late plateau
+    assert "relative uncertainty of a standard error from M = 3: 50%" in out
+    # examples/README.md: the late window of the three replicas
     assert "<R^2(19)>/19, t in (1000.0, 5000.0): 1.557 +/- 0.014 (M = 3)" in out
+    assert "t = 1.68 against t_c = 19.2" in out  # early - late, paired
+    assert "g(r) maximum in the bin [0.95, 1.00) sigma: the FENE bond" in out
     assert "refused: block averaging needs at least 64 samples, got 41" in out
     assert "consistent = True" in out
+    assert len(re.findall(r"k_fit = \d\.\d: S0 = ", out)) == 4
+    assert "spread of S0 over k_fit: 0.0358 to 0.0386" in out
+    assert "against independent bonds (0.2): t = -7.5, t_c = 19.2" in out
     assert len(re.findall(r"<q_\d> = ", out)) == 5
     assert list(work.iterdir()) == []  # no figure or file written
-    assert not (tmp_path / "cache").exists()  # the checkout copy was used
+    # the checkout copy was used: the loader wrote nothing to its cache
+    assert not (tmp_path / "cache" / "polyequil").exists()
