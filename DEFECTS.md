@@ -1062,10 +1062,50 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-126 — polyequil-kappa-t's main takes no argument list
 - **Found:** 2026-12-12, while checking the commands' parsers for the study driver (WP10); not a regression
-- **Status:** open
+- **Status:** fixed elsewhere (duplicate): PR #43, with the D-039 fix, gives `polyequil.isothermal_compressibility.driver.main(argv=None)`; not yet on this branch, and no code of the study depends on it (it uses the parser)
 - **Where:** src/polyequil/isothermal_compressibility/driver.py (`main()` reads `sys.argv` only)
 - **Symptom:** every other command's entry point is `main(argv: Sequence[str] | None = None)`; `polyequil-kappa-t`'s cannot be called in-process with an argument list, so tests and drivers must patch `sys.argv` or use the private `_parser`.
 - **Repro:** `from polyequil.isothermal_compressibility.driver import main; main(["--help"])`: TypeError.
 - **Impact:** an inconsistent public contract; no wrong result.
-- **Regression test:** none yet (open)
-- **Fix:** none yet: `main(argv=None)` passing argv to `parse_args`, as the other commands do.
+- **Regression test:** see D-039 / #43
+- **Fix:** #43: `main(argv=None)` passing argv to `parse_args`, as the other commands do.
+
+## D-127 — the study accepts chi's and the artifacts' piloted defaults for stiffer chains
+- **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py (`PILOT_CELL` was (kg, 50) at any stiffness; `_check_cell`)
+- **Symptom:** a Kremer-Grest cell of N = 50 with `kappa = [2.5]` was accepted without `--discard` for chi or `--production` for the artifacts, although chi's 9000 tau is three Rouse times at k_theta = 1.5 ("too short for longer or stiffer chains") and the relaxation was piloted at k_theta = 0 and 1.5 only.
+- **Repro:** the example study with `kappa = [2.5]`: 10 jobs, no error.
+- **Impact:** chi measured after about 2 instead of 3 Rouse times at k_theta = 2.5, by a default the study claims not to invent.
+- **Regression test:** `test_regression_D127_pilot_defaults_are_refused_above_kappa_1_5` and the property test `test_the_pilot_defaults_hold_up_to_kappa_1_5_only` (pinned by `@example(kappa=2.5)`), tests/test_study_matrix.py
+- **Fix:** the piloted cell is (kg, N = 50) with every stiffness at most `PILOT_KAPPA` = 1.5; any other cell must give both options.
+
+## D-128 — chi is accepted with a multi-rank launcher or Kokkos/GPU suffixes it cannot run
+- **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py (`ACCELERATORS`, `_check_study`)
+- **Symptom:** `launcher = "srun --exact -n 4"` without the plugin was accepted, but the Python field raises "runs on one MPI process only" (orientational_susceptibility/field.py), so every chi run dies after the melts; `-sf kk/host`, `-suffix kk/device`, `-sf hybrid gpu omp`, `-sf hybrid kk omp` and `-pk gpu` passed the accelerator check.
+- **Repro:** the default study with `launcher = "srun --exact -n 4"`, `cores_per_run = 4`, `plugin = ""`: accepted.
+- **Impact:** a day of queue lost per chi job; no wrong number (LAMMPS stops).
+- **Regression test:** `test_regression_D128_chi_refuses_a_launcher_without_the_plugin` and the property test `test_chi_needs_the_plugin_exactly_for_ranks_and_accelerators` (pinned by `@example(("-sf kk/host", ""), False)`), tests/test_study_matrix.py
+- **Fix:** chi without the plugin is refused with any launcher; the accelerator pattern takes `hybrid`, `kk/...`, `.../gpu` suffixes and `-pk gpu|kokkos`.
+
+## D-129 — a cell's temperatures are not checked against its thermal history
+- **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S5); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py (`_check_cell` checked only that temperatures were given)
+- **Symptom:** Grest with `--history isothermal --temperature 0.6` and `temperatures = [0.5]` gave five jobs; the branches would fail on the cluster (`runset.productions` refuses a temperature the set lacks), after the melt.
+- **Repro:** `GREST_CELL` of tests/test_study_matrix.py with `temperatures = [0.5]`: accepted.
+- **Impact:** failed jobs after a long melt; nothing read at a wrong temperature.
+- **Regression test:** `test_regression_D129_temperatures_must_be_productions_of_the_history` and the property test `test_temperatures_are_accepted_iff_the_history_produces_them` (pinned by `@example([0.4])`), tests/test_study_matrix.py
+- **Fix:** the melt's history is scheduled with `melts.history.schedule` while the study is expanded; every cell temperature must be a stage's `t_stop` (to `history.TOLERANCE`).
+
+## D-130 — the wall-time estimate ignores the options, the timestep, the history and chi's Python field
+- **Found:** 2026-12-12, science review of polyequil-study (WP10, P4, S2 and S3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py (`STEPS_PER_PARENT`, fixed N = 50 Kremer-Grest numbers; the parsed options were discarded)
+- **Symptom:** a Grest chi job with `--discard 20000` at dt = 0.005 was estimated as Kremer-Grest's 3.1 h instead of 9.9 h (and three times that with the Python field); the switch-on and history of a melt were not counted; kappa-t's run time `max(1e7 / beads, 200)` was taken as 2000 tau for any system (8 times too high at 1000 chains); the example's 324 core-hours were about 730.
+- **Repro:** the example's commented Grest cell, `polyequil-study plan`.
+- **Impact:** time limits chosen from the estimate too short (jobs resubmitted) or too long (queue priority); no physics affected.
+- **Regression test:** `test_regression_D130_the_estimate_follows_options_timestep_and_field` and the property test `test_the_branch_estimates_are_the_commands_step_counts` (pinned by `@example(n_chains=1000, ...)`), tests/test_study_matrix.py
+- **Fix:** steps per parent from each command's parsed options and defaults (`_steps`) and the set's timestep; a melt with a history counts its switch-on, stages and one production per stage; chi without the plugin counts `PYTHON_FIELD_COST` = 3 (the chi driver's docstring); `plan` notes that models other than Kremer-Grest are costed at Kremer-Grest's measured rate.

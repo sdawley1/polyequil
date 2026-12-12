@@ -165,6 +165,7 @@ def test_a_cell_may_run_fewer_stages_than_the_study():
 
 def test_jobs_parallel_inside_a_job_are_its_cores_over_the_cores_of_a_run():
     lammps = {"binary": "/l/lmp", "launcher": "srun --exact -n 4", "cores_per_run": 4}
+    lammps["plugin"] = "/l/orient_field_plugin.so"  # chi on several ranks needs it
     (melt, *_) = matrix.jobs(study(lammps=lammps))
     i = melt.command.index("--lammps")
     assert melt.command[i + 1 : i + 4] == ("srun --exact -n 4 /l/lmp", "--jobs", "4")
@@ -452,3 +453,154 @@ def test_the_estimate_of_a_melt_job_counts_its_waves():
     assert matrix.jobs(matrix.study_from_table(table))[0].estimate == pytest.approx(
         3400.0
     )
+
+
+# ============================================================
+# review fixes (science): D-127 .. D-130 and the replica warning
+# ============================================================
+
+
+def kg_cell(**fields):
+    return study_table(RUNS)["cell"][0] | fields
+
+
+def test_regression_D127_pilot_defaults_are_refused_above_kappa_1_5():
+    """chi's --discard (three Rouse times) and the artifacts' relaxation were
+    piloted at k_theta <= 1.5; a stiffer cell must give its own."""
+    with pytest.raises(ValidationError, match=r"cell 1.*chi.*--discard"):
+        study(cell=[kg_cell(kappa=[2.5])])
+
+
+@given(kappa=st.floats(0.0, 5.0, allow_nan=False))
+@example(kappa=2.5)
+@example(kappa=1.5)
+def test_the_pilot_defaults_hold_up_to_kappa_1_5_only(kappa):
+    cell = kg_cell(kappa=[0.0, kappa])
+    if kappa <= matrix.PILOT_KAPPA:
+        assert matrix.jobs(study(cell=[cell]))
+    else:
+        with pytest.raises(ValidationError, match=r"--discard|--production"):
+            study(cell=[cell])
+    cell["options"] = {
+        "chi": ["--discard", "20000"],
+        "artifacts": ["--production", "3000"],
+    }
+    assert matrix.jobs(study(cell=[cell]))
+
+
+CHI_REFUSED = [
+    ("-sf kk/host", ""), ("-suffix kk/device", ""), ("-sf hybrid gpu omp", ""),
+    ("-sf hybrid kk omp", ""), ("-pk gpu 1", ""), ("-k on t 2", ""),
+    ("", "srun --exact -n 4"), ("-sf opt", "mpirun -np 2"),
+]  # fmt: skip
+CHI_ACCEPTED = [("", ""), ("-sf opt", ""), ("-sf omp -pk omp 4", ""), ("-sf intel", "")]
+
+
+def test_regression_D128_chi_refuses_a_launcher_without_the_plugin():
+    """The Python field runs on one MPI process only (field.py): every chi run
+    of a multi-rank launcher would die after the melts finished."""
+    lammps = {"binary": "/l/lmp", "launcher": "srun --exact -n 4", "cores_per_run": 4}
+    with pytest.raises(ValidationError, match=r"chi.*plugin"):
+        study(lammps=lammps)
+
+
+@given(st.sampled_from(CHI_REFUSED + CHI_ACCEPTED), st.booleans())
+@example(("-sf kk/host", ""), False)
+def test_chi_needs_the_plugin_exactly_for_ranks_and_accelerators(flags, plugin):
+    lammps = {"binary": "/l/lmp", "flags": flags[0], "launcher": flags[1]}
+    lammps["plugin"] = "/l/orient_field_plugin.so" if plugin else ""
+    if flags in CHI_REFUSED and not plugin:
+        with pytest.raises(ValidationError, match=r"chi.*plugin"):
+            study(lammps=lammps)
+    else:
+        assert matrix.jobs(study(lammps=lammps))
+
+
+STEPWISE = ["--history", "stepwise", "--temperature", "0.6", "--temperature-step",
+            "0.2", "--step-time", "100", "--switch-time", "1000"]  # fmt: skip
+
+
+def grest_cell(temperatures, melt=None):
+    cell = copy.deepcopy(GREST_CELL) | {"temperatures": temperatures}
+    if melt is not None:
+        cell["options"]["melt"] = melt
+    return cell
+
+
+def test_regression_D129_temperatures_must_be_productions_of_the_history():
+    """An isothermal history at 0.6 has no production at 0.5: the branches
+    would fail on the cluster after the melt."""
+    with pytest.raises(ValidationError, match=r"cell 1.*0\.5.*0\.6"):
+        study(cell=[grest_cell([0.5])])
+
+
+@given(st.lists(st.sampled_from([0.4, 0.6, 0.8, 1.0]), min_size=1, unique=True))
+@example([0.5 + 0.1])
+@example([0.4])
+def test_temperatures_are_accepted_iff_the_history_produces_them(temperatures):
+    """The stepwise history from 1 to 0.6 in steps of 0.2 produces at 0.8, 0.6."""
+    if set(temperatures) <= {0.8, 0.6}:
+        assert matrix.jobs(study(cell=[grest_cell(temperatures, STEPWISE)]))
+    else:
+        with pytest.raises(ValidationError, match="temperature"):
+            study(cell=[grest_cell(temperatures, STEPWISE)])
+
+
+def branch(jobs, stage):
+    return next(job for job in jobs if job.stage == stage)
+
+
+def test_regression_D130_the_estimate_follows_options_timestep_and_field():
+    """Grest at dt = 0.005 with --discard 20000: chi is 7 runs of 30000 tau
+    = 6e6 steps each, three times dearer with the Python field."""
+    cell = grest_cell([0.6])
+    cell["options"]["chi"] = ["--discard", "20000"]
+    jobs = matrix.jobs(study(cell=[cell]))
+    chi = branch(jobs, "chi")
+    expected = 3 * matrix.estimate_seconds(5000, 7 * 6_000_000)
+    assert chi.estimate == pytest.approx(expected)
+    melt = branch(jobs, "melt")  # switch-on 1000 tau + hold 1000 tau + production
+    steps = (1000 + 1000) / 0.005 + 2_000_000
+    assert melt.estimate == pytest.approx(matrix.estimate_seconds(5000, steps))
+
+
+@given(
+    n_chains=st.integers(10, 2000),
+    discard=st.sampled_from([100.0, 9000.0]),
+    strengths=st.integers(1, 4),
+    plugin=st.booleans(),
+)
+@example(n_chains=1000, discard=9000.0, strengths=3, plugin=False)
+def test_the_branch_estimates_are_the_commands_step_counts(
+    n_chains, discard, strengths, plugin
+):
+    beads = 50 * n_chains
+    options = {"chi": ["--discard", str(discard), "--strengths",
+                       *[str(0.05 * (i + 1)) for i in range(strengths)]]}  # fmt: skip
+    lammps = {"binary": "/l/lmp", "plugin": "/l/p.so" if plugin else ""}
+    cell = kg_cell(kappa=[0.0], n_chains=n_chains, options=options)
+    jobs = matrix.jobs(study(cell=[cell], lammps=lammps))
+    chi_steps = (1 + 2 * strengths) * (discard + 10_000) / 0.01
+    factor = 1 if plugin else matrix.PYTHON_FIELD_COST
+    assert branch(jobs, "chi").estimate == pytest.approx(
+        factor * matrix.estimate_seconds(beads, chi_steps)
+    )
+    run = max(200.0, 1e7 / beads)
+    assert branch(jobs, "kappa-t").estimate == pytest.approx(
+        matrix.estimate_seconds(beads, 3 * 5 * (50 + run) / 0.01)
+    )
+    assert branch(jobs, "artifacts").estimate == pytest.approx(
+        matrix.estimate_seconds(beads, 10 * (2 + 18 + 3000) / 0.01)
+    )
+    assert branch(jobs, "power-analysis").estimate == pytest.approx(
+        matrix.estimate_seconds(beads, 500 / 0.01)
+    )
+
+
+def test_notes_warn_of_few_replicas_and_of_other_models():
+    table = edited(("study", "replicas"), 4)
+    notes = matrix.notes(matrix.study_from_table(table))
+    assert any("replicas is 4" in note and "16" in note for note in notes)
+    assert matrix.notes(study()) == []
+    notes = matrix.notes(study(cell=[GREST_CELL]))
+    assert any("grest" in note and "Kremer-Grest" in note for note in notes)

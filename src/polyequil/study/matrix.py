@@ -26,11 +26,15 @@ one the melt command will make (``polyequil.melts.driver.set_directories``).
 
 No physical default is invented where the pilots give none: the defaults
 of ``polyequil-chi --discard`` and of ``polyequil-artifacts --production``
-hold for Kremer-Grest chains of N = 50 at T = 1 only (PILOT_CELL), and any
-other cell must give them. A job's wall time is estimated from one
-measured cost per bead and step (SECONDS_PER_BEAD_STEP) and the steps a
-parent costs at the commands' defaults for N = 50 (STEPS_PER_PARENT): a
-guide for ``[resources]``, not a limit.
+hold for Kremer-Grest chains of N = 50 at T = 1 and k_theta <= 1.5 only
+(PILOT_CELL, PILOT_KAPPA), and any other cell must give them; the
+temperatures a cell's later stages read must be productions of its
+history. A job's wall time is estimated from one measured cost per bead
+and step (SECONDS_PER_BEAD_STEP) and the steps a parent costs with the
+options the command is given and the set's timestep (chi's Python field
+counted PYTHON_FIELD_COST times): a guide for ``[resources]``, not a limit.
+`notes` says what is allowed but unwise (fewer than STUDY_REPLICAS replicas
+with chi or the artifacts; a model whose cost is not measured).
 
 Andrea Aude
 12/2026
@@ -58,11 +62,13 @@ from typing import Any
 from polyequil.artifact_response import analysis as artifacts_analysis
 from polyequil.artifact_response import driver as artifacts_driver
 from polyequil.artifact_response._manifest import MANIFEST as ARTIFACTS_MANIFEST
+from polyequil.artifact_response._manifest import ZERO_BRANCHES
+from polyequil.conventions import CHI_DEFAULT_FIELD_OVER_T
 from polyequil.errors import FormatError, ValidationError
 from polyequil.isothermal_compressibility import driver as kappa_t_driver
 from polyequil.melts import driver as melt_driver
 from polyequil.melts import runset
-from polyequil.melts.history import temperature_label
+from polyequil.melts.history import TOLERANCE, schedule, temperature_label, time_steps
 from polyequil.melts.model import Model
 from polyequil.orientational_susceptibility import driver as chi_driver
 from polyequil.power_analysis import driver as power_driver
@@ -108,30 +114,33 @@ RESERVED = {
        for stage in STAGES[1:5]},
     "artifacts-analyse": ("--jobs",),
 }  # fmt: skip
-# The cell the pilots cover: (model, n_beads), at T = 1. Elsewhere these
+# The cells the pilots cover: (model, n_beads) at T = 1, up to PILOT_KAPPA:
+# chi's --discard is three Rouse times at N = 50, k_theta = 1.5, and the
+# artifacts' relaxation was piloted at k_theta = 0 and 1.5. Elsewhere these
 # options of a stage have no default (docs/design.md, [PILOT]).
 PILOT_CELL = (runset.KG, 50)
+PILOT_KAPPA = 1.5
 PILOT_OPTIONS = {"chi": "--discard", "artifacts": "--production"}
 # chi gives half the parents a field along a box axis and half along a
 # diagonal, and needs chi_driver.MIN_PARENTS in each half.
 CHI_REPLICAS = 2 * chi_driver.MIN_PARENTS
-# LAMMPS flags that switch on accelerated styles, which the Python field of
-# polyequil-chi (fix python/invoke) cannot follow: chi needs the plugin then.
-ACCELERATORS = re.compile(r"(^|\s)(-(sf|suffix)\s+(kk|gpu)|-(k|kokkos)\s+on)(\s|$)")
+# LAMMPS flags that switch on Kokkos or GPU styles, which the Python field of
+# polyequil-chi (fix python/invoke) cannot follow: chi needs the plugin then,
+# as it does with a launcher (the field runs on one MPI process only).
+ACCELERATORS = re.compile(
+    r"(^|\s)(-(sf|suffix)\s+(hybrid\s+)?\S*(kk|gpu)\S*|-(k|kokkos)\s+on"
+    r"|-(pk|package)\s+(gpu|kokkos))(\s|$)"
+)
+# polyequil-chi's Python field (fix python/invoke) is about three times
+# slower than no field (orientational_susceptibility.driver's docstring).
+PYTHON_FIELD_COST = 3.0
 # Wall-time estimate: seconds per bead per MD step of one serial LAMMPS
 # process, measured for Kremer-Grest on the development Mac (12/2026: 1700 s
 # of loop time for 5000 beads and 2e6 steps). Cluster cores differ.
 SECONDS_PER_BEAD_STEP = 1.7e-7
-# MD steps one parent costs in each branched stage at the command's defaults
-# for N = 50 Kremer-Grest (docs: science plan B.3); a melt's are its
-# --production-steps (its preparation is not counted).
-STEPS_PER_PARENT = {
-    "kappa-t": 3 * 5 * 205_000,  # three ages, five densities
-    "chi": 7 * 1_900_000,  # h = 0 and three strengths of both signs
-    "power-analysis": 50_000,
-    "artifacts": 10 * 302_000,  # ten branches
-    "artifacts-analyse": 0,  # no LAMMPS
-}
+# The MD steps of a parent in each stage come from the options the command
+# is given and the set's timestep (_steps); a melt's preparation is not
+# counted, and the cost of a model other than Kremer-Grest is not measured.
 # A SLURM time limit: M, M:S, H:M:S, D-H, D-H:M or D-H:M:S.
 SLURM_TIME = re.compile(
     r"^(?:(\d+)-(\d+)(?::(\d+)(?::(\d+))?)?|(\d+)(?::(\d+)(?::(\d+))?)?)$"
@@ -297,12 +306,13 @@ def study_from_table(table: Mapping[str, Any]) -> Study:
     Raises
     ------
     ValidationError
-        Naming the key: an unknown key or table, a missing or empty required
+        As :func:`jobs` (the study is expanded once to check it), and
+        naming the key: an unknown key or table, a missing or empty required
         one, a value of the wrong type or out of range, a relative runs
         directory or one with white space, a stage without its resources,
         an unknown model, stage or preparation, a stage whose parent stage
         is not run, too few replicas for chi or the artifacts, or chi with
-        accelerator flags and no plugin.
+        accelerator flags or a launcher and no plugin.
 
     Examples
     --------
@@ -346,6 +356,7 @@ def study_from_table(table: Mapping[str, Any]) -> Study:
     _check_study(study, used)
     for cell in cell_list:
         _check_cell(study, cell)
+    jobs(study)  # what only expansion checks: the commands' parsers, histories
     return study
 
 
@@ -368,7 +379,8 @@ def jobs(study: Study) -> tuple[Job, ...]:
     ValidationError
         Naming the cell: a command its own parser refuses, an option the
         study sets itself, a stage without its PILOT_OPTIONS outside
-        PILOT_CELL, a model with a switch-on without temperatures (or
+        PILOT_CELL and PILOT_KAPPA, a model with a switch-on without
+        temperatures or with one its history has no production at (or
         Kremer-Grest with them), an unknown preparation, or two cells that
         make one run set.
 
@@ -392,15 +404,55 @@ def jobs(study: Study) -> tuple[Job, ...]:
     for cell in study.cells:
         for preparation in cell.preparations:
             for kappa in cell.kappa:
-                melt = _melt_job(study, cell, preparation, kappa)
+                melt, dt = _melt_job(study, cell, preparation, kappa)
                 if melt.set_dir in owner:
                     raise ValidationError(
                         f"the run set {melt.set_dir.name} is made by cells "
                         f"{owner[melt.set_dir]} and {cell.number}; give it once"
                     )
                 owner[melt.set_dir] = cell.number
-                made += _set_jobs(study, cell, melt)
+                made += _set_jobs(study, cell, melt, dt)
     return tuple(made)
+
+
+def notes(study: Study) -> list[str]:
+    """Return what a user should know about a study that is not an error.
+
+    Fewer replicas than STUDY_REPLICAS while chi or the artifacts run (a
+    pilot may want that; the study's power does not), and cells of a model
+    whose cost per bead and step is not measured.
+
+    Examples
+    --------
+    >>> study = study_from_table({
+    ...     "site": {"account": ""},
+    ...     "lammps": {"binary": "/home/me/lmp"},
+    ...     "study": {"runs": "/r", "replicas": 4, "stages": ["melt", "chi"]},
+    ...     "resources": {s: {"time": "1:00:00", "cpus_per_task": 4}
+    ...                   for s in ("melt", "chi")},
+    ...     "preparation": {"crude": {"options": []}},
+    ...     "cell": [{"model": "kg", "kappa": [1.5], "n_beads": 50,
+    ...               "n_chains": 100, "preparation": ["crude"]}],
+    ... })
+    >>> print(notes(study)[0][:58])
+    study.replicas is 4, below the 16 of design section 4: chi
+    """
+    found = []
+    used = {stage for cell in study.cells for stage in cell.stages}
+    if study.replicas < STUDY_REPLICAS and used & {"chi", "artifacts"}:
+        found.append(
+            f"study.replicas is {study.replicas}, below the {STUDY_REPLICAS} of "
+            "design section 4: chi and the artifacts' lambda* are set by the "
+            "number of independent parents; fine for a pilot, not for the study"
+        )
+    for cell in study.cells:
+        if cell.model != runset.KG:
+            found.append(
+                f"cell {cell.number} ({cell.model}): the wall-time estimate uses "
+                "the cost measured for Kremer-Grest (WCA); an attractive model "
+                "(longer cutoff) costs more, so check its time limits"
+            )
+    return found
 
 
 def output_file(job: Job) -> Path | None:
@@ -428,7 +480,9 @@ def is_done(job: Job, replicas: int) -> bool:
     A melt job is done when its set has ``replicas`` finished productions
     at each of its temperatures (polyequil.melts.runset); a branch job when
     its record (:func:`output_file`) exists. A set that cannot be read as a
-    set is not done.
+    set is not done. The record is not compared with the study: one left by
+    other options or fewer replicas counts as done, so delete it when the
+    options change.
 
     Examples
     --------
@@ -451,7 +505,7 @@ def is_done(job: Job, replicas: int) -> bool:
         return False
 
 
-def estimate_seconds(beads: int, steps: int, cores_per_run: int = 1) -> float:
+def estimate_seconds(beads: int, steps: float, cores_per_run: int = 1) -> float:
     """Return the estimated wall time of one LAMMPS run, seconds.
 
     ``SECONDS_PER_BEAD_STEP * beads * steps / cores_per_run``: the measured
@@ -462,7 +516,7 @@ def estimate_seconds(beads: int, steps: int, cores_per_run: int = 1) -> float:
     ----------
     beads : int
         Beads in the system, at least 1.
-    steps : int
+    steps : float
         MD steps, at least 0.
     cores_per_run : int, optional
         Cores one LAMMPS run uses, at least 1.
@@ -710,13 +764,20 @@ def _check_study(study: Study, used: set[str]) -> None:
             f"artifacts need at least {artifacts_driver.MIN_PARENTS} replicas, "
             f"study.replicas is {study.replicas}"
         )
-    flags = f"{study.lammps.launcher} {study.lammps.flags}"
-    if "chi" in used and ACCELERATORS.search(flags) and not study.lammps.plugin:
-        raise ValidationError(
-            f"chi with the accelerator flags {study.lammps.flags!r} needs the "
-            "plugin (lammps.plugin = orient_field_plugin.so): the Python field "
-            "of polyequil-chi cannot run with Kokkos or GPU styles"
-        )
+    lammps = study.lammps
+    if "chi" in used and not lammps.plugin:
+        if ACCELERATORS.search(lammps.flags):
+            raise ValidationError(
+                f"chi with the accelerator flags {lammps.flags!r} needs the "
+                "plugin (lammps.plugin = orient_field_plugin.so): the Python "
+                "field of polyequil-chi cannot run with Kokkos or GPU styles"
+            )
+        if lammps.launcher.strip():
+            raise ValidationError(
+                f"chi with the launcher {lammps.launcher!r} needs the plugin "
+                "(lammps.plugin = orient_field_plugin.so): the Python field of "
+                "polyequil-chi runs on one MPI process only"
+            )
 
 
 # ----- expanding cells -----
@@ -770,13 +831,15 @@ def _check_cell(study: Study, cell: Cell) -> None:
                 f"{where}: {stage} options may not give {', '.join(taken)}; "
                 "the study sets them"
             )
-    if (cell.model, cell.n_beads) != PILOT_CELL:
+    piloted = (cell.model, cell.n_beads) == PILOT_CELL
+    if not (piloted and max(cell.kappa) <= PILOT_KAPPA):
         for stage, flag in PILOT_OPTIONS.items():
             given = {w.partition("=")[0] for w in cell.options.get(stage, ())}
             if stage in cell.stages and flag not in given:
                 raise ValidationError(
                     f"{where}: {stage} needs {flag} in its options: its default "
-                    "was piloted for Kremer-Grest chains of N = 50 at T = 1 only"
+                    "was piloted for Kremer-Grest chains of N = 50 at T = 1 and "
+                    f"k_theta <= {PILOT_KAPPA:g} only"
                 )
 
 
@@ -798,8 +861,13 @@ def _job_count(study: Study, stage: str) -> int:
     return study.resources[stage].cores // study.lammps.cores_per_run
 
 
-def _melt_job(study: Study, cell: Cell, preparation: str, kappa: float) -> Job:
-    """Return the melt job of one run set (also when the melt is not run)."""
+def _melt_job(
+    study: Study, cell: Cell, preparation: str, kappa: float
+) -> tuple[Job, float]:
+    """Return the melt job of one run set (also when the melt is not run).
+
+    Also returns the timestep of the set's productions, tau.
+    """
     model = _model(cell)
     argv = ["--runs", str(study.runs), "--kappa", repr(kappa)]
     argv += ["--replicas", str(study.replicas), "--n-beads", str(cell.n_beads)]
@@ -816,20 +884,81 @@ def _melt_job(study: Study, cell: Cell, preparation: str, kappa: float) -> Job:
         (set_dir,) = melt_driver.set_directories(model, argv)
     except ValidationError as error:
         raise ValidationError(f"{where}: {error}") from None
+    steps, timestep = a.production_steps, runset.KG_TIMESTEP
+    if model.switch_on:
+        steps, timestep = _history_steps(a, cell), a.timestep
     seconds = 0.0
     if MELT in cell.stages:
-        waves = math.ceil(study.replicas / _job_count(study, MELT))
-        one = estimate_seconds(cell.n_beads * cell.n_chains, a.production_steps,
-                               study.lammps.cores_per_run)  # fmt: skip
-        seconds = waves * one
+        seconds = _wall(study, cell, MELT, steps)
     command = (melt_driver._parser(model).prog, *argv)
-    return Job(f"{set_dir.name}-{MELT}", MELT, set_dir, cell.temperatures, command,
-               (), study.resources.get(MELT, _NO_RESOURCES), Path(set_dir.name,
-               f"{MELT}.slurm"), seconds)  # fmt: skip
+    script = Path(set_dir.name, f"{MELT}.slurm")
+    resources = study.resources.get(MELT, _NO_RESOURCES)
+    job = Job(f"{set_dir.name}-{MELT}", MELT, set_dir, cell.temperatures, command,
+              (), resources, script, seconds)  # fmt: skip
+    return job, timestep
+
+
+def _history_steps(a: argparse.Namespace, cell: Cell) -> float:
+    """Return the steps of a replica's switch-on, history and productions.
+
+    Refuses a cell temperature at which the history has no production.
+    """
+    stages = schedule(
+        a.history, temperature=a.temperature, timestep=a.timestep,
+        hold_time=a.hold_time, cooling_rate=a.cooling_rate,
+        temperature_step=a.temperature_step, step_time=a.step_time,
+    )  # fmt: skip
+    produced = [stage.t_stop for stage in stages]
+    for temperature in cell.temperatures:
+        if not any(abs(temperature - t) <= TOLERANCE for t in produced):
+            raise ValidationError(
+                f"cell {cell.number}: temperature {temperature:g} is not one at "
+                f"which the history has a production "
+                f"({', '.join(f'{t:g}' for t in produced)})"
+            )
+    switch = time_steps(a.switch_time, a.timestep, "switch_time")
+    history = sum(stage.ramp_steps + stage.hold_steps for stage in stages)
+    return float(switch + history + a.production_steps * len(stages))
+
+
+def _wall(study: Study, cell: Cell, stage: str, steps: float) -> float:
+    """Return a job's estimated wall time from one parent's MD steps."""
+    waves = math.ceil(study.replicas / _job_count(study, stage))
+    beads = cell.n_beads * cell.n_chains
+    return waves * estimate_seconds(beads, steps, study.lammps.cores_per_run)
+
+
+def _steps(
+    stage: str, b: argparse.Namespace, study: Study, beads: int, dt: float
+) -> float:
+    """Return the MD steps one parent costs in a branched stage.
+
+    From the options the command was given (b, its parsed arguments, with
+    the command's defaults) and the set's timestep dt.
+    """
+    if stage == "kappa-t":
+        run = b.run_time or kappa_t_driver.default_run_time(beads)
+        return float(len(b.ages) * (2 * len(b.strains) + 1) * (b.discard + run) / dt)
+    if stage == "chi":
+        fields = 1 + 2 * len(b.strengths or CHI_DEFAULT_FIELD_OVER_T)
+        field = 1.0 if study.lammps.plugin else PYTHON_FIELD_COST
+        return float(field * fields * (b.discard + b.run_time) / dt)
+    if stage == "power-analysis":
+        return float(b.run_time / dt)
+    if stage == "artifacts":
+        levels = sum(len(getattr(b, f"{op}_amplitudes")) for op in b.operators)
+        branches = len(ZERO_BRANCHES) + levels
+        return float(branches * (b.capped_time + b.free_time + b.production) / dt)
+    return 0.0  # artifacts-analyse runs no LAMMPS
 
 
 def _branch_job(
-    study: Study, cell: Cell, melt: Job, stage: str, temperature: float | None
+    study: Study,
+    cell: Cell,
+    melt: Job,
+    stage: str,
+    temperature: float | None,
+    dt: float,
 ) -> Job:
     """Return the job of one later stage on a set at one temperature."""
     label = "" if temperature is None else f"-{temperature_label(temperature)}"
@@ -848,30 +977,29 @@ def _branch_job(
         argv += jobs_option
         if stage == "chi" and study.lammps.plugin:
             argv += ["--plugin", study.lammps.plugin]
-    _parsed(PARSERS[stage](), argv, f"cell {cell.number}, {stage}")
+    b = _parsed(PARSERS[stage](), argv, f"cell {cell.number}, {stage}")
     parent = PARENT[stage]
     depends: tuple[str, ...] = ()
     if parent in cell.stages:
         suffix = label if parent != MELT else ""
         depends = (f"{melt.set_dir.name}-{parent}{suffix}",)
-    waves = math.ceil(study.replicas / _job_count(study, stage))
-    one = estimate_seconds(cell.n_beads * cell.n_chains, STEPS_PER_PARENT[stage],
-                           study.lammps.cores_per_run)  # fmt: skip
+    steps = _steps(stage, b, study, cell.n_beads * cell.n_chains, dt)
     name = f"{melt.set_dir.name}-{stage}{label}"
     script = Path(melt.set_dir.name, f"{stage}{label}.slurm")
     command = (COMMANDS[stage], *argv)
+    seconds = _wall(study, cell, stage, steps)
     return Job(name, stage, melt.set_dir, temperatures, command, depends,
-               study.resources[stage], script, waves * one)  # fmt: skip
+               study.resources[stage], script, seconds)  # fmt: skip
 
 
-def _set_jobs(study: Study, cell: Cell, melt: Job) -> list[Job]:
+def _set_jobs(study: Study, cell: Cell, melt: Job, dt: float) -> list[Job]:
     """Return the jobs of one run set: its melt (if run), then the branches."""
     made = [melt] if MELT in cell.stages else []
     for stage in cell.stages:
         if stage == MELT:
             continue
         for temperature in cell.temperatures or (None,):
-            made.append(_branch_job(study, cell, melt, stage, temperature))
+            made.append(_branch_job(study, cell, melt, stage, temperature, dt))
     return made
 
 

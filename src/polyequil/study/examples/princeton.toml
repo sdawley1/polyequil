@@ -96,7 +96,12 @@ options = []  # freely jointed walks + fast_pushoff: the known-bad control
 options = ["--start-kuhn-length", "--protocol", "auhl2003"]
 
 # One table per cell; kappa and preparation are crossed. k_theta = 0 and
-# 1.5 are settled; the third level waits for the stiffness pilot (2.5 or 2.0).
+# 1.5 are settled; the third level waits for the stiffness pilot (2.5 or 2.0),
+# and above 1.5 the cell must give chi's --discard and the artifacts'
+# --production itself (their defaults were piloted up to 1.5).
+# The sets of one stiffness made by two preparations share their replicas'
+# seeds: replica r of each is a common-random-number pair, not an
+# independent sample (compare them pairwise, never as two groups of 16).
 [[cell]]
 model = "kg"
 kappa = [0.0, 1.5]
@@ -104,11 +109,15 @@ n_beads = 50
 n_chains = 100  # required: without it the melt command builds 5e4 beads
 preparation = ["crude", "auhl2003"]
 # options.melt = ["--production-steps", "2000000"]
+# lambda* (detection.json) needs the stage "artifacts-analyse" in [study]
+# stages and its [PILOT] window and k_fit here, e.g.:
 # options.artifacts-analyse = ["--window", "100", "1000", "--k-fit", "1.5"]
 
 # An attractive model needs its thermal history and the temperatures whose
 # productions the later stages read; outside N = 50 Kremer-Grest, chi's
 # --discard and the artifacts' --production must be given ([PILOT] values).
+# chi cannot be measured this way near or below T_g (polyequil-chi --help):
+# the study does not know T_g, so keep chi's temperatures well above it.
 # [[cell]]
 # model = "grest"
 # kappa = [1.5]

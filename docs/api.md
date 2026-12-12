@@ -326,8 +326,16 @@ polyequil-study status study.toml --out study_jobs
 styles must leave the physics unchanged, so compare a short run with and
 without them. `launcher` (e.g. `srun --exact -n 4`) runs each LAMMPS on
 several ranks. A job runs `cores / cores_per_run` LAMMPS runs at once.
-Outside the piloted cell (Kremer-Grest, N = 50, T = 1) the study must give
-`polyequil-chi --discard` and `polyequil-artifacts --production` itself.
+Outside the piloted cell (Kremer-Grest, N = 50, T = 1, $k_\theta \le 1.5$)
+the study must give `polyequil-chi --discard` and
+`polyequil-artifacts --production` itself; chi near or below $T_g$ cannot be
+measured this way, which the study cannot check. Sets of one stiffness made
+by two preparations share their replicas' seeds (the melt's seed scheme), so
+replica $r$ of each is a common-random-number pair: compare them pairwise,
+not as two independent groups. A stage counts as done when its record
+(`kappa_T.json`, `chi.json`, ...) exists; after changing a stage's options,
+delete its record. `plan` prints notes for fewer than 16 replicas with chi
+or the artifacts, and for models whose cost is not measured.
 After a time limit, the job script has passed SIGTERM to the command two
 minutes before, and the melt commands stop cleanly and remove their
 `.lock` files. A melt killed harder leaves them, and the next melt skips
