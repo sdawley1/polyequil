@@ -431,6 +431,31 @@ KAPPA_T_POOLING: str = (
     "several ages are averaged before pooling"
 )
 
+# ----- virial equation of state of the dilute WCA fluid (test T9) -----
+# Prototype (P11-A): the definitions are exact; the state point, run lengths
+# and acceptance of T9 are provisional defaults (tests/test_virial.py,
+# docs/design.md section 7.1).
+VIRIAL_EOS: str = (
+    "P = rho T (1 + B2 rho + B3 rho^2), k_B = 1; B2 = -2 pi int f r^2 dr, "
+    "B3 = -(8 pi^2 / 3) int int int f(r) f(s) f(t) r s t dr ds dt over triangles "
+    "|r - s| <= t <= r + s, f = exp(-u / T) - 1 the Mayer function; hence "
+    "rho T kappa_T = S(0) = 1 / (1 + 2 B2 rho + 3 B3 rho^2); truncated after B3"
+)
+WCA_FLUID: str = (
+    "u(r) = 4 (r^-12 - r^-6) + 1 for r < 2^(1/6), 0 beyond (epsilon = sigma = 1): "
+    "the non-bonded interaction of the Kremer-Grest model"
+)
+# Our choice (provisional): LAMMPS's thermo pressure counts the kinetic
+# energy of 3N - 3 degrees of freedom (the centre of mass is fixed by
+# velocity ... mom yes and fix langevin ... zero yes), so its ideal part is
+# rho T (1 - 1 / N): 0.1 % of P for N = 1000, as large as the error of one
+# run of T9. kappa_T and S(0) are left alone (the shift is below their error).
+VIRIAL_CHECK_PRESSURE: str = (
+    "the logged pressure of N atoms is compared with the virial P minus "
+    "rho T / N, the kinetic term of the 3 of 3N degrees of freedom that "
+    "LAMMPS leaves out (3N - 3 counted), at the logged mean temperature"
+)
+
 # ----- orientational susceptibility as a response (k_B = 1, LJ units) -----
 ALIGNING_FIELD: str = (
     "U = -h sum_s P2(u_s.n) over the segments of SEGMENT_DEFINITION, of n_s bonds "
