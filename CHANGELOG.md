@@ -22,9 +22,11 @@ version and date.
   go to `rep*/[T*/]power_analysis/` as `<set>_rep<NNN>[_T<T>]_power_analysis.h5`,
   keeping the parent's root_seed and step; `options.json` (before any run),
   the lock and the strict manifest `power_analysis.json` go to
-  `<set>/power_analysis[/T<T>]/`. A finished run is reused only if it was
-  made from this parent's final.restart (SHA-256) with this seed
-  (WP7, #PR).
+  `<set>/power_analysis[/T<T>]/`. Step 0 of every continuation must repeat
+  its parent's last thermo line (energies and pressure diagonal), which
+  refuses a wrong `--ktheta`. A finished run is reused only if it was made
+  from this parent's final.restart (SHA-256) with this seed, timestep and
+  step counts; each run is converted as soon as it ends (WP7, #PR).
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)
   is branched twice at lambda = 0 (zero0, the reference, and zero1, the
