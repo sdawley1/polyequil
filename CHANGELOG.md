@@ -10,6 +10,26 @@ version and date.
 
 ### Added
 
+- `polyequil.artifact_response` and the command `polyequil-artifacts`: the
+  branched runs of WP8. Every finished production's last frame (final.data)
+  is branched twice at lambda = 0 (zero0, the reference, and zero1, the
+  false-positive control, each with its own seeds) and once per level of
+  `align` and `stiffen`; every branch gets fresh velocities, a capped and a
+  free relaxation (relax.in, `conventions.ARTIFACT_RELAXATION`) and a
+  production with frames from t = 0. The operators are applied to every
+  parent before any run, and a refused level refuses the set with the largest
+  admissible lambda. `artifacts.json` (schema 1) lists the branches, their
+  trajectories (HDF5, keeping the parent's root_seed) and logs in parent
+  order, the retained amplitude lambda_eff of each level
+  (`artifact_response.estimate`, `conventions.RETAINED_AMPLITUDE`) and the
+  relaxation checks; FENE warnings after the capped stage refuse the set.
+  Default levels `conventions.ARTIFACT_DEFAULT_AMPLITUDES`, up to 0.2 from a
+  relaxation pilot (WP8, #41).
+- `polyequil._run.lammps_command`, `record_options` and `output_lock`, shared
+  by the commands that run LAMMPS (the first two replace copies in
+  polyequil-chi and polyequil-kappa-t), and `melts.runset.FINAL_DATA`
+  (WP8, #41).
+
 - `polyequil.indices.paired_estimate`: the mean and standard error of
   per-parent differences between two branches grown from the same parent
   frames (`conventions.PAIRED_ESTIMATE`). Fed to `detection_threshold` with an
@@ -235,6 +255,12 @@ version and date.
   check T7 is a test (WP5, #36).
 
 ### Changed
+
+- `conventions.ARTIFACT_CONTROL` and `docs/design.md` section 4: every WP8
+  branch has its own seeds, so the two lambda = 0 branches are independent
+  from the branch point (zero0 the paired reference, zero1 the control), and
+  t = 0, the end of the relaxation, is dumped and excluded from scoring; it
+  is no longer where the two controls are identical (WP8, #41).
 
 - README rewritten for users: what the package diagnoses, install (uv or pip), a
   doctested quick start, examples, own trajectories, a section on running

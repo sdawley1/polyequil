@@ -114,12 +114,14 @@ These commands run LAMMPS (`--lammps`, default `lmp`). Each command's
 | `polyequil-hsu-kremer` | Hsu–Kremer attractive model (2019), same options |
 | `polyequil-kappa-t` | $\kappa_T$ of finished run sets → `kappa_T.json` |
 | `polyequil-chi` | $\chi$ of finished run sets → `chi.json` |
+| `polyequil-artifacts` | Branch finished run sets with artifacts (WP8), relax and produce → `artifacts.json` |
 
 ```bash
 uv run python -m polyequil.melts.cell.build_melt --n-beads 50 --dry-run   # system size, no LAMMPS needed
 uv run polyequil-kg --replicas 8 --kappa 0.0              # -> kg_runs/N50_k0.0_fjc/rep000, ...
 uv run polyequil-kappa-t kg_runs/N50_k0.0_fjc --jobs 8    # -> .../kappa_T/kappa_T.json
 uv run polyequil-chi kg_runs/N50_k0.0_fjc                 # -> .../chi/chi.json
+uv run polyequil-artifacts kg_runs/N50_k0.0_fjc --jobs 8  # -> .../artifacts/artifacts.json
 uv run polyequil-grest --history isothermal --temperature 0.5 --switch-time 500
 ```
 
