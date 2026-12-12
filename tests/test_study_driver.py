@@ -350,3 +350,19 @@ def test_every_shipped_file_is_inside_the_package():
     for path in package.parents[0].rglob("*"):
         if path.suffix in (".in", ".slurm", ".toml"):
             assert package.parents[0] in path.parents
+
+
+def test_a_lock_left_by_a_killed_melt_is_named(tmp_path, slurm_bin, capsys):
+    """The melt driver's locks are files: a job killed past its signal leaves
+    them, and the next melt would skip those replicas."""
+    study, out = write_study(tmp_path), tmp_path / "jobs"
+    assert run("submit", study, "--out", out) == 0
+    melt = matrix.jobs(matrix.read_study(study))[0]
+    make_run_set(melt.set_dir, replicas=range(4), finished=[])
+    (melt.set_dir / "rep002" / ".lock").write_text("")
+    capsys.readouterr()
+    assert run("status", study, "--out", out) == 0
+    out_text = capsys.readouterr().out
+    assert "stale .lock: rep002" in out_text
+    assert run("submit", study, "--out", out) == 0
+    assert f"{melt.name}: a .lock is left in rep002" in capsys.readouterr().err

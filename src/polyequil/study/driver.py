@@ -33,7 +33,11 @@ neither SLURM nor LAMMPS.
   calls and calls nothing; ``--test-only`` runs ``sbatch --test-only`` on
   each script left to run and records nothing.
 - ``status`` prints, per job, done, its SLURM state, "ended without its
-  output" (see its log) or not submitted.
+  output" (see its log) or not submitted. The melt driver's locks are
+  files, removed when it stops cleanly; a melt job killed before that
+  (past its time limit's signal, or by a node failure) leaves ``.lock``
+  files, and the next melt skips those replicas: ``status`` and ``submit``
+  name them, to be deleted once no job runs there.
 
 Exit status: 2 for a usage error (a bad study file, CHANGE_ME left at
 submit), 1 if sbatch refused a script or squeue failed without --force.
@@ -323,6 +327,11 @@ def _submit(
             ids[job.name] = recorded
             print(f"{job.name}: {states[recorded]} (job {recorded})", flush=True)
         else:
+            if _locks(job):
+                print(f"warning: {job.name}: a .lock is left in "
+                      f"{', '.join(_locks(job))}; that melt skips those replicas "
+                      "until the file is deleted (if no job runs there)",
+                      file=sys.stderr, flush=True)  # fmt: skip
             parents = [ids[name] for name in job.depends if name in ids]
             ids[job.name] = _submit_one(job, out, parents, a.dry_run)
             if not a.dry_run:
@@ -355,6 +364,18 @@ def _call(submit: Any, job: Job) -> str:
     return result
 
 
+def _locks(job: Job) -> list[str]:
+    """Return the replica folders of a melt job's set that hold a .lock file.
+
+    The melt driver's locks are files, removed when it stops cleanly; a job
+    killed before that leaves them, and a later melt skips those replicas.
+    """
+    if job.stage != matrix.MELT:
+        return []
+    found = [*job.set_dir.glob("rep*/.lock"), *job.set_dir.glob("rep*/T*/.lock")]
+    return sorted(path.parent.relative_to(job.set_dir).as_posix() for path in found)
+
+
 def _status(study: Study, jobs: Sequence[Job], out: Path) -> None:
     """Print each job's state: done, queued, ended without output, not submitted."""
     record = _record(out)
@@ -376,4 +397,6 @@ def _status(study: Study, jobs: Sequence[Job], out: Path) -> None:
         else:
             log = out / slurm.LOGS / f"{job.name}-{job_id}.out"
             state = f"ended without its output (job {job_id}); see {log}"
+            if _locks(job):
+                state += f"; stale .lock: {', '.join(_locks(job))}"
         print(f"{job.name}: {state}", flush=True)
