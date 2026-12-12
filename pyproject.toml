@@ -27,6 +27,8 @@ dependencies = [
 polyequil-kg = "polyequil.melts.models.kg:main"  # build and run Kremer-Grest melts
 # chi of finished run sets, as the response to an aligning field
 polyequil-chi = "polyequil.orientational_susceptibility.driver:main"
+# chi(N) extrapolated from the chi of run sets of several chain lengths
+polyequil-chi-extrapolate = "polyequil.orientational_susceptibility.chain_length:main"
 # kappa_T of finished run sets, as a response
 polyequil-kappa-t = "polyequil.isothermal_compressibility.driver:main"
 # WP7: dense continuations of finished run sets, for the power analysis

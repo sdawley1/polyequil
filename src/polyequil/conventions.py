@@ -476,6 +476,35 @@ CHI_COMBINATION: str = (
     "holds for in a cubic periodic box; errors of the two added in quadrature"
 )
 
+# ----- chi(N) extrapolated from the chain lengths (prototype; WP7) -----
+# For entangled melts chi cannot be measured by response (docs/design.md
+# section 3, item 8), so it is extrapolated from the brute-force chain
+# lengths (polyequil.orientational_susceptibility.chain_length). Provisional
+# defaults, not settled: chi is static, so smooth in N through N_e, and with
+# per-segment normalisation the leading finite-N term is the fraction of
+# segments near a chain end, of order 1/N. Each form is chi_inf plus one term
+# a_p N^(-p) per power p; 1/sqrt(N) is the melt's long-range bond correlation
+# (Wittmer et al.), kept as an alternative, not a claim. The level is that of
+# the replica and age checks.
+CHI_EXTRAPOLATION_FORMS: dict[str, tuple[float, ...]] = {
+    "1/N": (1.0,),
+    "1/N + 1/N^2": (1.0, 2.0),
+    "1/sqrt(N)": (0.5,),
+    "constant": (),
+}
+CHI_EXTRAPOLATION_DEFAULT_FORM: str = "1/N"
+CHI_EXTRAPOLATION_SIGNIFICANCE: float = 0.01
+CHI_CHAIN_LENGTH: str = (
+    "provisional: chi(N) = chi_inf + a / N by default (N beads per chain), "
+    "weighted least squares with weights 1 / se^2 over run sets of one model, "
+    "temperature, stiffness and segment length; errors from the input errors, "
+    "multiplied by max(1, sqrt(chi2 / dof)); chi2 probability below "
+    f"{CHI_EXTRAPOLATION_SIGNIFICANCE:g} is reported as inconsistent and "
+    "dof = 0 as unchecked; the spread of the extrapolated value over the "
+    "alternative forms (1/N + 1/N^2, 1/sqrt(N), constant) is reported beside "
+    "the error, not added to it"
+)
+
 # ----- power analysis: the dense continuation (WP7) -----
 # polyequil-power-analysis continues a finished production to resolve the
 # time correlation of the fast collective observables. It must sample the
