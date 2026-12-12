@@ -63,7 +63,7 @@ from polyequil.conventions import (
     S_Q_CENTRED_PAIRED,
 )
 from polyequil.ensemble import TrajectoryEnsemble
-from polyequil.errors import FormatError, ValidationError
+from polyequil.errors import FormatError, PolyequilError, ValidationError
 from polyequil.execution import ExecutionPolicy
 from polyequil.indices import (
     Detection,
@@ -258,11 +258,20 @@ def analyse(
     ------
     ValidationError
         If the manifest is missing or inconsistent as above (including a
-        ``chain_length`` other than the files'), a window is invalid as
-        above, ``k_fit``, ``short_separation`` or ``z`` is out of range, or a
-        log has no thermo row in a window.
+        ``chain_length`` other than the files', a listed file that does not
+        exist or lies elsewhere than ``<branch>/<parent>/``, and a trajectory
+        without ``root_seed``), a window is invalid as above, ``k_fit``,
+        ``short_separation`` or ``z`` is out of range, or a log has no thermo
+        row in a window. Once the manifest is read, a ``detection.json``
+        already in ``out`` is deleted, so a failure leaves none.
     FormatError
-        If a log has no thermo block or no ``time`` or ``press`` column.
+        If a trajectory is not a readable HDF5 file, or a log has no thermo
+        block or no ``time`` or ``press`` column.
+    EnsembleError
+        If an observable fails on a frame of a trajectory
+        (:class:`~polyequil.ensemble.TrajectoryEnsemble` names the task).
+    OSError
+        If ``detection.json`` cannot be written.
 
     Examples
     --------
@@ -280,6 +289,8 @@ def analyse(
     axis = _windows(windows)
     _check_options(k_fit, short_separation, z)
     manifest = _read_manifest(root)
+    # an earlier result must not outlive a failure to replace it (D-088)
+    (root / DETECTION).unlink(missing_ok=True)
     reference, control, levels = _roles(manifest["branches"])
     if short_separation >= manifest["chain_length"] - 1:
         raise ValidationError(
@@ -329,8 +340,8 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
     Raises
     ------
     SystemExit
-        With code 1 if :func:`analyse` refuses the set; the reason is printed
-        to stderr.
+        With code 1 if :func:`analyse` refuses the set or fails (any package
+        error, or an OSError); the reason is printed to stderr.
 
     Examples
     --------
@@ -367,7 +378,7 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
             short_separation=a.short_separation,
             z=a.z,
         )
-    except (ValidationError, FormatError) as exc:
+    except (PolyequilError, OSError) as exc:
         print(f"{a.out}: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(1) from exc
     _print_lambda_star(report)
@@ -601,13 +612,11 @@ def _ensembles(
     ensembles = {}
     for branch in manifest["branches"]:
         name = branch["name"]
-        files = [Trajectory(root / p) for p in manifest["trajectories"][name]]
+        files = [_open(root / p) for p in manifest["trajectories"][name]]
         for i, (trajectory, path) in enumerate(
             zip(files, manifest["trajectories"][name], strict=True)
         ):
-            if first and trajectory.attrs.get("root_seed") != first[i].attrs.get(
-                "root_seed"
-            ):
+            if first and trajectory.attrs["root_seed"] != first[i].attrs["root_seed"]:
                 raise ValidationError(
                     f"{path} has another root_seed than parent {parents[i]!r} in "
                     f"branch {manifest['branches'][0]['name']!r}"
@@ -622,6 +631,21 @@ def _ensembles(
                 f"match branch {name!r}: chains of {sorted(set(lengths.tolist()))}"
             )
     return ensembles
+
+
+def _open(path: Path) -> Trajectory:
+    """Return the trajectory at ``path``; raise unless readable with a root_seed."""
+    if not path.is_file():
+        raise ValidationError(f"{path} does not exist")
+    try:
+        trajectory = Trajectory(path)
+    except OSError as exc:
+        raise FormatError(f"{path} is not a readable HDF5 trajectory: {exc}") from exc
+    if "root_seed" not in trajectory.attrs:
+        raise ValidationError(
+            f"{path} has no root_seed attribute, which ties a run to its parent"
+        )
+    return trajectory
 
 
 def _check_grid(trajectory: Trajectory, reference: Trajectory) -> None:
@@ -766,6 +790,8 @@ def _pressure(
     tolerance = TIME_TOLERANCE_IN_STEPS * timestep
     out = np.empty((axis.shape[0], len(logs)))
     for i, log in enumerate(logs):
+        if not (root / log).is_file():
+            raise ValidationError(f"{root / log} does not exist")
         thermo = read_log(root / log)  # the last block: the production
         missing = [c for c in ("time", "press") if c not in thermo]
         if missing:

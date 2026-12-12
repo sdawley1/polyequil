@@ -899,3 +899,33 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a wrongly paired score (the pressure) or files from outside the set, for a manifest not written by polyequil-artifacts; no released result.
 - **Regression test:** `test_regression_D087_manifest_paths_are_confined_and_paired` and the property test `test_analyse_refuses_any_file_out_of_its_place` (the swapped logs pinned by `@example`), tests/test_artifact_response_analysis.py
 - **Fix:** every trajectory and log path must be relative, free of '..', and start with the directories `<branch>/<parents[i]>`; checked with the manifest, before any file is read.
+
+## D-088 — a failed analysis leaves the detection.json of an earlier one
+- **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, S7); never released
+- **Status:** fixed (analysis side); the driver's side (deleting detection.json with the manifest) is open, for PR C
+- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`)
+- **Symptom:** `analyse` wrote detection.json only on success and never removed an old one, so after a failed re-analysis (or a redone set) the directory held a detection.json that no longer described its manifest.
+- **Repro:** analyse a set, then set `"chain_length": 5` in artifacts.json and analyse again: ValidationError, and the first detection.json is still there.
+- **Impact:** a stale result read as current; no wrong number in a fresh one.
+- **Regression test:** `test_regression_D088_a_failed_analysis_leaves_no_detection_json` (the repro and a window with no frame) and the property test `test_no_failure_after_the_manifest_leaves_detection_json` (the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** `analyse` deletes detection.json as soon as the manifest is read, before anything that can fail on the set's files.
+
+## D-089 — trajectories without root_seed pass the parent check
+- **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, N8); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_ensembles`: `attrs.get("root_seed")` compared across branches)
+- **Symptom:** files with no `root_seed` attribute compared equal (None == None), so nothing tied a run to its parent, and `TrajectoryEnsemble` could not refuse two branches of one parent in one ensemble.
+- **Repro:** delete `root_seed` from `zero0/rep000/traj.h5`, `zero1/rep000/traj.h5` and `align+0.0500/rep000/traj.h5` of the test set: `analyse` scored the set.
+- **Impact:** a mispaired set from files not written by `convert_lammps` would be scored; no released result.
+- **Regression test:** `test_regression_D089_a_trajectory_without_root_seed_is_refused` and the property test `test_analyse_refuses_any_file_without_root_seed` (the repro pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** every trajectory must carry `root_seed`; its absence is a ValidationError naming the file.
+
+## D-090 — a missing or corrupt run file ends analyse in a bare OSError
+- **Found:** 2026-12-12, in the standards and SWE reviews of the WP8 analysis (PR D, standards S8, SWE S6); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_ensembles`, `_pressure`, `main_analyse`)
+- **Symptom:** a listed traj.h5 that is missing raised FileNotFoundError, a corrupt one h5py's OSError ("file signature not found"), a missing log FileNotFoundError, and an `EnsembleError` from an observable escaped too: `main_analyse` (polyequil-artifacts-analyse) ended in a traceback instead of the documented message and exit code 1 (AGENTS.md rule 5).
+- **Repro:** delete `zero1/rep001/traj.h5` of the test set, or overwrite it with `b"not an HDF5 file"`: `analyse` raises OSError; `main_analyse([out, "--window", "0.1", "0.2", "--k-fit", "1.5"])` prints a traceback.
+- **Impact:** an unhelpful failure; no wrong number.
+- **Regression test:** `test_regression_D090_a_missing_or_corrupt_file_is_refused_by_name` (also a missing log) and the property test `test_analyse_names_any_unreadable_trajectory` (the repro pinned by `@example`), plus `test_main_analyse_exits_one_when_the_ensemble_fails`, tests/test_artifact_response_analysis.py
+- **Fix:** a missing trajectory or log is a ValidationError and an unreadable trajectory a FormatError, each naming the file; `main_analyse` turns any package error and any OSError into its message and exit code 1.

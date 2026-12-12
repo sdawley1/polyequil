@@ -4,6 +4,7 @@ import math
 import re
 import shutil
 
+import h5py
 import numpy as np
 import pytest
 from hypothesis import example, given
@@ -11,6 +12,7 @@ from hypothesis import strategies as st
 from scipy.stats import t as student_t
 from scipy.stats import ttest_rel
 
+from polyequil.artifact_response import analysis
 from polyequil.artifact_response.analysis import (
     _diagnostic_report,
     _mean_order_squared,
@@ -21,7 +23,7 @@ from polyequil.artifact_response.analysis import (
     paired_detection,
 )
 from polyequil.conventions import DETECTION_Z
-from polyequil.errors import ValidationError
+from polyequil.errors import EnsembleError, FormatError, ValidationError
 from polyequil.indices import paired_estimate
 from polyequil.observables import (
     msid,
@@ -654,6 +656,167 @@ def test_analyse_refuses_any_chain_length_but_the_files(shared_set, length):
             analyse(shared_set, windows=WINDOWS, k_fit=K_FIT, short_separation=1)
     finally:
         (shared_set / "artifacts.json").write_text(original)
+
+
+# ----- stale output, missing attributes, missing or corrupt files -----
+
+
+def _break(out, how):
+    """Make analyse fail after reading the manifest; return a function undoing it."""
+    manifest = out / "artifacts.json"
+    original = manifest.read_text()
+    traj = out / "zero1" / "rep001" / "traj.h5"
+    saved = traj.read_bytes()
+    if how == "chain_length":
+        _rewrite(out, lambda m: m.update(chain_length=5))
+    elif how == "missing":
+        traj.unlink()
+    elif how == "corrupt":
+        traj.write_bytes(b"not an HDF5 file")
+    elif how == "log":
+        (out / "zero1" / "rep001" / "log.lammps").rename(out / "moved.log")
+
+    def undo():
+        manifest.write_text(original)
+        traj.write_bytes(saved)
+        if (out / "moved.log").exists():
+            (out / "moved.log").rename(out / "zero1" / "rep001" / "log.lammps")
+
+    return undo
+
+
+def test_regression_D088_a_failed_analysis_leaves_no_detection_json(shared_set):
+    """D-088: detection.json of an earlier analysis survived a failed one.
+
+    It then stood beside a manifest it no longer described. The nearby edge
+    is a window with no frame, refused only once the files are open.
+    """
+    for kwargs, how in (({}, "chain_length"), ({"windows": [(0.11, 0.19)]}, None)):
+        (shared_set / "detection.json").write_text("{}")
+        undo = _break(shared_set, how)
+        try:
+            with pytest.raises(ValidationError):
+                analyse(shared_set, **({"windows": WINDOWS, "k_fit": K_FIT} | kwargs))
+        finally:
+            undo()
+        assert not (shared_set / "detection.json").exists()
+
+
+@given(st.sampled_from(["chain_length", "missing", "corrupt", "log"]))
+@example("chain_length")
+def test_no_failure_after_the_manifest_leaves_detection_json(shared_set, how):
+    (shared_set / "detection.json").write_text("{}")
+    undo = _break(shared_set, how)
+    try:
+        with pytest.raises((ValidationError, FormatError)):
+            analyse(shared_set, windows=WINDOWS, k_fit=K_FIT)
+    finally:
+        undo()
+    assert not (shared_set / "detection.json").exists()
+
+
+def test_regression_D090_a_missing_or_corrupt_file_is_refused_by_name(
+    shared_set, capsys
+):
+    """D-090: a missing traj.h5 raised a bare FileNotFoundError, a corrupt one
+    an OSError from h5py, and main_analyse ended in a traceback."""
+    cases = [
+        ("missing", ValidationError, "zero1/rep001/traj.h5 does not exist"),
+        ("corrupt", FormatError, "zero1/rep001/traj.h5 is not a readable"),
+        ("log", ValidationError, "zero1/rep001/log.lammps does not exist"),
+    ]
+    for how, error, message in cases:
+        undo = _break(shared_set, how)
+        try:
+            with pytest.raises(error, match=message):
+                analyse(shared_set, windows=WINDOWS, k_fit=K_FIT)
+            with pytest.raises(SystemExit) as stop:
+                main_analyse(
+                    [str(shared_set), "--window", "0.1", "0.2", "--k-fit", "1.5"]
+                )
+            assert stop.value.code == 1
+            assert message in capsys.readouterr().err
+        finally:
+            undo()
+
+
+@given(
+    st.sampled_from(["zero0", "zero1", "align+0.0500"]),
+    st.integers(0, 3),
+    st.sampled_from([b"", b"not an HDF5 file", None]),
+)
+@example("zero1", 1, None)
+def test_analyse_names_any_unreadable_trajectory(shared_set, branch, i, content):
+    traj = shared_set / branch / f"rep{i:03d}" / "traj.h5"
+    saved = traj.read_bytes()
+    try:
+        if content is None:
+            traj.unlink()
+        else:
+            traj.write_bytes(content)
+        with pytest.raises(
+            (ValidationError, FormatError), match=re.escape(f"{branch}/rep00{i}")
+        ):
+            analyse(shared_set, windows=WINDOWS, k_fit=K_FIT)
+    finally:
+        traj.write_bytes(saved)
+
+
+def test_main_analyse_exits_one_when_the_ensemble_fails(
+    shared_set, monkeypatch, capsys
+):
+    def fail(*args, **kwargs):
+        raise EnsembleError("task 3 failed", task_indices=[3])
+
+    monkeypatch.setattr(analysis, "_branch_samples", fail)
+    with pytest.raises(SystemExit) as stop:
+        main_analyse([str(shared_set), "--window", "0.1", "0.2", "--k-fit", "1.5"])
+    assert stop.value.code == 1
+    assert "task 3 failed" in capsys.readouterr().err
+
+
+def _strip_root_seed(path):
+    """Delete the root_seed attribute of an HDF5 trajectory in place."""
+    with h5py.File(path, "r+") as handle:
+        del handle.attrs["root_seed"]
+
+
+def test_regression_D089_a_trajectory_without_root_seed_is_refused(shared_set):
+    """D-089: files with no root_seed passed the parent check as None == None.
+
+    Without the attribute nothing ties a run to its parent, and
+    TrajectoryEnsemble cannot refuse two branches of one parent.
+    """
+    saved = {}
+    try:
+        for branch in ("zero0", "zero1", "align+0.0500"):
+            traj = shared_set / branch / "rep000" / "traj.h5"
+            saved[traj] = traj.read_bytes()
+            _strip_root_seed(traj)
+        with pytest.raises(ValidationError, match=r"zero0/rep000/traj\.h5 has no"):
+            analyse(shared_set, windows=WINDOWS, k_fit=K_FIT)
+    finally:
+        for traj, content in saved.items():
+            traj.write_bytes(content)
+
+
+@given(
+    st.sets(st.sampled_from(["zero0", "zero1", "align+0.0500"]), min_size=1),
+    st.integers(0, 3),
+)
+@example({"zero0", "zero1", "align+0.0500"}, 0)
+def test_analyse_refuses_any_file_without_root_seed(shared_set, branches, i):
+    saved = {}
+    try:
+        for branch in sorted(branches):
+            traj = shared_set / branch / f"rep{i:03d}" / "traj.h5"
+            saved[traj] = traj.read_bytes()
+            _strip_root_seed(traj)
+        with pytest.raises(ValidationError, match="root_seed"):
+            analyse(shared_set, windows=WINDOWS, k_fit=K_FIT)
+    finally:
+        for traj, content in saved.items():
+            traj.write_bytes(content)
 
 
 @pytest.mark.parametrize("n", [0, 5, 6, True])
