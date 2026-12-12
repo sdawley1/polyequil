@@ -1203,3 +1203,33 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a traceback instead of a message, and the later sets skipped; no wrong number.
 - **Regression test:** `test_regression_D150_an_os_error_of_a_set_is_reported` and the property test `test_main_turns_every_set_error_into_status_1` (ValidationError, FormatError, EnsembleError, OSError; the repro's OSError pinned), tests/test_orientational_susceptibility.py
 - **Fix:** `main` catches `(PolyequilError, OSError)` per set, as polyequil-artifacts does.
+
+## D-155 — msd returns a spurious displacement when the box changes between frames
+- **Found:** 2026-12-12, in the science review of `msd` (P7, WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`msd`, through `WindowData.unwrapped`: x + n L(t))
+- **Symptom:** in a box whose lengths change (NPT, a ramp, a compression), the unwrapped displacement between frames a and b contains n (L_b - L_a), which is not motion; it grows with the image count, not the lag, and msd returned it silently. g2 and C_ee are unaffected (intra-chain image differences scale like real separations).
+- **Repro:** beads frozen in fractional coordinates with image flag 1 in a box of 18 that grows by 3 % and shrinks back: g1 = g3 of order 0.3 sigma^2 at lag 1 with no bead moving (0.80 sigma^2 for a 3 % ramp in the review's 100 x 50 probe); expected: refuse.
+- **Impact:** any MSD of a varying-box window; the study's productions are NVT in a fixed box, so no number so far.
+- **Regression test:** tests/test_dynamics.py::test_regression_D155_msd_refuses_a_box_that_changes; property `test_msd_runs_only_on_a_constant_box` (repro pinned by `@example`)
+- **Fix:** `msd` raises ValidationError naming the box lengths of frame 0 and of the first frame that differs; the constant-box condition is in `conventions.MSD` and the docstring. `end_to_end_autocorrelation` keeps accepting such windows. A correct NPT unwrap (accumulating x_b - x_a + (n_b - n_a) L_b frame to frame) is left for later.
+
+## D-156 — msd and end_to_end_autocorrelation match a lag to the wrong pairs of frames when times are large against their spacing
+- **Found:** 2026-12-12, in the SWE review of `msd` (P7, WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`_checked_window_and_pairs`; tolerance `LAG_RELATIVE_TOLERANCE` x max |t|)
+- **Symptom:** the lag tolerance is relative to the largest time, not to the frame spacing; once max |t| / spacing reaches about 1e9 a lag matched neighbouring pairs, including pairs with a negative time difference. A non-finite time made the tolerance infinite and matched every pair.
+- **Repro:** three frames at t = 1e7 + [0, 0.005, 0.01]: `msd(window, lags=[0.005])` gave origin_counts 7 (true 2) and `lags=[0.0]` gave MSD(0) = 11.7 instead of 0; times [0, 1, inf] with `lags=[1.0]` returned a number from 8 pairs.
+- **Impact:** a silently wrong MSD or C_ee on such grids (about 1e9 steps of per-step frames); none on the study's data (max t 2e4, spacing 5).
+- **Regression test:** tests/test_dynamics.py::test_regression_D156_lag_tolerance_wider_than_half_the_spacing and `test_refuses_a_non_window_and_bad_times`; property `test_lags_match_exactly_the_pairs_of_frames_that_far_apart` (an integer-step oracle, repro pinned by `@example`)
+- **Fix:** times must be finite; a window whose tolerance is not below half its smallest frame spacing is refused, naming both; only pairs with the end at or after the origin are matched; two lags that select the same pairs are refused.
+
+## D-157 — msd and end_to_end_autocorrelation let bad input escape as TypeError, ValueError or AssertionError
+- **Found:** 2026-12-12, in the SWE review of `msd` (P7, WP5)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`_checked_lags`, the `kind` check, `_checked_window_and_pairs`, the asserts after the means)
+- **Symptom:** a 0-d `lags` array raised `TypeError: len() of unsized object`; `kind=["g1"]` raised `TypeError: unhashable type`; a window with no frames raised a bare ValueError from `np.max`; a NaN position fired the internal asserts (`AssertionError`), which name no value (AGENTS.md rule 5).
+- **Repro:** `msd(window, lags=np.array(1.0))`, `msd(window, lags=[1.0], kind=["g1"])`, a WindowData of zero frames, a window with positions[1, 2, 0] = nan.
+- **Impact:** unhelpful errors; no wrong number.
+- **Regression test:** tests/test_dynamics.py::test_regression_D157_bad_input_raises_validation_error, ::test_regression_D157_kind_that_is_not_a_string; property `test_a_non_finite_position_is_refused_by_name` (repro pinned by `@example`)
+- **Fix:** lags must be one-dimensional, `kind` a str, the window non-empty, positions and box bounds finite (the first bad frame and bead named), all checked before any arithmetic.

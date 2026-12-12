@@ -42,6 +42,17 @@ version and date.
   refuses a wrong `--ktheta`. A finished run is reused only if it was made
   from this parent's final.restart (SHA-256) with this seed, timestep and
   step counts; each run is converted as soon as it ends (WP7, #46).
+- `polyequil.observables.dynamics`: the window observables `msd` (g1 of the
+  monomers, g2 relative to their chain's centre of mass, g3 of the chain
+  centres; optionally the inner beads of each chain) and
+  `end_to_end_autocorrelation` (C_ee), at lags on the window's frame grid,
+  uniform or not, averaged over every time origin of one replica; error bars
+  come from replicas through `evaluate_windows`. Positions are unwrapped with
+  dumped image flags and the system's drift is subtracted by default; windows
+  whose flags were rebuilt from bonds are refused, and so are, by `msd`,
+  windows whose box changes between frames (D-155) and time grids too fine
+  for the lag tolerance (D-156). Conventions `MSD`, `MSD_KINDS`,
+  `END_TO_END_AUTOCORRELATION` and `LAG_RELATIVE_TOLERANCE`. (WP5, #47)
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
   branched runs of WP8. Every finished production's last frame (final.data)
   is branched twice at lambda = 0 (zero0, the reference, and zero1, the

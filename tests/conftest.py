@@ -25,6 +25,7 @@ from polyequil.melts import driver as melt_driver
 from polyequil.melts.cell.build_melt import write_data
 from polyequil.melts.history import temperature_label
 from polyequil.topology import ChainTopology, linear_chains
+from polyequil.trajectory import WindowData
 
 # ----- hypothesis profiles -----
 settings.register_profile("dev", max_examples=100, deadline=None)
@@ -106,6 +107,43 @@ def frame_from_unwrapped(
     wrapped, images = wrapped_with_images(unwrapped, box)
     return ChainConfiguration(
         box, wrapped, images, topology, step, step * dt, v, units=units
+    )
+
+
+def window_from_unwrapped(
+    unwrapped: np.ndarray,
+    topology: ChainTopology,
+    box: Box,
+    times: Sequence[float] | np.ndarray,
+    *,
+    shifts: np.ndarray | None = None,
+    images_source: str = "dump",
+) -> WindowData:
+    """Return a window storing the path ``unwrapped`` (F, n, 3) wrapped, exact images.
+
+    ``shifts`` (F, n, 3) of ints moves each stored bead by whole box lengths
+    and its image flag the other way: the same path, stored differently.
+    ``x - n L`` can round onto ``hi``; it is clipped to the largest float
+    below ``hi``, the rule of ``wrapped_with_images`` in the D-067 fix (P1).
+    """
+    images = box.image_flags(unwrapped).astype(np.int32)
+    wrapped = np.clip(
+        unwrapped - images * box.lengths, box.lo, np.nextafter(box.hi, box.lo)
+    )
+    if shifts is not None:
+        wrapped = wrapped - shifts * box.lengths
+        images = images + shifts.astype(np.int32)
+    n_frames = unwrapped.shape[0]
+    return WindowData(
+        topology=topology,
+        steps=np.arange(n_frames, dtype=np.int64),
+        times=np.asarray(times, dtype=np.float64),
+        box_lo=np.tile(box.lo, (n_frames, 1)),
+        box_hi=np.tile(box.hi, (n_frames, 1)),
+        positions=wrapped,
+        images=images,
+        velocities=None,
+        images_source=images_source,
     )
 
 
