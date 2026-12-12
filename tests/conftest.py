@@ -947,7 +947,9 @@ def study_table(runs: Path, **sections: Any) -> dict[str, Any]:
 
 # Stands in for sbatch: logs its arguments to $FAKE_SBATCH_LOG, one JSON
 # list per call, and prints the next job id (counted in $FAKE_SBATCH_LOG.n,
-# from 1000), as `sbatch --parsable` does; exits $FAKE_SBATCH_EXIT if set.
+# from 1000), as `sbatch --parsable` does, followed by ";$FAKE_SBATCH_CLUSTER"
+# if that is set (a multi-cluster site). Exits $FAKE_SBATCH_EXIT if set, or
+# 1 from call number $FAKE_SBATCH_FAIL_AT (1 = the first) on.
 FAKE_SBATCH = """\
 #!{python}
 import json, os, sys
@@ -956,32 +958,47 @@ from pathlib import Path
 log = Path(os.environ["FAKE_SBATCH_LOG"])
 with log.open("a") as calls:
     calls.write(json.dumps(sys.argv[1:]) + "\\n")
-if os.environ.get("FAKE_SBATCH_EXIT"):
+calls = len(log.read_text().splitlines())
+fail_at = os.environ.get("FAKE_SBATCH_FAIL_AT")
+if os.environ.get("FAKE_SBATCH_EXIT") or (fail_at and calls >= int(fail_at)):
     print("sbatch: error: refused", file=sys.stderr)
-    sys.exit(int(os.environ["FAKE_SBATCH_EXIT"]))
+    sys.exit(int(os.environ.get("FAKE_SBATCH_EXIT") or 1))
 counter = Path(str(log) + ".n")
 number = int(counter.read_text()) + 1 if counter.exists() else 1000
 counter.write_text(str(number))
-print(number if "--parsable" in sys.argv else f"Submitted batch job {{number}}")
+cluster = os.environ.get("FAKE_SBATCH_CLUSTER")
+text = f"{{number}};{{cluster}}" if cluster else str(number)
+print(text if "--parsable" in sys.argv else f"Submitted batch job {{number}}")
 """
 
-# Stands in for squeue: prints $FAKE_SQUEUE_JOBS ("<id> <state>" lines, ";"
-# between them) whatever it is asked; exits 1 if $FAKE_SQUEUE_FAIL is set.
+# Stands in for squeue: logs its arguments to $FAKE_SQUEUE_LOG (if set) and
+# prints $FAKE_SQUEUE_JOBS ("<id> <state>" lines, ";" between them) whatever
+# it is asked; exits 1 if $FAKE_SQUEUE_FAIL is set.
 FAKE_SQUEUE = """\
 #!/bin/sh
+[ -n "$FAKE_SQUEUE_LOG" ] && echo "$*" >> "$FAKE_SQUEUE_LOG"
 [ -n "$FAKE_SQUEUE_FAIL" ] && { echo "squeue: error: no controller" >&2; exit 1; }
 printf '%s' "$FAKE_SQUEUE_JOBS" | tr ';' '\\n'
 """
 
+# Stands in for scancel: logs its arguments to $FAKE_SBATCH_LOG.scancel.
+FAKE_SCANCEL = """\
+#!/bin/sh
+echo "$*" >> "$FAKE_SBATCH_LOG.scancel"
+"""
+
 
 def fake_sbatch(directory: Path) -> Path:
-    """Write stand-ins for sbatch and squeue into directory; return it.
+    """Write stand-ins for sbatch, squeue and scancel into directory; return it.
 
     Put it first on PATH; sbatch logs to $FAKE_SBATCH_LOG (FAKE_SBATCH),
-    squeue prints $FAKE_SQUEUE_JOBS (FAKE_SQUEUE).
+    squeue prints $FAKE_SQUEUE_JOBS (FAKE_SQUEUE), scancel logs to
+    $FAKE_SBATCH_LOG.scancel (FAKE_SCANCEL).
     """
     directory.mkdir(parents=True, exist_ok=True)
-    for name, text in (("sbatch", FAKE_SBATCH), ("squeue", FAKE_SQUEUE)):
+    stand_ins = (("sbatch", FAKE_SBATCH), ("squeue", FAKE_SQUEUE),
+                 ("scancel", FAKE_SCANCEL))  # fmt: skip
+    for name, text in stand_ins:
         path = directory / name
         path.write_text(
             text.format(python=sys.executable) if name == "sbatch" else text

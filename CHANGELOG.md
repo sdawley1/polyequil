@@ -21,11 +21,17 @@ version and date.
   from the new `melts.driver.set_directories`. One template
   (`study/templates/job.slurm`) with `module purge`/`module load`, the
   Python set-up, the user's LAMMPS binary, flags and launcher, and SIGTERM
-  forwarded before the time limit. `submit` skips what is done or queued,
-  records each id at once in `jobs.json` and refuses `CHANGE_ME`; the
+  forwarded before the time limit. `submit` asks squeue first, skips what
+  is done or queued, cancels and resubmits a queued job whose parent is
+  submitted again, records each id at once in `jobs.json` and refuses
+  `CHANGE_ME`; the
   shipped Princeton (Della, Stellar, Tiger) example marks every cluster
   fact as a placeholder. chi's `--discard` and the artifacts'
-  `--production` must be given outside N = 50 Kremer-Grest (WP10, #PR).
+  `--production` must be given outside N = 50 Kremer-Grest at
+  k_theta <= 1.5; a cell's temperatures must be productions of its
+  history; chi needs the plugin with a launcher or Kokkos/GPU flags; the
+  wall-time estimate follows each command's options and timestep
+  (WP10, #PR).
 - `polyequil.power_analysis` and the command `polyequil-power-analysis`: the
   dense continuation of the power analysis. Every finished production of a
   run set (any model; one temperature per invocation) is continued from its

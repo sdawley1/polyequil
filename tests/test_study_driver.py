@@ -4,15 +4,21 @@ No SLURM anywhere: sbatch and squeue are stand-ins on PATH (conftest
 fake_sbatch) that log their arguments and print job ids.
 """
 
+import contextlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
+from unittest import mock
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from polyequil.study import driver, matrix, slurm
 from tests.conftest import FAKE_MELT_LAMMPS, fake_sbatch, make_run_set
@@ -366,3 +372,240 @@ def test_a_lock_left_by_a_killed_melt_is_named(tmp_path, slurm_bin, capsys):
     assert "stale .lock: rep002" in out_text
     assert run("submit", study, "--out", out) == 0
     assert f"{melt.name}: a .lock is left in rep002" in capsys.readouterr().err
+
+
+# ============================================================
+# review fixes (swe): D-131 .. D-133 and the stand-ins' reach
+# ============================================================
+
+
+class FakeSlurm:
+    """In-process stand-ins for slurm.queued, sbatch and scancel.
+
+    ``states`` is what squeue lists; ``on_queue`` runs when squeue is asked
+    (a job that finishes at that moment).
+    """
+
+    def __init__(self, states=None, on_queue=None):
+        self.states = dict(states or {})
+        self.on_queue = on_queue
+        self.submitted = []  # (script name, dependency ids)
+        self.cancelled = []
+        self.next_id = 2000
+
+    def queued(self, user=None):
+        if self.on_queue is not None:
+            self.on_queue()
+        return dict(self.states)
+
+    def sbatch(self, script, depends=(), *, test_only=False):
+        self.submitted.append((f"{script.parent.name}/{script.name}", list(depends)))
+        self.next_id += 1
+        return str(self.next_id)
+
+    def scancel(self, job_id):
+        self.cancelled.append(job_id)
+
+
+def submit_with(fake, study, out, *argv):
+    with (
+        mock.patch.object(slurm, "queued", fake.queued),
+        mock.patch.object(slurm, "sbatch", fake.sbatch),
+        mock.patch.object(slurm, "scancel", fake.scancel),
+    ):
+        return run("submit", study, "--out", out, *argv)
+
+
+def record_all(out, jobs, first=1000):
+    """jobs.json as if every job had been submitted, ids from first."""
+    out.mkdir(parents=True, exist_ok=True)
+    entries = {job.name: {"id": str(first + i), "script_sha256": ""}
+               for i, job in enumerate(jobs)}  # fmt: skip
+    (out / "jobs.json").write_text(json.dumps({"schema": 1, "jobs": entries}))
+
+
+def finish(job, replicas=4):
+    """Make a job's work be on disk."""
+    record = matrix.output_file(job)
+    if record is None:
+        make_run_set(job.set_dir, replicas=range(replicas))
+    else:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text("{}")
+
+
+def test_regression_D131_a_job_that_ends_while_squeue_is_asked_is_not_resubmitted(
+    tmp_path,
+):
+    """The melts finish between the disk check and squeue: squeue no longer
+    lists them, and they were submitted again."""
+    study, out = write_study(tmp_path), tmp_path / "jobs"
+    jobs = matrix.jobs(matrix.read_study(study))
+    record_all(out, jobs)
+    melts = [job for job in jobs if job.stage == "melt"]
+    states = {str(1000 + i): "PENDING" for i, j in enumerate(jobs) if j.stage != "melt"}
+    fake = FakeSlurm(states, on_queue=lambda: [finish(m) for m in melts])
+    assert submit_with(fake, study, out) == 0
+    assert fake.submitted == []
+
+
+@given(finished=st.sets(st.integers(0, 5)))
+@example(finished={0, 3})
+def test_nothing_done_or_queued_at_the_snapshot_is_submitted(finished):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        study, out = write_study(tmp_path), tmp_path / "jobs"
+        jobs = matrix.jobs(matrix.read_study(study))
+        record_all(out, jobs)
+        states = {str(1000 + i): "RUNNING" for i in range(6) if i not in finished}
+        fake = FakeSlurm(states, on_queue=lambda: [finish(jobs[i]) for i in finished])
+        assert submit_with(fake, study, out) == 0
+        assert fake.submitted == [] and fake.cancelled == []
+
+
+def test_regression_D132_a_queued_child_of_a_resubmitted_parent_is_resubmitted(
+    tmp_path, capsys
+):
+    """The melt ended without its output while its children were pending on
+    its id: they would wait on the dead id and be removed by
+    --kill-on-invalid-dep, never on the new melt."""
+    study, out = write_study(tmp_path), tmp_path / "jobs"
+    jobs = matrix.jobs(matrix.read_study(study))
+    record_all(out, jobs)
+    fake = FakeSlurm({"1001": "PENDING", "1002": "PENDING"})
+    assert submit_with(fake, study, out) == 0
+    assert fake.cancelled == ["1001", "1002"]
+    melt_id = "2001"
+    assert fake.submitted[:3] == [
+        ("N50_k0.0_fjc/melt.slurm", []),
+        ("N50_k0.0_fjc/kappa-t.slurm", [melt_id]),
+        ("N50_k0.0_fjc/chi.slurm", [melt_id]),
+    ]
+    assert "cancelled job 1001" in capsys.readouterr().out
+
+
+@given(queued=st.sets(st.integers(0, 5)))
+@example(queued={1, 2})
+def test_every_queued_job_waits_on_ids_that_are_queued(queued):
+    """After submit, every job that is queued (kept or new) depends only on
+    ids that are queued too, never on an ended one."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        study, out = write_study(tmp_path), tmp_path / "jobs"
+        jobs = matrix.jobs(matrix.read_study(study))
+        record_all(out, jobs)
+        fake = FakeSlurm({str(1000 + i): "PENDING" for i in queued})
+        assert submit_with(fake, study, out) == 0
+        record = json.loads((out / "jobs.json").read_text())["jobs"]
+        alive = set(fake.states) - set(fake.cancelled)
+        alive |= {str(2001 + i) for i in range(len(fake.submitted))}
+        assert {record[job.name]["id"] for job in jobs} <= alive
+        for _, depends in fake.submitted:
+            assert set(depends) <= alive
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"schema": 1, "jobs": {"N50_k0.0_fjc-melt": {"id": "10',
+     '{"schema": 1, "jobs": {"N50_k0.0_fjc-melt": "1000"}}'],
+)  # fmt: skip
+def test_regression_D133_a_bad_jobs_json_is_a_usage_error(tmp_path, capsys, text):
+    study, out = write_study(tmp_path), tmp_path / "jobs"
+    out.mkdir()
+    (out / "jobs.json").write_text(text)
+    for command in ("submit", "status"):
+        extra = ["--dry-run"] if command == "submit" else []
+        assert run(command, study, "--out", out, *extra) == 2
+        assert "jobs.json" in capsys.readouterr().err
+
+
+JSON_VALUES = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.text(max_size=5),
+    lambda inner: (
+        st.lists(inner, max_size=3)
+        | st.dictionaries(st.text(max_size=5), inner, max_size=3)
+    ),
+    max_leaves=8,
+)
+
+
+@given(record=st.dictionaries(st.sampled_from(["schema", "jobs"]), JSON_VALUES))
+@example(record={"jobs": {"N50_k0.0_fjc-melt": "1000"}})
+@example(record={"jobs": {"N50_k0.0_fjc-melt": {"id": 1000}}})
+def test_any_jobs_json_is_used_or_refused_with_status_2(record):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        study, out = write_study(tmp_path), tmp_path / "jobs"
+        out.mkdir()
+        (out / "jobs.json").write_text(json.dumps(record))
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            assert run("submit", study, "--out", out, "--dry-run") in (0, 2)
+
+
+def test_ids_are_recorded_up_to_a_refusal_part_way(
+    tmp_path, slurm_bin, monkeypatch, capsys
+):
+    monkeypatch.setenv("FAKE_SBATCH_FAIL_AT", "3")
+    study, out = write_study(tmp_path), tmp_path / "jobs"
+    assert run("submit", study, "--out", out) == 1
+    record = json.loads((out / "jobs.json").read_text())["jobs"]
+    assert {name: entry["id"] for name, entry in record.items()} == {
+        "N50_k0.0_fjc-melt": "1000", "N50_k0.0_fjc-kappa-t": "1001"}  # fmt: skip
+    assert "chi.slurm" in capsys.readouterr().err
+
+
+def test_squeue_is_asked_for_the_users_jobs_and_their_states(
+    tmp_path, slurm_bin, monkeypatch
+):
+    monkeypatch.setenv("FAKE_SQUEUE_LOG", str(tmp_path / "squeue.log"))
+    monkeypatch.setenv("USER", "someone")
+    monkeypatch.setenv("LOGNAME", "someone")
+    assert run("submit", write_study(tmp_path), "--out", tmp_path / "jobs") == 0
+    assert (tmp_path / "squeue.log").read_text() == "-h -u someone -o %i %T\n"
+
+
+def test_a_multi_cluster_id_is_read_without_its_cluster(
+    tmp_path, slurm_bin, monkeypatch
+):
+    monkeypatch.setenv("FAKE_SBATCH_CLUSTER", "della")
+    study, out = write_study(tmp_path), tmp_path / "jobs"
+    assert run("submit", study, "--out", out) == 0
+    assert calls(slurm_bin)[1][1] == "--dependency=afterok:1000"
+
+
+def test_ended_states_are_not_queued(tmp_path, slurm_bin, monkeypatch):
+    study, out = write_study(tmp_path), tmp_path / "jobs"
+    assert run("submit", study, "--out", out) == 0
+    monkeypatch.setenv("FAKE_SQUEUE_JOBS", "1000 TIMEOUT;1003 CANCELLED")
+    slurm_bin.unlink()
+    assert run("submit", study, "--out", out) == 0
+    assert len(calls(slurm_bin)) == 6
+    assert calls(slurm_bin)[1][1] == "--dependency=afterok:1006"
+
+
+def test_dry_run_says_the_queue_was_not_asked(tmp_path, slurm_bin, capsys):
+    out = tmp_path / "jobs"
+    assert run("submit", write_study(tmp_path), "--out", out, "--dry-run") == 0
+    assert "squeue was not asked" in capsys.readouterr().out
+
+
+def test_a_queued_job_whose_script_changed_is_named(
+    tmp_path, slurm_bin, monkeypatch, capsys
+):
+    study, out = write_study(tmp_path), tmp_path / "jobs"
+    assert run("submit", study, "--out", out) == 0
+    monkeypatch.setenv(
+        "FAKE_SQUEUE_JOBS", ";".join(f"{1000 + i} PENDING" for i in range(6))
+    )
+    study.write_text(study.read_text().replace('time = "1:00:00"', 'time = "2:00:00"'))
+    capsys.readouterr()
+    assert run("submit", study, "--out", out) == 0
+    assert "N50_k0.0_fjc-melt: queued with an older script" in capsys.readouterr().err
+
+
+def test_plan_prints_the_studys_notes(tmp_path, capsys):
+    assert run("plan", write_study(tmp_path)) == 0  # 4 replicas with chi
+    assert "note: study.replicas is 4" in capsys.readouterr().err

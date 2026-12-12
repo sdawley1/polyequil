@@ -34,13 +34,15 @@ export NUMBA_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 # resumes: finished runs are kept, melts continue from their checkpoints.
 mkdir -p @{workdir}
 cd @{workdir}
+child=
+trap '[ -n "$child" ] && kill -TERM "$child" 2>/dev/null; true' TERM
 @{command} &
 child=$!
-trap 'kill -TERM "$child" 2>/dev/null || true' TERM
 status=0
 wait "$child" || status=$?
-if [ "$status" -gt 128 ] && kill -0 "$child" 2>/dev/null; then
+# A TERM interrupts wait, not the command: wait until the command has ended.
+while kill -0 "$child" 2>/dev/null; do
     status=0
     wait "$child" || status=$?
-fi
+done
 exit "$status"

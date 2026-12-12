@@ -1109,3 +1109,43 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** time limits chosen from the estimate too short (jobs resubmitted) or too long (queue priority); no physics affected.
 - **Regression test:** `test_regression_D130_the_estimate_follows_options_timestep_and_field` and the property test `test_the_branch_estimates_are_the_commands_step_counts` (pinned by `@example(n_chains=1000, ...)`), tests/test_study_matrix.py
 - **Fix:** steps per parent from each command's parsed options and defaults (`_steps`) and the set's timestep; a melt with a history counts its switch-on, stages and one production per stage; chi without the plugin counts `PYTHON_FIELD_COST` = 3 (the chi driver's docstring); `plan` notes that models other than Kremer-Grest are costed at Kremer-Grest's measured rate.
+
+## D-131 — submit resubmits a job that finishes while squeue is being asked
+- **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/driver.py (`_submit` checked the disk, then asked squeue)
+- **Symptom:** a job that ended between the two looked neither done (checked before) nor queued (gone from squeue) and was submitted again.
+- **Repro:** after a full submit, an squeue stand-in that finishes both melts when it is asked and lists only the four children: `N50_k0.0_fjc-melt: submitted (job 1006)`.
+- **Impact:** a duplicate job (the command then finds nothing to do, or, for a set still being extended, two invocations on one set: the second exits 1 on the locks).
+- **Regression test:** `test_regression_D131_a_job_that_ends_while_squeue_is_asked_is_not_resubmitted` and the property test `test_nothing_done_or_queued_at_the_snapshot_is_submitted` (pinned by `@example(finished={0, 3})`), tests/test_study_driver.py
+- **Fix:** squeue is asked first; a job missing from that snapshot has left the queue, so its disk state is final when it is checked next.
+
+## D-132 — a queued child keeps its dependency on a parent that ended and is submitted again
+- **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/driver.py (`_submit` kept every queued job as it was)
+- **Symptom:** after a melt ended without its output while its children were pending on its id, `submit` resubmitted the melt and reported the children as PENDING; they waited on the dead id, and `--kill-on-invalid-dep` then removed them, so a third `submit` was needed.
+- **Repro:** squeue lists only `1001 PENDING; 1002 PENDING` (the melt 1000 has ended): melt resubmitted as 1006, children left on 1000.
+- **Impact:** a lost round of the queue, reported as success.
+- **Regression test:** `test_regression_D132_a_queued_child_of_a_resubmitted_parent_is_resubmitted` and the property test `test_every_queued_job_waits_on_ids_that_are_queued` (pinned by `@example(queued={1, 2})`), tests/test_study_driver.py
+- **Fix:** a queued job one of whose parents is submitted in the same pass is cancelled (`slurm.scancel`) and submitted again with the parent's new id; `submit` prints both.
+
+## D-133 — an unreadable or misshapen jobs.json ends submit and status in a traceback
+- **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/driver.py (`_record` raised outside any handler, and read any JSON object)
+- **Symptom:** a truncated `jobs.json` gave an uncaught `ValidationError`, and `{"jobs": {"name": "1000"}}` an `AttributeError`, after `submit` had rewritten every script.
+- **Repro:** write either text to `<out>/jobs.json`, then `polyequil-study submit study.toml --out <out>`.
+- **Impact:** a traceback instead of the documented exit status 2; no job submitted wrongly.
+- **Regression test:** `test_regression_D133_a_bad_jobs_json_is_a_usage_error` and the property test `test_any_jobs_json_is_used_or_refused_with_status_2` (pinned by `@example`), tests/test_study_driver.py
+- **Fix:** `_record` checks the shape (jobs by name, each a table with a numeric string id) and names the file; `submit` reads it before writing anything; `main` turns any `ValidationError`, `FormatError` or `OSError` of write, submit and status into a usage error.
+
+## D-134 — the job script can differ from what the template and the study say
+- **Found:** 2026-12-12, SWE review of polyequil-study (WP10, P4, S4, S5 and S6); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/slurm.py (`JobTemplate.pattern` took `[a-z_]+` only; `render` removed `@{key}\n` anywhere), src/polyequil/study/matrix.py (`_site`)
+- **Symptom:** `@{Account}`, `@{cpus-per-task}` and `@{name1}` in a user's template were left in the script, contrary to the docstring; with an empty value, `X=@{setup}\nnext` became `X=next` and `@@{modules}\nnext` became `@next`; `account = "acct\ntouch /tmp/x"` wrote a command into the `#SBATCH` block, after which sbatch ignores the remaining directives; `modules = ["a; echo hi"]` ran `echo`.
+- **Repro:** `slurm.render(job, study, out, template="A @{Account} @{name}")` returned `"A @{Account} <name>"`.
+- **Impact:** a misspelt option or a dropped directive in a job, unnoticed until it ran.
+- **Regression test:** `test_regression_D134_misspelt_placeholders_and_line_joins_are_refused` and the property tests `test_a_template_renders_with_no_placeholder_left_or_is_refused` and `test_a_site_string_with_a_line_break_is_refused` (pinned by `@example`), tests/test_study_slurm.py
+- **Fix:** any `@{...}` is a placeholder (an unknown one is refused); a line is removed only when it consists of an empty placeholder; a newline or carriage return in `account`, `partition`, `mem_per_cpu`, `sbatch` or `modules` is refused, and module names are quoted.

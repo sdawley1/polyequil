@@ -51,6 +51,11 @@ HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "templates" / "job.slurm"
 LOGS = "logs"  # in the output directory: the jobs' output (%x-%j.out)
 PLACEHOLDER = "CHANGE_ME"  # marks what a study file's user must fill in
+# squeue states of a job that is still to run or running; any other state
+# (TIMEOUT, CANCELLED, FAILED, COMPLETED, ...) has ended.
+ACTIVE = frozenset({"PENDING", "CONFIGURING", "RUNNING", "SUSPENDED", "COMPLETING",
+                    "REQUEUED", "REQUEUE_HOLD", "REQUEUE_FED", "RESIZING",
+                    "SIGNALING", "STAGE_OUT"})  # fmt: skip
 
 # ============================================================
 # TYPES
@@ -61,7 +66,8 @@ class JobTemplate(string.Template):
     """A string.Template whose only placeholders are ``@{name}``.
 
     ``@@`` is one ``@``; any other ``@`` (``TERM@120``, an e-mail address)
-    and every ``$`` are text.
+    and every ``$`` are text. Whatever stands between ``@{`` and ``}`` is a
+    placeholder's name, so a misspelt one is never left in a script.
 
     Examples
     --------
@@ -73,7 +79,7 @@ class JobTemplate(string.Template):
     delimiter = "@"
     # string.Template compiles it; "named" and "invalid" never match.
     pattern = (
-        r"@(?:(?P<escaped>@)|\{(?P<braced>[a-z_]+)\}|(?P<named>(?!))|(?P<invalid>(?!)))"  # type: ignore[assignment]
+        r"@(?:(?P<escaped>@)|\{(?P<braced>[^}]*)\}|(?P<named>(?!))|(?P<invalid>(?!)))"  # type: ignore[assignment]
     )
     flags = re.RegexFlag(0)
 
@@ -129,8 +135,8 @@ def render(job: Job, study: Study, out: Path, template: str | None = None) -> st
     values = _values(job, study, out)
     text = TEMPLATE.read_text() if template is None else template
     for key, value in values.items():
-        if not value:
-            text = text.replace(f"@{{{key}}}\n", "")
+        if not value:  # a line that is only this placeholder goes
+            text = re.sub(rf"(?m)^@\{{{key}\}}\n", "", text)
     try:
         return JobTemplate(text).substitute(values)
     except KeyError as error:
@@ -169,7 +175,7 @@ def submission_script(jobs: Sequence[Job], out: Path) -> str:
     >>> a = Job("a", "melt", Path("/r/s"), (), (), (), hour, Path("s/melt.slurm"), 0.0)
     >>> chi = Path("s/chi.slurm")
     >>> b = Job("b", "chi", Path("/r/s"), (), (), ("a",), hour, chi, 0.0)
-    >>> print(submission_script([a, b], Path("/jobs")).splitlines()[-1])
+    >>> print(submission_script([a, b], Path("/jobs")).splitlines()[-2])
     id_1=$(sbatch --parsable --dependency=afterok:$id_0 /jobs/s/chi.slurm)
     """
     index = {job.name: number for number, job in enumerate(jobs)}
@@ -180,9 +186,9 @@ def submission_script(jobs: Sequence[Job], out: Path) -> str:
         if job.depends:
             ids = ":".join(f"$id_{index[name]}" for name in job.depends)
             flags += f" --dependency=afterok:{ids}"
-        lines.append(
-            f"id_{number}=$(sbatch {flags} {shlex.quote(str(out / job.script))})"
-        )
+        script = shlex.quote(str(out / job.script))
+        lines.append(f"id_{number}=$(sbatch {flags} {script})")
+        lines.append(f"id_{number}=${{id_{number}%%;*}}")  # drop a ";cluster"
     return "\n".join(lines) + "\n"
 
 
@@ -247,7 +253,10 @@ def sbatch(
 
 
 def queued(user: str | None = None) -> dict[str, str]:
-    """Return the state of every job of a user that SLURM still holds, by id.
+    """Return the state of every job of a user that is queued or running, by id.
+
+    Only the states of ACTIVE: a job squeue still lists as ended is not
+    queued.
 
     Raises
     ------
@@ -276,9 +285,39 @@ def queued(user: str | None = None) -> dict[str, str]:
     states = {}
     for line in done.stdout.splitlines():
         job_id, _, state = line.strip().partition(" ")
-        if job_id:
+        if job_id and state.strip() in ACTIVE:
             states[job_id] = state.strip()
     return states
+
+
+def scancel(job_id: str) -> None:
+    """Cancel one job with ``scancel``.
+
+    Raises
+    ------
+    ValidationError
+        If scancel cannot be run or fails; the message names the job.
+
+    Examples
+    --------
+    >>> import os
+    >>> before = os.environ.get("PATH", "")
+    >>> os.environ["PATH"] = ""
+    >>> try:
+    ...     scancel("1000")
+    ... except ValidationError as error:
+    ...     print(str(error).split(":")[0])
+    cannot run scancel for job 1000
+    >>> os.environ["PATH"] = before
+    """
+    try:
+        done = subprocess.run(
+            ["scancel", job_id], capture_output=True, text=True, check=False
+        )
+    except OSError as error:
+        raise ValidationError(f"cannot run scancel for job {job_id}: {error}") from None
+    if done.returncode != 0:
+        raise ValidationError(f"scancel failed for job {job_id}: {done.stderr.strip()}")
 
 
 # ============================================================
@@ -293,7 +332,7 @@ def _values(job: Job, study: Study, out: Path) -> dict[str, str]:
                 ("mem-per-cpu", resources.mem_per_cpu)]  # fmt: skip
     sbatch_options = [f"#SBATCH --{key}={value}" for key, value in optional if value]
     sbatch_options += [f"#SBATCH {line}" for line in site.sbatch]
-    modules = ["module purge", *(f"module load {m}" for m in site.modules)]
+    modules = ["module purge", *(f"module load {shlex.quote(m)}" for m in site.modules)]
     return {
         "name": job.name,
         "time": resources.time,

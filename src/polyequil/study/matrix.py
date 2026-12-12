@@ -644,15 +644,31 @@ def _stages(names: Sequence[str], where: str) -> tuple[str, ...]:
     return tuple(stage for stage in STAGES if stage in names)
 
 
+def _one_line(value: Any, name: str) -> Any:
+    """Return a string, or each string of a list, refusing a line break.
+
+    Such a value is written into one line of a job script (an #SBATCH
+    option, a module name): a line break would start a command there.
+    """
+    for text in value if isinstance(value, list) else [value]:
+        if "\n" in text or "\r" in text:
+            raise ValidationError(f"{name} may not hold a newline, got {text!r}")
+    return value
+
+
 def _site(table: dict[str, Any]) -> Site:
-    """Return the [site] table."""
+    """Return the [site] table; setup lines are shell, the others one line each."""
     _keys(table, {"account", "partition", "modules", "setup", "sbatch"}, "site")
+
+    def line(key: str, kind: type, default: Any) -> Any:
+        return _one_line(_get(table, key, kind, "site", default), f"site.{key}")
+
     return Site(
-        account=_get(table, "account", str, "site"),
-        partition=_get(table, "partition", str, "site", ""),
-        modules=tuple(_get(table, "modules", list, "site", [])),
+        account=line("account", str, REQUIRED),
+        partition=line("partition", str, ""),
+        modules=tuple(line("modules", list, [])),
         setup=tuple(_get(table, "setup", list, "site", [])),
-        sbatch=tuple(_get(table, "sbatch", list, "site", [])),
+        sbatch=tuple(line("sbatch", list, [])),
     )
 
 
@@ -700,7 +716,9 @@ def _resources(
             cpus_per_task=_get(entry, "cpus_per_task", int, where, minimum=1),
             nodes=_get(entry, "nodes", int, where, 1, minimum=1),
             ntasks=_get(entry, "ntasks", int, where, 1, minimum=1),
-            mem_per_cpu=_get(entry, "mem_per_cpu", str, where, ""),
+            mem_per_cpu=_one_line(
+                _get(entry, "mem_per_cpu", str, where, ""), f"{where}.mem_per_cpu"
+            ),
         )
         if resources.cores < lammps.cores_per_run:
             raise ValidationError(

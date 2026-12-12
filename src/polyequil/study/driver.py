@@ -22,16 +22,24 @@ neither SLURM nor LAMMPS.
   writes nothing; ``--template FILE`` uses another template.
 - ``submit`` writes, then submits in order, each job with
   ``--dependency=afterok:`` the ids sbatch returned for its parents. It
-  refuses scripts that still hold CHANGE_ME. A job whose work is on disk
-  (a melt whose replicas are all finished; a stage whose record exists) is
-  not submitted, nor one whose recorded id squeue still lists; the jobs
-  that depend on such a queued job wait for it. ``<out>/jobs.json`` records
+  refuses scripts that still hold CHANGE_ME. It asks squeue first (states
+  of slurm.ACTIVE only), then the disk: a job whose work is on disk (a melt
+  whose replicas are all finished; a stage whose record exists, whatever
+  options made it: delete a record after changing a stage's options) is
+  not submitted, nor one whose recorded id squeue lists; the jobs that
+  depend on such a queued job wait for it. A queued job whose parent ended
+  without its output and is submitted again is cancelled (scancel) and
+  submitted again after it, since it would wait on the old id; a queued
+  job whose script changed since is named. ``<out>/jobs.json`` records
   every id as soon as sbatch returns it, so ``submit`` can be run again at
   any time, after a time limit or a failure, and submits only what is
   left: the commands themselves resume. If squeue fails, ``submit``
   refuses to guess unless ``--force``. ``--dry-run`` prints the sbatch
-  calls and calls nothing; ``--test-only`` runs ``sbatch --test-only`` on
-  each script left to run and records nothing.
+  calls for every job not done on disk, without asking squeue, and calls
+  nothing; ``--test-only`` runs ``sbatch --test-only`` on each script left
+  to run and records nothing. A crash between sbatch returning and the
+  record being written loses that one id, and two ``submit`` at once are
+  not prevented: run one at a time.
 - ``status`` prints, per job, done, its SLURM state, "ended without its
   output" (see its log) or not submitted. The melt driver's locks are
   files, removed when it stops cleanly; a melt job killed before that
@@ -39,8 +47,10 @@ neither SLURM nor LAMMPS.
   files, and the next melt skips those replicas: ``status`` and ``submit``
   name them, to be deleted once no job runs there.
 
-Exit status: 2 for a usage error (a bad study file, CHANGE_ME left at
-submit), 1 if sbatch refused a script or squeue failed without --force.
+Every command prints the study's notes (polyequil.study.matrix.notes) on
+stderr. Exit status: 2 for a usage error (a bad study file, a jobs.json
+that is not polyequil-study's, CHANGE_ME left at submit), 1 if sbatch or
+scancel refused a job or squeue failed without --force.
 
 Andrea Aude
 12/2026
@@ -111,6 +121,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         template = None if a.template is None else a.template.read_text()
     except (ValidationError, FormatError, OSError) as error:
         ap.error(str(error))
+    for note in matrix.notes(study):
+        print(f"note: {note}", file=sys.stderr, flush=True)
     if a.command == "plan":
         _plan(study, jobs)
         return
@@ -119,6 +131,26 @@ def main(argv: Sequence[str] | None = None) -> None:
         scripts = {j.name: slurm.render(j, study, out, template) for j in jobs}
     except ValidationError as error:
         ap.error(str(error))
+    try:
+        _act(ap, a, study, jobs, out, scripts)
+    except (ValidationError, FormatError, OSError) as error:
+        ap.error(str(error))
+
+
+# ============================================================
+# PRIVATE HELPERS
+# ============================================================
+
+
+def _act(
+    ap: argparse.ArgumentParser,
+    a: argparse.Namespace,
+    study: Study,
+    jobs: Sequence[Job],
+    out: Path,
+    scripts: dict[str, str],
+) -> None:
+    """Run the command write, submit or status on the rendered scripts."""
     if a.command == "status":
         _status(study, jobs, out)
     elif a.command == "write" and a.print is not None:
@@ -126,14 +158,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             ap.error(f"no job {a.print!r}; `polyequil-study plan` lists them")
         print(scripts[a.print], end="", flush=True)
     else:
+        if a.command == "submit":
+            _record(out)  # a bad record stops before the scripts are rewritten
         _write(a.study, jobs, out, scripts)
         if a.command == "submit":
             _submit(ap, a, study, jobs, out, scripts)
-
-
-# ============================================================
-# PRIVATE HELPERS
-# ============================================================
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -264,12 +293,30 @@ def _placeholders(scripts: dict[str, str]) -> list[str]:
 
 
 def _record(out: Path) -> dict[str, dict[str, str]]:
-    """Return the job ids submitted before, by job name."""
-    record = read_json(out / RECORD)
-    if record is None and (out / RECORD).exists():
-        raise ValidationError(f"{out / RECORD} cannot be read; move it away")
-    jobs: dict[str, dict[str, str]] = (record or {}).get("jobs", {})
-    return jobs
+    """Return the job ids submitted before, by job name.
+
+    Raises ValidationError, naming the file, if jobs.json cannot be read or
+    is not {"jobs": {name: {"id": "<digits>", ...}}}.
+    """
+    path = out / RECORD
+    record = read_json(path)
+    if record is None and path.exists():
+        raise ValidationError(f"{path} cannot be read; move it away")
+    jobs = (record or {}).get("jobs", {})
+    good = isinstance(jobs, dict) and all(
+        isinstance(entry, dict)
+        and isinstance(entry.get("id"), str)
+        and entry["id"].isdigit()
+        and isinstance(entry.get("script_sha256", ""), str)
+        for entry in jobs.values()
+    )
+    if not good:
+        raise ValidationError(
+            f"{path} is not a record of polyequil-study (jobs by name, each with "
+            "a numeric id); move it away"
+        )
+    checked: dict[str, dict[str, str]] = jobs
+    return checked
 
 
 def _save(out: Path, record: dict[str, dict[str, str]]) -> None:
@@ -301,43 +348,95 @@ def _submit(
     out: Path,
     scripts: dict[str, str],
 ) -> None:
-    """Submit every job that is neither done nor queued, in order."""
+    """Submit every job that is neither done nor queued, in order.
+
+    squeue is asked before the disk is checked: a job missing from that
+    snapshot has left the queue, so whether its work is on disk is final.
+    A queued job one of whose parents is submitted again here is cancelled
+    and submitted again after it, or it would wait on its parent's old id.
+    """
     left = _placeholders(scripts)
     if left and not a.dry_run:
         ap.error(f"{slurm.PLACEHOLDER} is still in {len(left)} script line(s), "
                  f"e.g. {left[0]}; fill in the study file")  # fmt: skip
-    todo = [job for job in jobs if not matrix.is_done(job, study.replicas)]
+    states = {} if a.dry_run or a.test_only else (_queued(a.force) or {})
+    done = {job.name for job in jobs if matrix.is_done(job, study.replicas)}
     if a.test_only:
-        for job in todo:
+        for job in (job for job in jobs if job.name not in done):
             test = _call(
                 lambda job=job: slurm.sbatch(out / job.script, test_only=True), job
             )
             print(f"{job.name}: {test}", flush=True)
         return
-    states = {} if a.dry_run else (_queued(a.force) or {})
     record = _record(out)
-    if not a.dry_run:
+    if a.dry_run:
+        print("dry run: squeue was not asked and nothing is submitted; every job "
+              "not done on disk is shown", flush=True)  # fmt: skip
+    else:
         _save(out, record)
     ids: dict[str, str] = {}
+    fresh: set[str] = set()  # submitted in this pass
     for job in jobs:
         recorded = record.get(job.name, {}).get("id")
-        if job not in todo:
+        if job.name in done:
             print(f"{job.name}: done", flush=True)
-        elif recorded is not None and recorded in states:
-            ids[job.name] = recorded
-            print(f"{job.name}: {states[recorded]} (job {recorded})", flush=True)
+        elif recorded in states and not fresh & set(job.depends):
+            ids[job.name] = str(recorded)
+            _kept(job, str(recorded), states, record, scripts)
         else:
-            if _locks(job):
-                print(f"warning: {job.name}: a .lock is left in "
-                      f"{', '.join(_locks(job))}; that melt skips those replicas "
-                      "until the file is deleted (if no job runs there)",
-                      file=sys.stderr, flush=True)  # fmt: skip
-            parents = [ids[name] for name in job.depends if name in ids]
-            ids[job.name] = _submit_one(job, out, parents, a.dry_run)
-            if not a.dry_run:
-                digest = _sha256(scripts[job.name])
-                record[job.name] = {"id": ids[job.name], "script_sha256": digest}
-                _save(out, record)
+            if recorded in states:
+                _cancel(job, str(recorded))
+            ids[job.name] = _submit_new(job, out, ids, a.dry_run, record, scripts)
+            fresh.add(job.name)
+
+
+def _kept(
+    job: Job,
+    job_id: str,
+    states: dict[str, str],
+    record: dict[str, dict[str, str]],
+    scripts: dict[str, str],
+) -> None:
+    """Report a job left in the queue; warn if its script has changed since."""
+    print(f"{job.name}: {states[job_id]} (job {job_id})", flush=True)
+    digest = record.get(job.name, {}).get("script_sha256", "")
+    if digest and digest != _sha256(scripts[job.name]):
+        print(f"warning: {job.name}: queued with an older script (job {job_id}); "
+              "scancel it and submit again to run the new one",
+              file=sys.stderr, flush=True)  # fmt: skip
+
+
+def _cancel(job: Job, job_id: str) -> None:
+    """Cancel a queued job whose parent is submitted again; exit 1 on failure."""
+    try:
+        slurm.scancel(job_id)
+    except ValidationError as error:
+        print(f"polyequil-study: {job.name}: {error}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
+    print(f"{job.name}: cancelled job {job_id}, which waited on a parent that "
+          "ended and is submitted again", flush=True)  # fmt: skip
+
+
+def _submit_new(
+    job: Job,
+    out: Path,
+    ids: dict[str, str],
+    dry_run: bool,
+    record: dict[str, dict[str, str]],
+    scripts: dict[str, str],
+) -> str:
+    """Submit one job after the queued parents in ids; record and return its id."""
+    if _locks(job):
+        print(f"warning: {job.name}: a .lock is left in "
+              f"{', '.join(_locks(job))}; that melt skips those replicas "
+              "until the file is deleted (if no job runs there)",
+              file=sys.stderr, flush=True)  # fmt: skip
+    parents = [ids[name] for name in job.depends if name in ids]
+    job_id = _submit_one(job, out, parents, dry_run)
+    if not dry_run:
+        record[job.name] = {"id": job_id, "script_sha256": _sha256(scripts[job.name])}
+        _save(out, record)
+    return job_id
 
 
 def _submit_one(job: Job, out: Path, parents: list[str], dry_run: bool) -> str:

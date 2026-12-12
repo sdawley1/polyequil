@@ -6,6 +6,7 @@ No SLURM: the scripts are compared with golden text built here, checked by
 
 import dataclasses
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -87,15 +88,17 @@ export NUMBA_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 # resumes: finished runs are kept, melts continue from their checkpoints.
 mkdir -p {runs}
 cd {runs}
+child=
+trap '[ -n "$child" ] && kill -TERM "$child" 2>/dev/null; true' TERM
 polyequil-kappa-t {runs}/N50_k1.5_fjc --lammps {LMP} --jobs 16 &
 child=$!
-trap 'kill -TERM "$child" 2>/dev/null || true' TERM
 status=0
 wait "$child" || status=$?
-if [ "$status" -gt 128 ] && kill -0 "$child" 2>/dev/null; then
+# A TERM interrupts wait, not the command: wait until the command has ended.
+while kill -0 "$child" 2>/dev/null; do
     status=0
     wait "$child" || status=$?
-fi
+done
 exit "$status"
 """
     )
@@ -239,3 +242,114 @@ def test_the_submission_script_chains_job_ids(tmp_path):
         f"id_1=$(sbatch --parsable --dependency=afterok:$id_0 {OUT}/{kappa_t.script})"
         in text
     )
+
+
+# ============================================================
+# review fixes (swe): D-134, the TERM probe, submit.sh on a multi-cluster site
+# ============================================================
+
+
+def test_regression_D134_misspelt_placeholders_and_line_joins_are_refused(tmp_path):
+    """A wrong placeholder name was left in the script; an empty value at
+    the end of a line joined it to the next; a newline in a site string
+    wrote a command into the #SBATCH block."""
+    study, jobs = default_jobs(tmp_path)
+    for name in ("Account", "cpus-per-task", "name1"):
+        with pytest.raises(ValidationError, match=re.escape("@{" + name + "}")):
+            slurm.render(jobs[0], study, OUT, template=f"#SBATCH -A @{{{name}}}\n")
+    text = slurm.render(jobs[0], study, OUT, template="X=@{setup}\nnext\n")
+    assert text == "X=\nnext\n"
+    text = slurm.render(jobs[0], study, OUT, template="lit @@{modules}\nnext\n")
+    assert text == "lit @{modules}\nnext\n"
+    with pytest.raises(ValidationError, match=r"site\.account.*newline"):
+        default_jobs(tmp_path, site={"account": "acct\ntouch /tmp/x"})
+
+
+PLACEHOLDER_NAMES = st.text(
+    alphabet="abcdefghijklmnopqrstuvwxyzABC_-019 .", min_size=0, max_size=12
+)
+
+
+@given(name=PLACEHOLDER_NAMES)
+@example(name="Account")
+@example(name="setup")
+def test_a_template_renders_with_no_placeholder_left_or_is_refused(name):
+    study, jobs = default_jobs(Path("/scratch/someone"))
+    template = f"#SBATCH -A @{{{name}}}\nX=@{{{name}}}\n@{{{name}}}\nend\n"
+    try:
+        text = slurm.render(jobs[0], study, OUT, template=template)
+    except ValidationError:
+        return
+    assert "@{" not in text and text.endswith("end\n")
+    assert text.count("\n") >= 3  # no line was joined to another
+
+
+@given(
+    key=st.sampled_from(["account", "partition", "sbatch", "modules"]),
+    head=st.text(alphabet="abc", max_size=3),
+    tail=st.text(alphabet="abc", max_size=3),
+    newline=st.sampled_from(["\n", "\r"]),
+)
+@example(key="account", head="acct", tail="touch", newline="\n")
+def test_a_site_string_with_a_line_break_is_refused(key, head, tail, newline):
+    value = head + newline + tail
+    site = {"account": "acct"}
+    site[key] = [value] if key in ("sbatch", "modules") else value
+    with pytest.raises(ValidationError, match=rf"site\.{key}"):
+        matrix.study_from_table(study_table(Path("/r"), site=site))
+
+
+def test_module_names_are_quoted(tmp_path):
+    study, jobs = default_jobs(
+        tmp_path, site={"account": "", "modules": ["a; echo hi"]}
+    )
+    assert "module load 'a; echo hi'\n" in slurm.render(jobs[0], study, OUT)
+
+
+SLOW_PROBE = """\
+import pathlib, signal, sys, time
+here = pathlib.Path(sys.argv[1])
+def stop(number, frame):
+    time.sleep(1.0)
+    (here / "cleaned").write_text("")
+    sys.exit(7)
+signal.signal(signal.SIGTERM, stop)
+(here / "ready").write_text("")
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("terms", [1, 2])
+def test_the_job_waits_for_the_commands_own_exit_after_term(tmp_path, terms):
+    """The command takes a second to clean up and exits 7: the job exits 7
+    after it, also when a second TERM comes while it cleans up (an
+    interrupted wait alone would give 143)."""
+    study, jobs = default_jobs(tmp_path)
+    probe = (sys.executable, "-c", SLOW_PROBE, str(tmp_path))
+    job = dataclasses.replace(jobs[0], command=probe)
+    script = tmp_path / "job.slurm"
+    script.write_text(slurm.render(job, study, tmp_path / "out"))
+    shell = subprocess.Popen(["bash", str(script)])
+    for _ in range(200):
+        if (tmp_path / "ready").exists():
+            break
+        time.sleep(0.1)
+    for _ in range(terms):
+        os.kill(shell.pid, signal.SIGTERM)
+        time.sleep(0.3)
+    assert shell.wait(timeout=30) == 7
+    assert (tmp_path / "cleaned").exists()
+
+
+def test_submit_sh_drops_the_cluster_of_a_multi_cluster_id(tmp_path):
+    _, jobs = default_jobs(tmp_path)
+    text = slurm.submission_script(jobs, OUT)
+    assert "id_0=${id_0%%;*}\n" in text
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "sbatch").write_text('#!/bin/sh\necho "$*" >> "$LOG"\necho "42;della"\n')
+    (fake / "sbatch").chmod(0o755)
+    env = os.environ | {"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}",
+                        "LOG": str(tmp_path / "log")}  # fmt: skip
+    subprocess.run(["bash"], input=text, text=True, env=env, check=True)
+    assert "--dependency=afterok:42 " in (tmp_path / "log").read_text()
