@@ -20,9 +20,10 @@ at a time.
 
 A decorrelation time is not always measurable, and is never returned as if
 it were (:data:`RESOLVED` against the other three statuses): below one
-sampling interval it is only a bound; a window that does not close, or a
-series shorter than ``AUTOCORRELATION_MIN_LENGTH`` times tau_int, raises
-unless asked to report it.
+sampling interval it is only a bound; a window that does not close, a
+series shorter than ``AUTOCORRELATION_MIN_LENGTH`` times tau_int, or one
+in which no replica's block scan finds a plateau (a run not long against its
+correlation; D-115) raises unless asked to report it.
 
 Andrea Aude
 12/2026
@@ -75,6 +76,7 @@ FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
 BoolArray = NDArray[np.bool_]
 StrArray = NDArray[np.str_]
+_BlockTau = tuple[FloatArray, FloatArray]  # value and error, per component
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -110,7 +112,10 @@ class AutocorrelationTime:
         replica); None when n < ``BLOCK_PLATEAU_MIN_COUNT``.
     block_converged : BoolArray or None
         Whether every replica's scan found a plateau; where it did not, the
-        block value is a lower bound.
+        block value is a lower bound. Where no replica's scan found one, the
+        status is :data:`TOO_SHORT` (with fewer than
+        ``BLOCK_PLATEAU_MIN_COUNT`` samples there is no scan and no such
+        check).
     consistent : BoolArray or None
         Whether the scan converged and the two values differ by at most
         ``DETECTION_Z`` combined standard errors. For an oscillating or
@@ -292,8 +297,8 @@ def autocorrelation_time(
         Sokal's factor c. Default ``conventions.AUTOCORRELATION_WINDOW``.
     allow_unresolved : bool, optional
         Report a window that does not close by n // 2, or a series shorter
-        than ``AUTOCORRELATION_MIN_LENGTH`` tau_int, in ``status`` instead of
-        raising. Default False.
+        than ``AUTOCORRELATION_MIN_LENGTH`` tau_int or without a block
+        plateau in any replica, in ``status`` instead of raising. Default False.
 
     Returns
     -------
@@ -340,11 +345,11 @@ def autocorrelation_time(
     cov = _autocovariance(x, lag)
     rho = cov / cov[0]
     tau, w, closed = _sokal(rho, float(window))
-    status = _status(tau, closed, n)
+    block, converged, plateau = _block_tau(x, cov[0])
+    status = _status(tau, closed, n, plateau)
     if not allow_unresolved:
         _require_resolved(status, tau, w, n)
     error = _jackknife(x, w) if replicas > 1 else tau * np.sqrt(2 * (2 * w + 1) / n)
-    block, converged = _block_tau(x, cov[0])
     consistent = None
     if block is not None and converged is not None:
         gap = np.abs(block[0] - tau) <= DETECTION_Z * np.hypot(block[1], error)
@@ -480,11 +485,22 @@ def _sokal(rho: FloatArray, c: float) -> tuple[FloatArray, IntArray, BoolArray]:
     return tau, w, closed
 
 
-def _status(tau: FloatArray, closed: BoolArray, n: int) -> StrArray:
-    """Return the status of each component (``conventions.AUTOCORRELATION_TIME``)."""
+def _status(
+    tau: FloatArray, closed: BoolArray, n: int, plateau: BoolArray | None
+) -> StrArray:
+    """Return the status of each component (``conventions.AUTOCORRELATION_TIME``).
+
+    D-115: a run about as long as its correlation time can close the window
+    on the false decay of a self-centred autocovariance; the block scans then
+    find no plateau, so a component where no replica's scan has one is too
+    short. (Requiring every replica's plateau would refuse ~15 % of sixteen
+    good AR(1) replicas, since the scan misses ~1 % of plateaus.)
+    """
     status = np.full(tau.shape, RESOLVED, dtype="<U16")
     status[tau < 1.0] = BELOW_SPACING
     status[closed & (n < AUTOCORRELATION_MIN_LENGTH * tau)] = TOO_SHORT
+    if plateau is not None:
+        status[closed & ~plateau] = TOO_SHORT
     status[~closed] = WINDOW_OPEN
     return status
 
@@ -500,10 +516,10 @@ def _require_resolved(status: StrArray, tau: FloatArray, w: IntArray, n: int) ->
             )
         if label == TOO_SHORT:
             raise ValidationError(
-                f"component {k}: the series is too short, {n} samples < "
-                f"{AUTOCORRELATION_MIN_LENGTH:g} tau_int = "
-                f"{AUTOCORRELATION_MIN_LENGTH * tau[k]:.4g}; run longer or pass "
-                "allow_unresolved=True"
+                f"component {k}: the series is too short for its correlation "
+                f"({n} samples; {AUTOCORRELATION_MIN_LENGTH:g} tau_int = "
+                f"{AUTOCORRELATION_MIN_LENGTH * tau[k]:.4g}, or no replica's block "
+                "scan has a plateau); run longer or pass allow_unresolved=True"
             )
 
 
@@ -544,24 +560,28 @@ def _drift_z(x: FloatArray) -> FloatArray:
 
 def _block_tau(
     x: FloatArray, variance: FloatArray
-) -> tuple[tuple[FloatArray, FloatArray] | None, BoolArray | None]:
-    """Return tau from block scans (value, error) in samples and convergence."""
+) -> tuple[_BlockTau | None, BoolArray | None, BoolArray | None]:
+    """Return block tau (value, error) in samples and every / any plateau.
+
+    The two flags say whether every replica's scan, and whether any, found a
+    plateau.
+    """
     n, replicas, components = x.shape
     if n < BLOCK_PLATEAU_MIN_COUNT:
-        return None, None
+        return None, None, None
     taus = np.empty((replicas, components))
     counts = np.empty((replicas, components))
-    converged = np.ones(components, dtype=bool)
+    plateaus = np.empty((replicas, components), dtype=bool)
     for k in range(components):
         for i in range(replicas):
             scan = block_average(x[:, i, k], allow_unconverged=True)
             se = float(scan.estimate.error)
             taus[i, k] = 0.5 * n * se**2 / variance[k]
             counts[i, k] = scan.block_counts[scan.plateau_level]
-            converged[k] &= scan.converged
+            plateaus[i, k] = scan.converged
     value = taus.mean(axis=0)
     if replicas > 1:
         error = taus.std(axis=0, ddof=1) / np.sqrt(replicas)
     else:  # se^2 has relative error 2 / sqrt(2 (m - 1)) at m blocks
         error = value * np.sqrt(2.0 / (counts[0] - 1.0))
-    return (value, error), converged
+    return (value, error), plateaus.all(axis=0), plateaus.any(axis=0)

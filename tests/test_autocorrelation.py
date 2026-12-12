@@ -4,7 +4,7 @@ import pickle
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil.conventions import (
@@ -280,6 +280,38 @@ def test_a_series_shorter_than_the_minimum_length_raises():
     assert AUTOCORRELATION_MIN_LENGTH * float(result.tau.value) > 300
 
 
+def test_a_chain_scale_series_in_a_500_tau_window_is_refused():
+    """R_g^2 of the N = 50 melt: rho is still ~0.45 at 500 tau, so 1000 frames
+    every 0.5 tau hold no decorrelation time; it raises, never returns one."""
+    tau = 500.0 / np.log(1 / 0.45)
+    x = ar1_ensemble(np.exp(-0.5 / tau), 1000, 16, seed=0)
+    with pytest.raises(ValidationError, match="does not close"):
+        autocorrelation_time(x, spacing=0.5)
+
+
+def test_regression_D115_a_run_shorter_than_tau_is_not_resolved():
+    """D-115: one replica as long as its correlation time closed Sokal's window
+    on the false decay of its self-centred autocovariance (tau 13.6 of ~512)."""
+    for ratio, replicas, seed in [(1.0, 1, 3), (0.5, 2, 57)]:
+        x = ar1_ensemble(np.exp(-1.0 / (ratio * 512)), 512, replicas, seed=seed)
+        with pytest.raises(ValidationError, match="too short"):
+            autocorrelation_time(x)
+        result = autocorrelation_time(x, allow_unresolved=True)
+        assert str(result.status) == TOO_SHORT
+        assert not bool(result.block_converged)
+
+
+@given(st.floats(0.5, 5.0), st.integers(1, 16), st.integers(0, 2**32 - 1))
+@example(1.0, 1, 3)
+@settings(deadline=None)
+def test_a_window_shorter_than_tau_never_resolves(ratio, replicas, seed):
+    """Exponential correlation time of ratio x the run: always unresolved."""
+    n = 512
+    x = ar1_ensemble(np.exp(-1.0 / (ratio * n)), n, replicas, seed=seed)
+    with pytest.raises(ValidationError, match=r"does not close|too short"):
+        autocorrelation_time(x)
+
+
 def test_time_resolved_results_supply_samples_and_spacing():
     x = ar1_ensemble(0.7, 1024, 4, seed=15)
     times = 100.0 + 0.5 * np.arange(1024)
@@ -400,7 +432,8 @@ def test_the_window_closes_as_a_plain_loop_closes_it(case):
     tau, w = sokal_tau(rho)
     assert int(result.window) == w
     np.testing.assert_allclose(float(result.tau.value), tau, rtol=1e-12)
-    assert (str(result.status) == BELOW_SPACING) == (tau < 1.0)
+    if str(result.status) != TOO_SHORT:  # a block check can overrule both
+        assert (str(result.status) == BELOW_SPACING) == (tau < 1.0)
 
 
 def test_jackknife_interval_covers_the_exact_tau_at_about_the_nominal_rate():

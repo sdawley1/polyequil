@@ -156,8 +156,9 @@ AUTOCORRELATION_TIME: str = (
     f"W >= {AUTOCORRELATION_WINDOW:g} tau_int / spacing (Sokal), at most n // 2; "
     "error by the delete-one-replica jackknife at fixed W (Madras-Sokal "
     "tau sqrt(2 (2W + 1) / n) for one replica); unresolved when tau_int < "
-    "spacing, when no W <= n // 2 closes the window, or when n spacing < "
-    f"{AUTOCORRELATION_MIN_LENGTH:g} tau_int"
+    "spacing, when no W <= n // 2 closes the window, when n spacing < "
+    f"{AUTOCORRELATION_MIN_LENGTH:g} tau_int, or when no replica's BLOCK_AVERAGE "
+    "scan finds a plateau"
 )
 POWER_ANALYSIS: str = (
     "paired test of M parents at DETECTION_Z: t_c = t_(M-1)^-1(1 - alpha / 2), "
