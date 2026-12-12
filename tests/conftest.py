@@ -379,6 +379,11 @@ def write_dcd(
     return path
 
 
+def strict_json(text: str) -> Any:
+    """Parse JSON as a strict reader does: NaN and Infinity are not JSON."""
+    return json.loads(text, parse_constant=pytest.fail)
+
+
 def frc_msid(n, c, b=1.0):
     """Exact <R^2(n)> of a freely rotating chain with bond cosine c (T4)."""
     return n * b**2 * ((1 + c) / (1 - c) - 2 * c * (1 - c**n) / (n * (1 - c) ** 2))
