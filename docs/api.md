@@ -92,21 +92,6 @@ its user's guide; the text is the docstring of `polyequil.melts.driver` below.
 .. automodule:: polyequil.melts.runset
 ```
 
-## Power analysis: `polyequil.power_analysis`
-
-The command `polyequil-power-analysis` continues every finished production of
-a run set in its own ensemble, with a new Langevin seed, and stores frames
-every 0.5 τ (no velocities) for 500 τ by default, from which the
-decorrelation times of the power analysis are measured (WP9). Its `--help`
-is its user's guide; the text is the docstring of the driver below.
-
-```{eval-rst}
-.. automodule:: polyequil.power_analysis
-   :no-members:
-
-.. automodule:: polyequil.power_analysis.driver
-```
-
 ### Attractive melts: `polyequil.melts.models.grest`
 
 The command `polyequil-grest` builds and runs ensembles of melts of Grest's
@@ -278,4 +263,19 @@ polyequil-hsu-kremer --kappa 1.5 --history stepwise --temperature 0.5 \
 .. automodule:: polyequil.melts.models.hsu_kremer
 
 .. automodule:: polyequil.melts.models.hsu_kremer.potentials
+```
+
+## Power analysis: `polyequil.power_analysis`
+
+The command `polyequil-power-analysis` continues every finished production of
+a run set in its own ensemble, with a new Langevin seed, and stores frames
+every 0.5 τ (no velocities) for 500 τ by default, from which the
+decorrelation times of the power analysis are measured (WP9). Its `--help`
+is its user's guide; the text is the docstring of the driver below.
+
+```{eval-rst}
+.. automodule:: polyequil.power_analysis
+   :no-members:
+
+.. automodule:: polyequil.power_analysis.driver
 ```
