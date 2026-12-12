@@ -97,8 +97,6 @@ from polyequil.trajectory import TIME_TOLERANCE_IN_STEPS, Trajectory
 
 DETECTION = "detection.json"  # written by analyse, beside the manifest
 DETECTION_SCHEMA = 1  # of DETECTION
-# the default of analyse and of polyequil-artifacts, which imports it from here
-SHORT_SEPARATION = ARTIFACT_SHORT_SEPARATION
 ALIASES = {"X_rho": "s0", "X_Q": "centred_s_q0"}
 NOT_SCORED = {
     "density": "not scored: constant by construction",
@@ -209,7 +207,7 @@ def analyse(
     *,
     windows: Sequence[tuple[float, float]],
     k_fit: float,
-    short_separation: int = SHORT_SEPARATION,
+    short_separation: int = ARTIFACT_SHORT_SEPARATION,
     z: float = DETECTION_Z,
     execution: ExecutionPolicy | None = None,
 ) -> dict[str, Any]:
@@ -308,8 +306,7 @@ def analyse(
     polyequil.errors.ValidationError: ...artifacts.json is missing or not a JSON object
     """
     root = Path(out)
-    axis = _windows(windows)
-    _check_options(k_fit, short_separation, z)
+    axis = check_analysis_options(windows, k_fit, short_separation, z)
     manifest = _read_manifest(root)
     # an earlier result must not outlive a failure to replace it (D-088)
     (root / DETECTION).unlink(missing_ok=True)
@@ -399,7 +396,85 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
     except (PolyequilError, OSError) as exc:
         print(f"{a.out}: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(1) from exc
-    _print_lambda_star(report)
+    print_lambda_star(report)
+
+
+def check_analysis_options(
+    windows: Sequence[tuple[float, float]],
+    k_fit: float,
+    short_separation: int,
+    z: float,
+) -> FloatArray:
+    """Return the windows as a (W, 2) array once every analysis option is valid.
+
+    The one check of the options of :func:`analyse`, which
+    polyequil-artifacts also runs before any LAMMPS run, so that an option
+    the analysis would refuse is refused first.
+
+    Parameters
+    ----------
+    windows : Sequence[tuple[float, float]]
+        ``(t_start, t_stop)`` pairs, finite, with ``t_start <= t_stop``; at
+        least one.
+    k_fit : float
+        The largest k of the S0 fit, positive and finite.
+    short_separation : int
+        Bonds of the short-n MSID, an int of at least 1.
+    z : float
+        The detection threshold, positive and finite.
+
+    Returns
+    -------
+    FloatArray
+        The windows, shape (W, 2).
+
+    Raises
+    ------
+    ValidationError
+        If an option is out of range as above; the message names it.
+
+    Examples
+    --------
+    >>> from polyequil.artifact_response.analysis import check_analysis_options
+    >>> check_analysis_options([(1.0, 2.0), (3.0, 4.0)], 1.5, 2, 3.0).tolist()
+    [[1.0, 2.0], [3.0, 4.0]]
+    """
+    for name, value in (("k_fit", k_fit), ("z", z)):
+        number = isinstance(value, int | float) and not isinstance(value, bool)
+        if not number or not math.isfinite(value) or value <= 0.0:
+            raise ValidationError(f"{name} must be positive and finite, got {value!r}")
+    if (
+        isinstance(short_separation, bool)
+        or not isinstance(short_separation, int)
+        or short_separation < 1
+    ):
+        raise ValidationError(
+            f"short_separation must be a positive int, got {short_separation!r}"
+        )
+    try:
+        axis = np.array(windows, dtype=np.float64).reshape(-1, 2)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(
+            f"windows must be (t_start, t_stop) pairs: {exc}"
+        ) from exc
+    if axis.shape[0] == 0:
+        raise ValidationError("give at least one window")
+    if not np.all(np.isfinite(axis)):
+        raise ValidationError(f"window ends must be finite, got {axis.tolist()}")
+    if np.any(axis[:, 1] < axis[:, 0]):
+        raise ValidationError(f"every window needs t_start <= t_stop: {axis.tolist()}")
+    return axis
+
+
+def print_lambda_star(report: Mapping[str, Any]) -> None:
+    """Print lambda* of every operator and diagnostic, one line each."""
+    for operator, entry in report["operators"].items():
+        for name, diagnostic in entry["diagnostics"].items():
+            if diagnostic["status"] != "scored":
+                print(f"{operator} {name}: {diagnostic['reason']}", flush=True)
+                continue
+            stars = ", ".join(_star_text(s) for s in diagnostic["lambda_star"])
+            print(f"{operator} {name}: lambda* = {stars}", flush=True)
 
 
 # ============================================================
@@ -425,7 +500,7 @@ def _analyse_parser() -> argparse.ArgumentParser:
         help="a window, both ends inclusive and after t = 0; repeat for more",
     )
     ap.add_argument("--k-fit", type=float, required=True, help="largest k of S0")
-    ap.add_argument("--short-separation", type=int, default=SHORT_SEPARATION)
+    ap.add_argument("--short-separation", type=int, default=ARTIFACT_SHORT_SEPARATION)
     ap.add_argument("--z", type=float, default=DETECTION_Z)
     ap.add_argument(
         "--jobs",
@@ -484,39 +559,6 @@ def _real(values: ArrayLike, name: str, *, finite: bool = True) -> FloatArray:
             f"{name} must be finite, got {float(array[index])} at index {index}"
         )
     return np.asarray(array, dtype=np.float64)
-
-
-def _check_options(k_fit: float, short_separation: int, z: float) -> None:
-    """Raise unless ``k_fit`` and ``z`` are positive and finite and n an int >= 1."""
-    for name, value in (("k_fit", k_fit), ("z", z)):
-        number = isinstance(value, int | float) and not isinstance(value, bool)
-        if not number or not math.isfinite(value) or value <= 0.0:
-            raise ValidationError(f"{name} must be positive and finite, got {value!r}")
-    if (
-        isinstance(short_separation, bool)
-        or not isinstance(short_separation, int)
-        or short_separation < 1
-    ):
-        raise ValidationError(
-            f"short_separation must be a positive int, got {short_separation!r}"
-        )
-
-
-def _windows(windows: Sequence[tuple[float, float]]) -> FloatArray:
-    """Return the windows as a (W, 2) array; raise unless finite, ordered pairs."""
-    try:
-        axis = np.array(windows, dtype=np.float64).reshape(-1, 2)
-    except (TypeError, ValueError) as exc:
-        raise ValidationError(
-            f"windows must be (t_start, t_stop) pairs: {exc}"
-        ) from exc
-    if axis.shape[0] == 0:
-        raise ValidationError("give at least one window")
-    if not np.all(np.isfinite(axis)):
-        raise ValidationError(f"window ends must be finite, got {axis.tolist()}")
-    if np.any(axis[:, 1] < axis[:, 0]):
-        raise ValidationError(f"every window needs t_start <= t_stop: {axis.tolist()}")
-    return axis
 
 
 def _read_manifest(root: Path) -> dict[str, Any]:
@@ -1045,17 +1087,6 @@ def _write_report(path: Path, report: Mapping[str, Any]) -> None:
         write_json(path, dict(report), strict=True)  # the one strict writer (D-070)
     except ValidationError:
         raise ValidationError(f"{path} would hold {_non_finite(report)}") from None
-
-
-def _print_lambda_star(report: Mapping[str, Any]) -> None:
-    """Print lambda* of every operator and diagnostic, one line each."""
-    for operator, entry in report["operators"].items():
-        for name, diagnostic in entry["diagnostics"].items():
-            if diagnostic["status"] != "scored":
-                print(f"{operator} {name}: {diagnostic['reason']}", flush=True)
-                continue
-            stars = ", ".join(_star_text(s) for s in diagnostic["lambda_star"])
-            print(f"{operator} {name}: lambda* = {stars}", flush=True)
 
 
 def _star_text(star: Mapping[str, Any]) -> str:

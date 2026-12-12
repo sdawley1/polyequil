@@ -173,11 +173,9 @@ from polyequil.artifact_response._manifest import (
 )
 from polyequil.artifact_response.analysis import (
     DETECTION,
-    SHORT_SEPARATION,
-    _check_options,
-    _print_lambda_star,
-    _windows,
     analyse,
+    check_analysis_options,
+    print_lambda_star,
 )
 from polyequil.artifact_response.estimate import (
     SCALES,
@@ -196,6 +194,7 @@ from polyequil.conventions import (
     ARTIFACT_END_Z,
     ARTIFACT_FREE_TIME,
     ARTIFACT_RELAXATION,
+    ARTIFACT_SHORT_SEPARATION,
     DETECTION_Z,
     RETAINED_AMPLITUDE,
 )
@@ -858,7 +857,7 @@ def _add_analysis_arguments(ap: argparse.ArgumentParser) -> None:
     )
     ap.add_argument(
         "--short-separation", type=int, metavar="N",
-        help=f"bonds of the short-n MSID (default {SHORT_SEPARATION})",
+        help=f"bonds of the short-n MSID (default {ARTIFACT_SHORT_SEPARATION})",
     )  # fmt: skip
     ap.add_argument(
         "--z", type=float, help=f"detection threshold z (default {DETECTION_Z})"
@@ -878,13 +877,16 @@ def _check_analysis(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         "windows": [list(window) for window in a.windows],
         "k_fit": a.k_fit,
         "short_separation": (
-            SHORT_SEPARATION if a.short_separation is None else a.short_separation
+            ARTIFACT_SHORT_SEPARATION
+            if a.short_separation is None
+            else a.short_separation
         ),
         "z": DETECTION_Z if a.z is None else a.z,
     }
     try:  # what analyse refuses, refused before hours of runs
-        axis = _windows(a.windows)
-        _check_options(a.k_fit, a.analysis["short_separation"], a.analysis["z"])
+        axis = check_analysis_options(
+            a.windows, a.k_fit, a.analysis["short_separation"], a.analysis["z"]
+        )
     except ValidationError as exc:
         ap.error(str(exc))
     if np.any(axis[:, 0] <= 0.0):
@@ -1111,7 +1113,7 @@ def _analyse(set_dir: Path, out: Path, options: Mapping[str, Any]) -> None:
         z=options["z"],
     )
     print(f"{set_dir}: wrote {DETECTION}", flush=True)
-    _print_lambda_star(report)
+    print_lambda_star(report)
 
 
 def _run_directory(out: Path, branch: Branch, parent: Parent) -> Path:

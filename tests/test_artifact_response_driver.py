@@ -6,6 +6,7 @@ that writes what relax.in would leave. The test marked ``lammps`` runs a
 tiny Kremer-Grest set end to end and needs ``lmp`` on PATH.
 """
 
+import ast
 import hashlib
 import json
 import math
@@ -21,7 +22,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil._run import output_lock, response_seed
-from polyequil.artifact_response import driver
+from polyequil.artifact_response import analysis, driver
 from polyequil.artifact_response.analysis import analyse
 from polyequil.artifacts import align, stiffen
 from polyequil.box import Box
@@ -34,6 +35,7 @@ from polyequil.conventions import (
     ARTIFACT_END_Z,
     ARTIFACT_FREE_TIME,
     ARTIFACT_RELAXATION,
+    ARTIFACT_SHORT_SEPARATION,
 )
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import FormatError, ValidationError
@@ -1053,6 +1055,23 @@ def test_analyse_copies_a_null_retained_amplitude_and_its_status(tmp_path, monke
         (out / "detection.json").read_text(), parse_constant=pytest.fail
     )
     assert written["retained"] == retained
+
+
+def test_the_driver_uses_only_public_names_of_the_analysis():
+    """The driver imports no private helper of the analysis (SWE N5, standards
+    N1), and the short MSID separation is the convention's, not an alias."""
+    tree = ast.parse(Path(driver.__file__).read_text())
+    imported = [
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == analysis.__name__
+        for alias in node.names
+    ]
+    assert imported and not [name for name in imported if name.startswith("_")]
+    assert not hasattr(analysis, "SHORT_SEPARATION")
+    a = driver._parser().parse_args(["set", "--window", "1", "2", "--k-fit", "1"])
+    assert a.short_separation is None  # filled in from the convention
+    assert f"default {ARTIFACT_SHORT_SEPARATION}" in driver._parser().format_help()
 
 
 def test_command_analyses_the_set_after_the_manifest(tmp_path):
