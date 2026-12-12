@@ -204,7 +204,7 @@ WPs 1–2, 4, and 7 can start in parallel once WP0 merges; 3 and 5 follow; 6 and
 | 12 | `polyequil.io.atomistic` (#12) | — |
 | 13 | `polyequil.plotting` (#19) | — |
 
-Outside the work packages: $\chi(N)$ extrapolated from the short-chain series (§3 item 8) and the dilute WCA fluid against its virial equation of state (§7.1) are not built. Of the stretch goals (§8), (1) on-the-fly evaluation is not built; of (2), `msd` and `end_to_end_autocorrelation` are built (#47), the relaxation times read from them and the Rouse check are not; (3) $S_Q(q)$ at $q>0$ is built: `orientational_structure_factor` returns every shell (#2).
+Outside the work packages: $\chi(N)$ extrapolated from the short-chain series (§3 item 8) is not built; the dilute WCA fluid against its virial equation of state (§7.1, T9) is built as a prototype. Of the stretch goals (§8), (1) on-the-fly evaluation is not built; of (2), `msd` and `end_to_end_autocorrelation` are built (#47), the relaxation times read from them and the Rouse check are not; (3) $S_Q(q)$ at $q>0$ is built: `orientational_structure_factor` returns every shell (#2).
 
 ## 7. Validation
 
@@ -220,8 +220,9 @@ Outside the work packages: $\chi(N)$ extrapolated from the short-chain series (�
 | T6 | Synthetic $S(q)=S_0+aq^2$ data with exponential noise | Extrapolation recovers $S_0$ within the reported interval at nominal coverage |
 | T7 | Correlated AR(1) series | Block averaging recovers the known standard error |
 | T8 | Non-interacting rods in the aligning field | $\langle P_2\rangle = a/5 + a^2/35 - a^3/175 + O(a^4)$, $a=\beta h$, hence $X_Q=0$ |
+| T9 | Dilute WCA fluid (prototype) | $P$, $\kappa_T$ and $S(0)$ from the virial series to $B_3$; hence $X_\rho=0$ |
 
-T8 is the end-to-end proof that the fluctuation and response pipelines agree before either is trusted on a melt. The analogous density check is a dilute WCA fluid against its virial equation of state.
+T8 is the end-to-end proof that the fluctuation and response pipelines agree before either is trusted on a melt. T9 is the analogous density check, a dilute WCA fluid against its virial equation of state. *Implemented as a prototype (WP7, `polyequil.isothermal_compressibility.virial` and `wca_fluid.in`, run by the `lammps`- and `slow`-marked test of `tests/test_virial.py`):* $B_2$ and $B_3$ of the WCA Mayer function by Gauss–Legendre quadrature ($B_2=2.2047\,\sigma^3$, $B_3=3.011\,\sigma^6$ at $T=1$; hard spheres and the square well check the quadrature), and $P=\rho T(1+B_2\rho+B_3\rho^2)$, $\rho T\kappa_T=S(0)=1/(1+2B_2\rho+3B_3\rho^2)$. The LAMMPS pressure counts $3N-3$ kinetic degrees of freedom, so it is compared with the virial $P$ minus $\rho T/N$ (`conventions.VIRIAL_CHECK_PRESSURE`). The defaults are provisional: $\rho_0=0.05$, $T=1$ ($B_2$ moves $P$ by 11 % and $\kappa_T$ by 20 %, $B_3$ moves $P$ by 0.7 %); 1000 atoms; strains $0,\pm5\,\%,\pm10\,\%$; 8 independent replicas per density of 20 $\tau$ equilibration and 500 $\tau$ kept ($dt=0.005$, Langevin damping 1); $k_{\rm fit}=1$; acceptance within 4 standard errors across replicas. At these strains the quadratic fit of `KAPPA_T_RESPONSE` underestimates $\kappa_T$ by 0.24 %, so the measured $\kappa_T$ is compared with the same fit of the expected pressures; the neglected $B_4$ term (about 0.03 % of $P$) is about one standard error of $P$. On the laptop (3 min): $P$ within 0.4–1.3 standard errors of the reference at every density and 385 from the ideal gas, $\kappa_T=16.08\pm0.03$ against 16.10 (ideal gas: 20), $S(0)=0.818\pm0.010$ against 0.804, $X_\rho=0.017\pm0.013$.
 
 ### 7.2 Process
 

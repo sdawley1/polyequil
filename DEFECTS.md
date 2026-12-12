@@ -2,7 +2,7 @@
 
 Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-002, ...) and never reused; entries are updated, never deleted.
 
-On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; D-165–D-174 is reserved for the power-analysis command, still in progress. Unused IDs are not back-filled (test names carry the IDs).
+On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; D-165–D-174 is reserved for the power-analysis command, still in progress. D-210–D-214 were reserved for the virial check of the dilute WCA fluid (WP7, test T9); D-212–D-214 are unused. Unused IDs are not back-filled (test names carry the IDs).
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1505,3 +1505,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** none on the simulations (LAMMPS evaluates the pair style itself, and no table is made from these functions); a silent NaN for a caller that integrates the energy down to r = 0, such as a Mayer function, which must give exactly -1 there.
 - **Regression test:** `test_regression_D210_tiny_distances_give_infinite_repulsion_not_nan` and the property test `test_the_repulsion_grows_without_nan_as_beads_approach` (pinned by `@example(1e-60, 2.5)` and `@example(1e-30, 2.5)`), tests/test_melts_grest.py
 - **Fix:** both are written in `r^-6` alone, `4 r^-6 (r^-6 - 1)` and `24 r^-6 (2 r^-6 - 1) / r`, with overflow to `+inf` expected, so the result is `+inf` and never NaN.
+
+## D-211 — the API reference has no entry for the kappa_T and chi packages
+- **Found:** 2026-12-12, while adding the virial check of the dilute WCA fluid to `docs/api.md` (WP7, test T9)
+- **Status:** open (`polyequil.isothermal_compressibility` added, with `estimate` and `virial`; `polyequil.orientational_susceptibility` still missing)
+- **Where:** docs/api.md
+- **Symptom:** `docs/design.md` §5 lists `kappa_T_from_response` and `chi_from_response` as implemented public functions, but `docs/api.md` has no `automodule` for `polyequil.isothermal_compressibility` or `polyequil.orientational_susceptibility`, so neither package, its estimators nor its commands appear in the Sphinx site.
+- **Repro:** `grep -n "isothermal_compressibility\|orientational_susceptibility" docs/api.md` on origin/main at e0a95c1: no match.
+- **Impact:** documentation only; the two response measurements behind the two indices are invisible in the API reference.
+- **Regression test:** (none; the Sphinx build cannot tell a missing page)
+- **Fix:** a section "Isothermal compressibility" with the package, `estimate` and `virial`; the same for `orientational_susceptibility` is left to its owner.

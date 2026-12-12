@@ -293,6 +293,29 @@ is its user's guide; the text is the docstring of the driver below.
 .. automodule:: polyequil.power_analysis.driver
 ```
 
+## Isothermal compressibility: `polyequil.isothermal_compressibility`
+
+The command `polyequil-kappa-t` measures κ_T of a run set as a response
+(design section 3, item 3); `estimate` turns the pressures of its runs into
+κ_T with an error bar from the independent parents.
+
+**Virial check (test T9, prototype).** `virial` holds the exact reference
+of the density-channel twin of T8: B2 and B3 of the WCA fluid by
+quadrature, and P, κ_T and S(0) of the virial series to B3. The
+`lammps`- and `slow`-marked test of `tests/test_virial.py` runs
+`wca_fluid.in` (a dilute WCA fluid) at five densities and checks that the
+logged pressure, κ_T by response and S(0) by fluctuation all match it, so
+that X_ρ = 0. Its defaults are provisional (design section 7.1).
+
+```{eval-rst}
+.. automodule:: polyequil.isothermal_compressibility
+   :no-members:
+
+.. automodule:: polyequil.isothermal_compressibility.estimate
+
+.. automodule:: polyequil.isothermal_compressibility.virial
+```
+
 ## Study matrix and SLURM: `polyequil.study`
 
 The command `polyequil-study` runs the matrix of design section 4 on a SLURM

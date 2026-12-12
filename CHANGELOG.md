@@ -10,6 +10,18 @@ version and date.
 
 ### Added
 
+- `polyequil.isothermal_compressibility.virial` and `wca_fluid.in`: test T9
+  (prototype), the dilute WCA fluid against its virial equation of state,
+  the density-channel twin of T8. B2 and B3 of the WCA Mayer function by
+  Gauss-Legendre quadrature (checked on hard spheres, the square well,
+  scipy quad and Monte Carlo), `virial_state` (P, K, kappa_T, S(0) of the
+  series to B3), and a `lammps`- and `slow`-marked test that runs the fluid
+  at five densities, eight replicas each, and finds the logged pressure,
+  kappa_T by response and S(0) by fluctuation within 4 standard errors of
+  the reference, so X_rho = 0. Conventions `VIRIAL_EOS`, `WCA_FLUID` and
+  `VIRIAL_CHECK_PRESSURE` (LAMMPS counts 3N - 3 kinetic degrees of
+  freedom). Every default of the check is provisional. `docs/api.md` gains
+  a section for `polyequil.isothermal_compressibility` (D-211) (WP7, #PR).
 - `polyequil.reference`: the registry of reference trajectory sets
   (`REFERENCE_SETS`: files with SHA-256 and size, and the system's metadata,
   including from when it is equilibrated), `reference_paths` and
@@ -592,6 +604,8 @@ version and date.
 
 ### Fixed
 
+- D-210: Grest's `pair_energy` and `pair_force` return +inf, not NaN, for
+  beads closer than about 1e-51 sigma (WP7, #PR).
 - D-060: the WP8 artifact levels are no longer compared with an unpaired
   score, which counted a response measured once (kappa_T, chi) twice and made
   the test conservative; `paired_detection` scores them by paired per-parent
