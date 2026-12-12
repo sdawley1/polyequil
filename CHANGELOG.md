@@ -307,7 +307,7 @@ version and date.
   t of the two halves as a drift check. Conventions `AUTOCORRELATION_TIME`,
   `AUTOCORRELATION_WINDOW`, `AUTOCORRELATION_MIN_LENGTH`,
   `AUTOCORRELATION_LENGTH_MARGIN`, `AUTOCORRELATION_PLATEAU_REPLICAS`
-  (WP9, #PR).
+  (WP9, #48).
 - `polyequil.power_analysis.estimate`: the power of the paired artifact
   test at z = `DETECTION_Z` from the noncentral t with M - 1 degrees of
   freedom (`critical_value`, `detection_power`), the smallest detectable
@@ -322,7 +322,7 @@ version and date.
   replica-means estimate of tau_int (n Var(means) / sigma^2) and a
   model-free window variance from the block curve; `indices` still computes
   the t critical value itself instead of calling `critical_value`
-  (WP9, #PR).
+  (WP9, #48).
 
 ### Changed
 
