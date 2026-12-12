@@ -18,8 +18,11 @@ version and date.
   byte is verified; a mismatch raises `FormatError` naming the file.
   `download=True` fetches a set with a URL into the cache (standard library
   only). `kg_N20_k0` is `trajectories/ex`, with a URL pinned to a commit; the
-  N = 50 sets are registered with `url=None` (not distributed yet).
-  `examples/tutorial.ipynb` and `docs/tutorial.md`: a guided tour on
+  N = 50 sets are registered with `url=None` (not distributed yet) and a
+  provisional t_eq (`equilibrated_after_provisional`). Downloads use a private
+  temporary file and a timeout, so they are safe to interrupt or run in
+  parallel (WP11, #PR).
+- `examples/tutorial.ipynb` and `docs/tutorial.md`: a guided tour on
   `kg_N20_k0`, committed without outputs and run by `tests/test_tutorial.py`
   (WP11, #PR).
 - `polyequil.artifact_response` and the command `polyequil-artifacts`: the
