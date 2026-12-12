@@ -189,10 +189,21 @@ RELAXATION_TIME_SCALING: str = (
     "1 / sqrt(sum w (ln N - weighted mean)^2), propagated from the errors of "
     "the independent ensembles and not rescaled by chi2; chi2 = sum w "
     "residual^2 with K - 2 degrees of freedom (none for two lengths); z = (nu - "
-    "expected) / se with expected ROUSE_TIME_EXPONENT, which holds below the "
-    "entanglement length only (about 3.4 above); z is a normal score although "
-    "each tau has M - 1 degrees of freedom, so with few replicas read it "
-    "against a t quantile"
+    "expected) / se; for tau* expected is ROUSE_TIME_EXPONENT (the exact Rouse "
+    "chain gives 2.002 between N = 20 and 50), for tau_ee the same fit of the "
+    "exact discrete Rouse tau_ee at the given N (ROUSE_END_TO_END_EXPONENT), "
+    "since tau_ee / tau_R itself falls with N; the Rouse values hold below the "
+    "entanglement length only (about 3.4 above), and a real melt deviates there "
+    "too when the monomer friction depends on N (chain ends); z is a normal "
+    "score although each tau has M - 1 degrees of freedom, so with few replicas "
+    "read it against a t quantile"
+)
+ROUSE_END_TO_END_EXPONENT: str = (
+    "the exponent of RELAXATION_TIME_SCALING, with the same weights, for the "
+    "exact tau_ee of a discrete Rouse chain at each N: the root of "
+    "ROUSE_END_TO_END_AUTOCORRELATION = END_TO_END_RELAXATION_LEVEL in units "
+    "of tau_R, times 1 / sin^2(pi / 2N); 1.9615 between N = 20 and 50, 1.9824 "
+    "between 50 and 100, tending to 2"
 )
 
 BOND_ANGLES: dict[str, str] = {

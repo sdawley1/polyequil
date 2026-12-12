@@ -1535,3 +1535,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a chain length read from an int32 topology array or an HDF5 attribute: a crash, or a silently wrong reference curve under `-O`. Not ported code; no heteromorph counterpart.
 - **Regression test:** tests/test_relaxation.py::test_regression_D203_narrow_numpy_n_beads_gives_the_int_result and the property test `test_rouse_curve_of_any_integer_type_is_the_int_result` (pinned by `@example(np.int8, 100)`)
 - **Fix:** `n_beads = int(n_beads)` after the type check.
+
+## D-204 — the Rouse scaling check rejects an exact Rouse chain when the times are tau_ee
+- **Found:** 2026-12-12, science review of the relaxation times (WP5, P10, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`relaxation_time_scaling`, whose only reference was `conventions.ROUSE_TIME_EXPONENT` = 2) and `conventions.RELAXATION_TIME_SCALING`
+- **Symptom:** tau_ee / tau_R of the exact discrete Rouse chain falls with N (0.8373 at N = 20, 0.8097 at N = 50), so tau_ee scales as N^1.9615 between N = 20 and 50 (1.9824 between 50 and 100), not N^2. With 1 % errors, z against 2 was -2.49 for N = 20 and 50 (-3.36 for 20 and 100): a perfect Rouse melt read as non-Rouse. tau* is safe (2.002).
+- **Repro:** the exact Rouse tau_ee at N = 20 and 50 with 1 % errors: `relaxation_time_scaling([20, 50], times).z` = -2.49.
+- **Impact:** the Rouse check on tau_ee at the study's chain lengths (the N = 20 and N = 50 sets), a false rejection near the DETECTION_Z threshold. Not ported code; no heteromorph counterpart.
+- **Regression test:** tests/test_relaxation.py::test_regression_D204_exact_rouse_tau_ee_is_not_rejected and the property test `test_exact_rouse_tau_ee_matches_its_finite_n_reference` (pinned by `@example([20, 50])`)
+- **Fix:** `expected="rouse_ee"` (`relaxation.ROUSE_END_TO_END`) compares with the same weighted fit of the exact discrete Rouse tau_ee at the given N (`conventions.ROUSE_END_TO_END_EXPONENT`); 2 stays the default, the reference for tau*. The convention and docstring say which reference goes with which time, and that a real melt deviates below the entanglement length too when the friction depends on N.

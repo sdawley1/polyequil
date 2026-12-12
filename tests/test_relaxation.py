@@ -27,6 +27,7 @@ from polyequil.observables.relaxation import (
     BEFORE_FIRST_LAG,
     CROSSED,
     NOT_REACHED,
+    ROUSE_END_TO_END,
     STATUSES,
     CrossingTime,
     ScalingExponent,
@@ -768,6 +769,7 @@ def _estimate(value, error):
         ([10, 20], _estimate([1.0, -2.0], 0.1), {}, "positive"),
         ([10, 20], _estimate([1.0, 2.0], [0.1, 0.0]), {}, "20"),
         ([10, 20], _estimate([1.0, 2.0], 0.1), {"expected": math.nan}, "expected"),
+        ([10, 20], _estimate([1.0, 2.0], 0.1), {"expected": "tau_ee"}, "rouse_ee"),
     ],
 )
 def test_scaling_refuses_bad_input(lengths, times, kwargs, match):
@@ -811,3 +813,36 @@ def test_rouse_curve_of_any_integer_type_is_the_int_result(kind, n_beads):
         rouse_end_to_end_autocorrelation(lags, tau_rouse=1.0, n_beads=kind(n_beads)),
         rouse_end_to_end_autocorrelation(lags, tau_rouse=1.0, n_beads=n_beads),
     )
+
+
+def _rouse_tau_ee(n):
+    """tau_ee of the exact Rouse chain (eigen oracle), tau_R = 1 / (12 sin^2)."""
+    chain = discrete_rouse(n)
+    return brentq(
+        lambda t: chain.c_ee(t) - LEVEL, 0.0, 2 * chain.tau_rouse, xtol=1e-15
+    ) / (12 * chain.tau_rouse * math.sin(math.pi / (2 * n)) ** 2)
+
+
+def test_regression_D204_exact_rouse_tau_ee_is_not_rejected():
+    """D-204: tau_ee of an exact Rouse chain scales as N^1.9615 between 20 and 50,
+    so z against 2 rejected it (z = -2.5 with 1 % errors)."""
+    tau = np.array([_rouse_tau_ee(n) for n in (20, 50)])
+    times = Estimate(tau, 0.01 * tau)
+    against_two = relaxation_time_scaling([20, 50], times)
+    np.testing.assert_allclose(against_two.z, -2.49, atol=0.01)
+    got = relaxation_time_scaling([20, 50], times, expected=ROUSE_END_TO_END)
+    np.testing.assert_allclose(got.expected, 1.9615, atol=5e-5)
+    assert abs(got.z) < 1e-6
+    np.testing.assert_allclose(got.exponent.value, against_two.exponent.value)
+
+
+@given(st.lists(st.integers(2, 120), min_size=2, max_size=4, unique=True))
+@example([20, 50])
+def test_exact_rouse_tau_ee_matches_its_finite_n_reference(lengths):
+    """D-204: for any lengths the exact Rouse tau_ee has z = 0 against "rouse_ee"."""
+    lengths = sorted(lengths)
+    tau = np.array([_rouse_tau_ee(n) for n in lengths])
+    got = relaxation_time_scaling(
+        lengths, Estimate(tau, 0.01 * tau), expected=ROUSE_END_TO_END
+    )
+    assert abs(got.z) < 1e-6

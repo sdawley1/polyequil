@@ -38,6 +38,7 @@ from typing import Any
 # ----- third party -----
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from scipy.optimize import brentq
 
 # ----- local -----
 from polyequil._arrays import frozen_array
@@ -48,6 +49,7 @@ from polyequil.conventions import (
     END_TO_END_RELAXATION_LEVEL,
     END_TO_END_RELAXATION_TIME,
     RELAXATION_TIME_SCALING,
+    ROUSE_END_TO_END_EXPONENT,
     ROUSE_TIME_EXPONENT,
 )
 from polyequil.ensemble import TimeResolvedResult
@@ -64,6 +66,8 @@ NOT_REACHED: str = "not_reached"  # tau > last lag: a lower bound only
 BEFORE_FIRST_LAG: str = "before_first_lag"  # tau <= first lag: an upper bound only
 STATUSES: tuple[str, ...] = (CROSSED, NOT_REACHED, BEFORE_FIRST_LAG)
 DIRECTIONS: tuple[str, str] = ("rising", "falling")
+# expected= of relaxation_time_scaling for tau_ee: the exact finite-N Rouse value.
+ROUSE_END_TO_END: str = "rouse_ee"
 MSD_QUANTITY: str = "mean-squared displacement"
 END_TO_END_QUANTITY: str = "end-to-end vector autocorrelation"
 RG2_QUANTITY: str = "mean squared radius of gyration"
@@ -265,8 +269,9 @@ class ScalingExponent:
         nu and its standard error (0-d), propagated from the errors of the
         times and not rescaled by chi2 (``conventions.RELAXATION_TIME_SCALING``).
     expected : float
-        The exponent compared with, ``conventions.ROUSE_TIME_EXPONENT`` unless
-        another was given.
+        The exponent compared with: ``conventions.ROUSE_TIME_EXPONENT``
+        unless another was given, or the exact Rouse tau_ee exponent at these
+        N for ``expected="rouse_ee"`` (``conventions.ROUSE_END_TO_END_EXPONENT``).
     z : float
         ``(nu - expected) / se``, a normal score; with few replicas per
         length read it against a t quantile (e.g.
@@ -653,16 +658,22 @@ def relaxation_time_scaling(
     chain_lengths: Sequence[int],
     times: Estimate,
     *,
-    expected: float = ROUSE_TIME_EXPONENT,
+    expected: float | str = ROUSE_TIME_EXPONENT,
 ) -> ScalingExponent:
     """Return nu of tau = A N^nu across chain lengths, compared with Rouse.
 
     Weighted least squares of ln tau on ln N, weights (tau / se)^2
     (``conventions.RELAXATION_TIME_SCALING``). The ensembles of different N
     are independent, so the error of nu is propagated from those of the
-    times. nu = 2 is expected below the entanglement length only (about 3.4
-    above it). z is a normal score although each tau has M - 1 degrees of
-    freedom: with few replicas read it against a t quantile, e.g.
+    times. The Rouse reference depends on the time: tau* of the exact chain
+    scales as N^2 (2.002 between N = 20 and 50), but tau_ee / tau_R falls
+    with N, so tau_ee scales as N^1.9615 between 20 and 50: pass
+    ``expected=ROUSE_END_TO_END`` for tau_ee, or z rejects an exact Rouse
+    chain (``conventions.ROUSE_END_TO_END_EXPONENT``). Either holds below the
+    entanglement length only (about 3.4 above it), and a real melt deviates
+    below it too when the monomer friction depends on N. z is a normal score
+    although each tau has M - 1 degrees of freedom: with few replicas read it
+    against a t quantile, e.g.
     :func:`polyequil.power_analysis.estimate.critical_value`.
 
     Parameters
@@ -674,9 +685,11 @@ def relaxation_time_scaling(
         error, e.g. ``Estimate([t.tau.value for t in results], [t.tau.error
         for t in results])`` for :class:`CrossingTime` results (an unresolved
         one has ``tau is None``, so it cannot be passed by accident).
-    expected : float, optional
-        The exponent z compares with; default
-        ``conventions.ROUSE_TIME_EXPONENT``.
+    expected : float or str, optional
+        The exponent z compares with: a number (default
+        ``conventions.ROUSE_TIME_EXPONENT``, the reference for tau*), or
+        :data:`ROUSE_END_TO_END` (``"rouse_ee"``) for the exact Rouse tau_ee
+        at these N, fitted with the same weights.
 
     Returns
     -------
@@ -690,7 +703,7 @@ def relaxation_time_scaling(
         ints >= 2 (a bool is refused); ``times`` is not an Estimate whose
         value has shape (K,), with every value finite and positive and every
         error positive (an error of 0 leaves the weight undefined); or
-        ``expected`` is not a finite number.
+        ``expected`` is neither a finite number nor ``"rouse_ee"``.
 
     Examples
     --------
@@ -701,32 +714,26 @@ def relaxation_time_scaling(
     >>> got = relaxation_time_scaling([10, 20], Estimate([100.0, 400.0], [1.0, 4.0]))
     >>> round(float(got.exponent.value), 12), round(float(got.exponent.error), 6)
     (2.0, 0.020403)
+    >>> times = Estimate([1.0, 6.0], 0.1)
+    >>> ee = relaxation_time_scaling([20, 50], times, expected="rouse_ee")
+    >>> round(ee.expected, 4)
+    1.9615
     >>> abs(got.z) < 1e-9, got.degrees_of_freedom
     (True, 0)
     """
     lengths = _checked_lengths(chain_lengths)
     tau, se = _checked_times(times, lengths)
-    real = isinstance(expected, int | float | np.integer | np.floating)
-    if not real or isinstance(expected, bool) or not math.isfinite(expected):
-        raise ValidationError(f"expected must be a finite number, got {expected!r}")
-    x, y, w = np.log(lengths.astype(np.float64)), np.log(tau), (tau / se) ** 2
-    x_mean = float(np.sum(w * x) / np.sum(w))
-    y_mean = float(np.sum(w * y) / np.sum(w))
-    spread = float(np.sum(w * (x - x_mean) ** 2))
-    assert spread > 0.0, "distinct chain lengths"
-    # y centred too: the same nu, without the cancellation of a large mean.
-    nu = float(np.sum(w * (x - x_mean) * (y - y_mean)) / spread)
-    error = 1.0 / math.sqrt(spread)
-    intercept = y_mean - nu * x_mean
-    chi2 = float(np.sum(w * (y - intercept - nu * x) ** 2))
+    x, w = np.log(lengths.astype(np.float64)), (tau / se) ** 2
+    nu, error, chi2 = _weighted_slope(x, np.log(tau), w)
+    reference, convention = _reference_exponent(expected, lengths, w)
     return ScalingExponent(
         exponent=Estimate(np.asarray(nu), np.asarray(error)),
-        expected=float(expected),
-        z=(nu - float(expected)) / error,
+        expected=reference,
+        z=(nu - reference) / error,
         chi2=chi2,
         degrees_of_freedom=lengths.size - 2,
         chain_lengths=lengths,
-        convention=RELAXATION_TIME_SCALING,
+        convention=convention,
     )
 
 
@@ -1051,3 +1058,57 @@ def _checked_times(times: Estimate, lengths: IntArray) -> tuple[FloatArray, Floa
                 f"the time at N = {n} has a zero error, so its weight is undefined"
             )
     return tau, se
+
+
+def _weighted_slope(
+    x: FloatArray, y: FloatArray, w: FloatArray
+) -> tuple[float, float, float]:
+    """Return the slope of y on x, its error 1 / sqrt(S), and chi2."""
+    x_mean = float(np.sum(w * x) / np.sum(w))
+    y_mean = float(np.sum(w * y) / np.sum(w))
+    spread = float(np.sum(w * (x - x_mean) ** 2))
+    assert spread > 0.0, "distinct chain lengths"
+    # y centred too: the same slope, without the cancellation of a large mean.
+    slope = float(np.sum(w * (x - x_mean) * (y - y_mean)) / spread)
+    intercept = y_mean - slope * x_mean
+    chi2 = float(np.sum(w * (y - intercept - slope * x) ** 2))
+    return slope, 1.0 / math.sqrt(spread), chi2
+
+
+def _rouse_tau_ee(lengths: IntArray) -> FloatArray:
+    """Return tau_ee of the exact Rouse chain at each N, up to one constant.
+
+    ``conventions.ROUSE_END_TO_END_EXPONENT``: tau_ee / tau_R from the root of
+    the discrete C_ee at 1/e, times tau_R / (zeta b^2 / 12 k_B T) =
+    1 / sin^2(pi / 2N).
+    """
+    times = np.empty(lengths.size)
+    for i, n in enumerate(lengths.tolist()):
+
+        def excess(t: float, n: int = n) -> float:
+            curve = rouse_end_to_end_autocorrelation([t], tau_rouse=1.0, n_beads=n)
+            return float(curve[0]) - END_TO_END_RELAXATION_LEVEL
+
+        # C_ee(2 tau_R) <= exp(-2) < 1/e for every N, so [0, 2] brackets it.
+        ratio = float(brentq(excess, 0.0, 2.0, xtol=1e-15))
+        times[i] = ratio / math.sin(math.pi / (2 * n)) ** 2
+    return times
+
+
+def _reference_exponent(
+    expected: float | str, lengths: IntArray, w: FloatArray
+) -> tuple[float, str]:
+    """Return the exponent z compares with, and the convention that names it."""
+    if isinstance(expected, str) and expected == ROUSE_END_TO_END:
+        x = np.log(lengths.astype(np.float64))
+        reference, *_ = _weighted_slope(x, np.log(_rouse_tau_ee(lengths)), w)
+        return reference, f"{RELAXATION_TIME_SCALING}; {ROUSE_END_TO_END_EXPONENT}"
+    real = isinstance(expected, int | float | np.integer | np.floating)
+    if isinstance(expected, str) or not real or isinstance(expected, bool):
+        raise ValidationError(
+            f"expected must be a finite number or {ROUSE_END_TO_END!r}, got "
+            f"{expected!r}"
+        )
+    if not math.isfinite(expected):
+        raise ValidationError(f"expected must be finite, got {expected!r}")
+    return float(expected), RELAXATION_TIME_SCALING

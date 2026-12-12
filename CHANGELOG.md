@@ -84,12 +84,15 @@ version and date.
   when every one crossed), `chain_relaxation_time` (tau*: g3 reaches
   <R_g^2>) and `end_to_end_relaxation_time` (tau_ee: C_ee falls to 1/e) on
   `evaluate_windows` results, and the Rouse check: `relaxation_time_scaling`
-  (nu of tau ~ N^nu against 2) and `rouse_end_to_end_autocorrelation` (the
-  exact C_ee of a discrete Rouse chain). Types `CrossingTime` and
+  (nu of tau ~ N^nu against 2 for tau*, or with `expected="rouse_ee"` against
+  the exact finite-N Rouse exponent of tau_ee, 1.9615 between N = 20 and 50)
+  and `rouse_end_to_end_autocorrelation` (the exact C_ee of a discrete Rouse
+  chain). Types `CrossingTime` and
   `ScalingExponent`; conventions `CROSSING_INTERPOLATIONS`, `CROSSING_TIME`,
   `END_TO_END_RELAXATION_LEVEL`, `CHAIN_RELAXATION_TIME`,
   `END_TO_END_RELAXATION_TIME`, `ROUSE_END_TO_END_AUTOCORRELATION`,
-  `ROUSE_TIME_EXPONENT` and `RELAXATION_TIME_SCALING` (WP5, #PR).
+  `ROUSE_TIME_EXPONENT`, `RELAXATION_TIME_SCALING` and
+  `ROUSE_END_TO_END_EXPONENT` (WP5, #PR).
 - `small_k_scan` fits S0 and a at several k_fit from one evaluation of the
   shells, and `small_k_sensitivity` (type `SmallKSensitivity`) reports S0 per
   k_fit with its across-replica error and the paired shift from the smallest
