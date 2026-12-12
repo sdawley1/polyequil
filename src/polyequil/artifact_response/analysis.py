@@ -40,7 +40,7 @@ import json
 import math
 import sys
 from collections.abc import Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 # ----- third party -----
@@ -489,7 +489,27 @@ def _read_manifest(root: Path) -> dict[str, Any]:
                     f"{path}: {len(listed)} {kind} for branch {name!r}, but "
                     f"{len(parents)} parents"
                 )
+            for i, (listed_path, parent) in enumerate(
+                zip(listed, parents, strict=True)
+            ):
+                _check_place(listed_path, kind, i, (str(name), parent))
     return manifest
+
+
+def _check_place(path: Any, kind: str, i: int, place: tuple[str, str]) -> None:
+    """Raise unless ``path`` is relative, has no '..', and lies in branch/parent."""
+    parts = PurePosixPath(path).parts if isinstance(path, str) else ()
+    if (
+        not parts
+        or PurePosixPath(path).is_absolute()
+        or ".." in parts
+        or parts[:2] != place
+    ):
+        raise ValidationError(
+            f"{kind} file {i} of branch {place[0]!r} is {path!r}, but parent "
+            f"{i} is {place[1]!r}: it must be relative to the manifest, without "
+            f"'..', under {'/'.join(place)}/"
+        )
 
 
 def _check_sizes(manifest: Mapping[str, Any]) -> None:
@@ -585,10 +605,6 @@ def _ensembles(
         for i, (trajectory, path) in enumerate(
             zip(files, manifest["trajectories"][name], strict=True)
         ):
-            if Path(path).parent.name != parents[i]:
-                raise ValidationError(
-                    f"branch {name!r}: file {i} is {path}, not parent {parents[i]!r}"
-                )
             if first and trajectory.attrs.get("root_seed") != first[i].attrs.get(
                 "root_seed"
             ):

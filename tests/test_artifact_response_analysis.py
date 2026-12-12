@@ -1,5 +1,7 @@
+import functools
 import json
 import math
+import re
 import shutil
 
 import numpy as np
@@ -564,8 +566,71 @@ def test_analyse_refuses_branches_on_different_time_grids(artifact_set, tmp_path
 @pytest.fixture(scope="module")
 def shared_set(tmp_path_factory):
     out = tmp_path_factory.mktemp("shared") / "artifacts"
-    write_artifact_set(out, logs=False, levels=(("align", 0.05),))
+    write_artifact_set(out, levels=(("align", 0.05),))
     return out
+
+
+def _misplace(manifest, kind, branch, parent, how, root):
+    """Change one listed file of the manifest so it is not where it belongs."""
+    paths = manifest[kind][branch]
+    path = paths[parent]
+    if how == "absolute":
+        paths[parent] = str(root / path)
+    elif how == "dotdot":
+        head, tail = path.rsplit("/", 1)
+        paths[parent] = f"{head}/../{head.split('/')[1]}/{tail}"
+    elif how == "branch":
+        other = "zero1" if branch == "zero0" else "zero0"
+        paths[parent] = path.replace(f"{branch}/", f"{other}/", 1)
+    else:  # swap two parents
+        paths[parent], paths[parent - 1] = paths[parent - 1], paths[parent]
+
+
+def test_regression_D087_manifest_paths_are_confined_and_paired(shared_set):
+    """D-087: absolute, '..' and mispaired paths were followed.
+
+    Only the last directory was compared with the parent's name, so an
+    absolute path, one through '..', a file of another branch and logs in
+    reversed parent order (the pressure mispaired) were all accepted.
+    """
+    original = (shared_set / "artifacts.json").read_text()
+    cases = [
+        ("trajectories", "zero1", 0, "absolute"),
+        ("trajectories", "zero1", 1, "dotdot"),
+        ("trajectories", "zero1", 2, "branch"),
+        ("logs", "align+0.0500", 3, "swap"),
+        ("logs", "zero0", 0, "absolute"),
+    ]
+    try:
+        for kind, branch, parent, how in cases:
+            change = functools.partial(
+                _misplace, kind=kind, branch=branch, parent=parent, how=how
+            )
+            _rewrite(shared_set, functools.partial(change, root=shared_set))
+            with pytest.raises(
+                ValidationError, match=f"{kind} file .* '{re.escape(branch)}'"
+            ):
+                analyse(shared_set, windows=WINDOWS, k_fit=K_FIT)
+            (shared_set / "artifacts.json").write_text(original)
+    finally:
+        (shared_set / "artifacts.json").write_text(original)
+
+
+@given(
+    st.sampled_from(["trajectories", "logs"]),
+    st.sampled_from(["zero0", "zero1", "align+0.0500"]),
+    st.integers(0, 3),
+    st.sampled_from(["absolute", "dotdot", "branch", "swap"]),
+)
+@example("logs", "align+0.0500", 3, "swap")
+def test_analyse_refuses_any_file_out_of_its_place(shared_set, kind, branch, i, how):
+    original = (shared_set / "artifacts.json").read_text()
+    try:
+        _rewrite(shared_set, lambda m: _misplace(m, kind, branch, i, how, shared_set))
+        with pytest.raises(ValidationError, match=f"{kind} file"):
+            analyse(shared_set, windows=WINDOWS, k_fit=K_FIT)
+    finally:
+        (shared_set / "artifacts.json").write_text(original)
 
 
 def test_regression_D073_a_chain_length_the_files_do_not_have_is_refused(shared_set):

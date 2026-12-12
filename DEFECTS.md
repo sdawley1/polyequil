@@ -889,3 +889,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** no detection.json at all for the smallest accepted set.
 - **Regression test:** `test_regression_D086_two_parents_are_analysed_without_the_centred_s_q0` and the property test `test_one_diagnostic_never_aborts_the_others` (the repro, M = 2, pinned by `@example`), tests/test_artifact_response_analysis.py
 - **Fix:** the centred S_Q(0) is not scored below M = 3 (`conventions.S_Q_CENTRED_MIN_PARENTS`), and a diagnostic whose paired differences have exactly zero spread in some window is reported with the status `not_scored` and a reason naming the level and the windows; the other diagnostics are scored. `paired_detection` itself still refuses zero spread.
+
+## D-087 — analyse follows manifest paths out of the set and pairs logs by position only
+- **Found:** 2026-12-12, in the SWE review of the WP8 analysis (PR D, S5); never released
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_read_manifest`, `_ensembles`, `_pressure`)
+- **Symptom:** a trajectory was checked only by the name of its directory, and a log not at all: an absolute path, a path through '..', another branch's file in the same parent directory name, and logs listed in another parent order were all read, the last silently pairing each branch's pressure with another parent's.
+- **Repro:** the set of `write_artifact_set`, with `logs["align+0.0500"][2:4]` swapped in artifacts.json: `analyse` scored the pressure with parents 2 and 3 exchanged in one branch; `trajectories["zero1"][0]` made absolute or `"zero1/rep001/../rep001/traj.h5"` was accepted.
+- **Impact:** a wrongly paired score (the pressure) or files from outside the set, for a manifest not written by polyequil-artifacts; no released result.
+- **Regression test:** `test_regression_D087_manifest_paths_are_confined_and_paired` and the property test `test_analyse_refuses_any_file_out_of_its_place` (the swapped logs pinned by `@example`), tests/test_artifact_response_analysis.py
+- **Fix:** every trajectory and log path must be relative, free of '..', and start with the directories `<branch>/<parents[i]>`; checked with the manifest, before any file is read.
