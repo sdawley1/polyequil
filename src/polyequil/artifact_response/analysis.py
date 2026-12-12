@@ -235,8 +235,9 @@ def analyse(
     ValidationError
         If the manifest is missing or inconsistent as above (including a
         ``chain_length`` other than the files'), a window is invalid as
-        above, ``k_fit``, ``short_separation`` or ``z`` is out of range, a log has no thermo row in a window, or a branch's paired
-        differences have no spread.
+        above, ``k_fit``, ``short_separation`` or ``z`` is out of range, a
+        log has no thermo row in a window, or a branch's paired differences
+        have no spread.
     FormatError
         If a log has no thermo block or no ``time`` or ``press`` column.
 
