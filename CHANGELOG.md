@@ -33,7 +33,7 @@ version and date.
   k_theta <= 1.5; a cell's temperatures must be productions of its
   history; chi needs the plugin with a launcher or Kokkos/GPU flags; the
   wall-time estimate follows each command's options and timestep
-  (WP10, #PR).
+  (WP10, #49).
 - `polyequil.power_analysis` and the command `polyequil-power-analysis`: the
   dense continuation of the power analysis. Every finished production of a
   run set (any model; one temperature per invocation) is continued from its
