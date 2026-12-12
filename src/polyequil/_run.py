@@ -39,7 +39,7 @@ import numpy as np
 
 # ----- local -----
 from polyequil.conventions import RESPONSE_TEMPERATURE_TOLERANCE
-from polyequil.errors import ValidationError
+from polyequil.errors import FormatError, ValidationError
 
 # ============================================================
 # CONSTANTS
@@ -331,6 +331,45 @@ def finite_or_null(value: float, reason: str) -> tuple[float | None, str | None]
     if math.isinf(value):
         return None, f"{value:+}: {reason}"
     return float(value), None
+
+
+def from_finite_or_null(value: float | None, status: str | None) -> float:
+    """Return the statistic a pair written by :func:`finite_or_null` stands for.
+
+    Parameters
+    ----------
+    value : float | None
+        The recorded value: a number, or null for an infinity.
+    status : str | None
+        The recorded status: null for a number, ``"+inf: ..."`` or
+        ``"-inf: ..."`` for an infinity.
+
+    Returns
+    -------
+    float
+        ``value``, or the signed infinity the status names.
+
+    Raises
+    ------
+    FormatError
+        If the pair is not one :func:`finite_or_null` writes (a null without
+        a signed status, or a number with a status).
+
+    Examples
+    --------
+    >>> from_finite_or_null(2.5, None)
+    2.5
+    >>> from_finite_or_null(None, "-inf: zero standard error")
+    -inf
+    """
+    if value is not None and status is None:
+        return float(value)
+    sign = status.split(":", 1)[0] if value is None and status else ""
+    if sign not in ("+inf", "-inf"):
+        raise FormatError(
+            f"not a recorded statistic: value {value!r} with status {status!r}"
+        )
+    return float(sign)
 
 
 def lammps_command(
