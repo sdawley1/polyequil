@@ -48,6 +48,15 @@ from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
 from polyequil._run import read_json, write_json
+from polyequil.artifact_response._manifest import (
+    CONTROL,
+    LEVEL,
+    MANIFEST,
+    MANIFEST_SCHEMA,
+    REFERENCE,
+    ROLES,
+    branch_name,
+)
 from polyequil.conventions import (
     ARTIFACT_CONTROL,
     ARTIFACT_SHORT_SEPARATION,
@@ -86,10 +95,8 @@ from polyequil.trajectory import TIME_TOLERANCE_IN_STEPS, Trajectory
 # CONSTANTS
 # ============================================================
 
-MANIFEST = "artifacts.json"  # written by the run driver
-DETECTION = "detection.json"  # written by analyse
-MANIFEST_SCHEMA = 1
-ROLES = ("reference", "control", "level")
+DETECTION = "detection.json"  # written by analyse, beside the manifest
+DETECTION_SCHEMA = 1  # of DETECTION
 # the default of analyse and of polyequil-artifacts, which imports it from here
 SHORT_SEPARATION = ARTIFACT_SHORT_SEPARATION
 ALIASES = {"X_rho": "s0", "X_Q": "centred_s_q0"}
@@ -209,8 +216,9 @@ def analyse(
     """Score every diagnostic of a branched artifact set and write detection.json.
 
     Before computing anything, the manifest is checked: one reference
-    (``zero0``) and one control (``zero1``) branch, the levels named
-    ``f"{operator}{amplitude:+.4f}"``, every list of files in ``parents``
+    (``zero0``) and one control (``zero1``) branch, the levels named by
+    ``_manifest.branch_name`` (e.g. ``align+0.0250``), every list of files in
+    ``parents``
     order (the run directory and the HDF5 ``root_seed`` of file ``i`` are
     parent ``i``'s in every branch), one frame grid starting at t = 0 in
     every file, and finite numbers only. Each diagnostic is then averaged
@@ -339,7 +347,7 @@ def analyse(
     report["reported"] = {"mean_order_squared": order}
     if "logs" not in manifest:
         report["not_scored"]["pressure"] = NO_PRESSURE
-    _write_strict(root / DETECTION, report)
+    _write_report(root / DETECTION, report)
     return report
 
 
@@ -621,14 +629,14 @@ def _roles(
         if role not in ROLES:
             raise ValidationError(f"branch {name!r} has an unknown role {role!r}")
         found[role].append(str(name))
-        if role != "level":
+        if role != LEVEL:
             continue
         operator, amplitude = str(branch.get("operator")), _amplitude(branch)
-        expected = f"{operator}{amplitude:+.4f}"
+        expected = branch_name(operator, amplitude)
         if name != expected:
             raise ValidationError(f"branch {name!r} should be named {expected!r}")
         levels.setdefault(operator, []).append((float(amplitude), expected))
-    for role in ("reference", "control"):
+    for role in (REFERENCE, CONTROL):
         if len(found[role]) != 1:
             raise ValidationError(
                 f"the manifest needs exactly one {role} branch, found {found[role]}"
@@ -636,8 +644,8 @@ def _roles(
     if not levels:
         raise ValidationError("the manifest has no artifact level")
     return (
-        found["reference"][0],
-        found["control"][0],
+        found[REFERENCE][0],
+        found[CONTROL][0],
         {operator: sorted(entries) for operator, entries in levels.items()},
     )
 
@@ -878,7 +886,7 @@ def _report(
 ) -> dict[str, Any]:
     """Return the parts of detection.json that do not depend on the scores."""
     return {
-        "schema": MANIFEST_SCHEMA,
+        "schema": DETECTION_SCHEMA,
         "manifest": str(root / MANIFEST),
         "set": manifest.get("set"),
         "model": manifest.get("model"),
@@ -1031,12 +1039,12 @@ def _diagnostic_report(
     }
 
 
-def _write_strict(path: Path, report: Mapping[str, Any]) -> None:
-    """Write the report with write_json once it is known to be standard JSON."""
-    found = _non_finite(report)  # write_json would write NaN (D-070)
-    if found is not None:
-        raise ValidationError(f"{path} would hold {found}")
-    write_json(path, dict(report))
+def _write_report(path: Path, report: Mapping[str, Any]) -> None:
+    """Write the report as strict JSON; a refusal names the non-finite number."""
+    try:
+        write_json(path, dict(report), strict=True)  # the one strict writer (D-070)
+    except ValidationError:
+        raise ValidationError(f"{path} would hold {_non_finite(report)}") from None
 
 
 def _print_lambda_star(report: Mapping[str, Any]) -> None:

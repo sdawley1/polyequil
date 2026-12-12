@@ -20,7 +20,7 @@ from polyequil.artifact_response.analysis import (
     _mean_order_squared,
     _mean_order_squared_error,
     _score_diagnostic,
-    _write_strict,
+    _write_report,
     analyse,
     main_analyse,
     paired_detection,
@@ -334,7 +334,7 @@ def test_regression_D091_errors_name_the_bad_value(tmp_path):
     with pytest.raises(ValidationError, match=r"starts at t = 0\.1"):
         _check_grid(late, late, 1e-8)
     with pytest.raises(ValidationError, match=r"nan at /operators/align/1"):
-        _write_strict(tmp_path / "x.json", {"operators": {"align": [0.0, np.nan]}})
+        _write_report(tmp_path / "x.json", {"operators": {"align": [0.0, np.nan]}})
     assert not (tmp_path / "x.json").exists()
 
 
@@ -409,6 +409,7 @@ def test_analyse_writes_every_diagnostic_as_strict_json(artifact_set):
     report = analyse(out, windows=WINDOWS, k_fit=K_FIT)
     written = _strict((out / "detection.json").read_text())
     assert written == _strict(json.dumps(report))
+    assert written["schema"] == analysis.DETECTION_SCHEMA
     assert written["parents"] == manifest["parents"]
     assert written["windows"] == [list(w) for w in WINDOWS]
     assert written["retained"] == manifest["retained"]
