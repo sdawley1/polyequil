@@ -505,3 +505,12 @@ finite_or_not = st.floats(-1e3, 1e3) | st.sampled_from([np.nan, np.inf, -np.inf]
 not_numbers = st.sampled_from(["np.float64(0.0)", "abc", "1.0.0", "--"]) | st.text(
     alphabet="xyz()_@", min_size=1, max_size=6
 )
+
+
+@st.composite
+def sensitivity_samples(draw: st.DrawFn) -> tuple[np.ndarray, int]:
+    """S0 samples of a k_fit scan, (T, M, K), T <= 2, M in 2..6, K in 2..4,
+    and a reference column."""
+    t, m, k = draw(st.integers(1, 2)), draw(st.integers(2, 6)), draw(st.integers(2, 4))
+    s0 = draw(hnp.arrays(np.float64, (t, m, k), elements=finite))
+    return s0, draw(st.integers(0, k - 1))

@@ -250,6 +250,16 @@ SMALL_K_SCAN: str = (
     "the shells at the largest; k_fit strictly increasing, each adding at least "
     "one shell; each row equals the fit at that k_fit alone"
 )
+SMALL_K_SENSITIVITY: str = (
+    "shift(k_fit) = mean over replicas of S0_i(k_fit) - S0_i(k_ref), with the "
+    "paired standard error std(ddof 1) / sqrt M of those differences "
+    "(PAIRED_ESTIMATE: the fits of one replica share its shells); k_ref the "
+    "smallest k_fit unless another is named, the fit least biased by terms "
+    "beyond k^2; significant where |shift| exceeds the two-sided t_(M-1) "
+    "quantile at DETECTION_Z (POWER_ANALYSIS) times that error; spread = max - "
+    "min over k_fit of the mean S0, descriptive only: a range over correlated "
+    "fits grows with noise and has no error bar"
+)
 
 # ----- equilibrium indices (k_B = 1, LJ units) -----
 DENSITY_INDEX: str = "X_rho = S0 / (rho T kappa_T) - 1"

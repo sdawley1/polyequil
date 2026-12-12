@@ -20,7 +20,9 @@ Sam Dawley
 
 # ----- standard library -----
 import itertools
+import math
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 # ----- third party -----
@@ -28,10 +30,19 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
+from polyequil._arrays import frozen_array
 from polyequil.configuration import ChainConfiguration
-from polyequil.conventions import SMALL_K_FORM, SMALL_K_SCAN, SMALL_K_WEIGHTS
+from polyequil.conventions import (
+    SMALL_K_FORM,
+    SMALL_K_SCAN,
+    SMALL_K_SENSITIVITY,
+    SMALL_K_WEIGHTS,
+)
+from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
+from polyequil.indices import Estimate, paired_estimate
 from polyequil.observables.window import window_mean
+from polyequil.power_analysis.estimate import critical_value
 from polyequil.results import ObservableResult, SeparableAxes
 from polyequil.trajectory import WindowData
 
@@ -39,8 +50,154 @@ from polyequil.trajectory import WindowData
 # CONSTANTS
 # ============================================================
 
+FloatArray = NDArray[np.float64]
+BoolArray = NDArray[np.bool_]
+
 PARAMETERS: tuple[str, str] = ("S0", "a")
 K_FIT_RELATIVE_SLACK: float = 1e-12
+
+# ============================================================
+# TYPES
+# ============================================================
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SmallKSensitivity:
+    """How S0 moves with k_fit, returned by :func:`small_k_sensitivity`.
+
+    ``T`` is the number of time slices and ``K`` of k_fit. Arrays are stored
+    as read-only copies; results compare equal field by field (NaN equal to
+    NaN).
+
+    Parameters
+    ----------
+    k_fit : ArrayLike
+        The k_fit of the scan, (K,), in 1/sigma.
+    s0 : Estimate
+        S0 at each k_fit, (T, K): the mean over replicas and its standard
+        error ``std(ddof=1) / sqrt M``.
+    shift : Estimate
+        (T, K): the mean over replicas of ``S0_i(k_fit) - S0_i(k_ref)`` and
+        its paired standard error (``conventions.SMALL_K_SENSITIVITY``);
+        exactly (0, 0) at the reference.
+    significant : ArrayLike
+        Bool (T, K): where ``abs(shift)`` exceeds ``critical_value`` times its
+        error. A shift that grows with k_fit is a term beyond k^2.
+    spread : ArrayLike
+        (T,): max - min over k_fit of the mean S0. Descriptive only: a range
+        over correlated fits grows with noise and has no error bar; judge each
+        k_fit by ``shift``.
+    reference : int
+        Index of k_ref in ``k_fit``.
+    replica_count : int
+        M, at least 2.
+    critical_value : float
+        t_c, the two-sided t_(M-1) quantile at ``DETECTION_Z``.
+    convention : str
+        ``conventions.SMALL_K_SENSITIVITY``.
+
+    Raises
+    ------
+    ValidationError
+        If a field has the wrong type or shape, ``reference`` is not in
+        [0, K), ``replica_count`` is below 2, ``critical_value`` is not
+        positive and finite, or ``convention`` is empty.
+
+    Examples
+    --------
+    Built by :func:`small_k_sensitivity`; by hand, one slice and two k_fit:
+
+    >>> from polyequil.indices import Estimate
+    >>> from polyequil.observables.extrapolation import SmallKSensitivity
+    >>> result = SmallKSensitivity(
+    ...     k_fit=[0.7, 1.0],
+    ...     s0=Estimate([[2.0, 2.5]], [[0.5, 0.5]]),
+    ...     shift=Estimate([[0.0, 0.5]], [[0.0, 0.1]]),
+    ...     significant=[[False, True]],
+    ...     spread=[0.5],
+    ...     reference=0,
+    ...     replica_count=16,
+    ...     critical_value=3.586,
+    ...     convention="by hand",
+    ... )
+    >>> result.significant.tolist()
+    [[False, True]]
+    """
+
+    k_fit: FloatArray
+    s0: Estimate
+    shift: Estimate
+    significant: BoolArray
+    spread: FloatArray
+    reference: int
+    replica_count: int
+    critical_value: float
+    convention: str
+
+    def __post_init__(self) -> None:
+        k_fit = frozen_array(self.k_fit, name="k_fit", dtype=np.float64, shape=(None,))
+        object.__setattr__(self, "k_fit", k_fit)
+        for name in ("s0", "shift"):
+            estimate = getattr(self, name)
+            if not isinstance(estimate, Estimate) or estimate.value.ndim != 2:
+                raise ValidationError(
+                    f"{name} must be a 2-D Estimate, got {estimate!r}"
+                )
+        shape = self.s0.value.shape
+        if shape[1] != k_fit.size or self.shift.value.shape != shape:
+            raise ValidationError(
+                f"s0 {shape} and shift {self.shift.value.shape} must both be "
+                f"(T, {k_fit.size})"
+            )
+        for name, dtype, wanted in (
+            ("significant", np.bool_, shape),
+            ("spread", np.float64, shape[:1]),
+        ):
+            array = frozen_array(
+                getattr(self, name), name=name, dtype=dtype, shape=wanted
+            )
+            object.__setattr__(self, name, array)
+        _check_sensitivity_scalars(
+            self.reference, k_fit.size, self.replica_count, self.critical_value
+        )
+        if not isinstance(self.convention, str) or not self.convention:
+            raise ValidationError(
+                f"convention must be a non-empty str, got {self.convention!r}"
+            )
+
+    def __eq__(self, other: object) -> bool:
+        """Return whether every field is equal, NaN matching NaN."""
+        if not isinstance(other, SmallKSensitivity):
+            return NotImplemented
+        return bool(
+            np.array_equal(self.k_fit, other.k_fit)
+            and self.s0 == other.s0
+            and self.shift == other.shift
+            and np.array_equal(self.significant, other.significant)
+            and np.array_equal(self.spread, other.spread, equal_nan=True)
+            and (self.reference, self.replica_count, self.convention)
+            == (other.reference, other.replica_count, other.convention)
+            and self.critical_value == other.critical_value
+        )
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Rebuild through the constructor so arrays come back read-only."""
+        return (type(self), tuple(getattr(self, name) for name in _SENSITIVITY_FIELDS))
+
+
+_SENSITIVITY_FIELDS: tuple[str, ...] = (
+    "k_fit",
+    "s0",
+    "shift",
+    "significant",
+    "spread",
+    "reference",
+    "replica_count",
+    "critical_value",
+    "convention",
+)
 
 # ============================================================
 # PUBLIC API
@@ -309,6 +466,86 @@ def small_k_scan(
     )
 
 
+def small_k_sensitivity(
+    result: TimeResolvedResult, *, reference: int = 0
+) -> SmallKSensitivity:
+    """Return how S0 moves with k_fit, judged by paired per-replica shifts.
+
+    The fits of one replica share its shells, so S0 at two k_fit are strongly
+    correlated and their difference is far better determined than either. If
+    S0 + a k^2 holds over the range every fit is unbiased and the shifts are
+    zero within their paired errors; a k^4 term shows as a shift that grows
+    with k_fit (``conventions.SMALL_K_SENSITIVITY``). The default reference is
+    the smallest k_fit: fewest shells, so the noisiest fit but the least
+    biased.
+
+    Parameters
+    ----------
+    result : TimeResolvedResult
+        :func:`small_k_scan` over replicas with ``retain_samples=True``
+        (``TrajectoryEnsemble.evaluate`` or ``evaluate_windows``): samples
+        (T, M, K, 2) on axes ``k_fit`` and ``parameter``.
+    reference : int, optional
+        Index of k_ref among the k_fit; default 0, the smallest.
+
+    Returns
+    -------
+    SmallKSensitivity
+        S0 with its across-replica error, the paired shift from k_ref with
+        its error, where the shift is significant at ``DETECTION_Z``, and the
+        descriptive spread, per time slice and k_fit.
+
+    Raises
+    ------
+    ValidationError
+        If ``result`` is not a ``TimeResolvedResult``, has no samples, is
+        not on axes ``("k_fit", "parameter")`` with two parameters, has fewer
+        than two replicas or a non-finite sample, or ``reference`` is not an
+        int (a bool is refused) in [0, K).
+
+    Examples
+    --------
+    Three replicas whose S0 rises by exactly 0.5 from the first k_fit to the
+    second: a shift with zero paired error, so it is significant:
+
+    >>> import numpy as np
+    >>> from polyequil.ensemble import TimeResolvedResult
+    >>> from polyequil.observables.extrapolation import small_k_sensitivity
+    >>> from polyequil.results import SeparableAxes
+    >>> s0 = np.array([[[1.0, 1.5], [2.0, 2.5], [3.0, 3.5]]])  # (T, M, K)
+    >>> samples = np.stack([s0, np.ones_like(s0)], axis=-1)
+    >>> axes = SeparableAxes((("k_fit", [0.7, 1.0]), ("parameter", [0.0, 1.0])))
+    >>> sd = samples.std(axis=1, ddof=1)
+    >>> result = TimeResolvedResult(
+    ...     "frame", [0.0], samples.mean(1), sd, sd / 3**0.5, 3, axes, {}, samples
+    ... )
+    >>> got = small_k_sensitivity(result)
+    >>> got.shift.value.tolist(), got.significant.tolist()
+    ([[0.0, 0.5]], [[False, True]])
+    """
+    s0, k_fit = _scan_samples(result)
+    count = k_fit.size
+    _check_reference(reference, count)
+    m = s0.shape[1]
+    s0_estimate = Estimate(s0.mean(axis=1), s0.std(axis=1, ddof=1) / math.sqrt(m))
+    shift = paired_estimate(s0, np.repeat(s0[:, :, [reference]], count, axis=2))
+    t_c = critical_value(m)
+    significant = np.asarray(np.abs(shift.value) > t_c * shift.error, dtype=np.bool_)
+    assert not significant[:, reference].any(), "the reference never moves"
+    spread = np.asarray(s0_estimate.value.max(axis=1) - s0_estimate.value.min(axis=1))
+    return SmallKSensitivity(
+        k_fit=k_fit,
+        s0=s0_estimate,
+        shift=shift,
+        significant=significant,
+        spread=spread,
+        reference=int(reference),
+        replica_count=m,
+        critical_value=t_c,
+        convention=SMALL_K_SENSITIVITY,
+    )
+
+
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
@@ -388,3 +625,60 @@ def _checked_k_fits(k_fits: Sequence[float]) -> list[float]:
                 f"k_fits must be strictly increasing, got {before} then {after}"
             )
     return fits
+
+
+def _scan_samples(
+    result: TimeResolvedResult,
+) -> tuple[FloatArray, FloatArray]:
+    """Return the S0 samples (T, M, K) and the k_fit of a scan result."""
+    if not isinstance(result, TimeResolvedResult):
+        raise ValidationError(
+            f"result must be a TimeResolvedResult, got {type(result).__name__}"
+        )
+    if result.samples is None:
+        raise ValidationError(
+            "result has no samples; evaluate with retain_samples=True"
+        )
+    axes = result.coordinates
+    names = axes.names() if isinstance(axes, SeparableAxes) else None
+    if (
+        not isinstance(axes, SeparableAxes)
+        or names != ("k_fit", "parameter")
+        or axes.axes[1][1].size != 2
+    ):
+        raise ValidationError(
+            f"result must be a small_k_scan on axes ('k_fit', 'parameter') with "
+            f"two parameters, got axes {names}"
+        )
+    if result.replica_count < 2:
+        raise ValidationError(
+            f"the sensitivity needs at least two replicas, got {result.replica_count}"
+        )
+    samples = np.asarray(result.samples, dtype=np.float64)
+    if not np.all(np.isfinite(samples)):
+        raise ValidationError("result samples must be finite")
+    s0: FloatArray = samples[..., 0]
+    return s0, np.asarray(axes.axes[0][1], dtype=np.float64)
+
+
+def _check_sensitivity_scalars(
+    reference: int, count: int, replica_count: int, t_c: float
+) -> None:
+    """Refuse a bad reference, replica count, or critical value."""
+    _check_reference(reference, count)
+    if isinstance(replica_count, bool) or not isinstance(replica_count, int):
+        raise ValidationError(f"replica_count must be an int, got {replica_count!r}")
+    if replica_count < 2:
+        raise ValidationError(f"replica_count must be at least 2, got {replica_count}")
+    if not isinstance(t_c, float) or not math.isfinite(t_c) or t_c <= 0:
+        raise ValidationError(
+            f"critical_value must be positive and finite, got {t_c!r}"
+        )
+
+
+def _check_reference(reference: int, count: int) -> None:
+    """Refuse a reference that is not an int in [0, count)."""
+    if isinstance(reference, bool) or not isinstance(reference, int | np.integer):
+        raise ValidationError(f"reference must be an int, got {reference!r}")
+    if not 0 <= reference < count:
+        raise ValidationError(f"reference {reference} is not in [0, {count})")

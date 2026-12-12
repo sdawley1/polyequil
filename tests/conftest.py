@@ -489,28 +489,41 @@ def complex_ar1_tau(r: float, theta: float) -> float:
     return float(0.5 + (c / (1.0 - c)).real)
 
 
-def time_resolved(samples: np.ndarray, times: np.ndarray) -> Any:
-    """A frame ``TimeResolvedResult`` that retained ``samples`` (T, M, ...)."""
+def time_resolved(
+    samples: np.ndarray,
+    times: np.ndarray,
+    *,
+    kind: str = "frame",
+    coordinates: Any = None,
+    metadata: dict[str, Any] | None = None,
+) -> Any:
+    """A ``TimeResolvedResult`` that retained ``samples`` (T, M, ...).
+
+    By default a frame result on axes ``axis0, axis1, ...`` with synthetic
+    metadata; ``kind="window"`` needs ``times`` of shape (T, 2).
+    """
     from polyequil.ensemble import TimeResolvedResult
     from polyequil.results import SeparableAxes
 
     samples = np.asarray(samples, dtype=np.float64)
-    axes = SeparableAxes(
-        tuple(
-            (f"axis{i}", np.arange(float(m))) for i, m in enumerate(samples.shape[2:])
+    if coordinates is None:
+        coordinates = SeparableAxes(
+            tuple(
+                (f"axis{i}", np.arange(float(m)))
+                for i, m in enumerate(samples.shape[2:])
+            )
         )
-    )
     count = samples.shape[1]
     sd = samples.std(axis=1, ddof=1) if count > 1 else None
     return TimeResolvedResult(
-        kind="frame",
+        kind=kind,
         times=times,
         mean=samples.mean(axis=1),
         standard_deviation=sd,
         standard_error=None if sd is None else sd / np.sqrt(count),
         replica_count=count,
-        coordinates=axes,
-        metadata={"observable": "synthetic"},
+        coordinates=coordinates,
+        metadata={"observable": "synthetic"} if metadata is None else metadata,
         samples=samples,
     )
 

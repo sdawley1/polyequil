@@ -1,4 +1,6 @@
+import dataclasses
 import functools
+import pickle
 
 import numpy as np
 import pytest
@@ -6,23 +8,29 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
+from polyequil.conventions import SMALL_K_SENSITIVITY
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
+from polyequil.indices import Estimate
 from polyequil.observables.extrapolation import (
+    SmallKSensitivity,
     fit_small_k,
     small_k_limit,
     small_k_scan,
+    small_k_sensitivity,
 )
 from polyequil.observables.structure import (
     orientational_structure_factor,
     structure_factor,
 )
 from polyequil.observables.window import window_mean
+from polyequil.power_analysis.estimate import critical_value
 from polyequil.reciprocal import reciprocal_shells
-from polyequil.results import ObservableResult
+from polyequil.results import ObservableResult, SeparableAxes
 from polyequil.trajectory import Trajectory
 from tests import observable_fixtures as fx
-from tests.conftest import chain_frame
+from tests.conftest import chain_frame, time_resolved
+from tests.strategies import sensitivity_samples
 
 CONFIG = chain_frame(0, box_length=20.0)
 K_FIT = 1.2  # L = 20 -> k_min = 0.314: about a dozen shells
@@ -281,3 +289,159 @@ def test_scan_refuses_k_fit_and_k_max_and_non_frames():
         _scan(k_max=2.0)
     with pytest.raises(ValidationError, match="cannot fit"):
         _scan(object())
+
+
+# ----- small_k_sensitivity -----
+
+HAND_S0 = np.array([[[1.0, 1.5, 2.5], [2.0, 2.5, 3.0], [3.0, 3.5, 5.0]]])
+
+
+def _scan_result(s0, k_fits=None, slopes=None):
+    """A frame result of small_k_scan values: S0 samples (T, M, K)."""
+    s0 = np.asarray(s0, dtype=np.float64)
+    k_fits = np.linspace(0.7, 1.5, s0.shape[2]) if k_fits is None else k_fits
+    slopes = np.full(s0.shape, 1.3) if slopes is None else slopes
+    axes = SeparableAxes((("k_fit", k_fits), ("parameter", np.arange(2.0))))
+    samples = np.stack([s0, slopes], axis=-1)
+    return time_resolved(samples, np.arange(float(s0.shape[0])), coordinates=axes)
+
+
+def test_sensitivity_hand_case():
+    got = small_k_sensitivity(_scan_result(HAND_S0))
+    root3 = np.sqrt(3.0)
+    np.testing.assert_allclose(got.s0.value, [[2.0, 2.5, 3.5]], rtol=1e-12)
+    np.testing.assert_allclose(
+        got.s0.error, [[1 / root3, 1 / root3, 0.7637626158259734]], rtol=1e-12
+    )
+    np.testing.assert_allclose(got.shift.value, [[0.0, 0.5, 1.5]], rtol=1e-12)
+    np.testing.assert_allclose(
+        got.shift.error, [[0.0, 0.0, 0.28867513459481287]], rtol=1e-12, atol=1e-15
+    )
+    assert got.critical_value == critical_value(3)
+    np.testing.assert_allclose(got.critical_value, 19.2067, rtol=1e-4)
+    assert got.significant.tolist() == [[False, True, False]]
+    np.testing.assert_allclose(got.spread, [1.5], rtol=1e-12)
+    assert (got.reference, got.replica_count) == (0, 3)
+    assert got.convention == SMALL_K_SENSITIVITY
+    np.testing.assert_array_equal(got.k_fit, [0.7, 1.1, 1.5])
+    other = small_k_sensitivity(_scan_result(HAND_S0), reference=2)
+    np.testing.assert_allclose(other.shift.value, [[-1.5, -1.0, 0.0]], rtol=1e-12)
+
+
+def _noisy_scans(quartic):
+    """M = 16 replicas of small_k_scan on quadratic_shells with T6 noise."""
+    rows = [
+        _scan(rng=np.random.default_rng(r), quartic=quartic).values for r in range(16)
+    ]
+    samples = np.array(rows)[None]  # (1, 16, K, 2)
+    axes = SeparableAxes((("k_fit", K_FITS), ("parameter", np.arange(2.0))))
+    return time_resolved(samples, np.array([0.0]), coordinates=axes)
+
+
+def test_sensitivity_flags_a_quartic_term_and_nothing_without_it():
+    """T6 noise, M = 16: the threshold t_c(16) = 3.586 comes from the sample size."""
+    clean = small_k_sensitivity(_noisy_scans(0.0))
+    assert not clean.significant.any()
+    biased = small_k_sensitivity(_noisy_scans(5.0))
+    assert biased.significant[0, -1]
+    assert biased.shift.value[0, -1] < 0
+
+
+def test_sensitivity_through_the_ensemble(ex_files):
+    result = TrajectoryEnsemble(ex_files).evaluate(
+        small_k_scan,
+        times=[1000.0, 5000.0],
+        frame_observable=structure_factor,
+        k_fits=[0.7, 1.0, 1.5],
+        retain_samples=True,
+    )
+    got = small_k_sensitivity(result)
+    assert got.s0.value.shape == got.shift.value.shape == (2, 3)
+    assert got.spread.shape == (2,) and got.replica_count == 3
+    s0 = result.samples[..., 0]
+    np.testing.assert_allclose(got.s0.value, s0.mean(axis=1), rtol=1e-12)
+    np.testing.assert_allclose(
+        got.s0.error, s0.std(axis=1, ddof=1) / np.sqrt(3), rtol=1e-12
+    )
+
+
+@given(sensitivity_samples(), st.sampled_from([0.5, 2.0, 4.0, 1024.0]))
+@example((HAND_S0, 0), 2.0)
+def test_sensitivity_properties(case, constant):
+    s0, reference = case
+    got = small_k_sensitivity(_scan_result(s0), reference=reference)
+    assert np.all(got.shift.value[:, reference] == 0.0)
+    assert np.all(got.shift.error[:, reference] == 0.0)
+    assert not got.significant[:, reference].any()
+    scale = 1.0 + np.abs(s0).max() + constant
+    moved = s0.copy()
+    moved[:, 0, :] += constant
+    shifted = small_k_sensitivity(_scan_result(moved), reference=reference)
+    np.testing.assert_allclose(
+        shifted.shift.value, got.shift.value, rtol=1e-9, atol=1e-9 * scale
+    )
+    other = (reference + 1) % s0.shape[2]
+    swapped = small_k_sensitivity(_scan_result(s0), reference=other)
+    assert np.array_equal(swapped.shift.value[:, reference], -got.shift.value[:, other])
+    assert np.array_equal(swapped.shift.error[:, reference], got.shift.error[:, other])
+    permuted = small_k_sensitivity(_scan_result(s0[:, ::-1]), reference=reference)
+    for name in ("s0", "shift"):
+        mine, theirs = getattr(got, name), getattr(permuted, name)
+        np.testing.assert_allclose(
+            theirs.value, mine.value, rtol=1e-9, atol=1e-9 * scale
+        )
+        np.testing.assert_allclose(
+            theirs.error, mine.error, rtol=1e-9, atol=1e-9 * scale
+        )
+
+
+def _limit_result():
+    samples = np.ones((1, 3, 2))
+    axes = SeparableAxes((("parameter", np.arange(2.0)),))
+    return time_resolved(samples, np.array([0.0]), coordinates=axes)
+
+
+def _without_samples():
+    result = _scan_result(HAND_S0)
+    return dataclasses.replace(result, samples=None)
+
+
+def _with_nan():
+    s0 = HAND_S0.copy()
+    s0[0, 1, 2] = np.nan
+    return _scan_result(s0)
+
+
+@pytest.mark.parametrize(
+    ("result", "reference", "match"),
+    [
+        (HAND_S0, 0, "TimeResolvedResult"),
+        (_without_samples(), 0, "retain_samples"),
+        (_scan_result(HAND_S0[:, :1]), 0, "at least two replicas"),
+        (_limit_result(), 0, "k_fit"),
+        (_scan_result(HAND_S0), 3, "reference"),
+        (_scan_result(HAND_S0), True, "reference"),
+        (_with_nan(), 0, "finite"),
+    ],
+)
+def test_sensitivity_refuses_bad_input(result, reference, match):
+    with pytest.raises(ValidationError, match=match):
+        small_k_sensitivity(result, reference=reference)
+
+
+def test_sensitivity_type_checks_compares_and_pickles():
+    got = small_k_sensitivity(_scan_result(HAND_S0))
+    fields = {name: getattr(got, name) for name in SmallKSensitivity.__slots__}
+    with pytest.raises(ValidationError, match="spread"):
+        SmallKSensitivity(**{**fields, "spread": np.zeros(2)})
+    with pytest.raises(ValidationError, match="significant"):
+        SmallKSensitivity(**{**fields, "significant": np.zeros((1, 2), bool)})
+    with pytest.raises(ValidationError, match="shift"):
+        SmallKSensitivity(**{**fields, "shift": Estimate(np.zeros((2, 3)), 0.0)})
+    with pytest.raises(ValidationError, match="reference"):
+        SmallKSensitivity(**{**fields, "reference": 3})
+    assert got == small_k_sensitivity(_scan_result(HAND_S0))
+    assert got != small_k_sensitivity(_scan_result(HAND_S0), reference=1)
+    back = pickle.loads(pickle.dumps(got))
+    assert back == got and not back.spread.flags.writeable
+    assert not back.significant.flags.writeable
