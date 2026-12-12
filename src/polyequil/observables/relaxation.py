@@ -659,7 +659,9 @@ def rouse_end_to_end_autocorrelation(
     assert math.isclose(total, n_beads * (n_beads - 1) / 2, rel_tol=1e-9), "weights"
     with np.errstate(over="ignore"):  # t / tau_R beyond the float range: C = 0
         decay = np.exp(-np.multiply.outer(t / value, rates))
-    return np.asarray(decay @ weights / total, dtype=np.float64)
+    curve = np.asarray(decay @ weights / total, dtype=np.float64)
+    # D-207: C_ee(0) = 1 exactly, and rounding never takes C_ee above 1
+    return np.where(t == 0.0, 1.0, np.minimum(curve, 1.0))
 
 
 def relaxation_time_scaling(

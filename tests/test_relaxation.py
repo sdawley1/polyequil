@@ -709,13 +709,27 @@ def test_two_beads_are_one_exponential_and_long_chains_the_continuum():
     st.floats(0.0, 5.0, allow_subnormal=False),
 )
 @example(2, 1.0, 0.0)
+@example(69, 0.0, 0.0)
+@example(132, 1.086972351315089e-67, 0.0)
 def test_rouse_curve_is_a_decreasing_fraction(n_beads, x, dx):
     values = rouse_end_to_end_autocorrelation(
         [0.0, x, x + dx], tau_rouse=1.0, n_beads=n_beads
     )
     np.testing.assert_allclose(values[0], 1.0, rtol=1e-12)
     assert np.all(values > 0.0) and np.all(values <= 1.0 + 1e-12)
-    assert values[2] <= values[1] <= values[0] * (1 + 1e-12)
+    assert values[2] <= values[1] * (1 + 1e-12) and values[1] <= values[0]
+
+
+def test_regression_D207_rouse_curve_is_exactly_one_at_zero_lag():
+    # D-207: the matrix product rounded C_ee(0) to 1 - 3e-16 for many N, and
+    # differently per row on some BLAS builds, so equal lags were not equal
+    for n_beads in (8, 69, 200):
+        values = rouse_end_to_end_autocorrelation(
+            [0.0, 0.0, 0.5, 0.0], tau_rouse=1.0, n_beads=n_beads
+        )
+        assert values[0] == values[1] == values[3] == 1.0
+    tiny = rouse_end_to_end_autocorrelation([1e-67], tau_rouse=1.0, n_beads=132)
+    assert tiny[0] <= 1.0
 
 
 @pytest.mark.parametrize(
