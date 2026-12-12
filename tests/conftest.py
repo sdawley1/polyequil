@@ -2,6 +2,7 @@
 
 import ast
 import json
+import math
 import re
 import shutil
 import signal
@@ -1150,3 +1151,121 @@ def fake_sbatch(directory: Path) -> Path:
         )
         path.chmod(0o755)
     return directory
+
+
+# ----- dense power-analysis sets (WP9) -----
+
+POWER_DUMP_STEPS = 50  # steps between frames: 0.5 tau at dt = 0.01
+POWER_THERMO_STEPS = 100  # steps between thermo lines: 1 tau
+
+
+def ar1_bond_frames(
+    topology: ChainTopology,
+    box: Box,
+    rng: np.random.Generator,
+    *,
+    n_frames: int,
+    phi: float,
+    stride: int = POWER_DUMP_STEPS,
+) -> list[ChainConfiguration]:
+    """Return frames whose bonds and chain starts are stationary Gaussian AR(1).
+
+    Every bond vector (and every chain's first bead) is ``b_t = phi b_(t-1)
+    + sqrt(1 - phi^2) e_t`` with unit-variance Gaussian components, so any
+    quadratic function of the bonds (R_g^2, the MSID, the order tensor of
+    unnormalised bonds) has rho_j = phi^(2j) and tau_int / spacing = (1 +
+    phi^2) / (2 (1 - phi^2)) exactly (the square of a Gaussian AR(1)). No
+    velocities.
+    """
+    n = topology.n_beads
+    starts = topology.chain_starts[topology.chain_id] == np.arange(n)
+    bonds = rng.normal(size=(n, 3))
+    frames = []
+    for k in range(n_frames):
+        if k:
+            bonds = phi * bonds + math.sqrt(1.0 - phi * phi) * rng.normal(size=(n, 3))
+        steps = bonds.copy()
+        steps[starts] += box.lo + box.lengths / 2.0
+        walked = np.cumsum(steps, axis=0)
+        first = topology.chain_starts[topology.chain_id]
+        unwrapped = walked - walked[first] + steps[first]
+        frames.append(frame_from_unwrapped(unwrapped, topology, box, step=k * stride))
+    return frames
+
+
+def write_power_set(
+    set_dir: Path,
+    *,
+    replicas: int = 4,
+    n_frames: int = 41,
+    phi: float | None = None,
+    velocities: bool = False,
+    temperature: str | None = None,
+    chain_lengths: tuple[int, ...] = (6, 6, 6),
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Write a set as polyequil-power-analysis leaves it, without LAMMPS.
+
+    One continuation per replica, rep<NNN>/[<temperature>/]power_analysis/,
+    with an HDF5 of ``n_frames`` frames every POWER_DUMP_STEPS steps at dt =
+    0.01 (0.5 tau; random walks, or :func:`ar1_bond_frames` with ``phi``)
+    keeping root_seed 1000 + i, and a log.lammps of Gaussian pressures
+    (mean 5, sd 0.3) every POWER_THERMO_STEPS steps; and the manifest
+    power_analysis.json (schema 1, the fields of the driver's ``_record``)
+    in <set>/power_analysis[/<temperature>]. Returns the manifest plus
+    ``out``, the manifest's directory, and ``pressure``, (rows, M).
+    """
+    rng = np.random.default_rng(seed)
+    label = [temperature] if temperature else []
+    out = set_dir.joinpath("power_analysis", *label)
+    out.mkdir(parents=True)
+    topology = linear_chains(chain_lengths)
+    box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
+    nsteps = POWER_DUMP_STEPS * (n_frames - 1)
+    thermo = np.arange(0, nsteps + 1, POWER_THERMO_STEPS)
+    pressure = rng.normal(5.0, 0.3, (thermo.size, replicas))
+    trajectories, logs, parents = [], [], []
+    for i in range(replicas):
+        run = set_dir.joinpath(f"rep{i:03d}", *label, "power_analysis")
+        run.mkdir(parents=True)
+        path = run / f"{set_dir.name}_rep{i:03d}_power_analysis.h5"
+        if phi is None:
+            write_trajectory(
+                path,
+                chain_lengths=chain_lengths,
+                n_frames=n_frames,
+                seed=seed + i,
+                root_seed=1000 + i,
+                stride=POWER_DUMP_STEPS,
+                velocities=velocities,
+            )
+        else:
+            frames = ar1_bond_frames(topology, box, rng, n_frames=n_frames, phi=phi)
+            attrs = {"dt": 0.01, "root_seed": 1000 + i}
+            with TrajectoryWriter(path, topology, attrs) as w:
+                for frame in frames:
+                    w.append(frame)
+        rows = "".join(
+            f"{s} {0.01 * s:.2f} 1.0 {float(p)!r}\n"
+            for s, p in zip(thermo, pressure[:, i], strict=True)
+        )
+        (run / "log.lammps").write_text(
+            "LAMMPS (fake)\nStep Time Temp Press\n" + rows + "Loop time of 1\n"
+        )
+        trajectories.append(path.relative_to(set_dir).as_posix())
+        logs.append((run / "log.lammps").relative_to(set_dir).as_posix())
+        parents.append({"replica": f"rep{i:03d}", "root_seed": 1000 + i})
+    manifest = {
+        "schema": 1, "set": str(set_dir), "model": "kg", "temperature": 1.0,
+        "timestep": 0.01, "replicas": [p["replica"] for p in parents],
+        "unfinished": [], "trajectories": trajectories, "logs": logs,
+        "frames": {"count": n_frames, "every": 0.5, "first": 0.0,
+                   "last": 0.01 * nsteps},
+        "parents": parents,
+        "options": {"run_time": 0.01 * nsteps, "dump_every": 0.5,
+                    "thermo_every": 1.0, "dt": 0.01, "ktheta": 1.5,
+                    "root_seed": 20261213, "model": "kg", "temperature": 1.0},
+        "conventions": {"stage": "power analysis stage"},
+    }  # fmt: skip
+    (out / "power_analysis.json").write_text(json.dumps(manifest, indent=2))
+    return manifest | {"out": out, "pressure": pressure}
