@@ -1,0 +1,61 @@
+# Dense continuation of a finished production, for the power analysis.
+#
+# Continues a finished production of a bead-spring melt (the parent) from its
+# final.restart in the same ensemble (conventions.POWER_ANALYSIS_STAGE) and
+# dumps its frames closely spaced, without velocities, so that the time
+# correlation of the fast collective observables can be measured.
+# polyequil-power-analysis (driver.py in this directory) runs this file once
+# per parent.
+#
+# A restart file keeps neither the fixes nor the neighbour settings, so the
+# force field, the neighbour settings, the integrator and the thermostat are
+# set again exactly as a continued production sets them: the model's
+# forcefield.in (melts/models/<model>, the one file the production
+# included), then fix nve + fix langevin at temperature temp with damping
+# time tdamp. For Kremer-Grest that is production.in of melts/stages with
+# resume = 1, where the two numbers are 1.0 and 2.0; for the other models
+# nvt.in. dt must be the production's. Tests compare these lines with those.
+# The restart does not keep the state of the Langevin random numbers either,
+# so lseed must be a seed not used before.
+#
+# The parent's step is printed, then the step counter is reset to 0: the
+# first frame is the parent's last state, and every replica gets the same
+# time grid whatever its production length (a dump fires on multiples of
+# dumpevery). The thermo columns are the production's.
+#
+# Required variables (pass with -var NAME VALUE):
+#   restart  the production's final.restart
+#   model    directory holding the model's forcefield.in, and what that file
+#            uses: ktheta (bending stiffness), tables and the model's own
+#   temp     temperature of the thermostat
+#   tdamp    its damping time, tau
+#   lseed    Langevin seed
+#   dt       timestep, tau
+#   nsteps   steps to run
+#   dumpevery   steps between frames
+#   thermoevery   steps between thermo lines
+#
+# Run from inside the directory that is to hold log.lammps.
+
+read_restart ${restart}
+
+include     "${model}/forcefield.in"
+
+fix         integrate all nve
+fix         thermostat all langevin ${temp} ${temp} ${tdamp} ${lseed} zero yes
+
+print       "polyequil-power-analysis: parent step $(step)"
+reset_timestep 0
+timestep    ${dt}
+
+thermo_style custom step time temp press pxx pyy pzz pxy pxz pyz pe ke ebond eangle density
+thermo_modify norm yes flush yes
+thermo      ${thermoevery}
+
+dump        traj all custom ${dumpevery} traj.lammpstrj id mol type x y z ix iy iz
+dump_modify traj sort id format float %.12g first yes
+
+run         ${nsteps}
+
+write_data    final.data
+write_restart final.restart
