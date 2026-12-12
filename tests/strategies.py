@@ -137,12 +137,13 @@ def run_sets(draw: st.DrawFn) -> dict[str, Any]:
 
 
 @st.composite
-def detection_grids(draw: st.DrawFn) -> dict[str, np.ndarray]:
+def detection_grids(draw: st.DrawFn) -> dict[str, Any]:
     """A lambda grid with diagnostics and a reference, for ``detection_threshold``.
 
     Two to five distinct amplitudes including the control 0, in drawn order,
     each with one to four time slices; values in [-10, 10] and standard errors
-    in [0.01, 1], so every combined error is positive.
+    in [0.01, 1], so every combined error is positive; 2 to 64 replicas on
+    each side.
     """
     levels = draw(
         st.lists(
@@ -162,4 +163,6 @@ def detection_grids(draw: st.DrawFn) -> dict[str, np.ndarray]:
         "errors": draw(hnp.arrays(np.float64, shape, elements=error)),
         "reference_value": draw(hnp.arrays(np.float64, shape[1:], elements=value)),
         "reference_error": draw(hnp.arrays(np.float64, shape[1:], elements=error)),
+        "replicas": draw(st.integers(2, 64)),
+        "reference_replicas": draw(st.integers(2, 64)),
     }
