@@ -7,34 +7,49 @@ smallest lambda that a diagnostic detects is its sensitivity
 (:func:`polyequil.indices.detection_threshold`, ``docs/design.md`` sections
 2 and 4). Both act on frames, not on files, so the same functions serve a
 run set branched off finished productions; lambda = 0 returns the frame
-itself, bit for bit, and draws no random numbers.
+itself, bit for bit (velocities included), and draws no random numbers.
 
 :func:`align` (``conventions.ALIGNMENT_OPERATOR``) is the volume-preserving
 uniaxial affine stretch of :mod:`polyequil.melts.cell.affine`, applied about
 the box corner: the math, its closed forms and its refusals live there once.
 It orients the chains without changing the density; the box becomes
-orthorhombic.
+orthorhombic, so wavevector shells differ between amplitudes.
 
 :func:`stiffen` (``conventions.STIFFNESS_OPERATOR``) changes the chains'
-stiffness on the scale of a few bonds: every bond angle theta (0 is
-straight) is mapped by ``tan(theta' / 2) = s tan(theta / 2)`` with one s for
-the cell, chosen so that the freely rotating estimate of C_inf,
-``(1 + c) / (1 - c)`` with c = <cos theta>, changes by the factor
-``exp(lambda)``. The map takes [0, pi] onto itself, keeps the order of the
-angles, and is a one-parameter group, so ``-lambda`` undoes ``lambda``. Bond
-lengths and torsions are kept; each chain is rebuilt from its first bond and
-then rotated and translated back onto its own end-to-end direction and
-centre of mass, so the density is exact and only the local shape changes.
-For freely rotating chains the result is again freely rotating, with exactly
-the target C_inf; in a melt, torsion correlations make the achieved change in
-the Kuhn length differ from exp(lambda), which is why the run set measures
-it. This is a stiffness mismatch (Auhl et al. 2003 varied the starting
-stiffness by -4 % to +12 %), not the short-scale stretching that a fast
-push-off leaves.
+stiffness. Every bond angle theta (0 is straight) is mapped by
+``tan(theta' / 2) = s tan(theta / 2)`` with one s for the cell, chosen so
+that the freely rotating estimate of C_inf, ``(1 + c) / (1 - c)`` with
+c = <cos theta> over all the angles, changes by the factor ``exp(lambda)``.
+The map takes [0, pi] onto itself and keeps the order of the angles (not
+the shape of their distribution), and it is a one-parameter group, so
+``-lambda`` undoes ``lambda``.
+
+Each chain is rebuilt whole from its bond lengths, mapped angles and
+torsions, then fitted rigidly (least squares, Kabsch) onto where it was: its
+centre of mass stays, and its beads move as little as a rigid motion can
+make them. They still move: a stiffness mismatch that outlasts the
+relaxation has to change the chain's large-scale shape, so the displacement
+grows with the chain (rms 0.4 sigma at lambda = 0.1 and 1.5 sigma at 0.4 for
+Kremer-Grest chains of 50 beads; D-061). Stiffening blocks of a few bonds
+instead, each fitted back, changes only the bend angles, and a pilot on
+those melts saw that relax within 0.2 tau, faster than any diagnostic is
+sampled.
+
+A freely rotating chain stays one, with exactly the target C_inf. In a
+melt, torsion correlations make the achieved change in the Kuhn length
+differ from exp(lambda), which is why the run set measures it.
+This is a stiffness mismatch (Auhl et al. 2003 varied the starting
+stiffness, before packing, by -4 % to +12 %), not the short-scale stretching
+that a fast push-off leaves. The two signs are not alike: softening
+(lambda < 0) opens angles past the melt's excluded-volume cut-off and so adds
+overlaps of beads two apart, while stiffening does not; the study uses
+lambda > 0.
 
 Both operators need chains of one length, as the melt cells of
 :mod:`polyequil.melts` have, and drop the velocities, which the relaxation
-draws afresh.
+draws afresh. :func:`align` refuses a stretch that reaches the bond limit:
+the Kremer-Grest FENE extension, 1.5 sigma, for frames in LJ units; in other
+units the limit must be given. :func:`stiffen` keeps every bond length.
 
 Andrea Aude
 12/2026
@@ -56,7 +71,7 @@ from scipy.optimize import brentq
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.errors import ValidationError
-from polyequil.melts.cell.affine import affine_stretch
+from polyequil.melts.cell.affine import FENE_MAX_BOND, MAX_STRETCH, affine_stretch
 
 # ============================================================
 # CONSTANTS
@@ -65,10 +80,10 @@ from polyequil.melts.cell.affine import affine_stretch
 # Bracket of ln s for the bond-angle map: at |ln s| = 60 every angle is within
 # 1e-26 rad of straight or of fully folded, beyond any reachable target.
 _LOG_SCALE_BRACKET = 60.0
-# A plane through two bonds this close to parallel is undefined; the torsion
-# frame then falls back to a fixed perpendicular (an exactly straight angle,
-# which the map keeps straight).
-_PARALLEL = 1e-12
+# 1 + cos(theta) below this is a bond folded back onto the one before it
+# (theta within 1.4e-6 rad of pi), where the transport of the torsion frame
+# is undefined; no melt has one.
+_FOLDED = 1e-12
 
 # ============================================================
 # TYPES
@@ -82,11 +97,12 @@ FloatArray = NDArray[np.float64]
 
 
 def align(
-    config: ChainConfiguration,
+    configuration: ChainConfiguration,
     stretch: float,
     *,
     axis: int = 2,
     frame: str = "cell",
+    max_bond: float | None = None,
 ) -> ChainConfiguration:
     """Return the frame stretched uniaxially at fixed volume (the alignment artifact).
 
@@ -101,25 +117,32 @@ def align(
 
     Parameters
     ----------
-    config : ChainConfiguration
+    configuration : ChainConfiguration
         One frame; all chains of one length, at least two beads each.
     stretch : float
-        Hencky strain lambda along ``axis``; 0 returns ``config`` itself.
+        Hencky strain lambda along ``axis``; 0 returns ``configuration``
+        itself.
     axis : int, optional
         Stretch axis: 0, 1 or 2 for x, y or z (default z).
     frame : str, optional
         ``"cell"`` (default; orientation only) or ``"chains"``.
+    max_bond : float or None, optional
+        Refuse a stretch whose longest bond reaches this, in the frame's
+        length unit. None (default) is the FENE limit, 1.5 sigma, and is
+        allowed only for frames in LJ units.
 
     Returns
     -------
     ChainConfiguration
-        The deformed frame, positions wrapped into its box with matching
-        image flags; same topology, step, time and units; no velocities.
+        The deformed frame, positions wrapped into its box ``[lo, hi)`` with
+        matching image flags; same topology, step, time and units; no
+        velocities (unless ``stretch`` is 0).
 
     Raises
     ------
     ValidationError
-        If the chains differ in length, or as
+        If the chains differ in length, ``max_bond`` is None for a frame not
+        in LJ units, or as
         :func:`~polyequil.melts.cell.affine.affine_stretch`: a stretch that is
         not a finite real number, an unknown axis or frame, a bond reaching
         the FENE limit, or (frame ``"chains"``) a chain that no longer fits.
@@ -143,48 +166,57 @@ def align(
     >>> [round(v, 6) for v in (out.positions[1] - out.positions[0]).tolist()]
     [0.0, 0.0, 1.21]
     """
-    chains = _chains(config)
-    lo = config.box.lo
+    limit = _bond_limit(configuration, max_bond)
+    chains = _chains(configuration)
+    lo = configuration.box.lo
     deformed, lengths = affine_stretch(
-        chains - lo, config.box.lengths, stretch, axis=axis, frame=frame
+        chains - lo,
+        configuration.box.lengths,
+        stretch,
+        axis=axis,
+        frame=frame,
+        max_bond=limit,
     )
     if stretch == 0.0:
-        return config
-    return _with_positions(config, deformed + lo, Box(lo=lo, lengths=lengths))
+        return configuration
+    return _with_positions(configuration, deformed + lo, Box(lo=lo, lengths=lengths))
 
 
-def stiffen(config: ChainConfiguration, amplitude: float) -> ChainConfiguration:
+def stiffen(configuration: ChainConfiguration, amplitude: float) -> ChainConfiguration:
     """Return the frame with its chains stiffened by ``exp(amplitude)`` in C_inf.
 
     Every bond angle theta (0 is straight) becomes theta' with
     ``tan(theta' / 2) = s tan(theta / 2)``, where the one s of the cell makes
     ``(1 + c') / (1 - c') = exp(amplitude) (1 + c) / (1 - c)`` for the mean
-    bond-angle cosines c before and c' after
-    (``conventions.STIFFNESS_OPERATOR``). Bond lengths and torsions are
-    kept; each chain is rebuilt from its first bond, then rotated onto its
-    old end-to-end direction and moved back to its old centre of mass. The
-    box and the bead count are unchanged, so the density is exact.
+    cosines c and c' of all bond angles (``conventions.STIFFNESS_OPERATOR``).
+    Each chain is rebuilt with its bond lengths and torsions kept, then
+    fitted rigidly onto where it was (least squares), so its centre of mass
+    stays.
 
     Parameters
     ----------
-    config : ChainConfiguration
+    configuration : ChainConfiguration
         One frame; all chains of one length, at least three beads each.
     amplitude : float
         lambda, the natural log of the change in the freely rotating C_inf:
-        positive stiffens, negative softens; 0 returns ``config`` itself.
+        positive stiffens, negative softens (and adds overlaps; module
+        docstring); at most ``melts.cell.affine.MAX_STRETCH`` in size;
+        0 returns ``configuration`` itself.
 
     Returns
     -------
     ChainConfiguration
-        The stiffened frame, positions wrapped with matching image flags;
-        same box, topology, step, time and units; no velocities.
+        The stiffened frame, positions wrapped into the box ``[lo, hi)`` with
+        matching image flags; same box, topology, step, time and units; no
+        velocities (unless ``amplitude`` is 0).
 
     Raises
     ------
     ValidationError
-        If ``amplitude`` is not a finite real number, the chains differ in
-        length or have fewer than three beads, or the target is out of reach
-        (a mean cosine that rounds to +1 or -1, or that no s attains).
+        If ``amplitude`` is not a finite real number within the bound, the
+        chains differ in length or have fewer than three beads, a bond has
+        zero length, a bond angle is folded back, every bond angle is
+        straight, or the target is out of reach.
 
     Examples
     --------
@@ -208,22 +240,27 @@ def stiffen(config: ChainConfiguration, amplitude: float) -> ChainConfiguration:
     [0.344791, 0.344791]
     """
     _check_amplitude(amplitude)
-    chains = _chains(config)
+    chains = _chains(configuration)
     if chains.shape[1] < 3:
         raise ValidationError(
             f"stiffen needs chains of at least three beads (bond angles), "
             f"got {chains.shape[1]}"
         )
-    if amplitude == 0.0:
-        return config
     bonds = np.diff(chains, axis=1)
     lengths = np.linalg.norm(bonds, axis=2)
-    u = bonds / lengths[..., None]
-    half_cos, half_sin, torsion = _internal(u)
+    if np.any(lengths == 0.0):
+        chain, bond = (int(k) for k in np.argwhere(lengths == 0.0)[0])
+        raise ValidationError(
+            f"bond {bond} of chain {chain} has zero length; its direction is undefined"
+        )
+    unit = bonds / lengths[..., None]
+    half_cos, half_sin, azimuth = _internal(unit)
     scale = _angle_scale(half_cos, half_sin, float(amplitude))
+    if amplitude == 0.0:
+        return configuration
     bend = 2.0 * np.arctan2(scale * half_sin, half_cos)
-    rebuilt = _rebuild(u[:, 0], bend, torsion, lengths, chains[:, 0])
-    return _with_positions(config, _restore(chains, rebuilt), config.box)
+    rebuilt = _rebuild(unit[:, 0], bend, azimuth, lengths, chains[:, 0])
+    return _with_positions(configuration, _fit(chains, rebuilt), configuration.box)
 
 
 # ============================================================
@@ -231,41 +268,71 @@ def stiffen(config: ChainConfiguration, amplitude: float) -> ChainConfiguration:
 # ============================================================
 
 
-def _chains(config: ChainConfiguration) -> FloatArray:
+def _chains(configuration: ChainConfiguration) -> FloatArray:
     """Return unwrapped positions (n_chains, n_beads, 3); raise unless equal chains."""
-    lengths = config.topology.chain_lengths
+    lengths = configuration.topology.chain_lengths
     if np.any(lengths != lengths[0]):
         raise ValidationError(
             "artifact operators need chains of the same length, got lengths "
             f"{sorted({int(n) for n in lengths})}"
         )
-    return config.unwrapped().reshape(lengths.size, int(lengths[0]), 3)
+    return configuration.unwrapped().reshape(lengths.size, int(lengths[0]), 3)
 
 
 def _with_positions(
-    config: ChainConfiguration, chains: FloatArray, box: Box
+    configuration: ChainConfiguration, chains: FloatArray, box: Box
 ) -> ChainConfiguration:
-    """Return ``config`` with new unwrapped positions in ``box``, no velocities."""
+    """Return ``configuration`` with new unwrapped positions in ``box``, no velocities.
+
+    Positions are stored in ``[lo, hi)``. Rounding in ``x - n L`` can land a
+    coordinate a hair below ``lo`` on ``hi`` itself, which no image fixes; it
+    is then stored as the largest float below ``hi``, an error of one ulp
+    (D-064).
+    """
     unwrapped = chains.reshape(-1, 3)
     images = box.image_flags(unwrapped)
+    wrapped = np.clip(
+        unwrapped - images * box.lengths, box.lo, np.nextafter(box.hi, box.lo)
+    )
     return ChainConfiguration(
         box,
-        unwrapped - images * box.lengths,
+        wrapped,
         images.astype(np.int32),
-        config.topology,
-        config.step,
-        config.time,
-        units=config.units,
+        configuration.topology,
+        configuration.step,
+        configuration.time,
+        units=configuration.units,
     )
 
 
+def _bond_limit(configuration: ChainConfiguration, max_bond: float | None) -> float:
+    """Return the bond limit; the FENE extension only for frames in LJ units."""
+    if max_bond is None:
+        if configuration.units != "lj":
+            raise ValidationError(
+                f"max_bond must be given for a frame in {configuration.units!r} "
+                f"units; the default is the FENE limit, {FENE_MAX_BOND} sigma"
+            )
+        return FENE_MAX_BOND
+    if not (isinstance(max_bond, int | float) and max_bond > 0.0):
+        raise ValidationError(f"max_bond must be a positive number, got {max_bond!r}")
+    return float(max_bond)
+
+
 def _check_amplitude(amplitude: float) -> None:
-    """Raise ValidationError unless ``amplitude`` is a finite real number."""
+    """Raise ValidationError unless ``amplitude`` is a usable stiffness amplitude.
+
+    The same rule as ``melts.cell.affine`` applies to a stretch, with this
+    parameter's name in the message.
+    """
     real = isinstance(amplitude, int | float | np.integer | np.floating)
     if not real or isinstance(amplitude, bool | np.bool_):
         raise ValidationError(f"amplitude must be a real number, got {amplitude!r}")
-    if not math.isfinite(amplitude):
-        raise ValidationError(f"amplitude must be finite, got {amplitude!r}")
+    if not abs(amplitude) <= MAX_STRETCH:  # also refuses NaN
+        raise ValidationError(
+            f"amplitude must be finite with |amplitude| <= {MAX_STRETCH:g}, "
+            f"got {amplitude!r}"
+        )
 
 
 def _perpendicular(b: FloatArray) -> FloatArray:
@@ -276,54 +343,61 @@ def _perpendicular(b: FloatArray) -> FloatArray:
     return out
 
 
-def _frame(
-    before: FloatArray | None, current: FloatArray
-) -> tuple[FloatArray, FloatArray]:
-    """Return the unit vectors (a, c) normal to ``current`` that measure torsions.
+def _transport(v: FloatArray, start: FloatArray, end: FloatArray) -> FloatArray:
+    """Rotate ``v`` by the smallest rotation that takes unit ``start`` to ``end``.
 
-    ``a`` points along the part of the bond ``before`` normal to ``current``
-    (the fixed perpendicular when there is no such bond or it is parallel),
-    and ``c = current x a``.
+    Rodrigues with w = start x end: ``R v = v cos + w x v + w (w . v) / (1 + cos)``,
+    continuous through a straight angle (no special case), and re-normalised
+    normal to ``end``.
     """
-    fallback = _perpendicular(current)
-    if before is None:
-        return fallback, np.cross(current, fallback)
-    normal = before - np.sum(before * current, axis=-1, keepdims=True) * current
-    size = np.linalg.norm(normal, axis=-1, keepdims=True)
-    a = np.where(size > _PARALLEL, normal / np.maximum(size, _PARALLEL), fallback)
-    return a, np.cross(current, a)
+    w = np.cross(start, end)
+    cosine = np.sum(start * end, axis=-1, keepdims=True)
+    moved = v * cosine + np.cross(w, v)
+    moved += w * np.sum(w * v, axis=-1, keepdims=True) / (1.0 + cosine)
+    moved -= np.sum(moved * end, axis=-1, keepdims=True) * end
+    out: FloatArray = moved / np.linalg.norm(moved, axis=-1, keepdims=True)
+    return out
 
 
 def _internal(u: FloatArray) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Return cos and sin of half of every bond angle, and every torsion.
+    """Return cos and sin of half of every bond angle, and every torsion azimuth.
 
-    ``u`` holds the unit bonds, shape (n_chains, n_bonds, 3); angle i and
-    torsion i belong to bond i + 1, relative to bonds i and i - 1.
+    ``u`` holds the unit bonds of each chain, shape (n_chains, n_bonds, 3).
+    The azimuth of bond i + 1 is measured about bond i in a frame carried
+    along the chain by the smallest rotations between bonds
+    (rotation-minimising), which is defined at straight angles too; the
+    torsion of three bonds is the difference of two azimuths, so keeping the
+    azimuths keeps the torsions (D-062).
     """
     previous, current = u[:, :-1], u[:, 1:]
     cosine = np.sum(previous * current, axis=2)
+    if np.any(1.0 + cosine < _FOLDED):
+        raise ValidationError(
+            "a bond is folded back onto the one before it (bond angle of pi); "
+            "its torsion is undefined"
+        )
     sine = np.linalg.norm(np.cross(previous, current), axis=2)
     half = 0.5 * np.arctan2(sine, cosine)
-    torsion = np.empty_like(cosine)
+    azimuth = np.empty_like(cosine)
+    a = _perpendicular(u[:, 0])
     for i in range(cosine.shape[1]):
-        before = u[:, i - 1] if i > 0 else None
-        a, c = _frame(before, u[:, i])
-        torsion[:, i] = np.arctan2(
+        c = np.cross(u[:, i], a)
+        azimuth[:, i] = np.arctan2(
             np.sum(u[:, i + 1] * c, axis=1), np.sum(u[:, i + 1] * a, axis=1)
         )
-    return np.cos(half), np.sin(half), torsion
+        a = _transport(a, u[:, i], u[:, i + 1])
+    return np.cos(half), np.sin(half), azimuth
 
 
 def _angle_scale(half_cos: FloatArray, half_sin: FloatArray, amplitude: float) -> float:
     """Return the s that changes (1 + c) / (1 - c) by exp(amplitude)."""
     c = float(np.mean(half_cos**2 - half_sin**2))
+    if not c < 1.0:
+        raise ValidationError(
+            "every bond angle is straight, so the stiffness cannot change"
+        )
     ratio = math.exp(amplitude) * (1.0 + c) / (1.0 - c)
     target = (ratio - 1.0) / (ratio + 1.0)
-    if not -1.0 < target < 1.0:
-        raise ValidationError(
-            f"amplitude {amplitude!r} is out of reach: the mean bond-angle cosine "
-            f"would have to be {target!r}"
-        )
     cos2, sin2 = half_cos**2, half_sin**2
 
     def excess(log_scale: float) -> float:
@@ -331,7 +405,7 @@ def _angle_scale(half_cos: FloatArray, half_sin: FloatArray, amplitude: float) -
         return float(np.mean((cos2 - k * sin2) / (cos2 + k * sin2))) - target
 
     low, high = excess(-_LOG_SCALE_BRACKET), excess(_LOG_SCALE_BRACKET)
-    if not low > 0.0 > high:
+    if not (-1.0 < target < 1.0 and low > 0.0 > high):
         raise ValidationError(
             f"amplitude {amplitude!r} is out of reach for these bond angles "
             f"(mean cosine {target!r} wanted)"
@@ -343,7 +417,7 @@ def _angle_scale(half_cos: FloatArray, half_sin: FloatArray, amplitude: float) -
 def _rebuild(
     first: FloatArray,
     bend: FloatArray,
-    torsion: FloatArray,
+    azimuth: FloatArray,
     lengths: FloatArray,
     start: FloatArray,
 ) -> FloatArray:
@@ -351,35 +425,32 @@ def _rebuild(
     n_chains, n_bonds = lengths.shape
     u = np.empty((n_chains, n_bonds, 3))
     u[:, 0] = first
+    a = _perpendicular(first)
     for i in range(n_bonds - 1):
-        before = u[:, i - 1] if i > 0 else None
-        a, c = _frame(before, u[:, i])
-        side = np.cos(torsion[:, i, None]) * a + np.sin(torsion[:, i, None]) * c
+        c = np.cross(u[:, i], a)
+        side = np.cos(azimuth[:, i, None]) * a + np.sin(azimuth[:, i, None]) * c
         u[:, i + 1] = (
             np.cos(bend[:, i, None]) * u[:, i] + np.sin(bend[:, i, None]) * side
         )
+        a = _transport(a, u[:, i], u[:, i + 1])
     steps = np.cumsum(u * lengths[..., None], axis=1)
     return np.concatenate([start[:, None], start[:, None] + steps], axis=1)
 
 
-def _restore(old: FloatArray, new: FloatArray) -> FloatArray:
-    """Rotate each new chain onto the old end-to-end direction, then re-centre it."""
-    r_old, r_new = old[:, -1] - old[:, 0], new[:, -1] - new[:, 0]
-    a = r_new / np.linalg.norm(r_new, axis=1, keepdims=True)
-    b = r_old / np.linalg.norm(r_old, axis=1, keepdims=True)
-    v, cosine = np.cross(a, b), np.sum(a * b, axis=1)
-    k = np.zeros((a.shape[0], 3, 3))
-    k[:, 0, 1], k[:, 0, 2], k[:, 1, 2] = -v[:, 2], v[:, 1], -v[:, 0]
-    k -= np.transpose(k, (0, 2, 1))
-    # Rodrigues: R = I + K + K^2 / (1 + cos), unstable only near cos = -1,
-    # where a half turn about a normal of a is used instead.
-    with np.errstate(divide="ignore", invalid="ignore"):
-        rotation = np.eye(3) + k + (k @ k) / (1.0 + cosine)[:, None, None]
-    flipped = cosine < -1.0 + 1e-12
-    if np.any(flipped):
-        n = _perpendicular(a[flipped])
-        rotation[flipped] = 2.0 * n[:, :, None] * n[:, None, :] - np.eye(3)
-    centred = new - new.mean(axis=1, keepdims=True)
-    turned = np.einsum("cij,cnj->cni", rotation, centred)
-    restored: FloatArray = turned + old.mean(axis=1, keepdims=True)
-    return restored
+def _fit(old: FloatArray, new: FloatArray) -> FloatArray:
+    """Return each chain of ``new`` moved rigidly onto ``old`` (least squares).
+
+    Kabsch: the rotation from the SVD of the covariance of the centred
+    chains, with the sign of the last axis set so it is proper. Fitting is
+    symmetric, which keeps -lambda the inverse of lambda.
+    """
+    old_centre = old.mean(axis=1, keepdims=True)
+    p = new - new.mean(axis=1, keepdims=True)
+    covariance = np.einsum("bki,bkj->bij", p, old - old_centre)
+    left, _, right_t = np.linalg.svd(covariance)
+    right = np.transpose(right_t, (0, 2, 1))
+    sign = np.sign(np.linalg.det(right @ np.transpose(left, (0, 2, 1))))
+    right[:, :, 2] *= np.where(sign == 0.0, 1.0, sign)[:, None]
+    rotation = right @ np.transpose(left, (0, 2, 1))
+    fitted: FloatArray = np.einsum("bij,bkj->bki", rotation, p) + old_centre
+    return fitted

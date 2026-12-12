@@ -14,8 +14,8 @@ version and date.
   frame to another. `align` is the volume-preserving uniaxial stretch of
   `melts.cell.affine` applied to a frame about its box corner; `stiffen` maps
   every bond angle so that the freely rotating C_inf changes by exp(lambda),
-  keeping bond lengths, torsions, and each chain's centre and end-to-end
-  direction. Both return the frame itself at lambda = 0; conventions
+  keeping bond lengths and torsions, and fits each rebuilt chain rigidly onto
+  where it was. Both return the frame itself at lambda = 0; conventions
   `ALIGNMENT_OPERATOR`, `STIFFNESS_OPERATOR` and `ARTIFACT_CONTROL` (WP8, #38).
 - `polyequil.orientational_susceptibility` and the command `polyequil-chi`:
   the susceptibility chi of finished Kremer-Grest run sets, measured as the

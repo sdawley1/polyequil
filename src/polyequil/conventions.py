@@ -162,8 +162,8 @@ STIFFNESS_OPERATOR: str = (
     "lambda = ln of the change in C_inf, with C_inf estimated as (1 + c) / (1 - c), "
     "c = <cos theta> over every bond angle of the cell (theta = 0 straight); "
     "every angle is mapped by tan(theta' / 2) = s tan(theta / 2), with one s for "
-    "the cell; bond lengths and torsions kept; each chain's centre of mass and "
-    "end-to-end direction restored"
+    "the cell; bond lengths and torsions kept; each chain rebuilt whole and "
+    "fitted rigidly onto where it was (least squares, Kabsch)"
 )
 ARTIFACT_CONTROL: str = (
     "every amplitude branches from the same parent frames; scores are paired "
