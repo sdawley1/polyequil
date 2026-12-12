@@ -6,6 +6,8 @@ and the environment variable ``POLYEQUIL_LAMMPS_SRC``: the ``src`` directory
 of the LAMMPS source tree of exactly the version of ``lmp``.
 """
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -13,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -24,6 +27,7 @@ from polyequil._run import (
     MAX_SEED,
     SEED_STAGE,
     finite_or_null,
+    from_finite_or_null,
     lammps_info,
     output_lock,
 )
@@ -38,7 +42,7 @@ from polyequil.conventions import (
     CHI_WEIGHTS,
     RESPONSE_TEMPERATURE_TOLERANCE,
 )
-from polyequil.errors import ValidationError
+from polyequil.errors import EnsembleError, FormatError, ValidationError
 from polyequil.io.lammps import read_data, read_log
 from polyequil.melts import runset
 from polyequil.observables.structure import order_tensor, q_components, segments
@@ -70,6 +74,7 @@ from tests.conftest import (
     make_set,
     passed_variables,
     rod_order,
+    strict_json,
     with_kg_forcefield,
     with_model_forcefield,
 )
@@ -960,7 +965,7 @@ def test_regression_D084_chi_json_is_strict_json(tmp_path):
     done = run_chi(set_dir, fake)
     assert done.returncode == 0, done.stderr
     text = (set_dir / "chi" / "chi.json").read_text()
-    report = json.loads(text, parse_constant=pytest.fail)
+    report = strict_json(text)
     assert report["schema"] == driver.CHI_SCHEMA == 2
     assert report["isotropy_z"] is None
     assert report["isotropy_z_status"] == f"-inf: {driver.ISOTROPY_INFINITE}"
@@ -974,7 +979,7 @@ def test_regression_D084_chi_json_is_strict_json(tmp_path):
     done = run_chi(set_dir, fake, "--out", str(tmp_path / "noisy"))
     assert done.returncode == 0, done.stderr
     text = (tmp_path / "noisy" / "chi.json").read_text()
-    report = json.loads(text, parse_constant=pytest.fail)
+    report = strict_json(text)
     assert np.isfinite(report["isotropy_z"]) and report["isotropy_z_status"] is None
 
 
@@ -991,11 +996,12 @@ def test_the_isotropy_z_of_any_parents_is_strict_json(axis, diagonal):
     result = chi_from_response(h, [c * h for c in axis], [c * h for c in diagonal])
     z, status = finite_or_null(result.isotropy_z, driver.ISOTROPY_INFINITE)
     text = json.dumps({"isotropy_z": z, "isotropy_z_status": status}, allow_nan=False)
-    pair = json.loads(text, parse_constant=pytest.fail)
+    pair = strict_json(text)
     if np.isfinite(result.isotropy_z):
         assert pair == {"isotropy_z": result.isotropy_z, "isotropy_z_status": None}
     else:
-        assert float(pair["isotropy_z_status"].split(":")[0]) == result.isotropy_z
+        assert pair["isotropy_z"] is None
+    assert from_finite_or_null(*pair.values()) == result.isotropy_z
 
 
 def test_an_old_chi_folder_with_infinity_in_chi_json_is_run_again(tmp_path):
@@ -1011,7 +1017,7 @@ def test_an_old_chi_folder_with_infinity_in_chi_json_is_run_again(tmp_path):
     assert "-Infinity" in path.read_text()
     again = run_chi(set_dir, fake)
     assert again.returncode == 0 and "0 runs to do" in again.stdout
-    assert json.loads(path.read_text(), parse_constant=pytest.fail)["schema"] == 2
+    assert strict_json(path.read_text())["schema"] == 2
 
 
 def test_regression_D040_a_chi_folder_in_use_is_refused(tmp_path):
@@ -1026,6 +1032,77 @@ def test_regression_D040_a_chi_folder_in_use_is_refused(tmp_path):
     assert refused.returncode == 1 and "in use" in refused.stderr
     assert sorted(path.name for path in out.iterdir()) == [".lock"]
     assert run_chi(set_dir, fake).returncode == 0  # released at the end
+
+
+def test_regression_D149_a_failed_re_run_leaves_no_chi_json(tmp_path):
+    """D-149: a re-run whose runs failed left the chi.json of before, which
+    no longer described the runs in the folder.
+
+    It is now removed once the options are recorded; the nearby edge: a
+    re-run that succeeds writes it again."""
+    set_dir, fake = fake_set(tmp_path)
+    out = set_dir / "chi"
+    assert run_chi(set_dir, fake).returncode == 0
+    good = fake.read_text()
+    (driver.run_directory(out, "rep000", 0.0) / "log.lammps").unlink()
+    fake.write_text(good.replace('"Total wall time: 0:00:00", ', ""))
+    dead = run_chi(set_dir, fake)
+    assert dead.returncode == 1 and "runs failed" in dead.stderr
+    assert not (out / "chi.json").exists()
+    fake.write_text(good)
+    assert run_chi(set_dir, fake).returncode == 0
+    assert (out / "chi.json").exists()
+
+
+def test_regression_D150_an_os_error_of_a_set_is_reported(tmp_path):
+    """D-150: polyequil-chi caught ValidationError and FormatError only, so an
+    OSError of a set (a log or chi.json that cannot be read or written)
+    ended in a traceback and the sets after it were not run."""
+    sets = [tmp_path / "a", tmp_path / "b"]
+    tried = []
+
+    def run_set(a, set_dir):
+        tried.append(set_dir)
+        if set_dir == sets[0]:
+            raise PermissionError(13, "Permission denied", str(set_dir / "chi.json"))
+
+    stderr = io.StringIO()
+    with (
+        mock.patch.object(driver, "_check_values"),
+        mock.patch.object(driver, "_run_set", run_set),
+        contextlib.redirect_stderr(stderr),
+        pytest.raises(SystemExit, match="1"),
+    ):
+        driver.main([*map(str, sets), "--lammps", "lmp"])
+    assert tried == sets and stderr.getvalue().startswith(f"{sets[0]}: ")
+    assert "Permission denied" in stderr.getvalue()
+
+
+@given(
+    st.sampled_from([ValidationError, FormatError, EnsembleError, OSError]),
+    st.text(st.characters(categories=["L", "N"]), min_size=1, max_size=20),
+)
+@example(OSError, "Permission denied")  # the repro
+def test_main_turns_every_set_error_into_status_1(error, message):
+    """D-150: whatever package error or OSError a set raises, it is named on
+    stderr with the set, the next set is run, and the status is 1."""
+    tried = []
+
+    def run_set(a, set_dir):
+        tried.append(set_dir)
+        if set_dir == Path("first"):
+            raise error(message)
+
+    stderr = io.StringIO()
+    with (
+        mock.patch.object(driver, "_check_values"),
+        mock.patch.object(driver, "_run_set", run_set),
+        contextlib.redirect_stderr(stderr),
+        pytest.raises(SystemExit, match="1"),
+    ):
+        driver.main(["first", "second", "--lammps", "lmp"])
+    assert tried == [Path("first"), Path("second")]
+    assert stderr.getvalue() == f"first: {message}\n"
 
 
 def test_a_temperature_off_the_sets_is_reported_and_changes_nothing(tmp_path):

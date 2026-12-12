@@ -96,12 +96,15 @@ tensor the field does not drive, as its mean and as its slope against h
 from the production's. chi.json is strict JSON, schema 2 (CHI_SCHEMA): an
 isotropy z that is infinite (the two directions differ and the difference
 has zero standard error, as for parents without noise) is written as null,
-with isotropy_z_status saying "+inf: ..." or "-inf: ..."; a chi.json of
-before (no schema) wrote the token -Infinity or Infinity there and is
-simply replaced. Re-running skips finished runs and repeats the
-analysis; a set keeps the options of its first invocation (OUT/options.json,
-written before the first run, with the model and the temperature; the
-timestep is its dt), and other options are refused. One invocation at a
+with isotropy_z_status saying "+inf: ..." or "-inf: ..."; a null
+isotropy_z is never agreement of the two directions (it is the largest
+disagreement there is), so read isotropy_z_status. A chi.json of before (no
+schema) wrote the token -Infinity or Infinity there and is simply replaced;
+a re-run removes it once the options are recorded, so a set that then fails
+has none. Re-running skips finished runs and repeats the analysis; a set
+keeps the options of its first invocation (OUT/options.json, written before
+the first run, with the model and the temperature; the timestep is its dt),
+and other options are refused. One invocation at a
 time works in OUT (OUT/.lock); a second one is refused.
 
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
@@ -144,6 +147,7 @@ from polyequil._run import (
     SEED_STAGE,
     default_jobs,
     finite_or_null,
+    from_finite_or_null,
     lammps_command,
     lammps_info,
     output_lock,
@@ -163,7 +167,7 @@ from polyequil.conventions import (
     CHI_RESPONSE,
     CHI_STRENGTH_DIGITS,
 )
-from polyequil.errors import FormatError, ValidationError
+from polyequil.errors import FormatError, PolyequilError, ValidationError
 from polyequil.indices import Estimate
 from polyequil.io.lammps import read_log
 from polyequil.melts import runset
@@ -502,7 +506,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     for set_dir in a.sets:
         try:
             _run_set(a, set_dir)
-        except (ValidationError, FormatError) as exc:
+        except (PolyequilError, OSError) as exc:  # D-150
             print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
             failed = True
     if failed:
@@ -518,12 +522,14 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
     """Plan, lock, record the options, run, analyse and write one set's chi.json.
 
     The lock is taken before the options are recorded, so that a second
-    invocation on the same output directory is refused before it changes
-    anything (D-040).
+    invocation on the same output directory is refused before it records
+    anything (D-040). The chi.json of an earlier invocation is then removed,
+    so that it does not outlive a failure to replace it (D-149).
     """
     plan = _plan(a, set_dir.resolve())
     with output_lock(plan["out"]):
         _record_options(plan["out"] / "options.json", plan["options"])
+        (plan["out"] / "chi.json").unlink(missing_ok=True)
         todo = _commands(a, plan)
         if plan["unfinished"]:
             print(plan["unfinished"], flush=True)
@@ -946,10 +952,9 @@ def _print_report(set_dir: Path, report: dict[str, Any]) -> None:
             flush=True,
         )
     t = report["temperature"]
-    z = report["isotropy_z"]
-    z_text = report["isotropy_z_status"].split(":")[0] if z is None else f"{z:.2f}"
+    z = from_finite_or_null(report["isotropy_z"], report["isotropy_z_status"])
     print(
-        f"  axis minus diagonal: z = {z_text}; kinetic temperature "
+        f"  axis minus diagonal: z = {z:.2f}; kinetic temperature "
         f"{t['mean']:.4f} (runs: {t['min']:.4f} to {t['max']:.4f})",
         flush=True,
     )
