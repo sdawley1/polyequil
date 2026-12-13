@@ -2,7 +2,7 @@
 
 Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-002, ...) and never reused; entries are updated, never deleted.
 
-On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs).
+On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs). D-200–D-209 were reserved for the relaxation times and the S0 sensitivity (WP5); unused: D-208–D-209.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1593,3 +1593,83 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a run set prepared without what that key was meant to say, unnoticed.
 - **Regression test:** `test_regression_D187_an_unknown_key_of_a_preparation_is_refused` and the property test `test_a_preparation_takes_only_its_options` (pinned by `@example(key="x")`), tests/test_study_matrix.py
 - **Fix:** a preparation table may hold only `options`; any other key is refused, named.
+
+## D-200 — `small_k_limit` and `fit_small_k` refuse a NumPy integer or float32 `k_fit`
+- **Found:** 2026-12-12, while planning the S0 sensitivity to k_fit (WP5, P10)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/extrapolation.py:222 (`_fit_mask`, the `isinstance(k_fit, (int, float))` test), and `small_k_limit`, which passed `k_fit` on to the observable as `k_max` unchanged
+- **Symptom:** a valid `k_fit` of a NumPy integer or float32 type was refused with a message saying it is not positive and finite; `np.float64` passed only because it subclasses `float`.
+- **Repro:** `small_k_limit(chain_frame(0, box_length=20.0), frame_observable=structure_factor, k_fit=np.int64(2))` → `ValidationError: k_fit must be positive and finite, got np.int64(2)`; the same for `np.float32(1.5)`.
+- **Impact:** refused, never a wrong number; any caller taking k_fit from an integer or float32 array (a scan over `np.arange(...)`). heteromorph: not ported code, no counterpart.
+- **Regression test:** tests/test_extrapolation.py::test_regression_D200_numpy_scalar_k_fit_is_accepted and the property test `test_k_fit_of_any_real_scalar_type_gives_the_float_result` (pinned by `@example(np.int64, 2)`)
+- **Fix:** `_fit_mask` accepts `np.integer` and `np.floating` and refuses `np.bool_` as well as `bool`; `small_k_limit` passes `float(k_fit)` to the observable, so `reciprocal_shells` (D-201) sees a float.
+
+## D-201 — `reciprocal_shells` refuses a NumPy integer `k_max` and accepts `True`
+- **Found:** 2026-12-12, while fixing D-200 (WP5, P10): the regression test through `structure_factor` still failed after `_fit_mask` was fixed
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py:139 (`reciprocal_shells`, the `isinstance(k_max, (int, float))` test)
+- **Symptom:** `k_max = np.int64(1)` (or `np.float32`) was refused with "k_max must be positive and finite"; `k_max = True` was accepted as 1 (bool subclasses int), against the package rule that a bool is not a number.
+- **Repro:** `reciprocal_shells(chain_frame(0, box_length=20.0).box, np.int64(1), include_zero=False)` → `ValidationError: k_max must be positive and finite, got np.int64(1)`; with `True` it returns the 9 shells up to k = 1.
+- **Impact:** refused, never a wrong number, for NumPy scalars; every observable on shells (`structure_factor`, `orientational_structure_factor`) and callers taking k_max from an array. `True` gave the k_max = 1 result silently. heteromorph: not checked; the shell enumeration is a port of its `point_patterns.py` (`_validated_mode_limits`), whose source is not on this machine, so whether it has the same `isinstance(k_max, (int, float))` test is open for the maintainer.
+- **Regression test:** tests/test_reciprocal.py::test_regression_D201_numpy_scalar_k_max_is_accepted_and_bool_refused and the property test `test_k_max_of_any_real_scalar_type_gives_the_float_shells` (pinned by `@example(np.int64, 2)`)
+- **Fix:** accept `np.integer` and `np.floating`, refuse `bool` and `np.bool_`, and work with `float(k_max)`.
+
+## D-202 — `reciprocal_shells` loses the axis modes of a shell when `k_max` names that shell
+- **Found:** 2026-12-12, SWE review of the S0 scan (WP5, P10, S2); the root cause was already on main
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py:146 (`reciprocal_shells`: `n_max = floor(k_max L / 2 pi)` had no slack, while the mode filter at line 155 and `extrapolation._fit_mask` allow `1 + 1e-12`)
+- **Symptom:** when `k_max = n 2 pi / L` rounds one ulp low, `n_max` is n - 1 along that axis, so the `(n, 0, 0)` modes are never generated, but the rest of the shell passes the filter: the last shell is partial (12 of its 15 modes in the repro). `small_k_limit` then fits a partial shell, and a `small_k_scan` row at the same k_fit (evaluated at a larger k_max) does not equal it, against the scan's stated contract.
+- **Repro:** `chain_frame(0, box_length=36.84)`, `k_fit = 5 * (2 * np.pi / 36.84)`: `small_k_limit(..., frame_observable=structure_factor, k_fit=k_fit)` gives `[13.5206, -1.6626]`; `small_k_scan(..., k_fits=[k_fit, 1.3 * k_fit])` row 0 gives `[13.5686, -1.8165]` (the full shell). 37 of 385 natural spellings of `n 2 pi / L` (7 box lengths, n = 1..11) lost modes.
+- **Impact:** every shell observable (`structure_factor`, `orientational_structure_factor`) and `small_k_limit` at a `k_max` written as a multiple of 2 pi / L: the last shell averaged over part of its modes, a slightly wrong number with no error. heteromorph: not checked; its source (`point_patterns.py`, `_validated_mode_limits`) is not on this machine, so whether it has the same floor is open.
+- **Regression test:** tests/test_reciprocal.py::test_regression_D202_k_max_on_an_axis_shell_keeps_the_whole_shell and tests/test_extrapolation.py::test_regression_D202_scan_row_on_a_shell_is_the_single_fit; the property test `test_a_k_max_spelled_as_an_axis_shell_keeps_every_mode_of_it` (pinned by `@example(36.84, 5, "n * (2 pi / L)")`)
+- **Fix:** one slack, `reciprocal.K_MAX_RELATIVE_SLACK = 1e-12`, applied to `n_max` and to the filter alike; `extrapolation.K_FIT_RELATIVE_SLACK` is that constant.
+
+## D-203 — `rouse_end_to_end_autocorrelation` overflows on a narrow NumPy integer `n_beads`
+- **Found:** 2026-12-12, SWE review of the relaxation times (WP5, P10, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`rouse_end_to_end_autocorrelation`: `n_beads` accepted as `np.integer` and then used in `n_beads * (n_beads - 1)` and `2 * n_beads`, which keep the scalar's width)
+- **Symptom:** `np.int16(200)`, `np.int32(50000)` and `np.uint8(20)` raised `AssertionError: weights`; under `python -O` (assert stripped) `np.int8(100)` gave a wrong curve, `[1, 0.50842]` at lags `[0, 0.5]` instead of `[1, 0.49753]`.
+- **Repro:** `rouse_end_to_end_autocorrelation([0.0, 0.5], tau_rouse=1.0, n_beads=np.int16(200))` → `AssertionError: weights`.
+- **Impact:** a chain length read from an int32 topology array or an HDF5 attribute: a crash, or a silently wrong reference curve under `-O`. Not ported code; no heteromorph counterpart.
+- **Regression test:** tests/test_relaxation.py::test_regression_D203_narrow_numpy_n_beads_gives_the_int_result and the property test `test_rouse_curve_of_any_integer_type_is_the_int_result` (pinned by `@example(np.int8, 100)`)
+- **Fix:** `n_beads = int(n_beads)` after the type check.
+
+## D-204 — the Rouse scaling check rejects an exact Rouse chain when the times are tau_ee
+- **Found:** 2026-12-12, science review of the relaxation times (WP5, P10, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`relaxation_time_scaling`, whose only reference was `conventions.ROUSE_TIME_EXPONENT` = 2) and `conventions.RELAXATION_TIME_SCALING`
+- **Symptom:** tau_ee / tau_R of the exact discrete Rouse chain falls with N (0.8373 at N = 20, 0.8097 at N = 50), so tau_ee scales as N^1.9615 between N = 20 and 50 (1.9824 between 50 and 100), not N^2. With 1 % errors, z against 2 was -2.49 for N = 20 and 50 (-3.36 for 20 and 100): a perfect Rouse melt read as non-Rouse. tau* is safe (2.002).
+- **Repro:** the exact Rouse tau_ee at N = 20 and 50 with 1 % errors: `relaxation_time_scaling([20, 50], times).z` = -2.49.
+- **Impact:** the Rouse check on tau_ee at the study's chain lengths (the N = 20 and N = 50 sets), a false rejection near the DETECTION_Z threshold. Not ported code; no heteromorph counterpart.
+- **Regression test:** tests/test_relaxation.py::test_regression_D204_exact_rouse_tau_ee_is_not_rejected and the property test `test_exact_rouse_tau_ee_matches_its_finite_n_reference` (pinned by `@example([20, 50])`)
+- **Fix:** `expected="rouse_ee"` (`relaxation.ROUSE_END_TO_END`) compares with the same weighted fit of the exact discrete Rouse tau_ee at the given N (`conventions.ROUSE_END_TO_END_EXPONENT`); 2 stays the default, the reference for tau*. The convention and docstring say which reference goes with which time, and that a real melt deviates below the entanglement length too when the friction depends on N.
+
+## D-205 — extreme inputs to the scaling fit and the Rouse curve raise AssertionError or OverflowError
+- **Found:** 2026-12-12, SWE review of the relaxation times (WP5, P10, N1 and N4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`relaxation_time_scaling`: weights `(tau / se)^2` and the `assert spread > 0`; `_checked_lengths`; `rouse_end_to_end_autocorrelation`: `math.isfinite(tau_rouse)`)
+- **Symptom:** errors of 1e-200 or 1e200 (weights over- or underflow), or lengths `10**15` and `10**15 + 1` (equal in ln N), ended in `AssertionError: distinct chain lengths` (and NumPy overflow warnings); lengths `[10, 2**70]` and `tau_rouse=10**400` raised `OverflowError`. Under `python -O` the assertion is gone and the fit returned NaN.
+- **Repro:** `relaxation_time_scaling([10, 20], Estimate([1.0, 4.0], 1e-200))` → `AssertionError: distinct chain lengths`; `rouse_end_to_end_autocorrelation([1.0], tau_rouse=10**400, n_beads=8)` → `OverflowError`.
+- **Impact:** unrealistic inputs only; a bare exception (or NaN under -O) instead of a `ValidationError` naming the value. Not ported code; no heteromorph counterpart.
+- **Regression test:** tests/test_relaxation.py::test_regression_D205_extreme_inputs_raise_validation_errors and the property test `test_scaling_gives_a_finite_result_or_a_validation_error` (pinned by `@example(-200, 20)`)
+- **Fix:** the fit runs under `np.errstate` and refuses a spread, slope or chi2 that is not finite and positive with a `ValidationError` naming the weights; lengths that do not fit int64 and a `tau_rouse` beyond the float range are refused by name; t / tau_R overflowing to inf gives C_ee = 0 without a warning.
+
+## D-206 — `crossing_time` reads a masked array as plain data and raises a bare ValueError on ragged curves
+- **Found:** 2026-12-12, SWE review of the relaxation times (WP5, P10, N2 and N3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`_real_array`, called for lags, curves and level, and the error messages of `_checked_curves`)
+- **Symptom:** a `np.ma.MaskedArray` was accepted and its masked values were used as data; ragged `curves` (`[[0, 10], [1]]`) raised NumPy's `ValueError`, not `ValidationError`. The messages printed whole arrays (50 kB for 50 replicas of 200 lags).
+- **Repro:** `crossing_time([0, 1], np.ma.masked_array([[0, 10]], mask=[[False, True]]), 5.0, direction="rising")` returned a crossing at the masked point; `crossing_time([0, 1], [[0, 10], [1]], 5.0, direction="rising")` → `ValueError: setting an array element with a sequence`.
+- **Impact:** a curve with masked (invalid) lags crossed at a point the caller had excluded, with no warning. Not ported code; no heteromorph counterpart.
+- **Regression test:** tests/test_relaxation.py::test_regression_D206_ragged_and_masked_curves_are_refused and the property test `test_a_masked_input_is_refused` (pinned by an `@example` of the H1 curves)
+- **Fix:** masked arrays and ragged inputs are refused by name; the messages give the count and the first offending index and value instead of the whole array.
+
+## D-207 — `rouse_end_to_end_autocorrelation` is not exactly 1 at zero lag and can exceed 1
+- **Found:** 2026-12-12, CI of PR #52 (ubuntu py3.11 and py3.12); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`rouse_end_to_end_autocorrelation`)
+- **Symptom:** the curve is a matrix product of the decays with the mode weights divided by their sum, and the two sums round differently. So C_ee(0) came out as 1 − 3e-16 for 130 of the chain lengths 2–200, and as 1 + 2e-16 at a lag of 1e-67 (N = 132). On some BLAS builds equal lags in one call gave different values (1.0 and 0.9999999999999997).
+- **Repro:** `rouse_end_to_end_autocorrelation([0.0, 0.0, 0.0], tau_rouse=1.0, n_beads=69)` → three values of 0.9999999999999997 on macOS; on ubuntu CI one of them was exactly 1.0.
+- **Impact:** round-off only (3e-16). But a reference curve whose C_ee(0) is not 1 and that is not monotone in its last bit breaks exact comparisons. The property test `test_rouse_curve_is_a_decreasing_fraction` had no slack between equal lags and failed on CI. Not ported code; no heteromorph counterpart.
+- **Regression test:** tests/test_relaxation.py::test_regression_D207_rouse_curve_is_exactly_one_at_zero_lag, with the property test `test_rouse_curve_is_a_decreasing_fraction` pinned by `@example(69, 0.0, 0.0)` and `@example(132, 1.086972351315089e-67, 0.0)`.
+- **Fix:** a zero lag returns exactly 1 and the curve is capped at 1. The property test now allows a relative 1e-12 between consecutive lags, the same slack it already allowed at t = 0, because a sum of decaying exponentials rounded in its last bit need not be monotone at that level.

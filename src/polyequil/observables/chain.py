@@ -32,6 +32,13 @@ from polyequil.observables._validation import check_bin_count, check_threads
 from polyequil.results import ObservableResult, SeparableAxes
 
 # ============================================================
+# CONSTANTS
+# ============================================================
+
+# The convention "quantity" of radius_of_gyration, which readers check.
+RADIUS_OF_GYRATION_QUANTITY: str = "mean squared radius of gyration"
+
+# ============================================================
 # PUBLIC API
 # ============================================================
 
@@ -85,7 +92,7 @@ def radius_of_gyration(
     return ObservableResult(
         values=np.asarray(rg2.mean()),
         convention={
-            "quantity": "mean squared radius of gyration",
+            "quantity": RADIUS_OF_GYRATION_QUANTITY,
             "units": f"{UNIT_SYSTEMS[configuration.units][0]}^2",
         },
     )

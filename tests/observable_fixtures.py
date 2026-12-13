@@ -97,13 +97,15 @@ def quadratic_shells(
     s0: float,
     a: float,
     rng: np.random.Generator | None = None,
+    quartic: float = 0.0,
 ) -> ObservableResult:
-    """S(k) = s0 + a k^2 on the box's shells; with rng, each shell is the mean of
-    its modes, each exponentially distributed (the ideal per-mode noise)."""
+    """S(k) = s0 + a k^2 + quartic k^4 on the box's shells; with rng, each shell
+    is the mean of its modes, each exponentially distributed (the ideal per-mode
+    noise)."""
     from polyequil.reciprocal import reciprocal_shells
 
     shells = reciprocal_shells(config.box, k_max, include_zero=False)
-    mean = s0 + a * shells.shell_k**2
+    mean = s0 + a * shells.shell_k**2 + quartic * shells.shell_k**4
     counts = shells.shell_counts
     values = mean if rng is None else rng.gamma(counts, mean / counts)
     return ObservableResult(
