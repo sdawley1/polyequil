@@ -50,7 +50,7 @@ jobs:
       # The wheel is built from the sdist, so it can only hold what the sdist
       # holds; the next step checks what each one holds.
       - run: uv build
-      - run: uvx twine@6.2.0 check --strict dist/*
+      - run: uvx twine@7.0.0 check --strict dist/*
       # Each file holds exactly the tracked files it should: the wheel the
       # package, the sdist the paths of only-include (pyproject.toml) plus
       # what hatchling adds. A dropped data file or a shipped trajectory fails.
