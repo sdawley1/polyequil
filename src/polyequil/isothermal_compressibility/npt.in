@@ -1,0 +1,50 @@
+# Constant-pressure run for the volume-fluctuation cross-check of kappa_T.
+#
+# Reads the frame of a finished production that the response runs branch
+# from (the parent at the last age), and runs it at constant pressure and
+# temperature while logging the volume. polyequil-kappa-t (driver.py in
+# this directory) runs this file once per parent when --npt-time is given,
+# at the mean pressure of that parent's unstrained response run, and turns
+# the volumes into kappa_T = <dV^2> / (T <V>) (fluctuation.py). It is a
+# cross-check only (docs/design.md section 3, item 3): it never changes a
+# reported kappa_T.
+#
+# The frame is restored exactly as response.in restores it, with the
+# model's forcefield.in, and is not rescaled. Constant pressure is held as
+# melts/stages/stage.in holds it: fix nph (Nose-Hoover/MTK barostat, which
+# also integrates, so there is no fix nve) with a Langevin thermostat at
+# the production's temperature and damping time; never Berendsen, which
+# does not sample the NPT ensemble. The thermo columns are response.in's
+# (vol among them). Tests compare these lines with response.in and stage.in.
+#
+# Required variables (pass with -var NAME VALUE):
+#   datafile  the parent's initial.data (the topology)
+#   dumpfile  the production's traj.lammpstrj
+#   step     timestep of the frame to start from (it must be in the dump)
+#   model    directory holding the model's forcefield.in, and what that file
+#            uses: ktheta (bending stiffness), tables and the model's own
+#   temp     temperature of the thermostat      tdamp   its damping time, tau
+#   press    pressure of the barostat           pdamp   its damping time, tau
+#   lseed    Langevin seed
+#   nsteps   steps to run           dt      timestep, tau
+#   thermoevery   steps between thermo lines
+#
+# Run from inside the directory that is to hold log.lammps.
+
+units       lj
+atom_style  angle
+boundary    p p p
+read_data   ${datafile}
+read_dump   ${dumpfile} ${step} x y z ix iy iz vx vy vz box yes replace yes
+
+include     "${model}/forcefield.in"
+
+fix         thermostat all langevin ${temp} ${temp} ${tdamp} ${lseed} zero yes
+fix         barostat all nph iso ${press} ${press} ${pdamp} ptemp ${temp}
+
+reset_timestep 0
+timestep    ${dt}
+thermo_style custom step time temp press pe ebond eangle density vol
+thermo_modify norm yes flush yes
+thermo      ${thermoevery}
+run         ${nsteps}

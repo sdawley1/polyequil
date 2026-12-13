@@ -68,8 +68,11 @@ $S(k \to 0)$ over a late window, the fluctuation side of $X_\rho$:
 ```
 
 The response side, $\kappa_T$, comes from a simulation of the same melt:
-`polyequil-kappa-t` (below) writes it to `kappa_T.json`. For a run set of
-your own, with `s0_estimate` computed as above from that set's trajectories:
+`polyequil-kappa-t` (below) writes it to `kappa_T.json`. Read its
+`relaxation_status` first: `pooled` is the late-window value, and below
+$T_g$ `glassy.pooled` (the early window) is the other candidate; name the one
+you use (`docs/api.md`). For a run set of your own, with `s0_estimate`
+computed as above from that set's trajectories:
 
 ```python
 import json
