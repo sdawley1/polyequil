@@ -17,11 +17,17 @@ version and date.
   `reciprocal.collective_amplitudes`, which run the direct S(k) sum and the
   Q accumulation on a CUDA GPU through CuPy, imported lazily. A backend that
   cannot run raises the new `BackendUnavailableError`, never falls back;
-  results are host arrays with `convention["backend"]`; `TrajectoryEnsemble`
-  refuses a device backend outside serial execution. CI drives the device
-  path with a NumPy stand-in that refuses host arrays like CuPy; the
-  `gpu`-marked CPU/GPU agreement tests run by hand, and the tolerance
-  `GPU_TOLERANCE` is not yet measured on a device (D-260) (WP6, #67).
+  a device failure after the check (out of memory, a CUDA library) is
+  raised as the same error with its cause (`device_errors`); results are
+  host arrays with `provenance["backend"]`, so CPU and GPU results share
+  one convention; `TrajectoryEnsemble` refuses a device backend, passed as
+  `backend=` or bound by `functools.partial`, outside serial execution. CI
+  drives the device path with a NumPy stand-in that refuses host arrays
+  like CuPy and records each function's device calls and host copies; the
+  `gpu`-marked CPU/GPU agreement tests run by hand (Slurm template in
+  `docs/dev/testing.md`), and the tolerance `GPU_TOLERANCE` (amplitudes
+  within 1e-13 per unit of summed weight) is not yet measured on a device
+  (D-260) (WP6, #67).
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
   from the same fit over an early window [T0, T1) of the same logs
   (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
