@@ -19,6 +19,7 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil.errors import ValidationError
+from polyequil.melts.cell import make_protocol
 from polyequil.melts.models.hsu_kremer import potentials as hk
 
 R_CUT = 2 ** (1 / 6)
@@ -53,6 +54,30 @@ def test_published_constants():
     assert hk.ALPHA == ALPHA and hk.A_THETA == A_THETA
     assert dict(hk.B_THETA) == B_THETA
     assert (hk.FENE_K, hk.FENE_R0) == (30.0, 1.5)
+
+
+def test_regression_D212_tiny_distances_give_infinite_repulsion_not_nan():
+    """The sibling of D-210: wca and dwca of make_protocol, which this pair
+    uses in its core, returned NaN (arrays) or raised ZeroDivisionError
+    (floats) below about 1e-26 sigma; the limit is +inf."""
+    assert hk.pair_energy(1e-60) == math.inf
+    assert hk.pair_force(1e-60) == math.inf
+    assert hk.pair_energy(np.array([1e-60, 1e-30])).tolist() == [math.inf] * 2
+    assert make_protocol.wca(1e-60) == math.inf
+    assert make_protocol.dwca(1e-60) == -math.inf
+
+
+@given(st.floats(1e-300, 0.8))
+@example(1e-60)
+@example(1e-30)
+def test_the_core_repulsion_grows_without_nan_as_beads_approach(r):
+    """Below sigma the energy and force are positive, possibly infinite,
+    never NaN, and grow as r shrinks (no overflow warning either)."""
+    energy, force = hk.pair_energy(r), hk.pair_force(r)
+    assert energy > 0.0 and force > 0.0
+    assert hk.pair_energy(r / 2.0) >= energy and hk.pair_force(r / 2.0) >= force
+    assert make_protocol.wca(r) >= energy  # the well only lowers it
+    assert -make_protocol.dwca(r) == force
 
 
 @given(st.floats(R_ATT, 50.0))

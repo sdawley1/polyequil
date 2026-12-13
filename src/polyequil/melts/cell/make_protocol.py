@@ -127,13 +127,20 @@ ProtocolFiles = tuple[dict[str, Any], dict[str, Any]]  # LAMMPS variables, recor
 
 
 def wca(x: FloatOrArray) -> FloatOrArray:
-    """WCA energy 4 (r^-12 - r^-6) + 1 at r = x <= 2^(1/6), k_B T."""
-    return 4 * (1 / x**12 - 1 / x**6 + 1 / 4)
+    """WCA energy 4 (r^-12 - r^-6) + 1 at r = x <= 2^(1/6), k_B T; +inf as r -> 0."""
+    with np.errstate(over="ignore", divide="ignore"):  # D-212: never inf - inf
+        inverse6 = np.asarray(x, dtype=np.float64) ** -6.0
+        energy = 4.0 * inverse6 * (inverse6 - 1.0) + 1.0
+    return _same_kind(x, energy)
 
 
 def dwca(x: FloatOrArray) -> FloatOrArray:
-    """WCA energy derivative dU/dr at r = x <= 2^(1/6)."""
-    return -4 * (12 / x**13 - 6 / x**7)
+    """WCA energy derivative dU/dr at r = x <= 2^(1/6); -inf as r -> 0."""
+    with np.errstate(over="ignore", divide="ignore"):  # D-212
+        r = np.asarray(x, dtype=np.float64)
+        inverse6 = r**-6.0
+        derivative = -24.0 * inverse6 * (2.0 * inverse6 - 1.0) / r
+    return _same_kind(x, derivative)
 
 
 def cap_radius(u0: float) -> float:
@@ -607,6 +614,11 @@ def auhl2003(rep: Path, kappa: float, a: argparse.Namespace) -> ProtocolFiles:
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
+
+
+def _same_kind(argument: FloatOrArray, values: FloatArray) -> FloatOrArray:
+    """Return values as a float if the argument was a number, else as an array."""
+    return float(values) if np.ndim(argument) == 0 else values
 
 
 def _warn_outside_range(kappa: float, what: str) -> None:
