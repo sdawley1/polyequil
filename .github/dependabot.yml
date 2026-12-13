@@ -1,0 +1,13 @@
+# Weekly pull requests that update the GitHub Actions used in
+# .github/workflows (week 5 of the course, "Dependabot"). All updates of one
+# week come as one grouped pull request.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
