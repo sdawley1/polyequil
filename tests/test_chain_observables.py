@@ -758,6 +758,8 @@ def test_form_factor_refuses_chains_of_unequal_length():
         ([True], "True"),
         (["1"], "'1'"),
         ([[1.0]], r"\[1.0\]"),
+        (np.array(1.0), "one-dimensional"),
+        (np.ones((1, 2)), "one-dimensional"),
     ],
 )
 def test_form_factor_rejects_bad_wavenumbers(q, match):

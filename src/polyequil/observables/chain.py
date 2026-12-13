@@ -321,7 +321,8 @@ def chain_form_factor(
     ------
     ValidationError
         If ``threads`` is not a positive int, ``q`` is not a non-empty
-        sequence of finite real numbers >= 0, or the chains differ in length
+        one-dimensional sequence of finite real numbers >= 0, or the chains
+        differ in length
         (the message lists the lengths found).
 
     Examples
@@ -422,6 +423,8 @@ def _checked_wavenumbers(q: Sequence[float]) -> NDArray[np.float64]:
     """Return ``q`` as floats after checking each is real, finite and >= 0."""
     if isinstance(q, (str, bytes)) or not isinstance(q, (Sequence, np.ndarray)):
         raise ValidationError(f"q must be a sequence of wavenumbers, got {q!r}")
+    if isinstance(q, np.ndarray) and q.ndim != 1:
+        raise ValidationError(f"q must be one-dimensional, got shape {q.shape}")
     if len(q) == 0:
         raise ValidationError("q must not be empty")
     for value in q:
