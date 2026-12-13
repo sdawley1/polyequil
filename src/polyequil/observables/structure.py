@@ -24,6 +24,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 # ----- local -----
+from polyequil.backends import array_namespace, to_numpy
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     FOURIER_KERNEL,
@@ -59,7 +60,11 @@ TENSOR_INDEX: NDArray[np.float64] = np.arange(3, dtype=np.float64)
 
 
 def structure_factor(
-    configuration: ChainConfiguration, *, k_max: float, threads: int = 1
+    configuration: ChainConfiguration,
+    *,
+    k_max: float,
+    threads: int = 1,
+    backend: str = "numpy",
 ) -> ObservableResult:
     """Return the monomer structure factor S(k), shell-averaged, k = 0 excluded.
 
@@ -71,6 +76,9 @@ def structure_factor(
         Largest wavenumber, in 1/sigma.
     threads : int
         Reserved by the execution layer; single-threaded.
+    backend : str
+        Array backend of the mode sum (:data:`polyequil.backends.BACKENDS`),
+        recorded as ``convention["backend"]``; values are host arrays.
 
     Returns
     -------
@@ -82,8 +90,10 @@ def structure_factor(
     ------
     ValidationError
         If ``threads`` is not a positive int, ``k_max`` is not positive and
-        finite, no mode has ``0 < |k| <= k_max``, or the mode count exceeds
-        ``reciprocal.MAX_DIRECT_MODES``.
+        finite, no mode has ``0 < |k| <= k_max``, the mode count exceeds
+        ``reciprocal.MAX_DIRECT_MODES``, or ``backend`` is unknown.
+    BackendUnavailableError
+        If ``backend`` cannot run here; there is no fallback to the CPU.
 
     Examples
     --------
@@ -110,9 +120,10 @@ def structure_factor(
     [3, 6, 4, 3]
     """
     check_threads(threads)
+    array_namespace(backend)
     shells = reciprocal_shells(configuration.box, k_max, include_zero=False)
     amplitude = collective_amplitudes(
-        configuration.positions, None, configuration.box, shells.modes
+        configuration.positions, None, configuration.box, shells.modes, backend=backend
     )[:, 0]
     intensity = (amplitude.real**2 + amplitude.imag**2) / configuration.n_beads
     convention = {
@@ -121,6 +132,7 @@ def structure_factor(
         "fourier_kernel": FOURIER_KERNEL,
         "reciprocal_vectors": RECIPROCAL_VECTORS,
         "shells": SHELLS,
+        "backend": backend,
     }
     return _shell_result(shell_mean(intensity, shells), shells, convention)
 
@@ -131,6 +143,7 @@ def orientational_structure_factor(
     k_max: float,
     segment_bonds: int = 1,
     threads: int = 1,
+    backend: str = "numpy",
 ) -> ObservableResult:
     """Return S_Q(k) of segment orientations, shell-averaged, k = 0 first.
 
@@ -148,6 +161,9 @@ def orientational_structure_factor(
         Bonds spanned by one segment (n_s).
     threads : int
         Reserved by the execution layer; single-threaded.
+    backend : str
+        Array backend of the mode sum (:data:`polyequil.backends.BACKENDS`),
+        recorded as ``convention["backend"]``; values are host arrays.
 
     Returns
     -------
@@ -159,8 +175,10 @@ def orientational_structure_factor(
     ValidationError
         If ``threads`` or ``segment_bonds`` is not a positive int, no chain is
         long enough for one segment, a segment has zero length, ``k_max`` is
-        negative or not finite, or the mode count exceeds
-        ``reciprocal.MAX_DIRECT_MODES``.
+        negative or not finite, the mode count exceeds
+        ``reciprocal.MAX_DIRECT_MODES``, or ``backend`` is unknown.
+    BackendUnavailableError
+        If ``backend`` cannot run here; there is no fallback to the CPU.
 
     Examples
     --------
@@ -185,10 +203,11 @@ def orientational_structure_factor(
     0.8
     """
     check_threads(threads)
+    array_namespace(backend)
     u, midpoints = segments(configuration, segment_bonds)
     shells = reciprocal_shells(configuration.box, k_max, include_zero=True)
     amplitude = collective_amplitudes(
-        midpoints, q_components(u), configuration.box, shells.modes
+        midpoints, q_components(u), configuration.box, shells.modes, backend=backend
     )
     intensity = np.sum(amplitude.real**2 + amplitude.imag**2, axis=1)
     per_mode = S_Q_PREFACTOR * intensity / u.shape[0]
@@ -201,22 +220,76 @@ def orientational_structure_factor(
         "fourier_kernel": FOURIER_KERNEL,
         "reciprocal_vectors": RECIPROCAL_VECTORS,
         "shells": SHELLS,
+        "backend": backend,
     }
     return _shell_result(shell_mean(per_mode, shells), shells, convention)
 
 
 def order_tensor(
-    configuration: ChainConfiguration, *, segment_bonds: int = 1, threads: int = 1
+    configuration: ChainConfiguration,
+    *,
+    segment_bonds: int = 1,
+    threads: int = 1,
+    backend: str = "numpy",
 ) -> ObservableResult:
     """Return the mean segment order tensor ``Q / N_seg``, shape (3, 3).
 
     Its ensemble mean is zero in an isotropic melt; a nonzero mean or unequal
     components is the anisotropy diagnostic reported with the orientational
     index (``docs/design.md`` section 3, item 4).
+
+    Parameters
+    ----------
+    configuration : ChainConfiguration
+        One frame; chains are unwrapped with the stored image flags.
+    segment_bonds : int
+        Bonds spanned by one segment (n_s).
+    threads : int
+        Reserved by the execution layer; single-threaded.
+    backend : str
+        Array backend of the mode sum (:data:`polyequil.backends.BACKENDS`),
+        recorded as ``convention["backend"]``; values are host arrays.
+
+    Returns
+    -------
+    ObservableResult
+        Values (3, 3) on axes ``i`` and ``j``: ``sum_s (u_s u_s - I/3) / N_seg``.
+
+    Raises
+    ------
+    ValidationError
+        If ``threads`` or ``segment_bonds`` is not a positive int, no chain is
+        long enough for one segment, a segment has zero length, or
+        ``backend`` is unknown.
+    BackendUnavailableError
+        If ``backend`` cannot run here; there is no fallback to the CPU.
+
+    Examples
+    --------
+    Four one-bond chains along z are perfectly aligned:
+
+    >>> import numpy as np
+    >>> from polyequil.box import Box
+    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil.observables.structure import order_tensor
+    >>> from polyequil.topology import linear_chains
+    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    >>> feet = np.array([[1.0, 1, 1], [5, 1, 1], [1, 5, 1], [5, 5, 1]])
+    >>> positions = np.repeat(feet, 2, axis=0) + [[0, 0, 0], [0, 0, 1]] * 4
+    >>> images = np.zeros((8, 3), dtype=np.int32)
+    >>> topology = linear_chains([2] * 4)
+    >>> config = ChainConfiguration(box, positions, images, topology, 0, 0.0)
+    >>> result = order_tensor(config)
+    >>> np.diag(result.values).round(12).tolist()
+    [-0.333333333333, -0.333333333333, 0.666666666667]
+    >>> result.convention["backend"]
+    'numpy'
     """
     check_threads(threads)
+    xp = array_namespace(backend)
     u, _ = segments(configuration, segment_bonds)
-    tensor = u.T @ u / u.shape[0] - np.eye(3) / 3.0
+    on_device = xp.asarray(u)
+    tensor = to_numpy(on_device.T @ on_device) / u.shape[0] - np.eye(3) / 3.0
     return ObservableResult(
         values=tensor,
         coordinates=SeparableAxes((("i", TENSOR_INDEX), ("j", TENSOR_INDEX))),
@@ -224,6 +297,7 @@ def order_tensor(
             "quantity": "mean segment order tensor Q/N_seg",
             "segment": SEGMENT_DEFINITION,
             "segment_bonds": segment_bonds,
+            "backend": backend,
         },
     )
 

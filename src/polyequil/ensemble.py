@@ -303,7 +303,9 @@ class TrajectoryEnsemble:
         ValidationError
             If a requested time is missing from a replica (or, with
             ``times=None``, the step grids differ), or the observable, its
-            parameters, ``random_seed`` or ``execution`` are invalid.
+            parameters, ``random_seed`` or ``execution`` are invalid, or a
+            device ``backend`` parameter (not ``"numpy"``) is given with a
+            policy other than ``serial``.
         EnsembleError
             If the observable fails on a task or tasks return results that cannot
             be averaged; the message names the replica and time.
@@ -632,6 +634,7 @@ def _validated_call(
                 "declare rng and receive streams through random_seed="
             )
     policy = execution or ExecutionPolicy()
+    _check_device_policy(policy, parameters)
     if policy.mode != "serial":
         try:
             pickle.dumps((observable, dict(parameters)))
@@ -641,6 +644,18 @@ def _validated_call(
                 f"parameters ({exc})"
             ) from exc
     return policy
+
+
+def _check_device_policy(
+    policy: ExecutionPolicy, parameters: Mapping[str, Any]
+) -> None:
+    """Refuse a device backend outside serial mode (design 5.1: one device user)."""
+    backend = parameters.get("backend", "numpy")
+    if backend != "numpy" and policy.mode != "serial":
+        raise ValidationError(
+            f"backend {backend!r} needs ExecutionPolicy('serial'): worker processes "
+            f"would contend for the device, got mode {policy.mode!r}"
+        )
 
 
 def _validate_observable(observable: Observable) -> bool:

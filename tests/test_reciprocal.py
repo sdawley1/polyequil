@@ -222,3 +222,30 @@ def test_modes_of_any_shape_but_m_by_3_raise_validation_error(shape):
     modes = np.zeros(shape, dtype=np.int64)
     with pytest.raises(ValidationError, match="modes"):
         collective_amplitudes(np.zeros((2, 3)), None, CUBE, modes)
+
+
+def test_regression_D261_no_modes_give_an_empty_sum():
+    """D-261: an empty ``modes`` raised NumPy's bare ValueError, not a (0, c) sum."""
+    modes = np.zeros((0, 3), dtype=np.int64)
+    got = collective_amplitudes(np.zeros((2, 3)), None, CUBE, modes)  # the repro
+    assert got.shape == (0, 1)
+    assert got.dtype == np.complex128
+    weights = np.ones((5, 2))
+    got = collective_amplitudes(np.ones((5, 3)), weights, CUBE, modes)  # c = 2 edge
+    assert got.shape == (0, 2)
+
+
+@given(
+    hnp.arrays(np.float64, st.tuples(st.integers(0, 6), st.just(3)), elements=coords),
+    st.integers(1, 3),
+    st.integers(0, 4),
+)
+@example(np.zeros((2, 3)), 1, 0)  # D-261 repro
+def test_amplitudes_of_any_mode_count_match_the_naive_sum(positions, c, m):
+    weights = np.ones((positions.shape[0], c))
+    modes = reciprocal_shells(BRICK, 5.0, include_zero=True).modes[:m]
+    got = collective_amplitudes(positions, weights, BRICK, modes)
+    assert got.shape == (m, c)
+    np.testing.assert_allclose(
+        got, _naive(positions, weights, BRICK, modes), atol=1e-9 * (1 + len(positions))
+    )

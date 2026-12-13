@@ -17,6 +17,7 @@ Sam Dawley
 
 # ----- standard library -----
 from dataclasses import dataclass
+from typing import Any
 
 # ----- third party -----
 import numpy as np
@@ -24,6 +25,7 @@ from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
 from polyequil._arrays import frozen_array
+from polyequil.backends import ArrayNamespace, array_namespace, to_numpy
 from polyequil.box import Box
 from polyequil.conventions import SHELL_RELATIVE_TOLERANCE, SPATIAL_DIMENSION
 from polyequil.errors import ValidationError
@@ -181,6 +183,8 @@ def collective_amplitudes(
     weights: ArrayLike | None,
     box: Box,
     modes: IntArray,
+    *,
+    backend: str = "numpy",
 ) -> NDArray[np.complex128]:
     """Return ``sum_j w_j exp(-i k.r_j)`` for every mode, shape (M, c).
 
@@ -194,6 +198,10 @@ def collective_amplitudes(
         The box defining ``k = 2 pi n / L``.
     modes : IntArray
         (M, 3) integer mode indices.
+    backend : str
+        Array backend of the sum (:data:`polyequil.backends.BACKENDS`); the
+        result is always a host array. ``"cupy"`` agrees with ``"numpy"`` to
+        :data:`polyequil.conventions.GPU_TOLERANCE`.
 
     Returns
     -------
@@ -204,8 +212,10 @@ def collective_amplitudes(
     ------
     ValidationError
         If ``positions`` is not a finite numeric (N, 3) array, ``weights`` is
-        not None and not of shape (N, c), or ``modes`` is not an integer
-        (M, 3) array.
+        not None and not of shape (N, c), ``modes`` is not an integer
+        (M, 3) array, or ``backend`` is unknown.
+    BackendUnavailableError
+        If ``backend`` cannot run here (no CuPy or no CUDA device).
 
     Examples
     --------
@@ -234,15 +244,22 @@ def collective_amplitudes(
     mode_array = frozen_array(
         modes, name="modes", dtype=np.int64, shape=(None, SPATIAL_DIMENSION)
     )
+    xp = array_namespace(backend)
     # Phases are referenced to the origin, not box.lo, so the result is
     # exactly sum_j w_j exp(-i k.r_j); wrapping is exact for integer modes.
     fractional = x / box.lengths
     fractional -= np.floor(fractional)
-    out = np.zeros((mode_array.shape[0], w.shape[1]), dtype=np.complex128)
+    n_max = np.abs(mode_array).max(axis=0) if mode_array.size else np.zeros(3, int)
+    # Inputs cross to the device once; only the (M, c) sum comes back.
+    on_device = (xp.asarray(fractional), xp.asarray(w))
+    columns = xp.asarray(mode_array + n_max)
+    out = xp.zeros((mode_array.shape[0], w.shape[1]), dtype=np.complex128)
     for start in range(0, n, PARTICLE_BLOCK):
         stop = min(n, start + PARTICLE_BLOCK)
-        out += _block_amplitudes(fractional[start:stop], w[start:stop], mode_array)
-    return out
+        block = (on_device[0][start:stop], on_device[1][start:stop])
+        out += _block_amplitudes(*block, columns, n_max, xp)
+    amplitudes: NDArray[np.complex128] = to_numpy(out)
+    return amplitudes
 
 
 def shell_mean(per_mode: ArrayLike, shells: ReciprocalShells) -> NDArray[np.float64]:
@@ -289,18 +306,21 @@ def _group_equal(sorted_k2: FloatArray) -> tuple[IntArray, IntArray]:
 
 
 def _block_amplitudes(
-    fractional: FloatArray, weights: FloatArray, modes: IntArray
-) -> NDArray[np.complex128]:
-    """Sum one particle block over all modes using per-axis phase tables."""
-    n_max = np.abs(modes).max(axis=0)
+    fractional: Any, weights: Any, columns: Any, n_max: IntArray, xp: ArrayNamespace
+) -> Any:
+    """Sum one particle block over all modes using per-axis phase tables.
+
+    ``fractional`` (n, 3), ``weights`` (n, c) and ``columns`` (M, 3), the modes
+    shifted by ``n_max`` into table columns, are arrays of namespace ``xp``;
+    so is the (M, c) result.
+    """
     tables = [
-        np.exp(-2j * np.pi * np.outer(fractional[:, a], np.arange(-m, m + 1)))
-        for a, m in enumerate(n_max)
+        xp.exp(-2j * np.pi * xp.outer(fractional[:, a], xp.arange(-m, m + 1)))
+        for a, m in enumerate(n_max.tolist())
     ]
-    columns = modes + n_max
-    out = np.empty((modes.shape[0], weights.shape[1]), dtype=np.complex128)
+    out = xp.empty((columns.shape[0], weights.shape[1]), dtype=np.complex128)
     chunk = max(1, PHASE_ENTRIES_PER_CHUNK // max(1, fractional.shape[0]))
-    for start in range(0, modes.shape[0], chunk):
+    for start in range(0, columns.shape[0], chunk):
         cols = columns[start : start + chunk]
         phase = tables[0][:, cols[:, 0]] * tables[1][:, cols[:, 1]]
         phase *= tables[2][:, cols[:, 2]]
