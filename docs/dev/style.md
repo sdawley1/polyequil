@@ -180,8 +180,9 @@ def msid(
 - Build with `uv` (hatchling backend); Python `>=3.11`; runtime
   dependencies NumPy `>=2`, `h5py`, `threadpoolctl`, SciPy and numba (each
   with a comment naming the module that needs it); optional extras `plot`
-  (matplotlib) and `atomistic` (RDKit); a `cuda` extra (CuPy) is added when
-  first used; dev group: `pytest`, `pytest-cov`, `hypothesis`, `ruff`,
+  (matplotlib) and `atomistic` (RDKit); CuPy is not a dependency:
+  `polyequil.backends` imports it lazily, and a `cuda` extra waits on the
+  cluster's CUDA version (D-262); dev group: `pytest`, `pytest-cov`, `hypothesis`, `ruff`,
   `mypy`, and the test oracles and optional packages the suite always runs
   (MDAnalysis, matplotlib, RDKit); docs group: Sphinx, MyST, furo.
   `uv.lock` is committed; CI uses `uv sync --locked`.

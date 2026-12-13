@@ -10,6 +10,18 @@ version and date.
 
 ### Added
 
+- `polyequil.backends`: the array-namespace switch (`BACKENDS`,
+  `array_namespace`, `to_numpy`, the `ArrayNamespace` protocol) and
+  `backend="numpy" | "cupy"` on `structure_factor`,
+  `orientational_structure_factor`, `order_tensor` and
+  `reciprocal.collective_amplitudes`, which run the direct S(k) sum and the
+  Q accumulation on a CUDA GPU through CuPy, imported lazily. A backend that
+  cannot run raises the new `BackendUnavailableError`, never falls back;
+  results are host arrays with `convention["backend"]`; `TrajectoryEnsemble`
+  refuses a device backend outside serial execution. CI drives the device
+  path with a NumPy stand-in that refuses host arrays like CuPy; the
+  `gpu`-marked CPU/GPU agreement tests run by hand, and the tolerance
+  `GPU_TOLERANCE` is not yet measured on a device (D-260) (WP6, #PR).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values
@@ -697,6 +709,8 @@ version and date.
 
 ### Fixed
 
+- D-261: `collective_amplitudes` returns the empty (0, c) sum for no modes
+  instead of raising NumPy's ValueError (WP6, #PR).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).

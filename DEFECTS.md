@@ -10,6 +10,8 @@ D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five a
 
 The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220–D-224 and used all five, for defects found in review.
 
+D-260–D-269 were reserved for the array backend (WP6, `wp6-array-backend`); used: D-260–D-263, unused: D-264–D-269.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1829,3 +1831,43 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a valid request refused from Python, and one error outside the package's types (hard rule 5); no wrong number.
 - **Regression test:** tests/test_artifact_response_analysis.py::test_regression_D224_numpy_numbers_and_non_numbers_are_validated; property test tests/test_artifact_response_analysis.py::test_g_r_options_are_judged_by_value_not_by_numeric_type (NumPy types pinned by `@example`)
 - **Fix:** one `_is_real` check (Python and NumPy reals, not bools) for r_max, z and align_stretch; n_bins may be a NumPy integer; g_r must be a tuple or list of two.
+
+## D-260 — the CPU/GPU tolerance is proposed, not measured on a device
+- **Found:** 2026-12-13, while working on WP6 (array backend)
+- **Status:** open
+- **Where:** src/polyequil/conventions.py (`GPU_RTOL`, `GPU_ATOL_PER_TERM`, `GPU_TOLERANCE`); tests/test_backends.py (the `gpu`-marked tests)
+- **Symptom:** AGENTS.md rule 4 asks for GPU results that match the CPU "to a documented tolerance, tested". The tolerance (relative 1e-10 plus 1e-10 per summed bead or segment, float64 on both sides) is a proposal: no machine with CUDA was available, so the `gpu`-marked agreement tests have never run. In CI the device path is driven by a NumPy stand-in (`tests/fake_cupy.py`), which proves the code path but not CuPy's rounding.
+- **Repro:** `uv run --with cupy-cuda12x pytest -m gpu tests/test_backends.py` on a GPU node; not yet run.
+- **Impact:** the `cupy` backend is unvalidated on real hardware; WP6 in design.md stays "not accepted" until it is.
+- **Regression test:** tests/test_backends.py::test_gpu_matches_cpu_to_the_documented_tolerance (`gpu`, runs by hand)
+- **Fix:** —. Run the `gpu` tests on Della, record the largest observed deviation, and tighten or confirm the constants.
+
+## D-261 — collective_amplitudes raises NumPy's ValueError for an empty mode list
+- **Found:** 2026-12-13, while working on WP6 (array backend)
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py (`collective_amplitudes`, `_block_amplitudes`)
+- **Symptom:** `_block_amplitudes` took `np.abs(modes).max(axis=0)` of each particle block, so `modes` of shape (0, 3) with at least one particle raised `ValueError: zero-size array to reduction operation maximum which has no identity` instead of returning the empty (0, c) sum. It is a bare NumPy error (hard rule 5); with no particles the same call returned (0, c).
+- **Repro:** `collective_amplitudes(np.zeros((2, 3)), None, Box(np.zeros(3), np.full(3, 5.0)), np.zeros((0, 3), dtype=np.int64))` raises ValueError; expected an empty (0, 1) complex array.
+- **Impact:** only a direct caller passing no modes; `reciprocal_shells` never returns an empty set, so no observable was affected. heteromorph's `point_patterns.py` was not available to check whether it shares the defect.
+- **Regression test:** tests/test_reciprocal.py::test_regression_D261_no_modes_give_an_empty_sum; property test tests/test_reciprocal.py::test_amplitudes_of_any_mode_count_match_the_naive_sum (the repro pinned by `@example`)
+- **Fix:** the table extent `n_max` is computed once per call in `collective_amplitudes` (zero for no modes) and passed to the kernel, which is what the device path needs anyway: the columns cross to the device once.
+
+## D-262 — style.md promises a cuda extra that the GPU backend does not add
+- **Found:** 2026-12-13, while working on WP6 (array backend)
+- **Status:** open
+- **Where:** docs/dev/style.md §6 (tooling contract); pyproject.toml (`[project.optional-dependencies]`)
+- **Symptom:** style.md said a `cuda` extra (CuPy) "is added when first used". The first use, `polyequil.backends`, imports CuPy lazily and adds no extra, because an extra changes `uv.lock` and the right wheel (`cupy-cuda12x` or `cupy-cuda13x`) depends on the cluster's CUDA version, which is not known.
+- **Repro:** `uv sync --extra cuda` fails: no such extra.
+- **Impact:** installation only. `backend="cupy"` without CuPy raises `BackendUnavailableError` with an install hint; nothing falls back.
+- **Regression test:** — (documentation and packaging)
+- **Fix:** —. style.md now states the lazy import and points here; add the extra in a one-line PR once the CUDA version on Della is confirmed (maintainer decision).
+
+## D-263 — analyse is 70 lines long, over the 60-line limit
+- **Found:** 2026-12-13, while working on WP6 (array backend), by the function-length check of the final review
+- **Status:** open
+- **Where:** src/polyequil/artifact_response/analysis.py:459 (`analyse`)
+- **Symptom:** docs/dev/style.md §5 rule 4 allows at most 60 lines per function, excluding the docstring and blank lines; `analyse` has 70 (comment lines not counted either). It grew past the limit with the g(r) vector rule (#58); at 2b6086d no function in `src/` exceeded 60.
+- **Repro:** count the non-blank, non-comment lines of `analyse` outside its docstring: 70.
+- **Impact:** style only; no number changes.
+- **Regression test:** —
+- **Fix:** —. Left to the owner of `artifact_response` (outside WP6); split the g(r) branch into a helper.

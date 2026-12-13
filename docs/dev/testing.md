@@ -13,6 +13,15 @@ check against, and how defects are logged.
 | GPU kernel | CPU/GPU agreement test (`@pytest.mark.gpu`) on the same inputs, with a stated tolerance |
 | I/O, LAMMPS input generation, SLURM glue | Example tests (round trips, golden snippets) |
 
+GPU kernels (`polyequil.backends`) are tested twice. In CI, the NumPy
+stand-in `tests/fake_cupy.py` is installed as `cupy` and drives the device
+code path: it refuses NumPy functions and host arrays as CuPy does, so the
+path must equal the NumPy backend bit for bit. On a machine with CUDA, the
+`gpu`-marked tests compare CuPy with NumPy to
+`polyequil.conventions.GPU_TOLERANCE`; run them by hand with
+`uv run --with cupy-cuda12x pytest -m gpu` (pick the wheel for the CUDA
+version).
+
 Tests mirror the source layout: `src/polyequil/topology.py` →
 `tests/test_topology.py`. Behaviours ported from heteromorph's test suites
 (accumulators, execution, ensemble) are pinned in the corresponding
