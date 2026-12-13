@@ -285,7 +285,7 @@ def compare_with_response(
         _paired_t(
             np.atleast_1d(paired.value),
             np.atleast_1d(paired.error),
-            ROUNDING_FLOOR * float(max(npt.max(), response.max())),
+            ROUNDING_FLOOR * max(float(np.max(npt)), float(np.max(response))),
         )[0]
     )
     critical = float(student_t.ppf(1.0 - AGE_SIGNIFICANCE / 2.0, npt.size - 1))

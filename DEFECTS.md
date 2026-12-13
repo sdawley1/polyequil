@@ -1605,3 +1605,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a run far too short for the volume's correlation time would have been reported as resolved, its kappa_T biased low by up to some 80 %.
 - **Regression test:** `test_regression_D225_a_run_shorter_than_its_correlation_is_not_resolved` and the property test `test_the_correction_is_at_most_one_over_blocks_minus_one` (pinned by `@example([0.0] * 10 + [1.0] * 10, 10)`, where the bound is reached), tests/test_kappa_t_fluctuation.py
 - **Fix:** the threshold is 0.05, well below the ceiling (reached at tau_int about n / 30, where some 3 % of the variance is still missing; provisional), and s2, the mean and se are taken over the same samples, so the bound holds exactly.
+
+## D-226 — the NPT analysis read a volume column that LAMMPS does not write
+- **Found:** 2026-12-12, in the first LAMMPS validation run of the NPT cross-check (WP7, P11-D); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`NPT_THERMO_COLUMNS`, `_npt_parent`); tests/test_isothermal_compressibility.py (`FAKE_LAMMPS`)
+- **Symptom:** the NPT analysis read the column `vol`, the thermo keyword; LAMMPS heads it `Volume`, which `read_log` reads as `volume`. The stand-in for LAMMPS wrote a column `Vol`, so every test without LAMMPS passed, and a real run gave `npt.status = "failed"` with "no thermo column vol".
+- **Repro:** `polyequil-kappa-t <small Kremer-Grest set> --ages first last --run-time 300 --npt-time 1000`: the NPT runs finish and the record says the check failed.
+- **Impact:** the cross-check could never be measured on real runs (kappa_T itself was unaffected: the check never changes it).
+- **Regression test:** `test_regression_D226_the_columns_read_are_the_ones_lammps_writes` (both input files; seen failing for npt.in before the fix) and the property test `test_every_logged_keyword_has_a_known_header` (pinned by `@example("vol")`), tests/test_isothermal_compressibility.py; the `lammps` test `test_npt_cross_check_of_a_small_melt_agrees_with_the_response` runs it on real logs
+- **Fix:** the column read is `volume`, and the stand-in writes the headers LAMMPS writes; the test compares the columns the driver reads with LAMMPS' headers of the keywords the inputs log.

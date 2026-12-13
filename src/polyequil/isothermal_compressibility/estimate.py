@@ -514,7 +514,7 @@ def _moduli(
     pressure: ArrayLike,
     degree: int = FIT_DEGREE,
 ) -> FloatArray:
-    """Return the (M, A) bulk moduli of :func:`kappa_T_from_response`, unchecked in sign."""
+    """Return the (M, A) bulk moduli of :func:`kappa_T_from_response`, any sign."""
     eps = _real(strains, "strains")
     rho, p = _real(density, "density"), _real(pressure, "pressure")
     if eps.ndim != 1 or rho.ndim != 3 or rho.shape[2] != eps.size:
