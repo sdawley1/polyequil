@@ -150,6 +150,8 @@ import numpy as np
 from polyequil._run import (
     SEED_STAGE,
     absolute_command,
+    add_verbose_argument,
+    configure_logging,
     default_jobs,
     finished_run,
     lammps_command,
@@ -762,6 +764,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     _check_values(ap, a)
     failed = False
     with stop_on_sigterm():  # SLURM's warning stops the runs too (D-125)
@@ -815,6 +818,7 @@ def _parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     _add_run_arguments(ap)
     _add_analysis_arguments(ap)
+    add_verbose_argument(ap)
     return ap
 
 

@@ -143,6 +143,8 @@ from numpy.typing import NDArray
 from polyequil._run import (
     SEED_STAGE,
     absolute_command,
+    add_verbose_argument,
+    configure_logging,
     default_jobs,
     finished_run,
     finite_or_null,
@@ -502,6 +504,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Run the response runs of every set and write each set's chi.json."""
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     _check_values(ap, a)
     failed = False
     with stop_on_sigterm():  # SLURM's warning stops the runs too (D-125)
@@ -605,6 +608,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_set_arguments(ap)
     _add_measurement_arguments(ap)
     _add_run_arguments(ap)
+    add_verbose_argument(ap)
     return ap
 
 

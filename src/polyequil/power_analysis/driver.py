@@ -127,6 +127,8 @@ import numpy as np
 from polyequil._run import (
     SEED_STAGE,
     absolute_command,
+    add_verbose_argument,
+    configure_logging,
     default_jobs,
     file_sha256,
     finished_run,
@@ -514,6 +516,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     _check_values(ap, a)
     failed = False
     with stop_on_sigterm():  # SLURM's warning stops the runs too (D-125)
@@ -576,6 +579,7 @@ def _parser() -> argparse.ArgumentParser:
         "--delete-dump", action="store_true",
         help=f"delete each run's text dump ({DUMP}) once its HDF5 is written",
     )  # fmt: skip
+    add_verbose_argument(ap)
     return ap
 
 

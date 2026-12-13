@@ -78,7 +78,13 @@ from numpy.typing import NDArray
 from scipy import stats
 
 # ----- local -----
-from polyequil._run import finite_or_null, read_json, write_json
+from polyequil._run import (
+    add_verbose_argument,
+    configure_logging,
+    finite_or_null,
+    read_json,
+    write_json,
+)
 from polyequil.conventions import (
     CHI_CHAIN_LENGTH,
     CHI_EXTRAPOLATION_CHECK_Z,
@@ -465,6 +471,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Extrapolate chi from the chi.json of several run sets; write the record."""
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     try:
         _check_out(a.out, a.sets, force=a.force)
     except ValidationError as exc:
@@ -789,6 +796,7 @@ def _parser() -> argparse.ArgumentParser:
         help=f"1 / se^2 of each set, or one pooled relative error (default "
         f"{DEFAULT_WEIGHTS!r}, provisional; pooled is safer with few parents)",
     )
+    add_verbose_argument(ap)
     return ap
 
 
