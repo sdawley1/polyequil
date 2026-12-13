@@ -12,7 +12,7 @@ The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220�
 
 The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; its review needed D-230 to D-232. D-227 to D-232 were all used.
 
-D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-291.
+D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1914,22 +1914,32 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** `test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs` and the property test `test_the_kappa_t_estimate_is_its_response_and_npt_step_counts` (pinned by `@example(npt_time=1000.0, damping=None, discard=50.0)`), tests/test_study_matrix.py
 - **Fix:** `_steps` adds (max(discard, NPT_DISCARD_DAMPINGS x damping) + npt_time) / dt per parent when `--npt-time` is given, as the driver's plan does.
 
-## D-290 — `analyse` is 70 lines, over the 60-line limit
+## D-290 — `analyse` is 70 lines by one count of the 60-line rule and 59 by another: which does style.md mean?
 - **Found:** 2026-12-13, while working on WP11 (logging), by the function-length check of the stage-1 review run on the new main
-- **Status:** open
-- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`)
-- **Symptom:** the function body is 70 lines, excluding the docstring, blank lines and comment-only lines; `docs/dev/style.md` §5.4 allows 60. It grew past the limit with the g(r) scoring (#58); the stage-1 review on 2b6086d found no function over 60.
-- **Repro:** count the non-blank, non-comment lines of `analyse` outside its docstring with `ast` (the count is 70 on e927efc).
-- **Impact:** style only; no behaviour or number is affected.
-- **Regression test:** none yet (a repository-wide function-length test would catch it).
-- **Fix:** not attempted here (outside this package's scope): split the g(r) part of `analyse` into a helper.
+- **Status:** open (a question for the maintainer)
+- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`); docs/dev/style.md §5.4
+- **Symptom:** counted from `def` to the end, without the docstring, blank and comment-only lines, `analyse` is 70 lines; the 11-line signature is in that count. Its body alone is 59 such lines (60 with its one comment line). `docs/dev/style.md` §5.4 ("at most 60 lines per function, excluding the docstring and blank lines") does not say whether the signature or comments count. The stage-1 review found no function over 60 by body lines. By the whole-function count, `analyse` was 70 already on e927efc.
+- **Repro:** with `ast`, count the non-blank, non-comment lines of `analyse` outside its docstring, once from `node.lineno` and once from the first statement of the body: 70 and 59.
+- **Impact:** style only; no behaviour or number is affected. The answer also decides other functions at the edge: `isothermal_compressibility/driver.py:_parser` is 59 by body lines and 60 by the whole-function count (with this package's `-v` line).
+- **Regression test:** none (no repository-wide length test exists).
+- **Fix:** none until the maintainer says which measure the rule means. If body lines are meant, close as not a defect; if the whole function, split the g(r) part of `analyse` into a helper.
 
 ## D-291 — the brute-force reference of `frame_paired_sd` cancels at times much shorter than tau
 - **Found:** 2026-12-13, while working on WP11 (logging): the full suite failed on a Hypothesis example in a module this package does not touch
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/test_power_analysis_estimate.py (`brute_force_grid`, used by `test_frame_sums_match_the_double_loop_on_any_grid`)
-- **Symptom:** the reference computes sigma_d as `sqrt(2 (var - cov))`, with `var` and `cov` both near sd^2. When every frame time is much shorter than tau, the difference loses about seven digits, so the reference misses the `rel=1e-7` tolerance while the library is right.
-- **Repro:** `frame_paired_sd(1.0, 552.0, np.array([1.1920929e-07]))` returns 2.93910774164e-05. The exact value, `sqrt(-2 expm1(-2 t / tau))`, is 2.93910774657e-05 (relative error 1.7e-9). `brute_force_grid` gives 2.93910739098e-05 (relative error 1.2e-7).
-- **Impact:** a test flake on Hypothesis draws with t much shorter than tau; `frame_paired_sd` itself is accurate (its O(n) sum avoids the cancellation, D-170). No number in the package is affected.
-- **Regression test:** none yet.
-- **Fix:** not attempted here (outside this package's scope). Compute the reference without the subtraction, e.g. with `expm1` in a direct double sum of the paired covariance, or in exact arithmetic (`fractions`/`mpmath`), and pin the repro with `@example`.
+- **Symptom:** the reference computed sigma_d as `sqrt(2 (var - cov))`, with `var` and `cov` both near sd^2. When every frame time is much shorter than tau, the difference loses about seven digits, so the reference missed the `rel=1e-7` tolerance while the library is right. Under the default `dev` profile it failed for about 15 % of seeds; the derandomized `ci` profile did not reach it.
+- **Repro:** `t = np.array([2.0**-23])` (the Hypothesis draw): `frame_paired_sd(1.0, 552.0, t)` and the exact value (60-digit `decimal`) are both 2.939107741034e-05, equal to rounding; the old `brute_force_grid(1.0, 552.0, t)` gave 2.939107390983e-05, relative error 1.2e-7.
+- **Impact:** a local test flake only; `frame_paired_sd` itself is accurate (its O(n) sum avoids the cancellation, D-170). No number in the package was affected.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D291_the_reference_does_not_cancel_far_below_tau; property test tests/test_power_analysis_estimate.py::test_frame_sums_match_the_double_loop_on_any_grid (repro pinned by `@example`, tolerance tightened from 1e-7 to 1e-12, and grids of at most 6 frames checked against the 60-digit reference)
+- **Fix:** the reference sums the non-negative terms `exp(-|ti - tj| / tau) (1 - exp(-2 min(ti, tj) / tau))` with `expm1` and `math.fsum`, still an O(n^2) double loop independent of the library's recursion; `exact_paired_sd` keeps the original subtraction but does it in 60-digit `decimal`.
+
+## D-292 — a command run in a test hid the library's log records from every later test
+- **Found:** 2026-12-13, in review of WP11 (logging), PR #65
+- **Status:** fixed
+- **Where:** tests/conftest.py; src/polyequil/_run.py (`configure_logging`, which is global by design)
+- **Symptom:** every command's `main` calls `configure_logging`, which sets the `polyequil` logger to an explicit level (WARNING without -v) and gives it a stderr handler. Tests run commands in-process, and nothing restored the logger, so in the rest of the session a DEBUG or INFO record of the library was dropped: `pytest --log-cli-level=DEBUG` and the captured-log report of a failure showed none, and tests became order-dependent (see 3277c9d).
+- **Repro:** in one pytest session, a test that calls `_run.configure_logging(0)`, then a test that sets only the root level (`caplog.set_level(logging.DEBUG)`, as `--log-cli-level` does) and evaluates an ensemble: no `polyequil.ensemble` record is captured.
+- **Impact:** tests and debugging only; no number is affected, and a real command runs in its own process.
+- **Regression test:** tests/test_logging.py::test_regression_D292_a_command_does_not_hide_later_tests_records (runs the two halves of the repro, in order, in a fresh pytest session with `--log-cli-level=DEBUG`)
+- **Fix:** an autouse fixture in tests/conftest.py saves the level, handlers and propagate flag of the `polyequil` logger before every test and restores them after; the manual restores in the logging tests are gone.

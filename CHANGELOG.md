@@ -16,7 +16,8 @@ version and date.
   the set found or downloaded, the frames converted). The package logger
   has a `NullHandler`, and the library never configures logging or prints.
   Every console command takes `-v`/`--verbose` (repeatable: INFO, then
-  DEBUG, to stderr). `docs/dev/debugging.md` lists the loggers and the
+  DEBUG, to stderr; in `polyequil-study` before or after the subcommand).
+  `docs/dev/debugging.md` lists the loggers and the
   debugging workflow (`pytest --pdb`, `--log-cli-level`, `caplog`)
   (WP11, #65).
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
