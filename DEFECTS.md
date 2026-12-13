@@ -10,7 +10,11 @@ D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five a
 
 The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220–D-224 and used all five, for defects found in review.
 
+The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; its review needed D-230 to D-232. D-227 to D-232 were all used.
+
 D-230–D-239 were reserved for the open-defect fixes in core, io, docs and execution (WP4, E1); D-230–D-232 went to the glassy κ_T package (P11-D) instead, and E1 used D-233–D-239, all of them.
+
+D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1445,13 +1449,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-165 — polyequil-power-analyse cannot take a chain-scale tau_int from the parent productions
 - **Found:** 2026-12-12, while building polyequil-power-analyse (WP9, P8)
-- **Status:** open
-- **Where:** src/polyequil/power_analysis/analysis.py (`analyse`, `CHAIN_NOTE`, which now states N and the continuation's run time)
+- **Status:** partially fixed: the path is built and tested, but on the current N = 50 sets of 20000 tau R_g^2 and the MSID at N - 1 are still `too_short` or `window_open` on the parents (the E3 science review: the Rouse time is about 1700 tau at k_theta = 0 and 3500 tau at 1.5, not the 1e3 tau below, and tau_int of R_g^2 about 820 +- 160 and 1650 +- 500 tau; the length rule passes reliably from about 33 tau_int of equilibrated window, so productions of about 33000 and 65000 tau). Fully fixed when such productions exist or the maintainer changes how an unresolved tau_int is used.
+- **Where:** src/polyequil/power_analysis/analysis.py (`analyse`, `CHAIN_NOTE`, which now states N and the continuation's run time); src/polyequil/power_analysis/parents.py
 - **Symptom:** R_g^2 and the MSID at N - 1 decorrelate over the Rouse time, about 1e3 tau at N = 50, and the order tensor (q_aa, the centred S_Q(0)) may have a slow part too (how slow is not established here), but the command reads only the 500 tau dense continuations. Their tau_int is then `window_open`, `too_short` or `no_plateau`, and power.json writes null for it and for its whole Ornstein-Uhlenbeck model (with the note that it must come from the parents). It does not report a wrong number, but it gives no model for these diagnostics.
 - **Repro:** `polyequil-power-analyse` on an N = 50 set after `polyequil-power-analysis` with the defaults: `diagnostics.rg2.tau.status` is not `resolved` and `diagnostics.rg2.model.sigma_d` is null.
 - **Impact:** for chain-scale diagnostics the window and M can be planned only from a measured sigma_d (`--detection`, the zero1 - zero0 control of WP8), not from the model. Building it needs: HDF5 of the parent productions (the melt commands leave a text dump, traj.lammpstrj, which is not converted), their equilibrated window (t_eq, a per-set choice), the slow, uniform part of the production's two-rate frame grid (autocorrelation_time refuses a non-uniform grid), and a check that each production's root_seed is its continuation's parent's. An option such as `--parents-from DIR --parent-window T0 T1` would then measure these diagnostics there.
-- **Regression test:** none yet; `tests/test_power_analysis_analysis.py::test_chain_scale_diagnostics_say_where_tau_must_come_from` pins the note.
-- **Fix:** —
+- **Regression test:** `tests/test_power_analysis_parents.py::test_regression_D165_chain_scale_tau_int_comes_from_the_parent_productions` (a continuation whose R_g^2 is `window_open`, parents with a planted tau_int of 150 tau on a two-rate grid: resolved within 3 s.e.); the property test `test_the_window_is_its_frames_exactly_when_they_are_uniform` (the KG production grid pinned by `@example`); `test_a_planted_parent_tau_is_measured_on_the_slow_grid` (slow; four fixed seeds, 4 s.e., D-254); the error contract in `test_parents_that_do_not_match_the_set_are_refused_before_any_write`; `test_chain_scale_diagnostics_say_where_tau_must_come_from` (tests/test_power_analysis_analysis.py) still pins the note without parents.
+- **Fix:** `--parents-from DIR --parent-window T_EQ T1` (`analyse(parents_from=, parent_window=)`, src/polyequil/power_analysis/parents.py, `conventions.POWER_ANALYSIS_PARENTS`): each parent of the manifest is matched to a finished production of DIR by replica, root_seed, the SHA-256 of final.restart (the manifest's restart_sha256), timestep and chains; its traj.lammpstrj is converted into a temporary directory; the frames in [T_EQ, T1] must be uniformly spaced (a window holding both rates of the grid is refused, naming where the uniform part starts); tau_int, sigma and the model of the chain-scale diagnostics come from that series (`tau_source` "parents", the continuation's under `dense`), and power.json records the window, the grid and the productions under `parents`. T_EQ has no default.
 
 ## D-166 — a non-finite number in detection.json is reported as one in the manifest
 - **Found:** 2026-12-12, standards review of polyequil-power-analyse (WP9, P8, S2); never released
@@ -1832,6 +1836,86 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** tests/test_artifact_response_analysis.py::test_regression_D224_numpy_numbers_and_non_numbers_are_validated; property test tests/test_artifact_response_analysis.py::test_g_r_options_are_judged_by_value_not_by_numeric_type (NumPy types pinned by `@example`)
 - **Fix:** one `_is_real` check (Python and NumPy reals, not bools) for r_max, z and align_stretch; n_bins may be a NumPy integer; g_r must be a tuple or list of two.
 
+## D-225 — the NPT cross-check's finite-run-bias flag can almost never fire
+- **Found:** 2026-12-12, while building the NPT volume-fluctuation cross-check (WP7, P11-D); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/fluctuation.py (`NPT_MAX_CORRECTION`, `kappa_T_from_volume`)
+- **Symptom:** the planned rule flags a run as unresolved when the finite-run correction se^2 / s2 exceeds 0.1, se the standard error of the mean volume from 10 blocks. But se^2 = var(block means, ddof=1) / B and s2 is at least the variance of the block means, so se^2 / s2 <= 1 / (B - 1) = 0.111 whatever the correlation, and the block estimate is low as it nears that ceiling: the flag fired for 1 of 20 AR(1) series whose tau_int is a third of the run (true Var(mean) / s2 about 0.8).
+- **Repro:** `kappa_T_from_volume(x, 1.0)` over `ar1_series(0.995, 600, 20, seed=12) + 100` (tests/conftest.py): with the threshold at 0.1, 19 of 20 are reported resolved.
+- **Impact:** a run far too short for the volume's correlation time would have been reported as resolved, its kappa_T biased low by up to some 80 %.
+- **Regression test:** `test_regression_D225_a_run_shorter_than_its_correlation_is_flagged` and the property test `test_the_correction_is_at_most_one_over_blocks_minus_one` (pinned by `@example([0.0] * 10 + [1.0] * 10, 10)`, where the bound is reached), tests/test_isothermal_compressibility_fluctuation.py
+- **Fix:** the threshold is 0.05, well below the ceiling (reached at tau_int about n / 30, where some 3 % of the variance is still missing; [PILOT]), and s2, the mean and se are taken over the same samples, so the bound holds exactly. In review the flag was renamed from `resolved` to `bias_small`: it measures the bias of the variance, not the precision of kappa_T, which is now reported separately (`kappa_t_standard_error`, from block means of (V - <V>)^2): under MTK the volume oscillates, so a small correction does not mean a precise value.
+
+## D-226 — the NPT analysis read a volume column that LAMMPS does not write
+- **Found:** 2026-12-12, in the first LAMMPS validation run of the NPT cross-check (WP7, P11-D); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`NPT_THERMO_COLUMNS`, `_npt_parent`); tests/test_isothermal_compressibility.py (`FAKE_LAMMPS`)
+- **Symptom:** the NPT analysis read the column `vol`, the thermo keyword; LAMMPS heads it `Volume`, which `read_log` reads as `volume`. The stand-in for LAMMPS wrote a column `Vol`, so every test without LAMMPS passed, and a real run gave `npt.status = "failed"` with "no thermo column vol".
+- **Repro:** `polyequil-kappa-t <small Kremer-Grest set> --ages first last --run-time 300 --npt-time 1000`: the NPT runs finish and the record says the check failed.
+- **Impact:** the cross-check could never be measured on real runs (kappa_T itself was unaffected: the check never changes it).
+- **Regression test:** `test_regression_D226_the_columns_read_are_the_ones_lammps_writes` (both input files; seen failing for npt.in before the fix) and the property test `test_the_driver_reads_an_npt_log_only_under_the_headers_lammps_writes` (pinned by `@example("vol")`; it reads a log through `driver._thermo`, and was seen failing with the column read set back to `vol`), tests/test_isothermal_compressibility.py; the `lammps` test `test_npt_cross_check_of_a_small_melt_agrees_with_the_response` runs it on real logs
+- **Fix:** the column read is `volume`, and the stand-in writes the headers LAMMPS writes; the test compares the columns the driver reads with LAMMPS' headers of the keywords the inputs log.
+
+## D-227 — `kappa_T_from_volume` took True as a temperature and refused NumPy integer blocks
+- **Found:** 2026-12-12, in the standards review of WP7, P11-D (S6); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/fluctuation.py (`kappa_T_from_volume`, `_check_arguments`)
+- **Symptom:** `temperature=True` was taken as 1; `temperature="1"` raised a bare `TypeError`; `n_blocks=np.int64(10)` was refused as not an integer, and `n_blocks=True` accepted as 1.
+- **Repro:** `kappa_T_from_volume(1000 + np.tile([-5.0, 5.0], 50), True)` returns a value.
+- **Impact:** a wrong call gave a number or an exception of the wrong type (AGENTS.md §3 rule 5), and a block count read from NumPy was refused.
+- **Regression test:** `test_regression_D227_kappa_t_from_volume_checks_its_arguments` and the property test `test_any_integer_type_of_n_blocks_is_its_value` (pinned by `@example(np.int64, 10)`), tests/test_isothermal_compressibility_fluctuation.py
+- **Fix:** booleans and non-numbers raise `ValidationError` naming the argument; any `int` or `np.integer` of at least 2 is a block count.
+
+## D-228 — a nan temperature in an NPT log lost the whole set's kappa_T.json
+- **Found:** 2026-12-12, in the software review of WP7, P11-D (S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_npt_parent`)
+- **Symptom:** the NPT run's temperature was `np.mean` of the logged values, unchecked; a nan reached the record, the strict JSON writer refused it ("a number is not finite"), and the set ended with no kappa_T.json, although the cross-check must never change a reported kappa_T.
+- **Repro:** a finished NPT log whose last `Temp` is nan.
+- **Impact:** a broken cross-check run removed the set's kappa_T.
+- **Regression test:** `test_regression_D228_a_nan_temperature_in_an_npt_log_keeps_kappa_t` and the property test `test_a_nan_temperature_anywhere_in_an_npt_log_is_refused` (pinned by `@example(30)`), tests/test_isothermal_compressibility.py; `test_an_npt_log_that_cannot_be_read_fails_the_check_not_kappa_t[FAKE_NPT_NAN_TEMP-finite]` runs the command
+- **Fix:** the temperature is averaged by `run_average`, which refuses a value that is not finite with a `ValidationError`; the record then holds `npt.status = "failed"` with the reason, and kappa_T.json is written.
+
+## D-229 — other NPT options could only be run by redoing every response run
+- **Found:** 2026-12-12, in the software review of WP7, P11-D (S3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`npt_directory`, `_plan`, `_record_options`)
+- **Symptom:** the first `--npt-time` and `--npt-damping` were recorded in options.json and other values refused ("use another --out"), so an NPT run found too short could only be redone in a new folder with every response run. `--npt-time 0.2` was accepted and made four runs whose analysis then failed (3 volumes for 10 blocks).
+- **Repro:** `polyequil-kappa-t SET --npt-time 2`, then `--npt-time 3`: refused.
+- **Impact:** hours of response runs repeated to change a cross-check option; NPT runs wasted on a time too short to analyse.
+- **Regression test:** `test_regression_D229_npt_options_may_change_without_redoing_the_response` and `test_an_npt_time_too_short_for_the_blocks_is_refused_before_any_run`, with the property test `test_npt_folders_of_other_options_are_other_folders` (pinned by `@example(2.0, 0.1)`), tests/test_isothermal_compressibility.py
+- **Fix:** the NPT options are no longer in options.json; each parent's NPT run lives in `age<step>/npt_t<time>_p<damping>`, named by its options, so other values run new NPT runs beside the old ones and no response run. An `--npt-time` that keeps fewer logged rows than `NPT_BLOCKS` is a usage error before anything runs. The pressure a run was started at is written beside it (`target_pressure.txt`) and recorded as `target_pressure`, with the present response pressure as `response_pressure`.
+
+## D-230 — two parents could call a 20 % glassy/late gap "relaxed"
+- **Found:** 2026-12-12, in the science review of WP7, P11-D (1, 4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/estimate.py (`kappa_T_windows`, `_relaxation_status`, `MIN_VERDICT_PARENTS`); src/polyequil/isothermal_compressibility/fluctuation.py (`compare_with_response`)
+- **Symptom:** the late window was called `relaxed` whenever the paired t tests did not reject; with M = 2 the 0.01 quantile of t with one degree of freedom is 63.7, so a 20 % glassy/late gap was called relaxed three times in four, and an NPT value 50 % off was `consistent` nine times in ten. The validation run itself (M = 2) printed "late window: relaxed".
+- **Repro:** `kappa_T_windows` on two parents whose glassy modulus is 20 % above the late one, with parent scatter as in the pilot.
+- **Impact:** a failure to detect was reported as a positive finding; below T_g a glass on its plateau would read as relaxed.
+- **Regression test:** `test_regression_D230_few_parents_give_no_verdict` (tests/test_isothermal_compressibility.py) and `test_regression_D230_two_parents_are_inconclusive` (tests/test_isothermal_compressibility_fluctuation.py), with the property tests `test_a_status_never_claims_relaxation_and_names_its_resolution` (pinned by `@example(2, 0.2, 0)`) and `test_identical_values_are_consistent_with_t_zero` (pinned by `@example([0.05, 0.05])`)
+- **Fix:** the accepting status is `no_relaxation_detected`, recorded with `detectable_relative_difference` (critical t times the paired standard error over the mean late kappa_T), and the other `relaxation_detected: ...`; below `MIN_VERDICT_PARENTS` = 4 ([PILOT]) the status is `not_tested: too few parents` and the NPT verdict `inconclusive: too few parents`. The NPT check reports its ratio with a standard error and the detectable difference.
+
+## D-231 — overlapping glassy and late windows were tested against each other
+- **Found:** 2026-12-12, in the science (2) and software (S5) reviews of WP7, P11-D; never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_check_window_and_npt`, `_window_error`, `_windows_overlap`, `_glassy_record`)
+- **Symptom:** `--discard 0 --glassy-window 0.5 2.5` was accepted and reported the late window as relaxed: the early window was then part of the late one, so `window_t` compared a window with itself in part.
+- **Repro:** `polyequil-kappa-t SET --discard 0 --glassy-window 0.5 2.5`.
+- **Impact:** a nearly vacuous test reported as a positive finding.
+- **Regression test:** `test_regression_D231_windows_that_overlap_give_no_verdict` and the property test `test_the_windows_are_disjoint_or_the_status_says_they_overlap` (pinned by `@example(0.5, 2.0)`), tests/test_isothermal_compressibility.py
+- **Fix:** the glassy window is [T0, T1) (`run_average(until=)` is exclusive, so the defaults [10, 50) and t >= 50 are disjoint); a window that ends after the discard gives `not_tested: the windows overlap` (its value is still reported), and a given window that starts at or after the discard is a usage error. The default window is not refused, so that a short --discard still runs; it then overlaps or is not measured.
+
+## D-232 — `polyequil-study` left the NPT runs out of the kappa-t wall time
+- **Found:** 2026-12-12, in the software review of WP7, P11-D (S4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py (`_steps`, `_npt_steps`)
+- **Symptom:** a kappa-t stage with `--npt-time` was estimated from the response runs alone.
+- **Repro:** a study cell with `kappa-t = ["--npt-time", "1000"]` on 10000 beads: estimate 2677.5 s, expected 2856 s.
+- **Impact:** the SLURM wall time of the kappa-t job was too short by the NPT runs, which could be killed before the analysis.
+- **Regression test:** `test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs` and the property test `test_the_kappa_t_estimate_is_its_response_and_npt_step_counts` (pinned by `@example(npt_time=1000.0, damping=None, discard=50.0)`), tests/test_study_matrix.py
+- **Fix:** `_steps` adds (max(discard, NPT_DISCARD_DAMPINGS x damping) + npt_time) / dt per parent when `--npt-time` is given, as the driver's plan does.
+
 ## D-233 — msd and end_to_end_autocorrelation match a lag to the pairs of another lag when pair time differences are closer than the tolerance
 - **Found:** 2026-12-12, by Hypothesis on main (`test_lags_match_exactly_the_pairs_of_frames_that_far_apart`), reported to WP4 open defects, E1
 - **Status:** fixed
@@ -1901,3 +1985,53 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a stale handler (the signal still acted as before) and, across threads, an unexpected ValueError when a pooled evaluation is closed.
 - **Regression test:** tests/test_execution.py::test_regression_D239_guards_closed_out_of_order_leave_the_first_handler and `test_regression_D239_a_guard_closed_from_another_thread_raises_nothing`
 - **Fix:** on exit the guard drops its pool (from then on its handler only passes the signal on), restores the previous handler when it is the current one and this is the main thread, and otherwise unlinks itself from the chain of guards (the later guard's previous handler becomes its own previous one); off the main thread it never calls `signal.signal`.
+
+## D-250 — a parents' tau_int replaced a resolved one and was extrapolated below the parents' spacing
+- **Found:** 2026-12-13, science review of `--parents-from` (WP9, E3, B1 and S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`_diagnostics`, `_model` through `_entry` for a parents' series)
+- **Symptom:** (1) A chain-scale entry always took the parents' tau_int, measured at lags of 100 tau and more, and the single-exponential model of it was summed over the WP8 windows [1, 10] and [10, 100] tau, where nothing was measured. For the exact discrete Rouse chain (N = 50, tau_1 = 1700 and 3500 tau) the true sigma_d of the MSID at N - 1 is 1.97x and 2.22x the model's in [1, 10] and 1.19x and 1.40x in [10, 100]; written with status `computed` and `preferred: "model"`, the detectable effect was 2x and the required parents 4 to 5x too small. (2) A tau_int the continuation resolved (10 tau at 0.5 tau frames) was replaced by the parents' `window_sensitive` or `below_spacing` one, its model by null or a bracket.
+- **Repro:** (1) `reviews_e3/rouse.py` (the table now in `ROUSE_TABLE`); (2) `reviews_e3/precedence.py`: `tau_source` "parents", model `not_computed`, `preferred` null.
+- **Impact:** latent on the current sets (nothing resolves on the parents there), wrong planning numbers once productions are long enough.
+- **Regression test:** `test_regression_D250_a_parents_model_skips_windows_below_their_spacing` and `test_the_continuations_resolved_tau_is_kept_over_the_parents`; the property test `test_a_parents_window_is_modelled_exactly_when_it_starts_on_their_grid` (`@example(spacing=100.0, starts=[1.0, 10.0, 100.0, 1000.0])`); the exact reference `test_the_rouse_chain_shows_why_only_windows_on_the_parents_grid_are_modelled` (tests/test_power_analysis_parents.py)
+- **Fix:** per diagnostic, the continuation's entry is kept when its tau_int is resolved, else the parents' is used (`tau_source`; the other kept under `parents` or `dense`), with a warning when both resolve and differ beyond z combined errors; a parents' model is computed only for windows with t0 >= the parents' spacing (`model.window_status`, `window_reason`), the others `not_computed`.
+
+## D-251 — the stationarity warning missed a transient in the parents' window
+- **Found:** 2026-12-13, science review of `--parents-from` (WP9, E3, S2); the warning predates E3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`_diagnostics`, now `_drift_warning`)
+- **Symptom:** a drift between the halves of a series was warned of only beyond `critical_value(M, z = 3)`, 3.59 at M = 16. R_g^2 of the real N50_k1.5_fjc set over [4000, 20000] tau has drift_z = 2.75 and was not warned of, though its replica mean is still 1.33 (6.5 %) below the plateau at t = 4000 (relaxation time about 2460 tau).
+- **Repro:** the k1.5 set with `--parent-window 4000 20000`: no warning.
+- **Impact:** a user-supplied t_eq that is too early passed silently; sd and tau_int are little affected (tau + 3 %).
+- **Regression test:** `test_regression_D251_a_drift_of_the_real_k15_set_is_warned_of`; the property test `test_a_drift_is_warned_of_exactly_at_the_threshold` (`@example(2.75)`, `@example(-2.0)`); `test_a_drifting_parent_window_is_named_in_the_warning`
+- **Fix:** warn at |drift_z| >= `conventions.POWER_ANALYSIS_DRIFT_Z` = 2 (the two-sided 5 % level), for the continuation and the parents alike; power.json records the threshold (`drift_warning_z`); drift_z is in every tau entry, as before.
+
+## D-252 — a SIGTERM leaves the parents' converted HDF5 in $TMPDIR
+- **Found:** 2026-12-13, standards and SWE review of `--parents-from` (WP9, E3, S5); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`main`, `analyse`'s TemporaryDirectory)
+- **Symptom:** Python runs no `finally` on the default SIGTERM action, so `scancel` or a time limit after a conversion left `polyequil-parents-*/rep000_0.h5`: about 0.76 GB for 16 productions of the real sets (47 MB each), RAM where /tmp is tmpfs.
+- **Repro:** `reviews_e3/probe_sigterm.py`: exit -15 and the file stays.
+- **Impact:** disk or RAM on clusters, per invocation; no wrong number. Same family as D-169 (worker processes outlive a SIGTERM of `--jobs`, open), which this does not fix.
+- **Regression test:** `test_regression_D252_sigterm_during_the_conversion_leaves_no_scratch`. No property test: the input is one signal at one point.
+- **Fix:** `main` turns SIGTERM into `SystemExit(143)` while it runs (`_terminate`), so the context managers remove the scratch; the module docstring (`--help`) and parents.py state that the scratch is under $TMPDIR and needs about 0.4 times the dumps' size.
+
+## D-253 — check_parent_window reads bytes as numbers and refuses an array; print_report fails on an older power.json
+- **Found:** 2026-12-13, standards and SWE review of `--parents-from` (WP9, E3, S6 and S8); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/parents.py (`check_parent_window`); src/polyequil/power_analysis/analysis.py (`print_report`)
+- **Symptom:** `check_parent_window(b"ab")` returned (97.0, 98.0); `np.array([4000., 20000.])` was refused as "not two numbers"; `print_report` raised `KeyError: 'tau_source'` on a power.json written before the parents' option.
+- **Repro:** the three calls above (`reviews_e3/probe_edges.py`, cases 1 and 8).
+- **Impact:** a wrong or misleading refusal through `analyse(parent_window=...)`, and a traceback reading back an older report.
+- **Regression test:** `test_regression_D253_bytes_are_refused_and_an_array_is_a_window`, `test_regression_D253_print_report_reads_a_report_written_before_e3`; the property test `test_any_parent_window_is_read_or_refused` (`@example(b"ab")`, `@example(np.array([4000.0, 20000.0]))`)
+- **Fix:** strings, bytes and bytearrays are refused, a 1-d array is read as its numbers; `print_report` reads `tau_source` with `.get`; power.json is schema 2.
+
+## D-254 — the jackknife error of autocorrelation_time undercovers: misses are all low, down to -6.2 s.e.
+- **Found:** 2026-12-13, standards and SWE review of `--parents-from` (WP9, E3, blocker); in `autocorrelation_time` (WP9, #48), not in E3
+- **Status:** open
+- **Where:** src/polyequil/observables/autocorrelation.py (`autocorrelation_time`: the delete-one-replica jackknife error, Sokal's window)
+- **Symptom:** on 8 replicas of 191 frames of a planted AR(1) R_g^2 (rho_j = phi2^j per 100 tau), the resolved tau_int misses the exact value by 3 s.e. or more in 2 of 24 resolved seeds at phi2 = 0.5 (z = -3.77, -3.71) and 2 of 24 at phi2 = 0.6 (z = -6.2, -3.77), seeds 300-324; every large miss is negative. A 3 s.e. band should miss about 0.3 %. Either a low bias (truncation of the window) or an underestimated error.
+- **Repro:** `reviews_e3/probe_flaky.py 300 325` (output in `reviews_e3/flaky.log`).
+- **Impact:** a resolved tau_int can be low beyond its stated error, so sigma_d and the required parents of the model are too small; the E3 science review finds the same low selection at the margin of the length rule (S4). The planted test uses fixed seeds and 4 s.e. until this is resolved.
+- **Regression test:** none yet
+- **Fix:** —

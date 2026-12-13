@@ -344,6 +344,22 @@ POWER_ANALYSIS_WINDOW: str = (
     "whose paired test of M parents detects the effect; reported as (n - 1) "
     "spacing"
 )
+POWER_ANALYSIS_PARENTS: str = (
+    "chain-scale diagnostics (R_g^2, the MSID at N - 1, q_aa, the centred "
+    "S_Q(0)) from the parent productions of the set (D-165): the frames of each "
+    "production in the window [t_eq, t1] the user records, which must be "
+    "uniformly spaced (the slow part of the two-rate grid; a window holding "
+    "frames of both rates is refused, never subsampled); tau_int, sigma and "
+    "the model then come from that series, the continuation's own tau_int "
+    "being kept for comparison"
+)
+# |drift_z| (second- minus first-half mean of a diagnostic's series, in
+# standard errors across replicas) at or above which power.json warns that the
+# series may not be stationary. The ordinary two-sided 5 % level for many
+# replicas, not the critical value at DETECTION_Z (3.59 at M = 16): t_eq is
+# the user's choice, and a transient left in the window must be flagged
+# (D-251; R_g^2 of the N = 50, k_theta = 1.5 set at t_eq = 4000 tau has 2.75).
+POWER_ANALYSIS_DRIFT_Z: float = 2.0
 
 # ----- pair correlation -----
 PAIR_CORRELATION_NORMALIZATION: str = (
@@ -607,6 +623,44 @@ KAPPA_T_RESPONSE: str = (
 KAPPA_T_POOLING: str = (
     "mean and standard error across independent parents; a parent's values at "
     "several ages are averaged before pooling"
+)
+# Glassy and late-window kappa_T below T_g (docs/design.md section 3, item 3).
+# [PILOT] marks a default chosen on one pilot and still to be re-piloted.
+# The early window, tau after the density step [PILOT]: from the Kremer-Grest
+# pilot at T = 1 (the overshoot after the affine step was gone within 10 tau;
+# 50 tau is the default discard); to be re-piloted near and below T_g for
+# each model.
+KAPPA_T_GLASSY_START: float = 10.0
+KAPPA_T_GLASSY_STOP: float = 50.0
+KAPPA_T_GLASSY: str = (
+    "glassy kappa_T: KAPPA_T_RESPONSE over the mean pressures in the early "
+    "window [T0, T1) tau after the density step (glassy.window_tau; default "
+    "KAPPA_T_GLASSY_START to KAPPA_T_GLASSY_STOP, a [PILOT] default), the "
+    "response at fixed structure; late-window kappa_T: the same over t >= discard"
+)
+KAPPA_T_RELAXATION_TEST: str = (
+    "relaxation between the windows: a paired t over parents (M - 1 degrees of "
+    "freedom, at the level of the age test) of the late minus the glassy "
+    "modulus, and one of the second minus the first half of the late window; "
+    "no_relaxation_detected if neither is significant, which is not evidence "
+    "of relaxation (a glass on its plateau reads the same), with the relative "
+    "difference the test could detect; not_tested below MIN_VERDICT_PARENTS "
+    "parents [PILOT] or when the windows overlap; a relaxation slower than the "
+    "run is not detected"
+)
+KAPPA_T_FLUCTUATION: str = (
+    "cross-check only: kappa_T = <dV^2> / (T <V>) from a constant-pressure run "
+    "(fix nph, Nose-Hoover/MTK, with the production's Langevin thermostat) at "
+    "the mean pressure of the same parent's unstrained response run at the "
+    "last age; <dV^2> = mean squared deviation plus the squared block standard "
+    "error of the mean volume (the finite-run bias), with a block standard "
+    "error of kappa_T from block means of (V - <V>)^2; NPT defaults are [PILOT]"
+)
+KAPPA_T_FLUCTUATION_CHECK: str = (
+    "the NPT kappa_T against the response at the same age: mean and standard "
+    "error over parents, a paired t over parents, the ratio with its standard "
+    "error and the relative difference the test could detect; inconclusive "
+    "below MIN_VERDICT_PARENTS parents; never changes a reported kappa_T"
 )
 
 # ----- virial equation of state of the dilute WCA fluid (test T9) -----

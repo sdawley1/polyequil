@@ -68,8 +68,11 @@ $S(k \to 0)$ over a late window, the fluctuation side of $X_\rho$:
 ```
 
 The response side, $\kappa_T$, comes from a simulation of the same melt:
-`polyequil-kappa-t` (below) writes it to `kappa_T.json`. For a run set of
-your own, with `s0_estimate` computed as above from that set's trajectories:
+`polyequil-kappa-t` (below) writes it to `kappa_T.json`. Read its
+`relaxation_status` first: `pooled` is the late-window value, and below
+$T_g$ `glassy.pooled` (the early window) is the other candidate; name the one
+you use (`docs/api.md`). For a run set of your own, with `s0_estimate`
+computed as above from that set's trajectories:
 
 ```python
 import json
@@ -122,7 +125,7 @@ command's `--help` is its full guide.
 | `polyequil-power-analysis` | Continue finished run sets densely (frames every 0.5 τ, no velocities) for the power analysis → `rep*/power_analysis/*_power_analysis.h5`, `power_analysis.json` |
 | `polyequil-artifacts` | Branch finished run sets with artifacts (WP8), relax and produce → `artifacts.json` (and `detection.json` with `--window` and `--k-fit`) |
 | `polyequil-artifacts-analyse` | Score a branched artifact set: paired scores and $\lambda^*$ per diagnostic → `detection.json` |
-| `polyequil-power-analyse` | Decorrelation times and detectable effects of the dense continuations, per diagnostic → `power.json` |
+| `polyequil-power-analyse` | Decorrelation times and detectable effects of the dense continuations, per diagnostic; with `--parents-from SET --parent-window T_EQ T1`, the chain-scale ones the continuation cannot resolve from the parent productions after their equilibration time → `power.json` |
 
 ```bash
 uv run python -m polyequil.melts.cell.build_melt --n-beads 50 --dry-run   # system size, no LAMMPS needed
@@ -133,6 +136,8 @@ uv run polyequil-power-analysis kg_runs/N50_k0.0_fjc      # -> .../power_analysi
 uv run polyequil-artifacts kg_runs/N50_k0.0_fjc --jobs 8  # -> .../artifacts/artifacts.json
 uv run polyequil-artifacts-analyse kg_runs/N50_k0.0_fjc/artifacts --window 100 1000 --k-fit 1.5  # -> .../detection.json
 uv run polyequil-power-analyse kg_runs/N50_k0.0_fjc --k-fit 1.5  # -> .../power_analysis/power.json
+uv run polyequil-power-analyse kg_runs/N50_k0.0_fjc --parents-from kg_runs/N50_k0.0_fjc \
+    --parent-window 6000 20000                                  # chain-scale tau_int from the productions
 uv run polyequil-grest --history isothermal --temperature 0.5 --switch-time 500
 ```
 

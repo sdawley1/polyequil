@@ -10,6 +10,22 @@ version and date.
 
 ### Added
 
+- `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
+  from the same fit over an early window [T0, T1) of the same logs
+  (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
+  relaxation between them: a paired $t$ over parents of the two windows and of
+  the late window's halves (`relaxation_status`: `no_relaxation_detected`,
+  which is not evidence of relaxation, with the difference the test could
+  detect; `relaxation_detected: ...`; `not_tested` below 4 parents or when the
+  windows overlap); `estimate.kappa_T_windows`. Opt-in NPT volume-fluctuation
+  cross-check: `--npt-time`/`--npt-damping` run `npt.in` (`fix nph` with the
+  production's Langevin thermostat) per parent at its own unstrained pressure,
+  in a folder named by those options, and `fluctuation.kappa_T_from_volume`
+  (finite-run bias of the variance corrected, with a block standard error)
+  and `compare_with_response` (ratio with its error, `inconclusive` below 4
+  parents) report it beside $\kappa_T$, which it never changes;
+  `polyequil-study` counts the NPT runs in its wall time (D-232). Prototype
+  with pilot defaults (WP7, #59).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values
@@ -496,8 +512,38 @@ version and date.
   parents' productions is not built (D-165); worker processes outlive a
   SIGTERM of `--jobs` (D-169, open) (WP9, #51).
 
+- `polyequil-power-analyse --parents-from DIR --parent-window T_EQ T1`
+  (`analyse(..., parents_from=, parent_window=)`) and
+  `polyequil.power_analysis.parents` (`open_parents`,
+  `parent_window_times`, `check_parent_window`, `Parents`): R_g^2, the
+  MSID at N - 1, q_aa and the centred S_Q(0) whose tau_int the 500 tau
+  continuation does not resolve take tau_int, sigma and the model from the
+  parent productions of the set over [t_eq, t1]; a resolved tau_int of the
+  continuation is kept (D-250). Each parent's production is matched by
+  root_seed, the SHA-256 of its final.restart, its timestep and its
+  chains; its text dump is converted into a temporary directory under
+  $TMPDIR, never into the set, and removed on SIGTERM too (D-252); the
+  window's frames must be uniformly spaced (the slow part of the two-rate
+  grid; a mixed window is refused, naming where the uniform part starts);
+  t_eq is never assumed. A parents' model is computed only for windows
+  from one parents' spacing on (D-250). power.json is schema 2: `parents`
+  (window, grid, dumps, restart SHA-256s), each diagnostic's `tau_source`
+  with the other source under `dense` or `parents`, `model.window_status`
+  and `window_reason`, and `drift_warning_z`. A drift of |drift_z| >= 2
+  (`conventions.POWER_ANALYSIS_DRIFT_Z`) is now warned of (D-251).
+  `check_parent_window` refuses bytes and reads an array, and
+  `print_report` reads an older power.json (D-253).
+  `conventions.POWER_ANALYSIS_PARENTS`, `melts.runset.DUMP`,
+  `_run.file_sha256`. D-165 is partially fixed: on the current 20000 tau
+  N = 50 sets the parents' R_g^2 and MSID are still too short to resolve.
+  D-254 (the jackknife error of `autocorrelation_time` undercovers) is
+  logged, open (WP9, #60).
+
 ### Changed
 
+- `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
+  `until=`, the exclusive end of its window, and `driver.analyse` takes
+  `glassy_window=` (WP7, #59).
 - `window_mean` (and so every window evaluation) returns in `auxiliary` only
   the entries equal in every frame of the window, plus the new key
   `frame_dependent`, the sorted names of the entries it dropped; it used to
