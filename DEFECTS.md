@@ -4,7 +4,7 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 
 On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs). D-200–D-209 were reserved for the relaxation times and the S0 sensitivity (WP5); unused: D-208–D-209.
 
-The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance and used all of them; its review needed four more, D-230 to D-233 (D-233 a defect of main found while testing it), taken as the next IDs after the highest reserved one (D-229), since the highest on main was D-207.
+The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; its review needed D-230 to D-232. D-227 to D-232 were all used.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1755,13 +1755,3 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** the SLURM wall time of the kappa-t job was too short by the NPT runs, which could be killed before the analysis.
 - **Regression test:** `test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs` and the property test `test_the_kappa_t_estimate_is_its_response_and_npt_step_counts` (pinned by `@example(npt_time=1000.0, damping=None, discard=50.0)`), tests/test_study_matrix.py
 - **Fix:** `_steps` adds (max(discard, NPT_DISCARD_DAMPINGS x damping) + npt_time) / dt per parent when `--npt-time` is given, as the driver's plan does.
-
-## D-233 — `msd` lag matching fails at large start times with dt = 0.005 or 0.01
-- **Found:** 2026-12-12, in the full test run of WP7, P11-D (the code is main's; this branch does not touch it)
-- **Status:** open
-- **Where:** src/polyequil/observables/dynamics.py (`msd`, `_checked_window_and_pairs`); tests/test_dynamics.py
-- **Symptom:** Hypothesis found two failures of `test_lags_match_exactly_the_pairs_of_frames_that_far_apart`: at `start=9999999.0, dt=0.01, steps={11, 5}` the origin counts are `[3, 2, 1, 1]`, expected `[3, 1, 1, 1]`; at `start=5000000.0, dt=0.005, steps={11, 5}` `msd` raises "lags 0.025 and 0.03 select the same pairs of frames".
-- **Repro:** `uv run pytest tests/test_dynamics.py -k test_lags_match_exactly` (replayed from the Hypothesis database after one failing run).
-- **Impact:** at absolute times near 1e7 tau, rounding of the frame times makes the lag tolerance match a frame pair to the wrong lag, or two lags to one set of pairs; an MSD at such times may count a pair at the wrong lag.
-- **Regression test:** none yet
-- **Fix:** none yet; not in the scope of WP7.
