@@ -10,7 +10,22 @@ version and date.
 
 ### Added
 
-
+- `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
+  from the same fit over an early window [T0, T1) of the same logs
+  (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
+  relaxation between them: a paired $t$ over parents of the two windows and of
+  the late window's halves (`relaxation_status`: `no_relaxation_detected`,
+  which is not evidence of relaxation, with the difference the test could
+  detect; `relaxation_detected: ...`; `not_tested` below 4 parents or when the
+  windows overlap); `estimate.kappa_T_windows`. Opt-in NPT volume-fluctuation
+  cross-check: `--npt-time`/`--npt-damping` run `npt.in` (`fix nph` with the
+  production's Langevin thermostat) per parent at its own unstrained pressure,
+  in a folder named by those options, and `fluctuation.kappa_T_from_volume`
+  (finite-run bias of the variance corrected, with a block standard error)
+  and `compare_with_response` (ratio with its error, `inconclusive` below 4
+  parents) report it beside $\kappa_T$, which it never changes;
+  `polyequil-study` counts the NPT runs in its wall time (D-232). Prototype
+  with pilot defaults (WP7, #59).
 - `ExecutionPolicy("inner")` and the hybrid `ExecutionPolicy("outer",
   threads_per_worker=k)`: `threads_per_worker` threads per task within
   `ensemble_workers * threads_per_worker <= total_cpus`, passed to every
@@ -505,7 +520,9 @@ version and date.
 
 ### Changed
 
-
+- `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
+  `until=`, the exclusive end of its window, and `driver.analyse` takes
+  `glassy_window=` (WP7, #59).
 - `pair_correlation` counts pairs over a periodic cell list compiled with
   numba, so its cost follows the pairs within `r_max` instead of all
   N(N - 1)/2 (at 20 000 beads and `r_max = 3`, see the PR for timings), and
