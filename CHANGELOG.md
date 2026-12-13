@@ -486,7 +486,7 @@ version and date.
   the entries equal in every frame of the window, plus the new key
   `frame_dependent`, the sorted names of the entries it dropped; it used to
   return the first frame's auxiliary as the window's (D-010, see Fixed)
-  (WP4, #PR).
+  (WP4, #61).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the
@@ -693,45 +693,45 @@ version and date.
   open. A program that handles SIGTERM or SIGINT itself and returns from
   its handler now gets an `EnsembleError` naming the signal, where the run
   used to go on (D-237); guards closed out of order or from another thread
-  restore the handlers cleanly (D-239) (WP4, #PR).
+  restore the handlers cleanly (D-239) (WP4, #61).
 - D-176: the docstrings of `polyequil.melts.cell` (build_melt, prepack,
   affine, make_protocol), which are also their `--help` texts, are valid
   reStructuredText, and the package and its modules are in the API
-  reference; `sphinx-build -W` stays clean (WP4, #PR).
+  reference; `sphinx-build -W` stays clean (WP4, #61).
 - D-008: the GAMERS reference in `docs/design.md` gives pages 441–455 (it
   gave the issue number, 1, as the page) and the DOI, checked against the
-  Crossref record (WP4, #PR).
+  Crossref record (WP4, #61).
 - D-004, D-235: `ChainTopology`, `ChainTopology.make_whole`,
   `TrajectoryEnsemble`, `AutocorrelationTime` and `TimeResolvedResult`
   document the errors they raise in a `Raises` section; `make_whole` raises `ValidationError` for a
-  non-finite position instead of tripping an assert (WP4, #PR).
+  non-finite position instead of tripping an assert (WP4, #61).
 - D-010: `window_mean` no longer passes off the first frame's auxiliary data
   as the window's: an entry that differs between frames (the pair counts of
   `pair_correlation`) is dropped and named in the new
   `auxiliary["frame_dependent"]`; entries equal in every frame (shell
-  counts, msid pair counts) are kept (WP4, #PR).
+  counts, msid pair counts) are kept (WP4, #61).
 - D-233, D-236: `msd` and `end_to_end_autocorrelation` refuse a lag whose
   tolerance reaches the pairs of another lag, instead of counting a pair of
   one lag at its neighbour (frames 0, 5 and 11 dt apart near t = 1e7), and
   name times rounded more coarsely than the tolerance; each lag must select
   one whole group of pair time differences (`conventions.LAG_SAME_FRACTION`)
-  (WP4, #PR).
+  (WP4, #61).
 - D-102: the LAMMPS readers (`read_data`, `iter_dump`, `dump_images_source`,
   `read_log`, and `io.atomistic`, which shares them) raise `FormatError`
   naming the file for a position that is not finite, an image flag, atom
   type, bond or angle atom or log step that is not an integer (cast silently
   before: an image flag of 0.5 was read as 0), Atoms rows of a width the
-  style does not have, and bytes that are not UTF-8 (WP4, #PR).
+  style does not have, and bytes that are not UTF-8 (WP4, #61).
 - D-098, D-234: `chain_statistics` (for chains of three beads or more) and
   `bond_order_tensor` of `polyequil.melts.cell.build_melt` raise
   `ValidationError` naming a zero-length bond, instead of returning a NaN
   bond cosine or order tensor; so do their callers `affine.cell_measurements`
   (which returned NaN) and `artifact_response.amplitude_measure` (now on the
-  chain scale too) (WP4, #PR).
+  chain scale too) (WP4, #61).
 - D-097: `Box.wrap` no longer returns a coordinate equal to the upper face
   `lo + L` when a point a hair below `lo` rounds onto it; such a coordinate
   is returned one ulp below `lo + L`. A NaN coordinate stays NaN, and the
-  docstring no longer claims bit-exact idempotency (D-238) (WP4, #PR).
+  docstring no longer claims bit-exact idempotency (D-238) (WP4, #61).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).
