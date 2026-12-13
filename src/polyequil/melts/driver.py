@@ -389,6 +389,8 @@ import numpy as np
 # ----- local -----
 from polyequil._run import (
     MAX_SEED,
+    add_verbose_argument,
+    configure_logging,
     default_jobs,
     lammps_info,
     read_json,
@@ -811,6 +813,7 @@ def main(model: Model, argv: Sequence[str] | None = None) -> None:
     arguments = list(sys.argv[1:] if argv is None else argv)
     ap = _parser(model)
     a = ap.parse_args(arguments)
+    configure_logging(a.verbose)
     _check_values(ap, a)
     stages, switch_steps = _check_history(ap, a) if model.switch_on else ([], 0)
     _check_model(ap, model, a.kappa)
@@ -1073,6 +1076,7 @@ def _parser(model: Model) -> argparse.ArgumentParser:
     _add_running_arguments(ap, model.switch_on)
     if model.switch_on:
         _add_history_arguments(ap)
+    add_verbose_argument(ap)
     return ap
 
 
