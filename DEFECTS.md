@@ -2,7 +2,7 @@
 
 Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-002, ...) and never reused; entries are updated, never deleted.
 
-On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs). D-200–D-209 were reserved for the relaxation times and the S0 sensitivity (WP5); unused: D-208–D-209. D-233–D-239 were reserved for the open-defect fixes in core, io, docs and execution (WP4, E1).
+On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs). D-200–D-209 were reserved for the relaxation times and the S0 sensitivity (WP5); unused: D-208–D-209. D-233–D-239 were reserved for the open-defect fixes in core, io, docs and execution (WP4, E1); unused: D-236–D-239.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1477,13 +1477,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-169 — SIGTERM or SIGKILL of a pooled evaluation leaves its worker processes behind
 - **Found:** 2026-12-12, SWE review of polyequil-power-analyse (WP9, P8, S4); existing behaviour, newly reachable through `polyequil-power-analyse --jobs`
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/execution.py (`_execute_pooled`); reachable through `polyequil-power-analyse --jobs J` and `polyequil-artifacts-analyse --jobs J`
 - **Symptom:** after `kill -TERM` (exit 143) or `kill -KILL` (exit 137) of a `--jobs 4` run, the 4 workers and the multiprocessing resource tracker stay alive, reparented to pid 1 and idle (seen 20 s and 4.5 min later). They keep the parent's stdout and stderr open, so a caller that captures output (`subprocess.run(capture_output=True)`, a pipe into `tee`) blocks until they are killed.
 - **Repro:** `polyequil-power-analyse SET --jobs 4` on a production-size set; `kill -TERM <pid>` after 7 s; `pgrep -f multiprocessing` lists the workers.
 - **Impact:** leaked processes and a hung caller on a cluster node; no wrong number (the output directory holds power_options.json and no power.json, and a rerun succeeds).
-- **Regression test:** none yet
-- **Fix:** — (belongs in `execution.py`: a SIGTERM handler that shuts the pool down, or workers that exit when their parent goes; not in this package's scope)
+- **Regression test:** tests/test_execution.py::test_regression_D169_sigterm_of_a_pooled_run_ends_its_workers (a real child process runs a two-worker spawn pool, gets SIGTERM; its workers must be gone and its captured output closed within 15 s; seen failing: the workers outlived it) and the slow property test `test_no_worker_outlives_a_signalled_parent` over SIGTERM, SIGINT and SIGKILL with spawn and forkserver (SIGTERM and SIGKILL with spawn pinned by `@example`)
+- **Fix:** in execution.py. (1) While a pool exists in the main thread, `_EndWorkersOnSignal` handles SIGTERM and SIGINT: it terminates the pool's workers, then hands the signal on as before (the previous handler is called, so SIGINT still raises KeyboardInterrupt; the default disposition is restored and the signal re-raised, so SIGTERM still ends the process with 143; an ignored signal is left ignored). The previous handlers are restored when the pool closes. It reads the executor's private `_processes` (no public way to stop running workers before Python 3.14). (2) The worker initializer starts a daemon thread that waits on `multiprocessing.parent_process()`'s sentinel and calls `os._exit(1)` when the parent dies, which also covers SIGKILL (no handler can run). The parent id cannot be used: under forkserver a worker's parent is the fork server, which lives as long as any worker does (seen: forkserver workers survived a SIGKILL with a ppid check). Not covered: signals set up from a thread other than the main one (Python allows handlers only there), and a worker stuck in native code holding the GIL, which exits when that call returns. The resource tracker exits by itself once the parent and workers are gone.
 
 ## D-170 — the model's sigma_d is a continuous-window integral, not the sum over the frames the test averages
 - **Found:** 2026-12-12, science review of polyequil-power-analyse (WP9, P8, B1); never released
@@ -1674,16 +1674,6 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** tests/test_relaxation.py::test_regression_D207_rouse_curve_is_exactly_one_at_zero_lag, with the property test `test_rouse_curve_is_a_decreasing_fraction` pinned by `@example(69, 0.0, 0.0)` and `@example(132, 1.086972351315089e-67, 0.0)`.
 - **Fix:** a zero lag returns exactly 1 and the curve is capped at 1. The property test now allows a relative 1e-12 between consecutive lags, the same slack it already allowed at t = 0, because a sum of decaying exponentials rounded in its last bit need not be monotone at that level.
 
-## D-234 — bond_order_tensor returns NaN for a cell with a zero-length bond
-- **Found:** 2026-12-12, while fixing D-098 (WP4 open defects, E1): the same unguarded normalization, in the function next to `chain_statistics`
-- **Status:** fixed
-- **Where:** src/polyequil/melts/cell/build_melt.py (`bond_order_tensor`: `bonds / np.linalg.norm(bonds, ...)`)
-- **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and a Q full of NaN, with no error naming the bond (AGENTS.md rule 5); the docstring does not say NaN can be returned.
-- **Repro:** `bond_order_tensor(np.array([[[0, 0, 0], [0, 0, 1.0], [0, 0, 1.0]]]))` returns NaN after "invalid value encountered in divide".
-- **Impact:** degenerate cells only. `affine.cell_measurements` and `amplitude_measure` (align, bond scale) call it; the latter turned the NaN into a "not finite" ValidationError, the former reported NaN.
-- **Regression test:** tests/test_melts_kg.py::test_regression_D234_bond_order_tensor_refuses_a_zero_length_bond; the property test of D-098 covers the shared `bond_directions`
-- **Fix:** `bond_order_tensor` takes its unit vectors from `bond_directions` (D-098), which raises `ValidationError` naming the bond.
-
 ## D-233 — msd and end_to_end_autocorrelation match a lag to the pairs of another lag when pair time differences are closer than the tolerance
 - **Found:** 2026-12-12, by Hypothesis on main (`test_lags_match_exactly_the_pairs_of_frames_that_far_apart`), reported to WP4 open defects, E1
 - **Status:** fixed
@@ -1694,6 +1684,16 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** tests/test_dynamics.py::test_regression_D233_lags_closer_than_the_tolerance_are_refused (both repros, and the same grid at t = 1e4, counted exactly) and the property test `test_lags_match_exactly_the_pairs_of_frames_that_far_apart` (both repros pinned by `@example`), whose refusal predicate is now the rule below
 - **Fix:** `_check_lag_resolution` applies the D-156 rule to the sorted time differences of every pair of frames instead of the frame spacings (the self pairs at 0 make the spacing one of the gaps): differences within 1e-3 of the tolerance of each other are one lag (rounding of the times), and distinct ones must be more than twice the tolerance apart, else ValidationError naming the spacing and telling the caller to shift the time origin. Matching itself is unchanged, so every grid accepted before and not ambiguous gives the same result; the tolerance is not loosened.
 
+## D-234 — bond_order_tensor returns NaN for a cell with a zero-length bond
+- **Found:** 2026-12-12, while fixing D-098 (WP4 open defects, E1): the same unguarded normalization, in the function next to `chain_statistics`
+- **Status:** fixed
+- **Where:** src/polyequil/melts/cell/build_melt.py (`bond_order_tensor`: `bonds / np.linalg.norm(bonds, ...)`)
+- **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and a Q full of NaN, with no error naming the bond (AGENTS.md rule 5); the docstring does not say NaN can be returned.
+- **Repro:** `bond_order_tensor(np.array([[[0, 0, 0], [0, 0, 1.0], [0, 0, 1.0]]]))` returns NaN after "invalid value encountered in divide".
+- **Impact:** degenerate cells only. `affine.cell_measurements` and `amplitude_measure` (align, bond scale) call it; the latter turned the NaN into a "not finite" ValidationError, the former reported NaN.
+- **Regression test:** tests/test_melts_kg.py::test_regression_D234_bond_order_tensor_refuses_a_zero_length_bond; the property test of D-098 covers the shared `bond_directions`
+- **Fix:** `bond_order_tensor` takes its unit vectors from `bond_directions` (D-098), which raises `ValidationError` naming the bond.
+
 ## D-235 — ChainTopology.make_whole trips an assert on a non-finite position
 - **Found:** 2026-12-12, while fixing D-004 (WP4 open defects, E1): D-102 names the assert, but only fixed the readers that reach it
 - **Status:** fixed
@@ -1703,4 +1703,3 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** error reporting only for direct callers; the LAMMPS readers check positions first since D-102.
 - **Regression test:** tests/test_topology.py::test_regression_D235_make_whole_refuses_non_finite_positions and the property test `test_make_whole_refuses_any_non_finite_coordinate` (any bead, axis and non-finite value; the repro pinned by `@example`)
 - **Fix:** the positions go through `frozen_array(..., finite=True)`, which raises `ValidationError` naming them; the assert now holds by construction.
-

@@ -652,6 +652,11 @@ version and date.
 
 ### Fixed
 
+- D-169: SIGTERM or SIGINT of a pooled evaluation (`ExecutionPolicy("outer")`,
+  e.g. `polyequil-power-analyse --jobs`) ends its worker processes before the
+  signal acts as before, and workers exit by themselves when their parent
+  dies, so SIGKILL no longer leaves them behind holding the caller's output
+  open (WP4, #PR).
 - D-176: the docstrings of `polyequil.melts.cell` (build_melt, prepack,
   affine, make_protocol), which are also their `--help` texts, are valid
   reStructuredText, and the package and its modules are in the API
