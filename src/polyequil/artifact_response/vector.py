@@ -1,5 +1,5 @@
 """
-Score a vector diagnostic of the branched runs by its largest paired |t|.
+Score a vector diagnostic of the branched runs by its largest paired ``|t|``.
 
 A diagnostic of B bins, such as g(r), has per-parent differences D (M
 parents by B bins) from ``zero0``. Each bin has the paired t of
@@ -59,7 +59,7 @@ IntArray = NDArray[np.intp]
 
 
 def max_abs_t(differences: ArrayLike) -> tuple[FloatArray, IntArray, FloatArray]:
-    """Return the largest paired |t| over bins, its bin, and every bin's |t|.
+    """Return the largest paired ``|t|`` over bins, its bin, and every bin's ``|t|``.
 
     Parameters
     ----------
@@ -109,7 +109,7 @@ def bonferroni_critical(alpha: float, parents: int, family: int) -> float:
     """Return the two-sided Student t quantile at ``alpha / family``.
 
     ``t_{M-1}^{-1}(1 - alpha / (2 B))``: a vector of B bins whose largest
-    paired |t| exceeds it is detected with a family-wise false-positive
+    paired ``|t|`` exceeds it is detected with a family-wise false-positive
     probability of at most alpha, for any dependence between bins. At B = 1
     it is the critical value of the scalar paired score.
 
@@ -167,7 +167,7 @@ def sign_flip_min_parents(alpha: float) -> int:
 
 
 def sign_flip_critical(differences: ArrayLike, alpha: float) -> FloatArray:
-    """Return the exact sign-flip critical value of max |t| per slice.
+    """Return the exact sign-flip critical value of max ``|t|`` per slice.
 
     Every sign pattern of whole parents, up to a global sign (n =
     2^(M - 1), the identity included), gives a null value of
@@ -259,7 +259,7 @@ def _differences(differences: ArrayLike) -> FloatArray:
 
 
 def _null_scores(d: FloatArray) -> FloatArray:
-    """Return max |t| of every sign pattern of one (M, B) slice, identity first."""
+    """Return max ``|t|`` of every sign pattern of one (M, B) slice, identity first."""
     m = d.shape[0]
     u = d / np.sqrt(np.sum(d * d, axis=0))
     n = 1 << (m - 1)

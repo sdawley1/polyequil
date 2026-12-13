@@ -28,6 +28,7 @@ from polyequil.artifact_response.analysis import (
 from polyequil.conventions import DETECTION_Z
 from polyequil.errors import EnsembleError, FormatError, ValidationError
 from polyequil.indices import paired_estimate
+from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.observables import (
     msid,
     order_tensor,
@@ -38,6 +39,7 @@ from polyequil.observables import (
 from polyequil.trajectory import Trajectory
 from tests.conftest import (
     centred_contributions,
+    frame_from_unwrapped,
     planted_branches,
     shared_chi_indices,
     write_artifact_set,
@@ -435,7 +437,12 @@ def test_analyse_writes_every_diagnostic_as_strict_json(artifact_set):
             assert (star["value"] is None) == (status != "detected")
     assert written["aliases"] == {"X_rho": "s0", "X_Q": "centred_s_q0"}
     assert written["not_scored"]["density"] == "not scored: constant by construction"
-    assert "deferred" in written["not_scored"]["g(r)"]
+    assert written["not_scored"]["g(r)"] == analysis.NOT_SCORED["g(r)"]
+    assert "--g-r" in written["not_scored"]["g(r)"]
+    assert "g_r" not in align["diagnostics"]
+    assert written["options"]["g_r"] is None
+    assert written["options"]["vector_rule"] == "bonferroni"
+    assert "max_b |t_b|" in written["conventions"]["vector_score"]
     assert set(written["reported"]["mean_order_squared"]) == {
         b["name"] for b in manifest["branches"]
     }
@@ -1110,3 +1117,160 @@ def test_mean_order_squared_error_is_conservative(parents, mean):
         + deviation.var() / deviation.mean() ** 2 / sets
     )
     assert ratio > 1.0 - 4.0 * error, (ratio, error)
+
+
+# ----- g(r) by the vector rule (opt-in) -----
+
+G_R = (2.5, 10)  # bins of 0.25 sigma; half the most aligned 6 x 7 x 8 cell is 2.85
+
+
+def _stretch_bonds(path, source, factor, rng):
+    """Rewrite the run at ``path``: the parent's frames, every bond scaled."""
+    attrs = {"dt": 0.01, "root_seed": source.attrs["root_seed"]}
+    with TrajectoryWriter(path, source.topology, attrs, overwrite=True) as writer:
+        for index in range(len(source)):
+            frame = source.frame(index)
+            x = frame.unwrapped()
+            starts = frame.topology.chain_starts[frame.topology.chain_id]
+            first = np.arange(x.shape[0]) == starts
+            steps = np.diff(x, axis=0, prepend=x[:1])
+            steps[first] = 0.0
+            chains = [np.flatnonzero(frame.topology.chain_id == c) for c in range(3)]
+            moved = x.copy()
+            for beads in chains:
+                moved[beads] = x[beads[0]] + factor * np.cumsum(steps[beads], axis=0)
+            moved += rng.normal(0.0, 0.03, moved.shape)
+            writer.append(
+                frame_from_unwrapped(moved, frame.topology, frame.box, step=frame.step)
+            )
+
+
+@pytest.fixture(scope="module")
+def stretched_set(tmp_path_factory):
+    """Ten parents; the one level has every bond 10 % longer than its parent's."""
+    out = tmp_path_factory.mktemp("g_r") / "artifacts"
+    manifest = write_artifact_set(
+        out, parents=10, levels=(("align", 0.05),), logs=False
+    )
+    rng = np.random.default_rng(81)
+    for i, path in enumerate(manifest["trajectories"]["align+0.0500"]):
+        source = Trajectory(out / "parents" / f"rep{i:03d}.h5")
+        _stretch_bonds(out / path, source, 1.1, rng)
+    return out
+
+
+def test_analyse_scores_a_planted_change_of_g_r_at_the_bond_length(
+    stretched_set, monkeypatch
+):
+    monkeypatch.setattr(analysis, "ARTIFACT_G_R_MIN_PAIRS", 1.0)
+    report = analyse(stretched_set, windows=WINDOWS, k_fit=K_FIT, g_r=G_R)
+    written = _strict((stretched_set / "detection.json").read_text())
+    assert written == _strict(json.dumps(report))
+    assert "g(r)" not in written["not_scored"]
+    assert written["options"]["g_r"] == {"r_max": 2.5, "n_bins": 10, "min_pairs": 1.0}
+    entry = written["operators"]["align"]["diagnostics"]["g_r"]
+    assert entry["status"] == "scored"
+    vector = entry["vector"]
+    assert vector["rule"] == "bonferroni" and vector["family"] == len(vector["r"])
+    assert vector["excluded_bins"] >= 1 and 0.125 not in vector["r"]  # the core
+    assert entry["detected"][1] == [True, True]
+    assert entry["detected"][0] == [False, False]  # zero1: jitter alone
+    assert [star["value"] for star in entry["lambda_star"]] == [0.05, 0.05]
+    for peak in vector["peak_r"][1]:
+        assert abs(peak - 0.97) < 0.25  # the bonded peak, one bin either side
+    assert entry["critical"][0][0] == pytest.approx(
+        student_t.isf(entry["alpha"] / (2 * vector["family"]), 9)
+    )
+    flip = vector["sign_flip"]  # M = 10 reaches z = 3, reported beside
+    assert flip["detected"][1] == [True, True]
+    assert np.shape(flip["critical"]) == (2, 2)
+    assert [star["value"] for star in flip["lambda_star"]] == [0.05, 0.05]
+
+
+def test_g_r_with_sign_flip_is_the_rule_of_the_report(stretched_set, monkeypatch):
+    monkeypatch.setattr(analysis, "ARTIFACT_G_R_MIN_PAIRS", 1.0)
+    report = analyse(
+        stretched_set, windows=WINDOWS, k_fit=K_FIT, g_r=G_R, vector_rule="sign_flip"
+    )
+    entry = report["operators"]["align"]["diagnostics"]["g_r"]
+    assert entry["vector"]["rule"] == "sign_flip" and "sign_flip" not in entry["vector"]
+    assert report["options"]["vector_rule"] == "sign_flip"
+    assert [star["value"] for star in entry["lambda_star"]] == [0.05, 0.05]
+
+
+def test_g_r_is_not_scored_when_no_bin_has_enough_pairs(artifact_set):
+    """Eighteen beads have 153 pairs a frame: no bin reaches 100."""
+    out, _ = artifact_set
+    report = analyse(out, windows=WINDOWS, k_fit=K_FIT, g_r=G_R)
+    entry = report["operators"]["align"]["diagnostics"]["g_r"]
+    assert entry["status"] == "not_scored"
+    assert "100 pairs" in entry["reason"]
+    assert report["operators"]["align"]["diagnostics"]["s0"]["status"] == "scored"
+
+
+def test_g_r_with_sign_flip_below_its_parents_is_not_scored(
+    artifact_set, capsys, monkeypatch
+):
+    monkeypatch.setattr(analysis, "ARTIFACT_G_R_MIN_PAIRS", 1.0)
+    out, _ = artifact_set
+    arguments = [str(out), "--window", "0.1", "0.2", "--k-fit", str(K_FIT)]
+    main_analyse([*arguments, "--g-r", "2.5", "10", "--vector-rule", "sign_flip"])
+    written = _strict((out / "detection.json").read_text())
+    entry = written["operators"]["align"]["diagnostics"]["g_r"]
+    assert entry["status"] == "not_scored" and "M = 10" in entry["reason"]
+    assert written["options"]["g_r"]["n_bins"] == 10
+    assert written["options"]["vector_rule"] == "sign_flip"
+    assert "align g_r: not scored" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("g_r", "rule", "match"),
+    [
+        ((2.9, 10), "bonferroni", "r_max"),  # above 6 exp(-0.1 / 2) / 2 = 2.85
+        ((2.5, 0), "bonferroni", "n_bins"),
+        ((2.5, True), "bonferroni", "n_bins"),
+        ((2.5, 2.0), "bonferroni", "n_bins"),
+        ((np.nan, 10), "bonferroni", "r_max"),
+        ((0.0, 10), "bonferroni", "r_max"),
+        ((2.5,), "bonferroni", "g_r"),
+        ((2.5, 10), "hotelling", "vector_rule"),
+    ],
+)
+def test_analyse_refuses_bad_g_r_options_before_any_file(
+    artifact_set, g_r, rule, match
+):
+    out, _ = artifact_set
+    with pytest.raises(ValidationError, match=match):
+        analyse(out, windows=WINDOWS, k_fit=K_FIT, g_r=g_r, vector_rule=rule)
+    assert not (out / "detection.json").exists()
+
+
+@given(st.floats(0.0, 0.25), st.integers(0, 2), st.floats(0.5, 4.0))
+@example(0.1, 2, 2.854)  # 6 exp(-0.05) / 2 = 2.8536...: just above it
+def test_r_max_is_refused_exactly_above_half_the_most_aligned_edge(
+    stretch, axis, r_max
+):
+    box = (6.0, 7.0, 8.0)
+    analysed = analysis.AnalysedSet(
+        (0.0, 0.1, 0.2), 0.01, 6, 1, box, align_stretch=stretch, axis=axis
+    )
+    edges = [
+        L * math.exp(stretch if a == axis else -stretch / 2) for a, L in enumerate(box)
+    ]
+    options = ([(0.1, 0.2)], K_FIT, 2, 3.0)
+    if r_max <= 0.5 * min(edges):
+        analysis.check_analysis_options(*options, analysed=analysed, g_r=(r_max, 10))
+    else:
+        with pytest.raises(ValidationError, match="r_max"):
+            analysis.check_analysis_options(
+                *options, analysed=analysed, g_r=(r_max, 10)
+            )
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [({"align_stretch": -0.1}, "align_stretch"), ({"axis": 3}, "axis")],
+)
+def test_an_analysed_set_refuses_a_bad_stretch_or_axis(change, match):
+    with pytest.raises(ValidationError, match=match):
+        analysis.AnalysedSet((0.0, 1.0), 0.01, 6, 1, (6.0, 6.0, 6.0), **change)

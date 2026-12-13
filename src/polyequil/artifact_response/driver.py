@@ -101,7 +101,9 @@ Analysis. With --window (repeated) and --k-fit, the command also scores the
 set once the manifest is written (polyequil.artifact_response.analysis,
 the same as polyequil-artifacts-analyse OUT): every level and zero1 against
 zero0 by paired per-parent differences, per window, into OUT/detection.json;
---short-separation and --z go with them. The analysis options are checked
+--short-separation, --z, and the opt-in --g-r R_MAX N_BINS and
+--vector-rule (g(r) by the ``max-|t|`` rule, a prototype) go with them. The
+analysis options are checked
 before any run but are not part of the run options in options.json: a
 re-run with other analysis options reuses every run and analyses again, and
 detection.json records them. A failed analysis keeps the manifest, so
@@ -176,6 +178,7 @@ from polyequil.artifact_response._manifest import (
 from polyequil.artifact_response.analysis import (
     DETECTION,
     AnalysedSet,
+    add_vector_arguments,
     analyse,
     check_analysis_options,
     print_lambda_star,
@@ -200,6 +203,7 @@ from polyequil.conventions import (
     ARTIFACT_SHORT_SEPARATION,
     DETECTION_Z,
     RETAINED_AMPLITUDE,
+    VECTOR_RULE,
 )
 from polyequil.errors import FormatError, PolyequilError, ValidationError
 from polyequil.io.lammps import convert_lammps, read_log
@@ -867,6 +871,7 @@ def _add_analysis_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument(
         "--z", type=float, help=f"detection threshold z (default {DETECTION_Z})"
     )
+    add_vector_arguments(ap, rule_default=None)
 
 
 def _check_analysis(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
@@ -875,8 +880,12 @@ def _check_analysis(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     if (a.windows is None) != (a.k_fit is None):
         ap.error("--window and --k-fit go together: give both to analyse, or neither")
     if a.windows is None:
-        if a.short_separation is not None or a.z is not None:
-            ap.error("--short-separation and --z need --window and --k-fit")
+        given = (a.short_separation, a.z, a.g_r, a.vector_rule)
+        if any(value is not None for value in given):
+            ap.error(
+                "--short-separation, --z, --g-r and --vector-rule need --window "
+                "and --k-fit"
+            )
         return
     a.analysis = {
         "windows": [list(window) for window in a.windows],
@@ -887,11 +896,14 @@ def _check_analysis(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
             else a.short_separation
         ),
         "z": DETECTION_Z if a.z is None else a.z,
+        "g_r": None if a.g_r is None else tuple(a.g_r),
+        "vector_rule": VECTOR_RULE if a.vector_rule is None else a.vector_rule,
     }
     try:  # what needs no set; _plan checks the rest against the set (D-093)
         check_analysis_options(
-            a.windows, a.k_fit, a.analysis["short_separation"], a.analysis["z"]
-        )
+            a.windows, a.k_fit, a.analysis["short_separation"], a.analysis["z"],
+            g_r=a.analysis["g_r"], vector_rule=a.analysis["vector_rule"],
+        )  # fmt: skip
     except ValidationError as exc:
         ap.error(str(exc))
 
@@ -1061,11 +1073,14 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
             chain_length=topology.n_beads // topology.n_chains,
             segment_bonds=a.segment_bonds,
             box_lengths=tuple(float(x) for x in parents[0].frame.box.lengths),
+            align_stretch=max(a.amplitudes.get("align", [0.0])),
+            axis=a.axis,
         )
         options = a.analysis
         check_analysis_options(
             options["windows"], options["k_fit"], options["short_separation"],
-            options["z"], analysed=analysed,
+            options["z"], analysed=analysed, g_r=options["g_r"],
+            vector_rule=options["vector_rule"],
         )  # fmt: skip
     options = {
         "amplitudes": a.amplitudes, "axis": a.axis, "cap_speed": a.cap_speed,
@@ -1142,8 +1157,9 @@ def _record_options(out: Path, options: dict[str, Any]) -> None:
     except ValidationError as exc:
         raise ValidationError(
             f"{exc}. The analysis options (--window, --k-fit, "
-            "--short-separation, --z) are not among them: to analyse the "
-            f"finished set with others, run polyequil-artifacts-analyse {out}"
+            "--short-separation, --z, --g-r, --vector-rule) are not among them: "
+            "to analyse the finished set with others, run "
+            f"polyequil-artifacts-analyse {out}"
         ) from None
 
 
@@ -1155,6 +1171,8 @@ def _analyse(set_dir: Path, out: Path, options: Mapping[str, Any]) -> None:
         k_fit=options["k_fit"],
         short_separation=options["short_separation"],
         z=options["z"],
+        g_r=options["g_r"],
+        vector_rule=options["vector_rule"],
     )
     print(f"{set_dir}: wrote {DETECTION}", flush=True)
     print_lambda_star(report)

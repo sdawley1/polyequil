@@ -1270,6 +1270,12 @@ def test_a_failed_analysis_exits_1_and_keeps_the_manifest(tmp_path):
         ["--window", "2", "1", "--k-fit", "1.5"],
         [*ANALYSIS, "--short-separation", "0"],
         [*ANALYSIS, "--z", "-1"],
+        ["--g-r", "2", "10"],
+        ["--vector-rule", "sign_flip"],
+        [*ANALYSIS, "--g-r", "2", "0"],
+        [*ANALYSIS, "--g-r", "2", "2.5"],
+        [*ANALYSIS, "--g-r", "2", "x"],
+        [*ANALYSIS, "--vector-rule", "hotelling"],
     ],
 )
 def test_command_refuses_bad_analysis_options(tmp_path, arguments):
@@ -1289,6 +1295,8 @@ def test_command_refuses_bad_analysis_options(tmp_path, arguments):
         (["--window", "0.5", "1", "--window", "1", "2"], "share"),
         ([*ANALYSIS[:-2], "--short-separation", "5"], "short_separation"),
         ([*ANALYSIS[:-2], "--segment-bonds", "6"], "segment_bonds"),
+        # half of 20 exp(-0.05 / 2) = 9.753, the most aligned cell's shortest edge
+        ([*ANALYSIS[:-2], "--g-r", "9.8", "10"], "r_max"),
     ],
 )
 def test_regression_D093_analysis_options_the_set_refuses_are_refused_before_any_run(
@@ -1378,3 +1386,19 @@ def test_polyequil_artifacts_runs_a_small_kremer_grest_set(tmp_path):
             "s0", "centred_s_q0", "axial_order", "msid_short", "msid_long",
             "rg2", "pressure",
         }  # fmt: skip
+
+
+def test_command_passes_g_r_and_the_vector_rule_to_the_analysis(tmp_path):
+    set_dir, fake = fake_set(tmp_path)
+    extra = ["--g-r", "3", "6", "--vector-rule", "sign_flip"]
+    done = run(set_dir, fake, *ANALYSIS, *extra, env=env_with(**JITTER))
+    assert done.returncode == 0, done.stderr
+    written = json.loads(
+        (set_dir / "artifacts" / "detection.json").read_text(),
+        parse_constant=pytest.fail,
+    )
+    assert written["options"]["g_r"]["r_max"] == 3.0
+    assert written["options"]["g_r"]["n_bins"] == 6
+    assert written["options"]["vector_rule"] == "sign_flip"
+    assert "g_r" in written["operators"]["align"]["diagnostics"]
+    assert "g(r)" not in written["not_scored"]
