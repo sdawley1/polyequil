@@ -205,7 +205,7 @@ def msid(
   (large files, merge markers, TOML/YAML syntax, line endings, trailing
   whitespace) and the same `ruff check`/`ruff format`, pinned to the ruff
   version in `uv.lock`. `uvx prek install` runs it on every `git commit`;
-  CI runs it on all files. `.github/dependabot.yml` opens a weekly pull
+  CI runs it on all files. `.github/dependabot.yml` opens a monthly pull
   request that updates the GitHub Actions the workflows use.
 
 ## 7. Scripts and `__main__`
