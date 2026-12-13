@@ -142,9 +142,11 @@ def test_verbosity_sets_the_package_level_with_one_handler(verbosity):
 
 @pytest.mark.parametrize("bad", [-1, -5])
 def test_negative_verbosity_is_refused(bad, package_logger):
+    """A refused call changes nothing (earlier commands may have configured)."""
+    before = (package_logger.level, list(package_logger.handlers))
     with pytest.raises(ValidationError, match=f"verbosity {bad}"):
         _run.configure_logging(bad)
-    assert cli_handlers(package_logger) == []
+    assert (package_logger.level, package_logger.handlers) == before
 
 
 def test_records_reach_the_stderr_of_the_moment(package_logger, capsys):
