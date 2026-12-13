@@ -31,9 +31,8 @@ def test_scheduler_allocation_outranks_the_machine(monkeypatch):
 def test_inner_mode_gives_the_budget_to_one_task_at_a_time():
     inner = ExecutionPolicy("inner", total_cpus=4)
     assert (inner.ensemble_workers, inner.threads_per_worker) == (1, 4)
-    assert ExecutionPolicy("inner", total_cpus=4, threads_per_worker=3).describe()[
-        "threads_per_worker"
-    ] == 3
+    three = ExecutionPolicy("inner", total_cpus=4, threads_per_worker=3)
+    assert three.describe()["threads_per_worker"] == 3
     assert inner.worker_count(task_count=10) == 1
 
 
@@ -89,7 +88,9 @@ def test_every_mode_agrees_and_keeps_index_order():
     inner = _run(ExecutionPolicy("inner", total_cpus=2), fx.square, payloads)
     outer = _run(ExecutionPolicy("outer", total_cpus=2), fx.square, payloads)
     hybrid = _run(
-        ExecutionPolicy("outer", total_cpus=4, threads_per_worker=2), fx.square, payloads
+        ExecutionPolicy("outer", total_cpus=4, threads_per_worker=2),
+        fx.square,
+        payloads,
     )
     assert serial == inner == outer == hybrid == [(i, float(i) ** 2) for i in range(50)]
 

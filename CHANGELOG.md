@@ -10,6 +10,13 @@ version and date.
 
 ### Added
 
+
+- `ExecutionPolicy("inner")` and the hybrid `ExecutionPolicy("outer",
+  threads_per_worker=k)`: `threads_per_worker` threads per task within
+  `ensemble_workers * threads_per_worker <= total_cpus`, passed to every
+  observable as `threads` by `TrajectoryEnsemble` (which passed 1 before).
+  Native BLAS and OpenMP pools stay at one thread in every mode, so results
+  stay bit-identical across modes (WP14, #PR).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values
@@ -498,6 +505,13 @@ version and date.
 
 ### Changed
 
+
+- `pair_correlation` counts pairs over a periodic cell list compiled with
+  numba, so its cost follows the pairs within `r_max` instead of all
+  N(N - 1)/2 (at 20 000 beads and `r_max = 3`, see the PR for timings), and
+  it uses `threads` (a `prange` loop, at most `NUMBA_NUM_THREADS`, counts
+  identical for every value). `polyequil.observables.pair.PAIR_BLOCK` is
+  removed (WP14, #PR).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the
@@ -697,6 +711,10 @@ version and date.
 
 ### Fixed
 
+
+- `pair_correlation` bins a pair on a bin edge as a brute-force double loop
+  does: the squared distance is summed as dx dx + dy dy + dz dz, not by
+  `einsum`, whose order differed in the last bit (D-280) (WP14, #PR).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).

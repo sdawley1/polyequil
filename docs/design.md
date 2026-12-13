@@ -143,7 +143,7 @@ TrajectoryEnsemble       M independent replicas (distinct files, equal topology,
 TimeResolvedResult       mean / std / s.e. with a leading time (or window) axis
 ```
 
-Parallelism: one task per (replica, frame) or (replica, window), executed in slice-major order and reduced per slice across replicas only, so `serial` and `outer` results are bit-identical. Storage is the HDF5 schema `polyequil-1` (`polyequil.io.hdf5`; `kg_template-1` files read unchanged); `polyequil.io.lammps` reads data/dump/log files and converts them.
+Parallelism: one task per (replica, frame) or (replica, window), executed in slice-major order and reduced per slice across replicas only, so `serial` and `outer` results are bit-identical. Two levels: `outer` runs worker processes, and `threads_per_worker` threads reach each observable as its `threads` argument (`inner`: one task at a time with the whole budget; `outer` with k > 1 threads: the hybrid split), within `workers × threads ≤ total_cpus`. `pair_correlation` uses them in a numba `prange` loop over a cell list, with counts identical for every thread count; native BLAS/OpenMP pools stay at one thread. Storage is the HDF5 schema `polyequil-1` (`polyequil.io.hdf5`; `kg_template-1` files read unchanged); `polyequil.io.lammps` reads data/dump/log files and converts them.
 
 ### 5.3 Observables (functional layer)
 
