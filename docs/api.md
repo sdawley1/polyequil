@@ -75,6 +75,8 @@ package are documented in the module that defines them.
 .. automodule:: polyequil.plotting
 
 .. automodule:: polyequil.reference
+
+.. automodule:: polyequil.cli
 ```
 
 ## Melts: `polyequil.melts`
