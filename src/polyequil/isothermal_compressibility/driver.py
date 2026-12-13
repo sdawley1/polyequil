@@ -590,7 +590,7 @@ def analyse(
     ...             run.mkdir(parents=True)
     ...             rows = "".join(f"{i} {i}.0 1.0 {rho} {rho}\n" for i in range(3))
     ...             head = "Step Time Temp Press Density\n"
-    ...             text = head + rows + "Loop time of 1 s\n"
+    ...             text = head + rows + "Total wall time: 0:00:01\n"
     ...             _ = (run / "log.lammps").write_text(text)
     ...     replicas = ["rep000", "rep001"]
     ...     result, checks = analyse(Path(tmp), replicas, [0], strains, discard=0.0)
