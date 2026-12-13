@@ -204,7 +204,7 @@ WPs 1–2, 4, and 7 can start in parallel once WP0 merges; 3 and 5 follow; 6 and
 | 12 | `polyequil.io.atomistic` (#12) | — |
 | 13 | `polyequil.plotting` (#19) | — |
 
->>>>>>> origin/main
+Outside the work packages: the dilute WCA fluid against its virial equation of state (§7.1) is not built. Of the stretch goals (§8), (1) on-the-fly evaluation is not built; (2) is built: `msd` and `end_to_end_autocorrelation` (#47), τ\* and τ_ee by `crossing_time` with a status when the curve does not cross, and the Rouse check as the N² scaling of the times and the exact discrete Rouse C_ee (#52); a test of g1 ∝ t^{1/2} is not built because the exact Rouse chain itself shows a local slope of 0.53–0.57 at N = 50; (3) $S_Q(q)$ at $q>0$ is built: `orientational_structure_factor` returns every shell (#2).
 
 ## 7. Validation
 
