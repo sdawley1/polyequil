@@ -492,6 +492,7 @@ class TrajectoryEnsemble:
             raise ValidationError("random_seed given but the observable takes no rng")
         root, randomness = root_stream(random_seed) if accepts_rng else (None, None)
         m, threads = len(self), policy.threads_per_worker
+        assert threads is not None, "resolved at construction"
         payloads: list[Payload] = [
             (handle, observable, parameters, threads, root, (r, t))
             for t, row in enumerate(grid)
