@@ -38,6 +38,8 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.artifact_response.analysis
 
+.. automodule:: polyequil.artifact_response.vector
+
 .. automodule:: polyequil.power_analysis.estimate
 
 .. automodule:: polyequil.conventions

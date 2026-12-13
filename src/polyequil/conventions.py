@@ -539,6 +539,53 @@ MEAN_ORDER_SQUARED: str = (
     "unbiased; standard error by the jackknife over parents (leave one out, "
     "variance (M - 1) / M sum_i (D_(i) - D_mean)^2), from M = 3; conservative"
 )
+# [PILOT] The vector rule and g(r) in the branched-run analysis are a
+# prototype (P11-C): the max-|t| score, a family-wise level equal to the
+# scalar alpha, Bonferroni as the default (sign-flip reported beside it from
+# M = sign_flip_min_parents(alpha) to SIGN_FLIP_MAX_PARENTS), "any bin
+# detected" for lambda*, every monomer pair in g(r), and the bin mask below
+# are defaults awaiting a science decision, not settled choices. On synthetic
+# data sign-flip gains power over Bonferroni only when many bins move
+# together (0.71 against 0.47 at M = 16, B = 30, every bin shifted by one sd
+# with bins correlated at 0.9); for a change in one bin the two agree. Below
+# about M = 10 the Bonferroni critical |t| of g(r) is large (25.7 on the
+# M = 4 pilot set at B = 21, against 9.2 for a scalar), so an "undetected"
+# g(r) there cannot test H1; detection.json reports the smallest detectable
+# per-bin difference to show it.
+# [PILOT] Mean pairs per frame of zero0 below which a bin of g(r) is not
+# scored: the excluded-volume core holds none (a t is undefined), and bins
+# of a handful of pairs are far from Gaussian. The mask is taken from zero0,
+# so it cannot depend on a level's effect; zero0's own noise enters every
+# difference, which biases the t of a bin right at the threshold but left the
+# family-wise rate unchanged in simulation. The count uses the first parent's
+# box: the sets share one box, which the operators keep.
+ARTIFACT_G_R_MIN_PAIRS: float = 100.0
+VECTOR_RULES: tuple[str, ...] = ("bonferroni", "sign_flip")
+VECTOR_RULE: str = "bonferroni"
+# Exact sign-flip enumeration costs 2^(M - 1) patterns; above this many
+# parents a Monte Carlo sample of flips would be needed, which this prototype
+# does not build.
+SIGN_FLIP_MAX_PARENTS: int = 20
+DETECTION_VECTOR_SCORE: str = (
+    "a vector diagnostic of B bins is scored by T = max_b |t_b|, t_b the paired t "
+    "of PAIRED_ESTIMATE in bin b, and detected at the family-wise level alpha = "
+    "erfc(z / sqrt 2): bonferroni compares T with the two-sided Student t "
+    "quantile at alpha / B with M - 1 degrees of freedom (valid for any "
+    "dependence between bins, conservative when they are correlated); sign_flip "
+    "compares T with its distribution over the n = 2^(M - 1) sign patterns of "
+    "whole parents, ties with T counted as reaching it (exact for any "
+    "dependence; it attains the level floor(alpha n) / n <= alpha, reported; "
+    f"needs n >= 1 / alpha and M <= {SIGN_FLIP_MAX_PARENTS}); lambda* as "
+    "DETECTION_THRESHOLD, a level counting as detected when any bin is; "
+    "provisional"
+)
+ARTIFACT_G_R: str = (
+    "g(r) of PAIR_CORRELATION_NORMALIZATION (every pair of distinct monomers, "
+    "bonded pairs included), averaged over a window's frames within each parent; "
+    "scored by DETECTION_VECTOR_SCORE over the bins whose mean pair count per "
+    f"frame in zero0 is at least {ARTIFACT_G_R_MIN_PAIRS:g}; below about M = 10 "
+    "parents too insensitive to test H1; provisional"
+)
 
 # ----- responses measured on finished productions -----
 # A response run has the thermostat of the production it branches from. The

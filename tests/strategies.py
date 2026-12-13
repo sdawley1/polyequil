@@ -298,6 +298,27 @@ def paired_branch_sets(draw: st.DrawFn) -> dict[str, Any]:
     }
 
 
+@st.composite
+def paired_difference_arrays(
+    draw: st.DrawFn, min_parents: int = 2, max_parents: int = 8
+) -> np.ndarray:
+    """Seeded per-parent differences of a vector diagnostic, shape (T, M, B).
+
+    One to three slices, ``min_parents`` to ``max_parents`` parents and one
+    to six bins, Gaussian with a drawn mean and scale, so that every bin has
+    some spread.
+    """
+    shape = (
+        draw(st.integers(1, 3)),
+        draw(st.integers(min_parents, max_parents)),
+        draw(st.integers(1, 6)),
+    )
+    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    shift = draw(st.floats(-3.0, 3.0))
+    out: np.ndarray = rng.normal(shift, draw(st.floats(0.01, 100.0)), shape)
+    return out
+
+
 def d060_branch_set() -> dict[str, Any]:
     """The D-060 repro as branch samples: S_Q(0) with a 5 % error at M = 16.
 

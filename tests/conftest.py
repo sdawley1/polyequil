@@ -685,23 +685,25 @@ def write_artifact_set(
     parents: int = 4,
     levels: Sequence[tuple[str, float]] = (("align", 0.05), ("align", 0.1)),
     logs: bool = True,
+    chains: int = 3,
 ) -> dict[str, Any]:
     """Write a branched artifact set (no LAMMPS) and its artifacts.json.
 
-    The parents are :func:`write_trajectory` files (three chains of six
-    beads, one ``root_seed`` each). Every branch of a parent keeps its root
-    seed and frame grid; the lambda = 0 branches are the parent's frames and
-    a level is its operator (``align`` along z, or ``stiffen``) of them, each
-    with its own Gaussian jitter (sd 0.03) so that no two branches are
-    identical. With ``logs``, each run also has a log.lammps of random
-    pressures every ARTIFACT_THERMO_EVERY steps. Returns the manifest, plus
-    ``pressure[branch]`` of shape (parents, rows) and ``log_times`` (not part
-    of the manifest).
+    The parents are :func:`write_trajectory` files (``chains`` chains of six
+    beads, three by default, one ``root_seed`` each). Every branch of a
+    parent keeps its root seed and frame grid; the lambda = 0 branches are
+    the parent's frames and a level is its operator (``align`` along z, or
+    ``stiffen``) of them, each with its own Gaussian jitter (sd 0.03) so
+    that no two branches are identical. With ``logs``, each run also has a
+    log.lammps of random pressures every ARTIFACT_THERMO_EVERY steps.
+    Returns the manifest, plus ``pressure[branch]`` of shape (parents, rows)
+    and ``log_times`` (not part of the manifest).
     """
     rng = np.random.default_rng(80)
     names = [f"rep{i:03d}" for i in range(parents)]
-    sources = _artifact_parents(out, names)
+    sources = _artifact_parents(out, names, chains)
     manifest = _artifact_manifest(out, names, levels)
+    manifest["n_chains"] = chains
     steps = np.arange(0, 10 * (ARTIFACT_FRAMES - 1) + 1, ARTIFACT_THERMO_EVERY)
     pressure: dict[str, np.ndarray] = {}
     for branch in manifest["branches"]:
@@ -723,7 +725,19 @@ def write_artifact_set(
     return manifest | {"pressure": pressure, "log_times": 0.01 * steps}
 
 
-def _artifact_parents(out: Path, names: Sequence[str]) -> list[Any]:
+def correlated_noise(
+    rng: np.random.Generator, shape: tuple[int, ...], rho: float
+) -> np.ndarray:
+    """Gaussian (..., M, B) noise of unit variance, bins correlated at rho."""
+    bins = shape[-1]
+    cholesky = np.linalg.cholesky(
+        rho * np.ones((bins, bins)) + (1 - rho) * np.eye(bins)
+    )
+    out: np.ndarray = rng.standard_normal(shape) @ cholesky.T
+    return out
+
+
+def _artifact_parents(out: Path, names: Sequence[str], chains: int) -> list[Any]:
     """Write and open the parent trajectories of an artifact set."""
     from polyequil.trajectory import Trajectory
 
@@ -732,7 +746,7 @@ def _artifact_parents(out: Path, names: Sequence[str]) -> list[Any]:
         Trajectory(
             write_trajectory(
                 out / "parents" / f"{name}.h5",
-                chain_lengths=(6, 6, 6),
+                chain_lengths=(6,) * chains,
                 n_frames=ARTIFACT_FRAMES,
                 seed=i,
                 root_seed=1000 + i,
@@ -792,7 +806,7 @@ def _write_branch_run(
             frame = source.frame(index)
             if branch["amplitude"] > 0.0:
                 frame = operators[branch["operator"]](frame, branch["amplitude"])
-            moved = frame.unwrapped() + rng.normal(0.0, 0.03, (18, 3))
+            moved = frame.unwrapped() + rng.normal(0.0, 0.03, (frame.n_beads, 3))
             writer.append(
                 frame_from_unwrapped(moved, frame.topology, frame.box, step=frame.step)
             )
