@@ -24,6 +24,7 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     BOND_ANGLE_DISTRIBUTION,
     BOND_ANGLES,
+    FORM_FACTOR_NORMALIZATION,
     MSID_AVERAGE,
     UNIT_SYSTEMS,
 )
@@ -37,6 +38,8 @@ from polyequil.results import ObservableResult, SeparableAxes
 
 # The convention "quantity" of radius_of_gyration, which readers check.
 RADIUS_OF_GYRATION_QUANTITY: str = "mean squared radius of gyration"
+# Bead pairs whose distances chain_form_factor holds at once (about 8 MB).
+FORM_FACTOR_PAIRS_PER_BLOCK: int = 1_000_000
 
 # ============================================================
 # PUBLIC API
@@ -286,6 +289,87 @@ def bond_angle_distribution(
     )
 
 
+def chain_form_factor(
+    configuration: ChainConfiguration,
+    *,
+    q: Sequence[float],
+    threads: int = 1,
+) -> ObservableResult:
+    """Return the single-chain form factor P(q), orientationally averaged.
+
+    Parameters
+    ----------
+    configuration : ChainConfiguration
+        One frame of chains of one length N; chains are unwrapped with the
+        stored image flags.
+    q : Sequence[float]
+        Wavenumbers, each real, finite and >= 0, in the inverse length unit
+        of the frame. The output follows their order.
+    threads : int
+        Reserved by the execution layer; this observable is single-threaded.
+
+    Returns
+    -------
+    ObservableResult
+        Values (len(q),) of P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
+        axis ``q``, dimensionless, with P(0) = 1 and 0 <= P <= 1, averaged
+        with equal weight over chains (``conventions.FORM_FACTOR_NORMALIZATION``).
+        The small-q limit is 1 - q^2 <R_g^2> / 3 (Guinier); ideal chains give
+        the Debye function.
+
+    Raises
+    ------
+    ValidationError
+        If ``threads`` is not a positive int, ``q`` is not a non-empty
+        sequence of finite real numbers >= 0, or the chains differ in length
+        (the message lists the lengths found).
+
+    Examples
+    --------
+    A dimer with bond length 1 has P(q) = (1 + sin(q) / q) / 2; it crosses the
+    periodic boundary and is unwrapped first:
+
+    >>> import numpy as np
+    >>> from polyequil.box import Box
+    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil.observables import chain_form_factor
+    >>> from polyequil.topology import linear_chains
+    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    >>> positions = np.array([[9.5, 5, 5], [0.5, 5, 5]])
+    >>> images = np.array([[0, 0, 0], [1, 0, 0]], dtype=np.int32)
+    >>> config = ChainConfiguration(box, positions, images, linear_chains([2]), 0, 0.0)
+    >>> result = chain_form_factor(config, q=[0.0, np.pi])
+    >>> [round(float(p), 12) for p in result.values]
+    [1.0, 0.5]
+    """
+    check_threads(threads)
+    qs = _checked_wavenumbers(q)
+    topology = configuration.topology
+    lengths = topology.chain_lengths
+    if np.any(lengths != lengths[0]):
+        raise ValidationError(
+            "chain_form_factor needs chains of equal length, got lengths "
+            f"{sorted(set(lengths.tolist()))}"
+        )
+    n, n_chains = int(lengths[0]), topology.n_chains
+    x = configuration.unwrapped().reshape(n_chains, n, 3)
+    # Chains are contiguous, so equal lengths make the reshape exact.
+    assert np.array_equal(topology.chain_starts, n * np.arange(n_chains))
+    pair_sums = _pair_sinc_sums(x, qs)
+    values = (n * n_chains + 2.0 * pair_sums) / (n**2 * n_chains)
+    assert values.shape == qs.shape, "one value per wavenumber"
+    return ObservableResult(
+        values=values,
+        coordinates=SeparableAxes((("q", qs),)),
+        convention={
+            "quantity": "single-chain form factor",
+            "units": "1",
+            "q_units": f"{UNIT_SYSTEMS[configuration.units][0]}^-1",
+            "normalization": FORM_FACTOR_NORMALIZATION,
+        },
+    )
+
+
 def per_chain_rg2(
     positions: NDArray[np.float64], chain_id: NDArray[np.int64]
 ) -> NDArray[np.float64]:
@@ -332,6 +416,44 @@ def _checked_separations(separations: Sequence[int], shortest: int) -> list[int]
     if len(set(ns)) != len(ns):
         raise ValidationError(f"separations must be distinct, got {ns}")
     return ns
+
+
+def _checked_wavenumbers(q: Sequence[float]) -> NDArray[np.float64]:
+    """Return ``q`` as floats after checking each is real, finite and >= 0."""
+    if isinstance(q, (str, bytes)) or not isinstance(q, (Sequence, np.ndarray)):
+        raise ValidationError(f"q must be a sequence of wavenumbers, got {q!r}")
+    if len(q) == 0:
+        raise ValidationError("q must not be empty")
+    for value in q:
+        real = isinstance(value, (int, float, np.integer, np.floating))
+        if not real or isinstance(value, (bool, np.bool_)):
+            raise ValidationError(f"wavenumber must be a real number, got {value!r}")
+        if not (np.isfinite(value) and value >= 0):
+            raise ValidationError(f"wavenumber must be finite and >= 0, got {value!r}")
+    return np.array(q, dtype=np.float64)
+
+
+def _pair_sinc_sums(
+    x: NDArray[np.float64], qs: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Return sum over chains and pairs i < j of sin(q r_ij) / (q r_ij), per q.
+
+    ``x`` holds unwrapped chains, shape (n_chains, N, 3); chains are taken in
+    blocks so that at most about ``FORM_FACTOR_PAIRS_PER_BLOCK`` distances
+    are held at once.
+    """
+    first, second = np.triu_indices(x.shape[1], k=1)
+    sums = np.zeros(qs.shape, dtype=np.float64)
+    if first.size == 0:
+        return sums
+    block = max(1, FORM_FACTOR_PAIRS_PER_BLOCK // first.size)
+    for start in range(0, x.shape[0], block):
+        chains = x[start : start + block]
+        r = np.linalg.norm(chains[:, first] - chains[:, second], axis=-1).ravel()
+        for m, qm in enumerate(qs):
+            # np.sinc(t) = sin(pi t) / (pi t), and 1 at t = 0 (coincident beads)
+            sums[m] += np.sinc(qm * r / np.pi).sum()
+    return sums
 
 
 def _bond_cosines(
