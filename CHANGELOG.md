@@ -775,7 +775,7 @@ version and date.
   kappa-t refuses a LAMMPS that is not found before writing anything. On
   SIGTERM (SLURM's warning before a time limit) each command terminates the
   LAMMPS runs it started and exits with 143. `tests.conftest.make_set` makes
-  a Kremer-Grest set (D-105) (WP4, #PR).
+  a Kremer-Grest set (D-105) (WP4, #70).
 - D-270: `power_analysis.estimate.frame_window_variance` and
   `frame_paired_sd` sum their lagged terms with compensation; the plain
   running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7
