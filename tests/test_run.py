@@ -517,7 +517,7 @@ def test_a_run_without_a_log_or_with_a_closing_line_far_from_its_end_is_unfinish
     assert _run.finished_run(tmp_path, STATUS)
 
 
-def test_run_lammps_records_the_exit_status_and_keeps_the_record(tmp_path, capsys):
+def test_run_lammps_records_the_exit_status_and_keeps_the_record(tmp_path, caplog):
     """The record says None while LAMMPS runs, then its exit status."""
     _run.write_json(tmp_path / "seeds.json", {"seed": 4})
     seen = (
@@ -529,13 +529,13 @@ def test_run_lammps_records_the_exit_status_and_keeps_the_record(tmp_path, capsy
         "seed": 4, "exit_status": None,
     }  # fmt: skip
     assert _run.read_json(tmp_path / "seeds.json") == {"seed": 4, "exit_status": 3}
-    assert f"{tmp_path}: LAMMPS exited with status 3" in capsys.readouterr().err
+    assert f"{tmp_path}: LAMMPS exited with status 3" in caplog.text
 
 
-def test_run_lammps_that_cannot_start_records_no_success(tmp_path, capsys):
+def test_run_lammps_that_cannot_start_records_no_success(tmp_path, caplog):
     run = tmp_path / "run"
     assert _run.run_lammps(run, [str(tmp_path / "no_such_lmp")], STATUS) is None
-    assert "cannot start LAMMPS" in capsys.readouterr().err
+    assert "cannot start LAMMPS" in caplog.text
     assert _run.read_json(run / STATUS) == {"exit_status": None}
 
 

@@ -85,6 +85,7 @@ STATUS = "status.json"  # the record of a run whose command keeps no other
 VERBOSITY_LEVELS = (logging.WARNING, logging.INFO, logging.DEBUG)
 LOGGING_HANDLER = "polyequil-command"  # the handler configure_logging installs
 LOGGING_FORMAT = "%(levelname)s %(name)s: %(message)s"
+_LOG = logging.getLogger(__name__)
 
 # ============================================================
 # PROCESS STATE
@@ -109,10 +110,8 @@ def _on_sigterm(signum: int, _frame: object) -> None:
         _CHILDREN.stopping = True
         for child in _CHILDREN.running:
             child.terminate()
-    print(
-        f"stopping on signal {signum}: the running LAMMPS runs were terminated",
-        file=sys.stderr,
-        flush=True,
+    _LOG.warning(
+        "stopping on signal %d: the running LAMMPS runs were terminated", signum
     )
     raise SystemExit(128 + signum)
 
@@ -644,9 +643,9 @@ def run_lammps(run: Path, command: list[str], record: str = STATUS) -> int | Non
     The record (made if missing; its other keys are kept) says None from
     just before LAMMPS starts, and the exit status once it ended, so that a
     run whose end was not seen, its driver killed, is never finished. A
-    failure to start, or an exit status other than 0, is reported on
-    stderr, naming the run. Under :func:`stop_on_sigterm`, once SIGTERM has
-    come nothing more is started.
+    failure to start, or an exit status other than 0, is logged as an error
+    naming the run (shown on stderr by every command). Under
+    :func:`stop_on_sigterm`, once SIGTERM has come nothing more is started.
 
     Parameters
     ----------
@@ -678,7 +677,7 @@ def run_lammps(run: Path, command: list[str], record: str = STATUS) -> int | Non
         try:
             child = subprocess.Popen(command, cwd=run)
         except OSError as exc:
-            print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
+            _LOG.error("%s: cannot start LAMMPS: %s", run, exc)
             return None
         _CHILDREN.running.add(child)
     status = child.wait()
@@ -686,7 +685,7 @@ def run_lammps(run: Path, command: list[str], record: str = STATUS) -> int | Non
         _CHILDREN.running.discard(child)
     write_json(run / record, (read_json(run / record) or {}) | {EXIT_STATUS: status})
     if status != 0:
-        print(f"{run}: LAMMPS exited with status {status}", file=sys.stderr, flush=True)
+        _LOG.error("%s: LAMMPS exited with status %d", run, status)
     return status
 
 
