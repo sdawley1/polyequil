@@ -10,6 +10,22 @@ version and date.
 
 ### Added
 
+- `polyequil.artifact_response.vector` and `paired_vector_detection`: a
+  vector diagnostic scored by its largest paired |t| over bins at a
+  family-wise level equal to the scalar alpha, by Bonferroni critical values
+  (default) or exact sign-flip enumeration over parents (M from 10 to 20 at
+  z = 3). `polyequil-artifacts-analyse` and `polyequil-artifacts` score
+  g(r) with it on request (`--g-r R_MAX N_BINS`, `--vector-rule`), with
+  bins of fewer than `ARTIFACT_G_R_MIN_PAIRS` pairs per frame in `zero0`
+  excluded and `r_max` checked against the most aligned cell before any
+  run; with Bonferroni and enough parents the sign-flip detections are
+  reported beside it, with the level each attains (sign-flip runs at
+  floor(alpha n) / n), and the smallest detectable per-bin difference shows
+  that below about M = 10 an undetected g(r) cannot test H1. On synthetic
+  data sign-flip gains power only when many bins move together.
+  `indices.onset_amplitude` makes the lambda* rule public (no change in
+  behaviour). `DETECTION_SCHEMA` stays 1. A prototype: its defaults are
+  provisional (WP8, #58).
 - `polyequil.isothermal_compressibility.virial` and `wca_fluid.in`: test T9
   (prototype), the dilute WCA fluid against its virial equation of state,
   the density-channel twin of T8. B2 and B3 of the WCA Mayer function by

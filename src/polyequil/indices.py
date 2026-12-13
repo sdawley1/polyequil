@@ -14,7 +14,8 @@ The module also holds the normalized MSID and its worm-like-chain reference
 which, like the indices, act on results rather than on frames, and
 :func:`detection_threshold`, the smallest artifact amplitude lambda* at which a
 diagnostic departs from its equilibrium reference (``docs/design.md``
-section 2; ``conventions.DETECTION_THRESHOLD``), with its two WP8 inputs:
+section 2; ``conventions.DETECTION_THRESHOLD``; its onset rule is
+:func:`onset_amplitude`), with its two WP8 inputs:
 :func:`paired_estimate`, the per-parent difference between two branches of
 the same parent frames, and :func:`centred_orientational_fluctuation`,
 S_Q(0) about the ensemble mean order.
@@ -798,10 +799,77 @@ def detection_threshold(
         score=score,
         critical=critical,
         detected=detected,
-        lambda_star=_monotone_onset(levels[order], detected),
+        lambda_star=onset_amplitude(levels[order], detected),
         false_positive=detected[0],
         alpha=alpha,
     )
+
+
+def onset_amplitude(amplitudes: ArrayLike, detected: ArrayLike) -> FloatArray:
+    """Return lambda*, the first amplitude of the detected tail, per slice.
+
+    The rule of ``conventions.DETECTION_THRESHOLD``, shared by
+    :func:`detection_threshold` and the vector rule
+    (:func:`polyequil.artifact_response.analysis.paired_vector_detection`):
+    lambda* is the smallest tested amplitude above 0 from which every larger
+    one is detected; ``inf`` where the largest amplitude is not detected;
+    NaN where the control (amplitude 0) is detected.
+
+    Parameters
+    ----------
+    amplitudes : ArrayLike
+        Tested amplitudes, shape (L,), finite and strictly ascending from 0
+        (the control), with at least one level above 0.
+    detected : ArrayLike
+        Booleans, shape ``(L, *S)``: row ``l`` is amplitude ``l``.
+
+    Returns
+    -------
+    FloatArray
+        lambda*, shape S.
+
+    Raises
+    ------
+    ValidationError
+        If ``amplitudes`` is not as described, or ``detected`` is not
+        booleans with one row per amplitude.
+
+    Examples
+    --------
+    >>> from polyequil.indices import onset_amplitude
+    >>> onset_amplitude(
+    ...     [0.0, 0.1, 0.2],
+    ...     [[False, False, True], [False, True, True], [True, False, True]],
+    ... ).tolist()
+    [0.2, inf, nan]
+    """
+    levels = _numeric(amplitudes, "amplitudes")
+    if levels.ndim != 1:
+        raise ValidationError(f"amplitudes must be 1-D, got shape {levels.shape}")
+    if not np.all(np.isfinite(levels)):
+        raise ValidationError(f"amplitudes must be finite, got {levels.tolist()}")
+    if levels.size < 2:
+        raise ValidationError("amplitudes need a level above 0, not the control alone")
+    if levels[0] != 0.0 or np.any(np.diff(levels) <= 0.0):
+        raise ValidationError(
+            f"amplitudes must start at 0 and be strictly ascending, got "
+            f"{levels.tolist()}"
+        )
+    flags = np.asarray(detected)
+    if flags.dtype != np.bool_:
+        raise ValidationError(f"detected must be booleans, got dtype {flags.dtype}")
+    if flags.ndim < 1 or flags.shape[0] != levels.size:
+        raise ValidationError(
+            f"detected must have {levels.size} rows, one per amplitude, got "
+            f"{flags.shape[0] if flags.ndim else 0} rows"
+        )
+    # tail[k] is true when level k and every larger level are detected.
+    tail = np.logical_and.accumulate(flags[::-1], axis=0)[::-1]
+    tail[0] = False  # the control is never lambda*
+    onset = np.argmax(tail, axis=0)
+    star: FloatArray = np.where(tail[-1], levels[onset], np.inf)
+    star[flags[0]] = np.nan
+    return star
 
 
 # ============================================================
@@ -948,18 +1016,3 @@ def _welch(
     dof = 1.0 / (share**2 / (counts[0] - 1) + rest**2 / (counts[1] - 1))
     critical: FloatArray = np.asarray(student_t.isf(alpha / 2.0, dof), dtype=np.float64)
     return score, critical
-
-
-def _monotone_onset(levels: FloatArray, detected: BoolArray) -> FloatArray:
-    """Return lambda*: the first level of the detected tail; inf or NaN otherwise.
-
-    ``levels`` is ascending with the control first; ``detected`` has the
-    level axis first.
-    """
-    # tail[k] is true when level k and every larger level are detected.
-    tail = np.logical_and.accumulate(detected[::-1], axis=0)[::-1]
-    tail[0] = False  # the control is never lambda*
-    onset = np.argmax(tail, axis=0)
-    star = np.where(tail[-1], levels[onset], np.inf)
-    star[detected[0]] = np.nan
-    return star
