@@ -1,12 +1,18 @@
-# Weekly pull requests that update the GitHub Actions used in
+# Monthly pull requests that update the GitHub Actions used in
 # .github/workflows (week 5 of the course, "Dependabot"). All updates of one
-# week come as one grouped pull request.
+# month come as one grouped pull request.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+    # Wait a week after a release before proposing it, so a bad release that
+    # gets a quick fix is skipped (the default is 3 days).
+    cooldown:
+      default-days: 7
+    # At most one update pull request open at a time (the default is 5).
+    open-pull-requests-limit: 1
     groups:
       actions:
         patterns:
