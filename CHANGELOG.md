@@ -652,6 +652,10 @@ version and date.
 
 ### Fixed
 
+- D-004, D-235: `ChainTopology`, `ChainTopology.make_whole`,
+  `TrajectoryEnsemble` and `AutocorrelationTime` document the errors they
+  raise in a `Raises` section; `make_whole` raises `ValidationError` for a
+  non-finite position instead of tripping an assert (WP4, #PR).
 - D-010: `window_mean` no longer passes off the first frame's auxiliary data
   as the window's: an entry that differs between frames (the pair counts of
   `pair_correlation`) is dropped and named in the new

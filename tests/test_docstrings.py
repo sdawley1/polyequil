@@ -151,6 +151,32 @@ def test_regression_D003_wp5_docstrings_document_raises(function):
     assert "ValidationError" in raises
 
 
+# ----- D-004 -----
+
+D004_RAISES: dict[str, tuple[str, ...]] = {
+    "polyequil.topology.ChainTopology": ("ValidationError",),
+    "polyequil.topology.ChainTopology.make_whole": ("ValidationError",),
+    "polyequil.io.lammps.iter_dump": ("FormatError",),
+    "polyequil.ensemble.TrajectoryEnsemble": (
+        "FileNotFoundError",
+        "FormatError",
+        "ValidationError",
+    ),
+    "polyequil.io.hdf5.TrajectoryWriter": ("ValidationError",),
+    "polyequil.observables.autocorrelation.AutocorrelationTime": ("ValidationError",),
+}
+
+
+@pytest.mark.parametrize("name", sorted(D004_RAISES))
+def test_regression_D004_core_docstrings_document_raises(name):
+    """D-004: these raise for bad input, so their docstrings say what."""
+    obj = resolve(name)
+    assert "Raises" in sections(obj), f"{name} has no Raises section"
+    raises = inspect.cleandoc(obj.__doc__ or "").split("Raises\n------", 1)[1]
+    for error in D004_RAISES[name]:
+        assert error in raises, f"{name} does not document {error}"
+
+
 # ----- D-175, D-177 -----
 
 # The melts.cell steps have Usage blocks of `python -m ...` lines and

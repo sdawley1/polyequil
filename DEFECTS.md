@@ -38,13 +38,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-004 — other multi-section docstrings omit a Raises section
 - **Found:** 2026-11-23, while adding Examples sections to docstrings (WP11)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/topology.py (`ChainTopology.make_whole`), src/polyequil/io/lammps.py (`iter_dump`), src/polyequil/ensemble.py (`TrajectoryEnsemble`), src/polyequil/io/hdf5.py (`TrajectoryWriter`)
 - **Symptom:** same as D-003, outside the WP5 observable modules: `make_whole` raises `ValidationError` for misshapen positions (via `frozen_array`), `iter_dump` raises `FormatError` for `dt <= 0` or a malformed frame, and the two class constructors raise `ValidationError`; none of these docstrings has a `Raises` section.
 - **Repro:** `iter_dump(path, topology, dt=0.0)` raises `FormatError` on first iteration; `iter_dump.__doc__` has no `Raises` section.
 - **Impact:** documentation only; behaviour is correct.
-- **Regression test:** (none yet)
-- **Fix:** (none yet; out of scope for the D-003 change)
+- **Regression test:** tests/test_docstrings.py::test_regression_D004_core_docstrings_document_raises (parametrized over `ChainTopology`, `ChainTopology.make_whole`, `iter_dump`, `TrajectoryEnsemble`, `TrajectoryWriter` and `AutocorrelationTime`, each checked for the error types it raises); the behaviour of the make_whole entry is the property test `test_make_whole_refuses_any_non_finite_coordinate` in tests/test_topology.py (pinned by `@example`, see D-235); the `iter_dump` repro (dt = 0) is exercised by tests/test_lammps.py
+- **Fix:** `Raises` sections added to `ChainTopology` (its constructor checks), `ChainTopology.make_whole` (shape, and finite since D-235), `TrajectoryEnsemble` (ValidationError for the replica checks; FileNotFoundError and FormatError from `Trajectory`) and `AutocorrelationTime` (found by the same scan: its `__post_init__` validates every field). `iter_dump` and `TrajectoryWriter` had gained theirs in D-100 and earlier. The other full docstrings without a Raises section (result containers without validation such as `BlockAverage`, `ResponseFit`, `Stage`, and the closed-form `melts.cell` helpers) raise nothing a caller triggers with documented input, so they were left as they are.
 
 ## D-005 — collective_amplitudes validates `modes` with an assert
 - **Found:** 2026-11-23, while documenting the errors of `collective_amplitudes` (WP11)
@@ -1693,4 +1693,14 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a wrong MSD or C_ee value at a lag (an extra pair of another lag averaged in) for windows at large |t| on non-uniform grids (the production grids are log-spaced, then uniform); a uniform grid is unaffected, since its pair differences are multiples of the spacing. The code was wrong; the test was right in its expected counts, but its refusal predicate copied the code's incomplete D-156 rule and had to change with it.
 - **Regression test:** tests/test_dynamics.py::test_regression_D233_lags_closer_than_the_tolerance_are_refused (both repros, and the same grid at t = 1e4, counted exactly) and the property test `test_lags_match_exactly_the_pairs_of_frames_that_far_apart` (both repros pinned by `@example`), whose refusal predicate is now the rule below
 - **Fix:** `_check_lag_resolution` applies the D-156 rule to the sorted time differences of every pair of frames instead of the frame spacings (the self pairs at 0 make the spacing one of the gaps): differences within 1e-3 of the tolerance of each other are one lag (rounding of the times), and distinct ones must be more than twice the tolerance apart, else ValidationError naming the spacing and telling the caller to shift the time origin. Matching itself is unchanged, so every grid accepted before and not ambiguous gives the same result; the tolerance is not loosened.
+
+## D-235 — ChainTopology.make_whole trips an assert on a non-finite position
+- **Found:** 2026-12-12, while fixing D-004 (WP4 open defects, E1): D-102 names the assert, but only fixed the readers that reach it
+- **Status:** fixed
+- **Where:** src/polyequil/topology.py (`ChainTopology.make_whole`: `assert np.all(np.isfinite(images)), "image reconstruction stayed finite"`)
+- **Symptom:** a public method validates its input with an assert (AGENTS.md rule 5): a NaN or infinite position raises a bare `AssertionError` (and passes silently under `python -O`, casting NaN to an int32 image).
+- **Repro:** `linear_chains([3]).make_whole(np.array([[np.nan, 0, 0], [0.5, 0, 0], [1.5, 0, 0]]), Box(lo=np.zeros(3), lengths=np.full(3, 10.0)))` raises AssertionError.
+- **Impact:** error reporting only for direct callers; the LAMMPS readers check positions first since D-102.
+- **Regression test:** tests/test_topology.py::test_regression_D235_make_whole_refuses_non_finite_positions and the property test `test_make_whole_refuses_any_non_finite_coordinate` (any bead, axis and non-finite value; the repro pinned by `@example`)
+- **Fix:** the positions go through `frozen_array(..., finite=True)`, which raises `ValidationError` naming them; the assert now holds by construction.
 

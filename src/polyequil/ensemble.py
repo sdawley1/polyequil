@@ -197,6 +197,17 @@ class TrajectoryEnsemble:
         One file per independent replica. Paths must be distinct, topologies
         identical, and any ``root_seed`` attributes distinct.
 
+    Raises
+    ------
+    ValidationError
+        If there is no trajectory, a file appears twice, two topologies or
+        unit systems differ, or two replicas share a ``root_seed``.
+    FileNotFoundError
+        If a path does not exist (from :class:`~polyequil.trajectory.Trajectory`).
+    FormatError
+        If a file lacks the ``polyequil-1`` schema or its datasets (from
+        :class:`~polyequil.trajectory.Trajectory`).
+
     Examples
     --------
     Two one-frame replicas of a three-bead rod, with bonds of length 1

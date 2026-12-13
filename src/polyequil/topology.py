@@ -51,6 +51,14 @@ class ChainTopology:
     bead_type : ArrayLike
         (n,) integer bead type.
 
+    Raises
+    ------
+    ValidationError
+        If there are no beads, ``chain_id`` is not contiguous from 0, an array
+        has the wrong shape or is not integral, the bonds are not exactly the
+        consecutive pairs of every chain, or an angle is not three
+        consecutive beads of one chain.
+
     Examples
     --------
     A trimer and a dimer; bonds may be listed in any order or orientation:
@@ -162,6 +170,12 @@ class ChainTopology:
         NDArray[np.int32]
             (n, 3) image flags such that ``positions + images * L`` is whole.
 
+        Raises
+        ------
+        ValidationError
+            If ``positions`` is not shape (n_beads, 3) or not finite
+            (D-235).
+
         Examples
         --------
         A chain that crosses the x boundary of a box of side 10:
@@ -178,7 +192,11 @@ class ChainTopology:
         [9.5, 10.5, 11.5]
         """
         x = frozen_array(
-            positions, name="positions", dtype=np.float64, shape=(self.n_beads, 3)
+            positions,
+            name="positions",
+            dtype=np.float64,
+            shape=(self.n_beads, 3),
+            finite=True,
         )
         assert x.shape[0] == self.n_beads, "positions match the topology"
         delta = np.zeros_like(x)
