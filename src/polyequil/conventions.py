@@ -96,7 +96,9 @@ FORM_FACTOR_NORMALIZATION: str = (
     "P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) over the N beads of one "
     "chain, unwrapped (the exact orientational average; sin(0)/0 = 1), so "
     "P(0) = 1 and N P(q) is the single-chain scattering per bead; the mean "
-    "over chains with equal weight; chains of unequal length are refused"
+    "over chains with equal weight; chains of unequal length are refused; q "
+    "is the wavenumber, the same quantity as the axis k of structure_factor, "
+    "not the order tensor q"
 )
 
 # ----- dynamics: mean-squared displacement and end-to-end autocorrelation -----

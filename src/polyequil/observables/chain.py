@@ -38,8 +38,9 @@ from polyequil.results import ObservableResult, SeparableAxes
 
 # The convention "quantity" of radius_of_gyration, which readers check.
 RADIUS_OF_GYRATION_QUANTITY: str = "mean squared radius of gyration"
-# Bead pairs whose distances chain_form_factor holds at once (about 8 MB).
-FORM_FACTOR_PAIRS_PER_BLOCK: int = 1_000_000
+# Bead pairs chain_form_factor takes at once: about 85 bytes of temporaries
+# each, so a peak of about 21 MB (measured) while a chain has at most 707 beads.
+_PAIRS_PER_BLOCK: int = 250_000
 
 # ============================================================
 # PUBLIC API
@@ -314,16 +315,18 @@ def chain_form_factor(
         Values (len(q),) of P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
         axis ``q``, dimensionless, with P(0) = 1 and 0 <= P <= 1, averaged
         with equal weight over chains (``conventions.FORM_FACTOR_NORMALIZATION``).
-        The small-q limit is 1 - q^2 <R_g^2> / 3 (Guinier); ideal chains give
-        the Debye function.
+        The small-q limit is 1 - q^2 <R_g^2> / 3 (Guinier); ideal chains
+        approach the Debye function as N grows. sin(q r) / (q r) is the
+        average over all directions of q, so P(q) of an aligned (anisotropic)
+        state is that average too: it does not show the anisotropy.
 
     Raises
     ------
     ValidationError
         If ``threads`` is not a positive int, ``q`` is not a non-empty
-        one-dimensional sequence of finite real numbers >= 0, or the chains
-        differ in length
-        (the message lists the lengths found).
+        one-dimensional sequence of finite real numbers >= 0, q r_ij
+        overflows for the largest q, or the chains differ in length (the
+        message lists the lengths found).
 
     Examples
     --------
@@ -427,13 +430,18 @@ def _checked_wavenumbers(q: Sequence[float]) -> NDArray[np.float64]:
         raise ValidationError(f"q must be one-dimensional, got shape {q.shape}")
     if len(q) == 0:
         raise ValidationError("q must not be empty")
-    for value in q:
+    qs = np.empty(len(q), dtype=np.float64)
+    for m, value in enumerate(q):
         real = isinstance(value, (int, float, np.integer, np.floating))
         if not real or isinstance(value, (bool, np.bool_)):
             raise ValidationError(f"wavenumber must be a real number, got {value!r}")
-        if not (np.isfinite(value) and value >= 0):
+        try:
+            qs[m] = float(value)
+        except OverflowError:  # D-320: an int beyond float range
+            qs[m] = np.inf
+        if not (np.isfinite(qs[m]) and qs[m] >= 0):
             raise ValidationError(f"wavenumber must be finite and >= 0, got {value!r}")
-    return np.array(q, dtype=np.float64)
+    return qs
 
 
 def _pair_sinc_sums(
@@ -441,18 +449,27 @@ def _pair_sinc_sums(
 ) -> NDArray[np.float64]:
     """Return sum over chains and pairs i < j of sin(q r_ij) / (q r_ij), per q.
 
-    ``x`` holds unwrapped chains, shape (n_chains, N, 3); chains are taken in
-    blocks so that at most about ``FORM_FACTOR_PAIRS_PER_BLOCK`` distances
-    are held at once.
+    ``x`` holds unwrapped chains, shape (n_chains, N, 3). Chains are taken in
+    blocks of about ``_PAIRS_PER_BLOCK`` pairs, but at least one chain, so a
+    chain of N beads holds N (N - 1) / 2 pairs at once: memory grows as N^2
+    beyond about 700 beads (about 0.2 GB at N = 2000).
     """
     first, second = np.triu_indices(x.shape[1], k=1)
     sums = np.zeros(qs.shape, dtype=np.float64)
     if first.size == 0:
         return sums
-    block = max(1, FORM_FACTOR_PAIRS_PER_BLOCK // first.size)
+    block = max(1, _PAIRS_PER_BLOCK // first.size)
     for start in range(0, x.shape[0], block):
         chains = x[start : start + block]
         r = np.linalg.norm(chains[:, first] - chains[:, second], axis=-1).ravel()
+        # Python floats overflow to inf quietly; np.sinc multiplies q r / pi
+        # by pi again, so that product must stay finite too.
+        largest = float(np.max(qs)) * float(np.max(r)) * np.pi
+        if not np.isfinite(largest):  # D-321: sin(q r) would be NaN
+            raise ValidationError(
+                f"q r overflows for q = {float(np.max(qs))!r}: the largest wavenumber "
+                "times a pair distance is beyond float range"
+            )
         for m, qm in enumerate(qs):
             # np.sinc(t) = sin(pi t) / (pi t), and 1 at t = 0 (coincident beads)
             sums[m] += np.sinc(qm * r / np.pi).sum()

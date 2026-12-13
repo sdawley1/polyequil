@@ -63,11 +63,19 @@ def random_walk_frame(
     bond: float = 0.97,
     velocities: bool = True,
     units: str = "lj",
+    gaussian: bool = False,
 ) -> ChainConfiguration:
-    """Return a frame of random-walk chains, stored wrapped with exact image flags."""
+    """Return a frame of random-walk chains, stored wrapped with exact image flags.
+
+    Bonds have length ``bond``, or with ``gaussian`` are independent Gaussian
+    vectors with <b^2> = bond^2 (T3).
+    """
     n = topology.n_beads
     steps = rng.normal(size=(n, 3))
-    steps *= bond / np.linalg.norm(steps, axis=1, keepdims=True)
+    if gaussian:
+        steps *= bond / np.sqrt(3.0)
+    else:
+        steps *= bond / np.linalg.norm(steps, axis=1, keepdims=True)
     starts = topology.chain_starts[topology.chain_id] == np.arange(n)
     steps[starts] = rng.uniform(0.0, 1.0, size=(int(starts.sum()), 3)) * box.lengths
     walked = np.cumsum(steps, axis=0)
@@ -587,24 +595,6 @@ def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
 
 
 # ----- T3: the single-chain form factor of ideal chains -----
-
-
-def gaussian_chain_frame(
-    seed: int, *, chain_lengths: tuple[int, ...], bond: float = 1.0
-) -> ChainConfiguration:
-    """Return chains of independent Gaussian bond vectors with <b^2> = bond^2."""
-    rng = np.random.default_rng(seed)
-    topology = linear_chains(chain_lengths)
-    steps = rng.normal(scale=bond / np.sqrt(3.0), size=(topology.n_beads, 3))
-    first = topology.chain_starts[topology.chain_id]
-    walked = np.cumsum(steps, axis=0)
-    unwrapped = (
-        walked
-        - walked[first]
-        + rng.uniform(0.0, 10.0, (len(chain_lengths), 3))[topology.chain_id]
-    )
-    box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
-    return frame_from_unwrapped(unwrapped, topology, box)
 
 
 def ideal_chain_form_factor(bond_factor: np.ndarray, n_beads: int) -> np.ndarray:

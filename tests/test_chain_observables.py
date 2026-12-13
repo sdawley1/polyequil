@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
+from hypothesis.extra import numpy as hnp
 
 from polyequil.box import Box
 from polyequil.conventions import (
@@ -12,7 +13,12 @@ from polyequil.conventions import (
     UNIT_SYSTEMS,
 )
 from polyequil.errors import ValidationError
-from polyequil.observables import bond_angle_distribution, chain_form_factor, msid
+from polyequil.observables import (
+    bond_angle_distribution,
+    chain,
+    chain_form_factor,
+    msid,
+)
 from polyequil.observables.chain import (
     _same_chain,
     per_chain_rg2,
@@ -25,7 +31,6 @@ from tests.conftest import (
     frame_from_unwrapped,
     frc_msid,
     freely_rotating_frame,
-    gaussian_chain_frame,
     ideal_chain_form_factor,
     per_chain_form_factor,
     per_chain_msid,
@@ -578,7 +583,14 @@ def _within_standard_errors(frame, q, expected, k=5.0):
 def test_form_factor_of_gaussian_chains_is_the_exact_discrete_debye_sum():
     """T3: independent Gaussian bonds give (1/N^2) sum_ij exp(-q^2 b^2 |i-j| / 6)."""
     n = 12
-    frame = gaussian_chain_frame(4, chain_lengths=(n,) * 300, bond=0.9)
+    frame = random_walk_frame(
+        linear_chains((n,) * 300),
+        BIG_BOX,
+        np.random.default_rng(4),
+        bond=0.9,
+        velocities=False,
+        gaussian=True,
+    )
     q = np.array(Q_GRID)
     _within_standard_errors(
         frame, q, ideal_chain_form_factor(np.exp(-(q**2) * 0.9**2 / 6), n)
@@ -619,11 +631,15 @@ def test_form_factor_of_a_rigid_rod_is_the_direct_double_sum():
 
 def test_guinier_slope_is_the_radius_of_gyration_over_three():
     """At small q, P = 1 - q^2 R_g^2 / 3: the slope of P against q^2 is -R_g^2 / 3."""
-    frame = gaussian_chain_frame(6, chain_lengths=(30,) * 20)
+    top = linear_chains((30,) * 20)
+    frame = random_walk_frame(
+        top, BIG_BOX, np.random.default_rng(6), velocities=False, gaussian=True
+    )
     rg2 = float(radius_of_gyration(frame).values)
-    # q R_g <= 0.12; the q^4 term is fitted too, so it does not bias the slope
+    # q R_g <= 0.12; the q^4 and q^6 terms are fitted too, so they do not bias
+    # the slope (a quadratic fit left a q^6 bias near the tolerance)
     q = np.linspace(0.005, 0.05, 10)
-    _, slope, intercept = np.polyfit(q**2, chain_form_factor(frame, q=q).values, 2)
+    _, _, slope, intercept = np.polyfit(q**2, chain_form_factor(frame, q=q).values, 3)
     assert intercept == pytest.approx(1.0, abs=1e-8)
     assert slope == pytest.approx(-rg2 / 3.0, rel=1e-5)
 
@@ -656,10 +672,15 @@ def test_form_factor_is_one_at_zero_and_bounded(frame, q):
     assert np.all(values >= -1e-12) and np.all(values <= 1.0 + 1e-12)
 
 
-@given(equal_chain_frames(min_beads=1), wavenumbers(), st.integers(-3, 3))
-def test_form_factor_is_invariant_under_periodic_image_shifts(frame, q, shift):
+@given(equal_chain_frames(min_beads=1), wavenumbers(), st.data())
+def test_form_factor_is_invariant_under_periodic_image_shifts(frame, q, data):
+    """Each chain is moved by its own whole number of box lengths."""
+    top = frame.topology
+    shifts = data.draw(
+        hnp.arrays(np.int32, (top.n_chains, 3), elements=st.integers(-3, 3))
+    )
     moved = type(frame)(
-        frame.box, frame.positions, frame.images + shift, frame.topology, 0, 0.0
+        frame.box, frame.positions, frame.images + shifts[top.chain_id], top, 0, 0.0
     )
     np.testing.assert_allclose(
         chain_form_factor(moved, q=q).values,
@@ -771,3 +792,68 @@ def test_form_factor_rejects_bad_wavenumbers(q, match):
 def test_form_factor_threads_that_are_not_a_positive_int_raise(threads):
     with pytest.raises(ValidationError, match="threads"):
         chain_form_factor(_rods([(1.0, 3)]), q=[1.0], threads=threads)
+
+
+def test_regression_D320_an_int_beyond_float_range_raises_validation_error():
+    """D-320: q = [10**400] raised TypeError from np.isfinite, not ValidationError."""
+    rod = _rods([(1.0, 3)])
+    for q in ([10**400], [1.0, -(10**400)], [np.int64(5), 10**309]):
+        with pytest.raises(ValidationError, match="finite"):
+            chain_form_factor(rod, q=q)
+    assert chain_form_factor(rod, q=[10**300]).values.shape == (1,)  # in range
+
+
+def test_regression_D321_q_r_beyond_float_range_raises_validation_error():
+    """D-321: q = [1e308] on a rod returned [nan]: q r overflowed to inf."""
+    rod = _rods([(1.0, 3)])
+    for q in ([1e308], [1.0, 6e307]):  # 6e307 x 2 x pi is beyond 1.8e308
+        with pytest.raises(ValidationError, match="overflow"):
+            chain_form_factor(rod, q=q)
+    # q r = 1.4e300 is finite: P is defined (and about 1/N)
+    assert chain_form_factor(rod, q=[1e300]).values[0] == pytest.approx(1 / 3)
+
+
+@given(
+    equal_chain_frames(min_beads=1),
+    st.lists(
+        st.one_of(
+            st.integers(0, 10**400),
+            st.floats(0.0, allow_nan=False, allow_infinity=False),
+        ),
+        min_size=1,
+        max_size=4,
+    ),
+)
+@example(_rods([(1.0, 3)]), [10**400])  # D-320 repro
+@example(_rods([(1.0, 3)]), [1e308])  # D-321 repro
+def test_any_non_negative_q_gives_a_bounded_p_or_validation_error(frame, q):
+    """D-320, D-321: every non-negative q is either refused or gives 0 <= P <= 1."""
+    try:
+        values = chain_form_factor(frame, q=q).values
+    except ValidationError as error:
+        refusal = str(error)
+    else:
+        refusal = ""
+    if refusal:
+        assert "finite" in refusal or "overflow" in refusal
+    else:
+        assert np.all(np.isfinite(values))
+        assert np.all(values >= -1e-12) and np.all(values <= 1.0 + 1e-12)
+
+
+@pytest.mark.parametrize("pairs_per_block", [1, 7, 20, 50, 106])
+def test_form_factor_is_the_same_in_any_number_of_chain_blocks(
+    monkeypatch, pairs_per_block
+):
+    """Blocks of 1 to 7 chains of 6 beads (15 pairs each), 23 chains: the last
+    block is partial; the result equals the brute-force loop."""
+    monkeypatch.setattr(chain, "_PAIRS_PER_BLOCK", pairs_per_block)
+    top = linear_chains([6] * 23)
+    frame = random_walk_frame(top, BIG_BOX, np.random.default_rng(8))
+    q = [0.0, 0.4, 1.7, 5.0]
+    np.testing.assert_allclose(
+        chain_form_factor(frame, q=q).values,
+        per_chain_form_factor(frame, q).mean(axis=0),
+        rtol=1e-12,
+        atol=1e-14,
+    )

@@ -8,7 +8,7 @@ D-210–D-214 were reserved for the virial check of the dilute WCA fluid (WP7, t
 
 D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five are used.
 
-D-320–D-329 were reserved for the single-chain form factor (WP4, `chain_form_factor`, test T3); none were used.
+D-320–D-329 were reserved for the single-chain form factor (WP4, `chain_form_factor`, test T3); D-320 and D-321 are used, D-322–D-329 unused.
 
 The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220–D-224 and used all five, for defects found in review.
 
@@ -1913,3 +1913,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** the SLURM wall time of the kappa-t job was too short by the NPT runs, which could be killed before the analysis.
 - **Regression test:** `test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs` and the property test `test_the_kappa_t_estimate_is_its_response_and_npt_step_counts` (pinned by `@example(npt_time=1000.0, damping=None, discard=50.0)`), tests/test_study_matrix.py
 - **Fix:** `_steps` adds (max(discard, NPT_DISCARD_DAMPINGS x damping) + npt_time) / dt per parent when `--npt-time` is given, as the driver's plan does.
+
+## D-320 — `chain_form_factor` raised TypeError for an int wavenumber beyond float range
+- **Found:** 2026-12-13, in review of PR #62 (WP4, `chain_form_factor`)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/chain.py (`_checked_wavenumbers`)
+- **Symptom:** a Python int too large for a float reached `np.isfinite`, which raised `TypeError: ufunc 'isfinite' not supported for the input types` instead of the documented `ValidationError` (hard rule 5).
+- **Repro:** `chain_form_factor(rod, q=[10**400])` raises TypeError (expected ValidationError naming the value).
+- **Impact:** the error contract of `chain_form_factor` only; no value was ever computed.
+- **Regression test:** tests/test_chain_observables.py::test_regression_D320_an_int_beyond_float_range_raises_validation_error, and the property test `test_any_non_negative_q_gives_a_bounded_p_or_validation_error` (repro pinned)
+- **Fix:** each wavenumber is converted with `float()` inside `try/except OverflowError` before the finiteness check, so an out-of-range int raises `ValidationError` ("finite and >= 0").
+
+## D-321 — `chain_form_factor` returned NaN when q r overflowed
+- **Found:** 2026-12-13, in review of PR #62 (WP4, `chain_form_factor`)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/chain.py (`_pair_sinc_sums`)
+- **Symptom:** a finite but huge q made q r_ij overflow to inf, so sin(inf) gave NaN and P(q) was returned as NaN with only NumPy RuntimeWarnings, although the docstring promises 0 <= P <= 1 and allows no NaN (hard rule 5).
+- **Repro:** `chain_form_factor(rod3, q=[1e308])` returns `[nan]` (expected ValidationError).
+- **Impact:** only unphysical q (q r beyond 1.8e308); the error contract of `chain_form_factor`.
+- **Regression test:** tests/test_chain_observables.py::test_regression_D321_q_r_beyond_float_range_raises_validation_error, and the property test `test_any_non_negative_q_gives_a_bounded_p_or_validation_error` (repro pinned)
+- **Fix:** `_pair_sinc_sums` refuses a block where max(q) max(r) is not finite, with a `ValidationError` naming the largest q ("overflow").
