@@ -8,6 +8,8 @@ D-210–D-214 were reserved for the virial check of the dilute WCA fluid (WP7, t
 
 D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five are used.
 
+D-320–D-329 were reserved for the single-chain form factor (WP4, `chain_form_factor`, test T3).
+
 The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220–D-224 and used all five, for defects found in review.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
