@@ -25,7 +25,7 @@ version and date.
   and S(0) by fluctuation, so X_rho = 0 to about 0.013. Conventions
   `VIRIAL_EOS`, `WCA_FLUID` and `VIRIAL_CHECK_PRESSURE`. Every default of
   the check is provisional; `virial` joins the API section of #39 (D-211)
-  (WP7, #PR).
+  (WP7, #57).
 - `.pre-commit-config.yaml`: file-hygiene hooks and `ruff check`/`ruff format`
   (pinned to the ruff in `uv.lock`), run with `prek` on every commit after
   `uvx prek install`, and on all files by a new CI job; `.github/dependabot.yml`
@@ -670,7 +670,7 @@ version and date.
 
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
-  or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #PR).
+  or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).
 - D-200: `small_k_limit` and `fit_small_k` accept a `k_fit` of a NumPy
   integer or float32 type, which they refused as not positive and finite
   (WP5, #52).
