@@ -3,6 +3,7 @@
 import hashlib
 import http.client
 import io
+import logging
 import shutil
 import tempfile
 import threading
@@ -568,3 +569,35 @@ def test_the_one_place_holding_the_set_is_found(n, which):
             mp.setenv(reference.REFERENCE_ENV, str(base_path / "env"))
         root = folder if which == "root" else None
         assert reference_paths(FAKE, root=root) == files
+
+
+# ============================================================
+# LOGGING
+# ============================================================
+
+
+def test_a_found_set_logs_its_folder_at_info(registered, isolated, caplog):
+    caplog.set_level(logging.DEBUG, logger="polyequil")
+    reference_paths(FAKE, root=isolated / "data")
+    (record,) = [r for r in caplog.records if r.name == "polyequil.reference"]
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        f"reference set {FAKE}: {len(registered)} files verified in {isolated / 'data'}"
+    )
+
+
+def test_a_download_logs_each_file_then_the_cache_hit(served, caplog):
+    caplog.set_level(logging.DEBUG, logger="polyequil")
+    reference_paths(FAKE, download=True)
+    reference_paths(FAKE, download=True)  # the second call reads the cache
+    messages = [
+        r.getMessage() for r in caplog.records if r.name == "polyequil.reference"
+    ]
+    entry = reference.REFERENCE_SETS[FAKE]
+    cache = reference_cache(FAKE)
+    assert messages == [
+        *(f"downloading {entry.url}{p.name} into {cache}" for p in served),
+        f"reference set {FAKE}: {len(served)} files verified in {cache}",
+        f"reference set {FAKE}: {len(served)} files verified in {cache}",
+    ]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

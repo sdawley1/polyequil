@@ -15,6 +15,7 @@ Sam Dawley
 # ============================================================
 
 # ----- standard library -----
+import logging
 from importlib.metadata import version
 
 # ----- local -----
@@ -34,6 +35,10 @@ from polyequil.topology import ChainTopology, linear_chains
 from polyequil.trajectory import FrameRef, Trajectory, TrajectoryWindow, WindowData
 
 __version__ = version("polyequil")
+
+# A library adds no handler of its own: records go nowhere until an
+# application (a console command, a user's script) configures logging.
+logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 __all__ = [
     "Box",

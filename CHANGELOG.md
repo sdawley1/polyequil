@@ -28,6 +28,27 @@ version and date.
   `docs/dev/testing.md`), and the tolerance `GPU_TOLERANCE` (amplitudes
   within 1e-13 per unit of summed weight) is not yet measured on a device
   (D-260) (WP6, #67).
+- `polyequil.orientational_susceptibility.native` (`build_kernel`,
+  `load_kernel`, `OrientKernel.segment_forces`, `default_compiler`): the
+  per-segment arithmetic of `fix orient/field` moves into
+  `fix_orient_field/orient_kernel.cpp`, C++ with a C ABI and no LAMMPS
+  header, which the fix calls and Python compiles on demand and calls through
+  `ctypes`; its C functions carry a `polyequil_` prefix. A built library is
+  named by a hash of its source, header, compiler and flags and reused
+  (D-271). CI now checks the C++ against `field.py` without LAMMPS, and with
+  `POLYEQUIL_REQUIRE_CXX=1` cannot skip it (D-273). The fix's forces are
+  unchanged to the bit; its energy and order sums can differ in the last bits
+  where the compiler fuses multiply-adds (WP7, #66).
+- Logging: three library modules log through `logging.getLogger(__name__)`
+  (`polyequil.ensemble` at DEBUG: the tasks of an evaluation and each
+  reduced slice; `polyequil.reference` and `polyequil.io.lammps` at INFO:
+  the set found or downloaded, the frames converted). The package logger
+  has a `NullHandler`, and the library never configures logging or prints.
+  Every console command takes `-v`/`--verbose` (repeatable: INFO, then
+  DEBUG, to stderr; in `polyequil-study` before or after the subcommand).
+  `docs/dev/debugging.md` lists the loggers and the
+  debugging workflow (`pytest --pdb`, `--log-cli-level`, `caplog`)
+  (WP11, #65).
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
   from the same fit over an early window [T0, T1) of the same logs
   (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
@@ -763,6 +784,10 @@ version and date.
 
 - D-261: `collective_amplitudes` returns the empty (0, c) sum for no modes
   instead of raising NumPy's ValueError (WP6, #67).
+- D-270: `power_analysis.estimate.frame_window_variance` and
+  `frame_paired_sd` sum their lagged terms with compensation; the plain
+  running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7
+  (WP7, #66).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).
