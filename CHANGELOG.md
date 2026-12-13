@@ -10,6 +10,19 @@ version and date.
 
 ### Added
 
+- `polyequil.artifact_response.vector` and `paired_vector_detection`: a
+  vector diagnostic scored by its largest paired |t| over bins at a
+  family-wise level equal to the scalar alpha, by Bonferroni critical values
+  (default) or exact sign-flip enumeration over parents (M from 10 to 20 at
+  z = 3). `polyequil-artifacts-analyse` and `polyequil-artifacts` score
+  g(r) with it on request (`--g-r R_MAX N_BINS`, `--vector-rule`), with
+  bins of fewer than `ARTIFACT_G_R_MIN_PAIRS` pairs per frame in `zero0`
+  excluded and `r_max` checked against the most aligned cell before any
+  run; with Bonferroni and enough parents the sign-flip detections are
+  reported beside it. `indices.onset_amplitude` makes the lambda* rule
+  public (no change in behaviour). `DETECTION_SCHEMA` stays 1. A prototype:
+  its defaults are provisional (WP8, #PR).
+
 - `polyequil.reference`: the registry of reference trajectory sets
   (`REFERENCE_SETS`: files with SHA-256 and size, and the system's metadata,
   including from when it is equilibrated), `reference_paths` and
