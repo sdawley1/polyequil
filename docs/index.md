@@ -46,5 +46,6 @@ tutorial
 design
 dev/style
 dev/testing
+dev/debugging
 changelog
 ```
