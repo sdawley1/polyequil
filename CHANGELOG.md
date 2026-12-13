@@ -22,7 +22,7 @@ version and date.
   density, run options and own checks are recorded and warned on;
   Kremer-Grest sets must share their density; `--out` is never inside a set
   and replaces a file only with `--force`. The defaults are provisional
-  (`conventions.CHI_CHAIN_LENGTH`) (WP7, #PR).
+  (`conventions.CHI_CHAIN_LENGTH`) (WP7, #56).
 - `.pre-commit-config.yaml`: file-hygiene hooks and `ruff check`/`ruff format`
   (pinned to the ruff in `uv.lock`), run with `prek` on every commit after
   `uvx prek install`, and on all files by a new CI job; `.github/dependabot.yml`
