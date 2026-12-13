@@ -150,6 +150,20 @@ def test_every_subcommand_answers_help_and_refuses_unknown_options(subcommand, c
     assert "--no-such-option" in err
 
 
+@pytest.mark.parametrize(
+    "argv", [["-v", "info", "/nonexistent/x.h5"], ["info", "-vv", "/nonexistent/x.h5"]]
+)
+def test_verbose_is_taken_before_or_after_the_subcommand(argv, capsys):
+    import logging
+
+    logging.getLogger("polyequil").setLevel(logging.CRITICAL)
+    code, _, err = run(argv, capsys)
+    assert code == 2
+    assert "unrecognized arguments" not in err
+    expected = logging.INFO if argv[0] == "-v" else logging.DEBUG
+    assert logging.getLogger("polyequil").level == expected
+
+
 def test_help_lists_the_other_commands(capsys):
     code, out, _ = run(["--help"], capsys)
     assert code == 0

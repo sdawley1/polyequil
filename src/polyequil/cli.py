@@ -5,6 +5,7 @@ The other commands (``polyequil-kg``, ``polyequil-kappa-t``, ...) run or read
 LAMMPS run sets. This one works on trajectories alone::
 
     polyequil --version
+    polyequil [-v] COMMAND ...      (-v: INFO log on stderr, -vv: DEBUG)
     polyequil info FILE.h5 [FILE.h5 ...] [--json]
     polyequil convert DATA DUMP OUT.h5 [--log LOG] [--dt DT] [--overwrite]
     polyequil diagnose FILE.h5|DIR [...] [--window T0 T1] [--k-fit K]
@@ -66,7 +67,7 @@ import numpy as np
 
 # ----- local -----
 from polyequil import __version__
-from polyequil._run import write_json
+from polyequil._run import add_verbose_argument, configure_logging, write_json
 from polyequil.conventions import UNIT_SYSTEMS
 from polyequil.ensemble import TimeResolvedResult, TrajectoryEnsemble
 from polyequil.errors import PolyequilError, ValidationError
@@ -128,6 +129,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Run ``polyequil`` with ``argv`` (``sys.argv[1:]`` when None)."""
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     if a.command is None:
         ap.error("choose a command: info, convert or diagnose")
     sub = a.parser
@@ -184,8 +186,10 @@ def _parser() -> argparse.ArgumentParser:
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
     )
+    add_verbose_argument(ap)
     for name, sub in commands.choices.items():
         sub.set_defaults(parser=sub, command=name)
+        add_verbose_argument(sub, default=argparse.SUPPRESS)  # -v after it too
     return ap
 
 
