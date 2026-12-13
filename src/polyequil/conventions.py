@@ -347,6 +347,22 @@ POWER_ANALYSIS_WINDOW: str = (
     "whose paired test of M parents detects the effect; reported as (n - 1) "
     "spacing"
 )
+POWER_ANALYSIS_PARENTS: str = (
+    "chain-scale diagnostics (R_g^2, the MSID at N - 1, q_aa, the centred "
+    "S_Q(0)) from the parent productions of the set (D-165): the frames of each "
+    "production in the window [t_eq, t1] the user records, which must be "
+    "uniformly spaced (the slow part of the two-rate grid; a window holding "
+    "frames of both rates is refused, never subsampled); tau_int, sigma and "
+    "the model then come from that series, the continuation's own tau_int "
+    "being kept for comparison"
+)
+# |drift_z| (second- minus first-half mean of a diagnostic's series, in
+# standard errors across replicas) at or above which power.json warns that the
+# series may not be stationary. The ordinary two-sided 5 % level for many
+# replicas, not the critical value at DETECTION_Z (3.59 at M = 16): t_eq is
+# the user's choice, and a transient left in the window must be flagged
+# (D-251; R_g^2 of the N = 50, k_theta = 1.5 set at t_eq = 4000 tau has 2.75).
+POWER_ANALYSIS_DRIFT_Z: float = 2.0
 
 # ----- pair correlation -----
 PAIR_CORRELATION_NORMALIZATION: str = (
