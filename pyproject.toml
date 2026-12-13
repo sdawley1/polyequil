@@ -70,6 +70,13 @@ docs = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/polyequil"]
 
+# The sdist ships the package, its tests, docs and examples; hatchling adds
+# pyproject.toml, README.md, LICENSE and .gitignore itself. Left out:
+# trajectories/ex (19 MB of HDF5; polyequil.reference finds it in a checkout
+# or downloads it), uv.lock, DEFECTS.md and the agent and CI files.
+[tool.hatch.build.targets.sdist]
+only-include = ["src/polyequil", "tests", "docs", "examples", "README.md", "CHANGELOG.md"]
+
 # ============================================================
 # ruff
 # ============================================================
