@@ -14,6 +14,10 @@ exactly, pairs on a bin edge included, whatever the grid or thread count.
 Threads split the beads in a strided pattern, each into its own integer
 histogram, summed at the end: integer sums do not depend on their order.
 
+The kernels are cached on disk beside this file, else in numba's user cache
+directory, else where ``NUMBA_CACHE_DIR`` points; where none is writable they
+are compiled in memory at each start (D-282).
+
 Andrea Aude
 12/2026
 """
@@ -55,8 +59,10 @@ _HALF_SHELL: NDArray[np.int64] = np.array(
     [o for o in np.ndindex(3, 3, 3) if (np.array(o) - 1).tolist() > [0, 0, 0]],
     dtype=np.int64,
 ) - np.int64(1)
-# The workqueue threading layer aborts the process when two Python threads
-# launch parallel kernels at once; this lock serializes the launches.
+# Serializes the parallel launches of this module's kernels (only these: a
+# parallel kernel elsewhere in the package must take it too). The workqueue
+# threading layer aborts the process when two Python threads launch parallel
+# kernels at once, and the thread count set per launch is per process.
 _LAUNCH_LOCK = threading.Lock()
 
 _F = TypeVar("_F", bound=Callable[..., object])
@@ -77,11 +83,12 @@ def pair_histogram(
     Parameters
     ----------
     positions : NDArray[np.float64]
-        Bead positions, shape (n, 3); they may lie outside the box.
+        Finite bead positions, shape (n, 3); they may lie outside the box.
     box : Box
         Periodic cell; ``edges[-1]`` must be at most half its shortest edge.
     edges : NDArray[np.float64]
-        Increasing bin edges from 0, shape (n_bins + 1,).
+        Equal-width bin edges from 0 (``linspace(0, r_max, n_bins + 1)``),
+        shape (n_bins + 1,).
     threads : int
         Threads to use, at most ``numba.config.NUMBA_NUM_THREADS``.
 
@@ -124,6 +131,37 @@ def pair_histogram(
     return counts
 
 
+def thread_limit() -> int:
+    """Return how many threads numba can start (``NUMBA_NUM_THREADS``)."""
+    return int(numba.config.NUMBA_NUM_THREADS)  # type: ignore[attr-defined]
+
+
+def check_thread_limit(threads: int) -> None:
+    """Raise ``ValidationError`` if numba cannot start ``threads`` threads.
+
+    Examples
+    --------
+    >>> check_thread_limit(1)
+    """
+    limit = thread_limit()
+    if threads > limit:
+        raise ValidationError(
+            f"threads {threads} exceeds the {limit} threads numba can start "
+            "(NUMBA_NUM_THREADS)"
+        )
+
+
+def start_threads() -> None:
+    """Start numba's thread pool, loading its OpenMP runtime, if not yet done.
+
+    A ``threadpoolctl`` limit applies only to runtimes already loaded; one
+    loaded by a later first launch comes up with every core (D-281). Call
+    this before applying the limit.
+    """
+    with _LAUNCH_LOCK:
+        assert _touch_pool(2) == 1, "the pool ran the loop"
+
+
 def cell_grid(box: Box, r_max: float, n_beads: int) -> NDArray[np.int64]:
     """Return the cells per axis: sides over ``r_max``, at most ``CELLS_PER_BEAD``.
 
@@ -151,13 +189,22 @@ def cell_grid(box: Box, r_max: float, n_beads: int) -> NDArray[np.int64]:
 
 
 def _jit(function: _F) -> _F:
-    """Compile ``function`` with numba (cached on disk), keeping its signature."""
-    return cast("_F", njit(cache=True)(function))
+    """Compile ``function`` with numba, releasing the GIL, keeping its signature."""
+    return _compiled(function, nogil=True)
 
 
 def _jit_parallel(function: _F) -> _F:
-    """Compile ``function`` with numba's prange threading (cached on disk)."""
-    return cast("_F", njit(parallel=True, cache=True)(function))
+    """Compile ``function`` with numba's prange threading."""
+    return _compiled(function, parallel=True)
+
+
+def _compiled(function: _F, *, nogil: bool = False, parallel: bool = False) -> _F:
+    """Compile with a disk cache, or in memory where no cache is writable (D-282)."""
+    try:
+        dispatcher = njit(cache=True, nogil=nogil, parallel=parallel)(function)
+    except RuntimeError:  # "cannot cache function ...: no locator available"
+        dispatcher = njit(nogil=nogil, parallel=parallel)(function)
+    return cast("_F", dispatcher)
 
 
 def _cell_members(
@@ -184,12 +231,7 @@ def _neighbour_offsets(grid: NDArray[np.int64]) -> NDArray[np.int64]:
 @contextmanager
 def _numba_threads(threads: int) -> Iterator[None]:
     """Run numba's parallel loops with ``threads`` threads, then restore the count."""
-    limit = int(numba.config.NUMBA_NUM_THREADS)  # type: ignore[attr-defined]
-    if threads > limit:
-        raise ValidationError(
-            f"threads {threads} exceeds the {limit} threads numba can start "
-            "(NUMBA_NUM_THREADS)"
-        )
+    check_thread_limit(threads)
     with _LAUNCH_LOCK:
         previous = numba.get_num_threads()
         numba.set_num_threads(threads)
@@ -293,3 +335,12 @@ def _count_beads_parallel(
             scale,
             rows[t],
         )
+
+
+@_jit_parallel
+def _touch_pool(n: int) -> int:
+    """Return 0 + 1 + ... + (n - 1), summed by numba's thread pool."""
+    total = 0
+    for i in prange(n):
+        total += i
+    return total

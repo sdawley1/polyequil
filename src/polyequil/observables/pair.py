@@ -92,6 +92,20 @@ def pair_correlation(
         small that a bin's shell volume is zero, or the frame has fewer than
         two beads.
 
+    Notes
+    -----
+    The cost follows the pairs within ``r_max``: beads are sorted into a
+    periodic grid of cells at least ``r_max`` wide, and only neighbouring
+    cells are searched. A box edge shorter than ``3 r_max`` (``r_max``
+    between L/6 and L/2) holds fewer than three cells, which collapse to one
+    along that edge; with every edge so, the loop runs over all N (N - 1) / 2
+    pairs, compiled and threaded but quadratic in N.
+
+    The compiled kernels are cached on disk, beside the package or in
+    numba's user cache; set ``NUMBA_CACHE_DIR`` to a writable directory
+    where neither is (read-only containers, nodes without a home directory),
+    or they are compiled in memory at every start, about a second.
+
     Examples
     --------
     Two beads one sigma apart across the periodic boundary of a box of side

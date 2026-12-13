@@ -1,4 +1,7 @@
 import itertools
+import os
+import subprocess
+import sys
 import threading
 from unittest import mock
 
@@ -17,7 +20,13 @@ from polyequil.execution import ExecutionPolicy
 from polyequil.observables import _pair_kernels, pair_correlation, window_mean
 from polyequil.topology import linear_chains
 from polyequil.trajectory import WindowData
-from tests.conftest import point_configuration, random_walk_frame, write_trajectory
+from tests.conftest import (
+    NUMBA_THREADS,
+    THREAD_COUNTS,
+    point_configuration,
+    random_walk_frame,
+    write_trajectory,
+)
 from tests.strategies import frames, uniform_frames
 
 BOX = Box(lo=np.array([-1.0, 0.0, 2.0]), lengths=np.array([6.0, 7.0, 8.0]))
@@ -52,7 +61,7 @@ def shell_volumes(edges):
 # about 1e-15 relative for the bonds here, and at most about 8e-15 absolute
 # after the translations of up to 35 sigma below (measured at the smallest
 # edge drawn, 0.0125, that is a margin of 1.5; everywhere else far more).
-# The edge-correction lines of _pair_counts are tested exactly elsewhere
+# The edge-correction lines of _pair_kernels._tally are tested exactly elsewhere
 # (test_a_pair_on_or_next_to_an_edge_is_binned_by_the_half_open_rule).
 EDGE_TIE = 1e-12
 
@@ -93,10 +102,7 @@ def assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins, rtol):
     )
 
 
-# Thread counts every machine of the CI matrix can run (numba's pool is the
-# machine's CPU count, at least two on every runner).
-NUMBA_THREADS: int = numba.config.NUMBA_NUM_THREADS  # type: ignore[attr-defined]
-THREADS = sorted({1, 2, min(4, NUMBA_THREADS)})
+THREADS = THREAD_COUNTS  # those of 1, 2 and 4 that numba's pool can run
 
 
 def brute_force_counts(frame, r_max, n_bins):
@@ -242,7 +248,7 @@ def test_a_pair_on_or_next_to_an_edge_is_binned_by_the_half_open_rule(
     """Two beads ``r`` apart along x from the origin: the separation is exact
     and sqrt(fl(r * r)) == r, so the bin is fixed by ``[edges[b], edges[b+1])``
     with no rounding ambiguity, at an edge and one ulp either side of it.
-    Guards the edge correction of ``_pair_counts``, which the edge-tie
+    Guards the edge correction of ``_pair_kernels._tally``, which the edge-tie
     bracket of the other tests cannot see."""
     edge = min(edge, n_bins)
     edges = np.linspace(0.0, r_max, n_bins + 1)
@@ -618,3 +624,42 @@ def test_serial_inner_and_hybrid_execution_agree_bit_for_bit(tmp_path):
         np.testing.assert_array_equal(
             other.standard_deviation, results[0].standard_deviation
         )
+
+
+def test_regression_D282_kernels_compile_where_no_cache_is_writable(tmp_path):
+    """D-282: ``njit(cache=True)`` raised "cannot cache function" at
+    decoration, and so at ``import polyequil.observables``, where neither the
+    source directory, the home directory nor NUMBA_CACHE_DIR was writable.
+    A kernel defined in a read-only directory, with a read-only home and a
+    read-only NUMBA_CACHE_DIR, now compiles in memory and runs."""
+    source, home, cache = (tmp_path / name for name in ("src", "home", "cache"))
+    for directory in (source, home, cache):
+        directory.mkdir()
+    (source / "readonly_kernel.py").write_text(
+        "from polyequil.observables._pair_kernels import _jit\n\n"
+        "@_jit\n"
+        "def twice(x):\n"
+        "    return 2 * x\n"
+    )
+    for directory in (source, home, cache):
+        directory.chmod(0o555)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CACHE_HOME": str(home),
+        "NUMBA_CACHE_DIR": str(cache),
+        "PYTHONPATH": os.pathsep.join([str(source), *sys.path]),
+    }
+    try:
+        run = subprocess.run(
+            [sys.executable, "-c", "import readonly_kernel as k; print(k.twice(21))"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+    finally:
+        for directory in (source, home, cache):
+            directory.chmod(0o755)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "42"
