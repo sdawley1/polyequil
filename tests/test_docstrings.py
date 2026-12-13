@@ -167,6 +167,7 @@ D004_RAISES: dict[str, tuple[str, ...]] = {
     ),
     "polyequil.io.hdf5.TrajectoryWriter": ("ValidationError",),
     "polyequil.observables.autocorrelation.AutocorrelationTime": ("ValidationError",),
+    "polyequil.ensemble.TimeResolvedResult": ("ValidationError",),
 }
 
 
@@ -178,6 +179,21 @@ def test_regression_D004_core_docstrings_document_raises(name):
     raises = inspect.cleandoc(obj.__doc__ or "").split("Raises\n------", 1)[1]
     for error in D004_RAISES[name]:
         assert error in raises, f"{name} does not document {error}"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "polyequil.melts.cell.build_melt.chain_statistics",
+        "polyequil.melts.cell.build_melt.bond_order_tensor",
+        "polyequil.melts.cell.affine.cell_measurements",
+        "polyequil.artifact_response.estimate.amplitude_measure",
+    ],
+)
+def test_zero_length_bond_errors_are_documented(name):
+    """D-098, D-234: these now raise for a zero-length bond; Raises says so."""
+    raises = inspect.cleandoc(resolve(name).__doc__ or "").split("Raises\n------")[1]
+    assert "zero length" in " ".join(raises.split())
 
 
 # ----- D-008 -----

@@ -482,6 +482,11 @@ version and date.
 
 ### Changed
 
+- `window_mean` (and so every window evaluation) returns in `auxiliary` only
+  the entries equal in every frame of the window, plus the new key
+  `frame_dependent`, the sorted names of the entries it dropped; it used to
+  return the first frame's auxiliary as the window's (D-010, see Fixed)
+  (WP4, #PR).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the
@@ -697,8 +702,8 @@ version and date.
   gave the issue number, 1, as the page) and the DOI, checked against the
   Crossref record (WP4, #PR).
 - D-004, D-235: `ChainTopology`, `ChainTopology.make_whole`,
-  `TrajectoryEnsemble` and `AutocorrelationTime` document the errors they
-  raise in a `Raises` section; `make_whole` raises `ValidationError` for a
+  `TrajectoryEnsemble`, `AutocorrelationTime` and `TimeResolvedResult`
+  document the errors they raise in a `Raises` section; `make_whole` raises `ValidationError` for a
   non-finite position instead of tripping an assert (WP4, #PR).
 - D-010: `window_mean` no longer passes off the first frame's auxiliary data
   as the window's: an entry that differs between frames (the pair counts of
@@ -720,11 +725,13 @@ version and date.
 - D-098, D-234: `chain_statistics` (for chains of three beads or more) and
   `bond_order_tensor` of `polyequil.melts.cell.build_melt` raise
   `ValidationError` naming a zero-length bond, instead of returning a NaN
-  bond cosine or order tensor; the new `build_melt.bond_directions` holds the
-  check (WP4, #PR).
+  bond cosine or order tensor; so do their callers `affine.cell_measurements`
+  (which returned NaN) and `artifact_response.amplitude_measure` (now on the
+  chain scale too) (WP4, #PR).
 - D-097: `Box.wrap` no longer returns a coordinate equal to the upper face
   `lo + L` when a point a hair below `lo` rounds onto it; such a coordinate
-  is returned one ulp below `lo + L` (WP4, #PR).
+  is returned one ulp below `lo + L`. A NaN coordinate stays NaN, and the
+  docstring no longer claims bit-exact idempotency (D-238) (WP4, #PR).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).

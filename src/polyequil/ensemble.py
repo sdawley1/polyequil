@@ -104,6 +104,34 @@ class TimeResolvedResult:
     samples : numpy.ndarray or None
         Every replica's value, shape ``(T, M, *value_shape)``; kept only with
         ``retain_samples=True``.
+
+    Raises
+    ------
+    ValidationError
+        If ``kind`` is not ``"frame"`` or ``"window"``, ``replica_count`` is
+        not a positive int, ``times`` does not fit ``kind``, ``mean`` does not
+        have one row per time slice, the coordinates do not fit the value
+        shape, the deviations are given for one replica or missing for more
+        (or negative, of the wrong shape, or with ``standard_error`` not
+        ``standard_deviation / sqrt(M)``), ``samples`` is not of shape
+        ``(T, M, *value_shape)``, or ``metadata`` is not a mapping.
+
+    Examples
+    --------
+    A scalar observable from one replica at two frame times:
+
+    >>> from polyequil.results import SeparableAxes
+    >>> result = TimeResolvedResult(
+    ...     "frame", [0.0, 1.0], [2.0, 3.0], None, None, 1, SeparableAxes(), {}
+    ... )
+    >>> result.mean.tolist(), result.has_uncertainty
+    ([2.0, 3.0], False)
+    >>> TimeResolvedResult(
+    ...     "frame", [0.0, 1.0], [2.0], None, None, 1, SeparableAxes(), {}
+    ... )
+    Traceback (most recent call last):
+    ...
+    polyequil.errors.ValidationError: mean must have one row per time slice
     """
 
     kind: str

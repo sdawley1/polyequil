@@ -1125,33 +1125,8 @@ def choose_aligned(
     return picked
 
 
-def bond_directions(x: FloatArray) -> FloatArray:
-    """Return the unit vector of every bond of a cell.
-
-    Parameters
-    ----------
-    x : np.ndarray
-        Unwrapped positions, shape (n_chains, n_beads, 3), n_beads >= 2.
-
-    Returns
-    -------
-    np.ndarray
-        Unit bond vectors x[:, i + 1] - x[:, i] normalized, shape
-        (n_chains, n_beads - 1, 3).
-
-    Raises
-    ------
-    ValidationError
-        If a bond has zero length (two successive beads coincide), so its
-        direction is undefined; the message names the first such chain and
-        bond (D-098).
-
-    Examples
-    --------
-    >>> x = np.array([[[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 3.0, 2.0]]])
-    >>> bond_directions(x).tolist()
-    [[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]]
-    """
+def _bond_directions(x: FloatArray) -> FloatArray:
+    """Return the unit bond vectors of x; raise on a zero-length bond (D-098)."""
     bonds = np.diff(x, axis=1)
     length = np.linalg.norm(bonds, axis=-1, keepdims=True)
     if np.any(length == 0.0):
@@ -1187,7 +1162,7 @@ def bond_order_tensor(x: FloatArray) -> FloatArray:
     ------
     ValidationError
         If x does not have shape (n_chains >= 1, n_beads >= 2, 3), or a bond
-        has zero length (bond_directions).
+        has zero length (D-098, D-234).
 
     Examples
     --------
@@ -1199,7 +1174,7 @@ def bond_order_tensor(x: FloatArray) -> FloatArray:
         raise ValidationError(
             f"need x of shape (n_chains, n_beads >= 2, 3), got {x.shape}"
         )
-    u = bond_directions(x).reshape(-1, 3)
+    u = _bond_directions(x).reshape(-1, 3)
     q: FloatArray = 1.5 * (u.T @ u) / len(u) - 0.5 * np.eye(3)
     return q
 
@@ -1232,7 +1207,7 @@ def chain_statistics(x: FloatArray) -> dict[str, float | None]:
         If x does not have shape (n_chains >= 1, n_beads >= 2, 3), every
         chain ends where it starts (<R^2> = 0, so the z fraction is
         undefined), or, for chains of three beads or more, a bond has zero
-        length (bond_directions).
+        length (D-098, D-234).
 
     Examples
     --------
@@ -1258,7 +1233,7 @@ def chain_statistics(x: FloatArray) -> dict[str, float | None]:
         )
     cosine = None
     if x.shape[1] > 2:
-        u = bond_directions(x)
+        u = _bond_directions(x)
         cosine = float((u[:, 1:] * u[:, :-1]).sum(axis=-1).mean())
     spread = x - x.mean(axis=1, keepdims=True)
     return {

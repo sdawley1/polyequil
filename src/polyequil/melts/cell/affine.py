@@ -411,7 +411,8 @@ def cell_measurements(
     ValidationError
         If x is not finite or does not have shape (n_chains >= 1,
         n_beads >= 2, 3), axis is not 0, 1 or 2, every chain ends where it
-        starts (build_melt.chain_statistics), or as box_lengths.
+        starts (build_melt.chain_statistics), a bond has zero length
+        (build_melt.chain_statistics, bond_order_tensor), or as box_lengths.
 
     Examples
     --------

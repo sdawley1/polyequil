@@ -636,28 +636,27 @@ def test_regression_D098_zero_length_bond_raises_a_validation_error():
         build_melt.chain_statistics(x)
 
 
+@pytest.mark.parametrize(
+    "measure", [build_melt.chain_statistics, build_melt.bond_order_tensor]
+)
 @given(
     st.integers(0, 2**32 - 1),
     st.integers(1, 4),
     st.integers(3, 8),
-    st.data(),
+    st.integers(0, 3),
+    st.integers(0, 6),
 )
-@example(seed=0, n_chains=1, n_beads=3, data=None)  # D-098 repro: chain 0, bond 0
-def test_chain_statistics_name_any_zero_length_bond(seed, n_chains, n_beads, data):
+@example(seed=0, n_chains=1, n_beads=3, chain=0, bond=0)  # D-098 repro
+@example(seed=0, n_chains=1, n_beads=3, chain=0, bond=1)  # D-234 repro
+def test_zero_length_bonds_are_named(measure, seed, n_chains, n_beads, chain, bond):
+    """chain_statistics (D-098) and bond_order_tensor (D-234) name the bond."""
+    chain, bond = chain % n_chains, bond % (n_beads - 1)
     x = np.random.default_rng(seed).normal(size=(n_chains, n_beads, 3)).cumsum(1)
-    chain, bond = (
-        (0, 0)
-        if data is None
-        else (
-            data.draw(st.integers(0, n_chains - 1)),
-            data.draw(st.integers(0, n_beads - 2)),
-        )
-    )
     x[chain, bond + 1] = x[chain, bond]
     with pytest.raises(
         ValidationError, match=f"bond {bond} of chain {chain} has zero length"
     ):
-        build_melt.chain_statistics(x)
+        measure(x)
 
 
 def test_regression_D234_bond_order_tensor_refuses_a_zero_length_bond():
@@ -665,6 +664,14 @@ def test_regression_D234_bond_order_tensor_refuses_a_zero_length_bond():
     x = np.array([[[0, 0, 0], [0, 0, 1.0], [0, 0, 1.0]]])
     with pytest.raises(ValidationError, match="bond 1 of chain 0 has zero length"):
         build_melt.bond_order_tensor(x)
+
+
+def test_chain_statistics_of_two_bead_chains_skip_the_bond_check():
+    """With one bond per chain there is no cosine, so a zero bond is not fatal."""
+    x = np.array([[[0, 0, 0], [0, 0, 0.0]], [[0, 0, 0], [0, 0, 2.0]]])
+    stats = build_melt.chain_statistics(x)
+    assert stats["mean_bond_cosine"] is None
+    assert stats["mean_square_end_to_end"] == 2.0
 
 
 def test_aligned_default_walks_keep_their_size():
