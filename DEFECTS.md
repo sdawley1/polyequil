@@ -4,7 +4,11 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 
 On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs). D-200–D-209 were reserved for the relaxation times and the S0 sensitivity (WP5); unused: D-208–D-209.
 
-D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); unused: D-250–D-254.
+D-210–D-214 were reserved for the virial check of the dilute WCA fluid (WP7, test T9); all five are used.
+
+D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five are used.
+
+D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1675,3 +1679,103 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** round-off only (3e-16). But a reference curve whose C_ee(0) is not 1 and that is not monotone in its last bit breaks exact comparisons. The property test `test_rouse_curve_is_a_decreasing_fraction` had no slack between equal lags and failed on CI. Not ported code; no heteromorph counterpart.
 - **Regression test:** tests/test_relaxation.py::test_regression_D207_rouse_curve_is_exactly_one_at_zero_lag, with the property test `test_rouse_curve_is_a_decreasing_fraction` pinned by `@example(69, 0.0, 0.0)` and `@example(132, 1.086972351315089e-67, 0.0)`.
 - **Fix:** a zero lag returns exactly 1 and the curve is capped at 1. The property test now allows a relative 1e-12 between consecutive lags, the same slack it already allowed at t = 0, because a sum of decaying exponentials rounded in its last bit need not be monotone at that level.
+
+## D-210 — Grest's pair_energy and pair_force return NaN for beads closer than about 1e-51 sigma
+- **Found:** 2026-12-12, while building the virial check of the dilute WCA fluid (WP7, test T9), which evaluates the WCA energy through `pair_energy`
+- **Status:** fixed
+- **Where:** src/polyequil/melts/models/grest/model.py (`pair_energy`, `pair_force`)
+- **Symptom:** the docstrings accept any positive, finite distance, but `4 (r^-12 - r^-6)` overflows both powers below about 1e-51 sigma and returns `inf - inf = NaN` (and `24 (2 r^-13 - r^-7)` likewise below about 1e-44), with overflow warnings from about 1e-26 sigma on. The limit is `+inf`.
+- **Repro:** `pair_energy(1e-60)` and `pair_force(1e-60)` return `nan` with a RuntimeWarning (expected `inf`).
+- **Impact:** none on the simulations (LAMMPS evaluates the pair style itself, and no table is made from these functions); a silent NaN for a caller that integrates the energy down to r = 0, such as a Mayer function, which must give exactly -1 there.
+- **Regression test:** `test_regression_D210_tiny_distances_give_infinite_repulsion_not_nan` and the property test `test_the_repulsion_grows_without_nan_as_beads_approach` (pinned by `@example(1e-60, 2.5)` and `@example(1e-30, 2.5)`), tests/test_melts_grest.py
+- **Fix:** both are written in `r^-6` alone, `4 r^-6 (r^-6 - 1)` and `24 r^-6 (2 r^-6 - 1) / r`, with overflow to `+inf` expected, so the result is `+inf` and never NaN.
+
+## D-211 — the API reference has no entry for the kappa_T and chi packages
+- **Found:** 2026-12-12, while adding the virial check of the dilute WCA fluid to `docs/api.md` (WP7, test T9)
+- **Status:** fixed (by #39, open when this was logged and merged since)
+- **Where:** docs/api.md
+- **Symptom:** `docs/design.md` §5 lists `kappa_T_from_response` and `chi_from_response` as implemented public functions, but `docs/api.md` had no `automodule` for `polyequil.isothermal_compressibility` or `polyequil.orientational_susceptibility`, so neither package, its estimators nor its commands appeared in the Sphinx site.
+- **Repro:** `grep -n "isothermal_compressibility\|orientational_susceptibility" docs/api.md` on origin/main at e0a95c1: no match.
+- **Impact:** documentation only; the two response measurements behind the two indices were invisible in the API reference.
+- **Regression test:** (none; the Sphinx build cannot tell a missing page. A test that every public module has an `automodule` would; it belongs with the API page.)
+- **Fix:** #39 adds the section "Response measurements" with both packages, their estimators and drivers; WP7 adds `polyequil.isothermal_compressibility.virial` to it.
+
+## D-212 — the WCA of make_protocol, and the Hsu-Kremer pair built on it, return NaN or raise as beads meet
+- **Found:** 2026-12-12, software-engineering review of the virial check of the dilute WCA fluid (WP7, test T9): the sibling copies of the formula D-210 fixed in Grest's model; never released in a form that a run reaches
+- **Status:** fixed
+- **Where:** src/polyequil/melts/cell/make_protocol.py (`wca`, `dwca`); through them src/polyequil/melts/models/hsu_kremer/potentials.py (`pair_energy`, `pair_force`)
+- **Symptom:** the Hsu-Kremer docstrings accept any positive, finite distance, but `4 (1 / r^12 - 1 / r^6 + 1 / 4)` divides by an underflowed power below about 1e-26 sigma: for a float `wca` raises `ZeroDivisionError`, for an array it returns `inf - inf = NaN` with divide and invalid warnings. The limit is +inf (and -inf for the derivative).
+- **Repro:** `hsu_kremer.potentials.pair_energy(1e-60)` and `pair_force(1e-60)` return `nan` with RuntimeWarnings; `make_protocol.wca(1e-60)` raises `ZeroDivisionError` (expected `inf`, `inf`, `inf`).
+- **Impact:** none on the simulations (the Hsu-Kremer pair table starts at r_cut / 2 and the capped tables at 1e-4 sigma); a silent NaN, or a crash, for any other caller near r = 0.
+- **Regression test:** `test_regression_D212_tiny_distances_give_infinite_repulsion_not_nan` and the property test `test_the_core_repulsion_grows_without_nan_as_beads_approach` (pinned by `@example(1e-60)` and `@example(1e-30)`), tests/test_melts_hsu_kremer.py
+- **Fix:** `wca` and `dwca` are written in `r^-6` alone, as Grest's pair is since D-210, with overflow to +inf expected; values at physical distances change by at most a few ulp.
+
+## D-213 — T9's pressure and kappa_T checks use an unpaired error and pass without the 3N - 3 term
+- **Found:** 2026-12-12, science review of the virial check of the dilute WCA fluid (WP7, test T9); never released
+- **Status:** fixed
+- **Where:** tests/test_virial.py (`t9_numbers`, `test_T9_...`)
+- **Symptom:** the reference pressure of each density was evaluated at that density's mean logged temperature, which removes the kinetic noise from the difference, but the difference was tested against the replica spread of the raw pressure, 80 % of which is that kinetic noise: the "4 standard errors" were 6 to 14 true standard errors. The same holds for kappa_T, whose reference was the quadratic fit of pressures at five noisy mean temperatures. On the 40 runs of 2026-12-12 the check passes with the 3N - 3 kinetic term left out (z from -1.1 to -2.5; paired, -2.0 to -5.1 per density and -7.9 pooled) and with B2 1 % too high.
+- **Repro:** `reviews_p11a/sci_logs.py` on the builder's runs: "no 3N-3 correction" gives builder z `-1.4, -1.1, -2.1, -2.5, -1.1`, all inside 4.
+- **Impact:** T9 could not see the very effect it corrects for; the "within 4 SE" in docs/design.md overstated the test.
+- **Regression test:** `test_regression_D213_t9_sees_a_missing_kinetic_term_and_a_wrong_b2` (synthetic runs whose temperatures scatter as the LAMMPS runs' do: the unpaired statistic accepts both wrong references, the paired one rejects them) and the property test `test_paired_residuals_cancel_the_temperature_of_each_run` (pinned by `@example(213, 0.0011)`), tests/test_virial.py
+- **Fix:** every run is compared with the reference at its own logged temperature, `P_i - P_ref(rho, T_i)`; the mean residual at each density is tested against its own replica error, and the 40 relative residuals pooled; K is tested as the slope of each replica's residuals against zero. At that precision B3 is visibly truncated (pooled z = +4.1), so the reference carries B4 = 2.968. On the 40 runs: every density within 0.8 standard errors and pooled -0.4; without the 3N - 3 term pooled -12.6, with B2 1 % high -13.7, without B4 +4.1, all rejected.
+
+## D-214 — the virial functions accept inputs they cannot handle
+- **Found:** 2026-12-12, software-engineering review of the virial check (WP7, test T9); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/virial.py (`wca_virial_coefficients`, `virial_state`, `wca_potential`, `mayer_function`, `_mayer_values`)
+- **Symptom:** (a) `wca_virial_coefficients` accepts any positive, finite T, but its fixed grid on [0, rc] cannot resolve the core at high T: B3 is 14 % wrong at T = 1e30 and B2 100 % wrong at 1e100, silently. (b) `virial_state(1e200, 1.0, 1.0)` raises `OverflowError`, `(1e-200, 1e-200, 0.0)` raises `ZeroDivisionError`, `(1e-320, 1.0, 0.0)` returns `kappa_t = inf`. (c) `wca_potential("1.0")` and `wca_potential(True)` are coerced, a complex distance raises `TypeError`. (d) `mayer_function` warns on overflow (an error under the test configuration) instead of returning +inf, and a non-finite Mayer value is reported as "of shape (400,), got shape (400,)".
+- **Repro:** the calls above.
+- **Impact:** no effect on T9 (T = 1, rho = 0.05); a wrong or unhelpful answer for any other caller.
+- **Regression test:** `test_regression_D214_inputs_the_functions_cannot_handle_are_refused`, and the property tests `test_virial_state_is_finite_or_refused` (pinned by `@example(1e200, 1.0, 1.0, 0.0)`, `@example(1e-200, 1e-200, 0.0, 0.0)`, `@example(1e-320, 1.0, 0.0, 0.0)` and `@example(0.1, 1.0, 1e308, 0.0)`) and `test_wca_b2_is_exact_over_the_validated_temperatures` (pinned at both ends), tests/test_virial.py
+- **Fix:** `wca_virial_coefficients` raises outside `VALIDATED_TEMPERATURES` = (1e-3, 1e6); `virial_state` computes in NumPy floats and raises unless every field is finite and positive; `wca_potential` checks for real numbers first; `mayer_function` returns +inf on overflow, documented, and the quadratures name a non-finite Mayer value as such (and pass the callable a read-only view of the nodes).
+
+## D-215 — malformed chi.json records and inputs end in a traceback, not a refusal
+- **Found:** 2026-12-12, standards/SWE review of polyequil-chi-extrapolate (WP7, P11-B, SWE1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/chain_length.py (`_read_set`, `_recorded_chi`; `_series`, `_powers`, `_check_target`)
+- **Symptom:** `"options": [1, 2]` raised `TypeError` (dict union), a chi of `1` followed by 400 zeros raised `OverflowError`, a non-UTF-8 `initial.data` raised `UnicodeDecodeError`, none naming the set. In the Python API `fit_chain_length(10, ...)`, `form=["1/N"]` and `target_n=10**400` raised `TypeError` or `OverflowError`.
+- **Repro:** three sets measured by polyequil-chi, one chi.json edited to `"options": [1, 2]`, then `polyequil-chi-extrapolate ... --target-n inf --out x.json`.
+- **Impact:** a traceback without the set's name instead of one line; nothing wrong written.
+- **Regression test:** tests/test_chi_chain_length.py::test_regression_D215_malformed_inputs_are_refused_not_raised and `test_command_refuses_malformed_input_in_one_line`; the property test `test_any_recorded_value_is_taken_or_refused` (pinned by `@example(entry={"value": 10**400, "error": 1})` and `@example(entry=[1, 2])`)
+- **Fix:** recorded numbers are read through one checked reader and options must be a JSON object; `_read_set` turns `OSError` and `ValueError` into a `ValidationError` prefixed with the set; the API checks the type of the lengths, the form and the target.
+
+## D-216 — a chi.json whose model is not its production's is accepted
+- **Found:** 2026-12-12, standards/SWE review (P11-B, SWE2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/chain_length.py (`_read_set`)
+- **Symptom:** the record's temperature was compared with the production's, its model was not: three Kremer-Grest sets whose chi.json say `"model": "grest"` gave exit 0 and a record with `options.model = "grest"`.
+- **Repro:** as above, with `"model": "grest"` in every record.
+- **Impact:** a series labelled with the wrong model.
+- **Regression test:** `test_regression_D216_the_records_model_is_the_productions` and the property test `test_a_record_is_taken_only_at_its_productions_model_and_temperature` (pinned by `@example(model="grest", temperature=1.0)`)
+- **Fix:** `_check_production` refuses a record whose model or temperature is not the production's.
+
+## D-217 — --out may replace one of the chi.json records it reads
+- **Found:** 2026-12-12, standards/SWE review (P11-B, SWE3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/chain_length.py (`main`)
+- **Symptom:** `--out runs/N10/chi/chi.json` exited 0 and replaced that set's measurement with the extrapolation; any existing file was overwritten silently.
+- **Repro:** `polyequil-chi-extrapolate runs/N10 runs/N20 runs/N40 --target-n inf --out runs/N10/chi/chi.json`.
+- **Impact:** a measured chi lost.
+- **Regression test:** `test_regression_D217_out_never_replaces_an_input` and the property test `test_out_is_new_or_forced_and_never_inside_a_set` (pinned by `@example(where="inside", force=True)`)
+- **Fix:** an `--out` inside a set, or a directory, is refused; an existing file is refused unless `--force` is given (exit 2).
+
+## D-218 — "checked" claimed for a fit that did not test its form; the spread came from a rejected form
+- **Found:** 2026-12-12, science review (P11-B, S1, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/chain_length.py (`_status`, `chi_extrapolation`)
+- **Symptom:** for chi = 0.3 + 0.3/sqrt(N) on N = 10, 20, 40 at 1 %, the 1/N fit is 7 errors from the truth, yet the status was `checked` with no warning (the chi2 test at 1 dof has 5 % power against that form). `form_spread` was set by the constant form in every series, though the data reject it, so it was the size of the finite-N correction whatever the truth.
+- **Repro:** `chi_extrapolation([10, 20, 40], Estimate(chi, 0.01 * chi), target_n=math.inf)` with that chi.
+- **Impact:** a statement of more confidence than the data give; the result itself was the 1/N fit as documented.
+- **Regression test:** `test_regression_D218_a_fit_that_did_not_test_its_form_is_not_checked` and the property test `test_the_spread_and_the_status_come_from_forms_the_data_do_not_reject` (pinned by `@example` with that series)
+- **Fix:** statuses `consistent: p = ...`, `form-limited: ...` (an alternative not rejected, dof > 0, that differs by more than `CHI_EXTRAPOLATION_FORM_ERRORS` errors), `unchecked` and `inconsistent`, with warnings; the spread is taken over the alternatives not rejected and records its form; the constant form's p is reported as the test of an N dependence.
+
+## D-219 — null ktheta, a future chi.json schema and chain lengths given as text are accepted
+- **Found:** 2026-12-12, standards/SWE review (P11-B, SWE4, ST6); never released
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/chain_length.py (`_read_set`, `_series`)
+- **Symptom:** records with `"ktheta": null` all matched one another; `"schema": 99` was read as today's layout; `fit_chain_length(["10", "20", "40"], ...)` fitted, while `Estimate` refuses text (D-068).
+- **Repro:** `fit_chain_length(["10", "20", "40"], Estimate([0.2, 0.25, 0.27], 0.01))`.
+- **Impact:** a series of unknown stiffness, or read from a layout it does not know.
+- **Regression test:** `test_regression_D219_null_ktheta_future_schema_and_text_lengths_are_refused` and the property test `test_chain_lengths_are_numbers_or_refused` (pinned by `@example(lengths=["10", "20", "40"])`)
+- **Fix:** ktheta must be a finite number, a schema above `driver.CHI_SCHEMA` is refused, and chain lengths must be real numbers.

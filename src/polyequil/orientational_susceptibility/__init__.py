@@ -9,6 +9,9 @@ chi with an error bar from the independent replicas: the response side of
 the orientational index (``docs/design.md`` section 3, items 7 and 8). The
 field itself is in field.py (Python, run inside LAMMPS) and in
 fix_orient_field/ (the same field as a C++ LAMMPS plugin).
+chain_length extrapolates chi(N) from run sets of several chain lengths
+(command polyequil-chi-extrapolate; a prototype), for the entangled melts
+that cannot be measured by response.
 
 Andrea Aude
 12/2026

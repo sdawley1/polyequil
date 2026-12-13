@@ -307,6 +307,44 @@ is the docstring of its `driver` module below.
 .. automodule:: polyequil.orientational_susceptibility.field
 ```
 
+**Virial check (test T9, prototype).** `polyequil.isothermal_compressibility.virial`
+holds the exact reference of the density-channel twin of T8: B2 and B3 of
+the WCA fluid by quadrature, its B4 at T = 1, and P, κ_T and S(0) of the
+virial series to B4, with the pressure LAMMPS logs for N atoms
+(`lammps_pressure`). The `lammps`- and `slow`-marked test of
+`tests/test_virial.py` runs `wca_fluid.in` (a dilute WCA fluid) at five
+densities and checks that every run's pressure, κ_T by response and S(0)
+by fluctuation match it, so that X_ρ = 0. Its defaults are provisional
+(design section 7.1).
+
+```{eval-rst}
+.. automodule:: polyequil.isothermal_compressibility.virial
+```
+
+### chi(N) extrapolation: `polyequil.orientational_susceptibility.chain_length`
+
+The command `polyequil-chi-extrapolate` reads the `chi.json` that
+`polyequil-chi` wrote in run sets differing only in chain length, and
+extrapolates chi to a target N (a prototype; its defaults are provisional).
+In Python, read the status first, then take chi as an `Estimate` for
+`orientational_index`. The target is the N of the melt being diagnosed (500
+here), and the error of that chi is common to every melt of that N, so it
+does not count as independent between them. `chi(systematic=True)` adds the
+spread over the forms the data do not reject:
+
+```python
+from polyequil.indices import Estimate, orientational_index
+from polyequil.orientational_susceptibility.chain_length import chi_extrapolation
+
+result = chi_extrapolation(lengths, Estimate(chis, errors), target_n=500, segment_bonds=1)
+print(result.status, result.warnings)  # consistent, form-limited, unchecked, inconsistent
+x_q = orientational_index(sq0, temperature=1.0, chi=result.chi(systematic=True))
+```
+
+```{eval-rst}
+.. automodule:: polyequil.orientational_susceptibility.chain_length
+```
+
 ## Power analysis: `polyequil.power_analysis`
 
 The command `polyequil-power-analysis` continues every finished production of
