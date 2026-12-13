@@ -346,6 +346,13 @@ POWER_ANALYSIS_PARENTS: str = (
     "the model then come from that series, the continuation's own tau_int "
     "being kept for comparison"
 )
+# |drift_z| (second- minus first-half mean of a diagnostic's series, in
+# standard errors across replicas) at or above which power.json warns that the
+# series may not be stationary. The ordinary two-sided 5 % level for many
+# replicas, not the critical value at DETECTION_Z (3.59 at M = 16): t_eq is
+# the user's choice, and a transient left in the window must be flagged
+# (D-251; R_g^2 of the N = 50, k_theta = 1.5 set at t_eq = 4000 tau has 2.75).
+POWER_ANALYSIS_DRIFT_Z: float = 2.0
 
 # ----- pair correlation -----
 PAIR_CORRELATION_NORMALIZATION: str = (

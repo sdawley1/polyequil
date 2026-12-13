@@ -2,11 +2,20 @@
 Chain-scale decorrelation from the parent productions of a power-analysis set.
 
 R_g^2, the MSID at N - 1, the order q_aa and the centred S_Q(0) decorrelate
-over times that grow with N (the Rouse time is about 1e3 tau at N = 50), far
-beyond what the 500 tau dense continuation of polyequil-power-analysis can
-resolve. The productions it continued can: they run for 1e4 tau or more.
-This module opens them for ``polyequil-power-analyse --parents-from DIR
---parent-window T_EQ T1`` (``conventions.POWER_ANALYSIS_PARENTS``, D-165).
+over times that grow with N, far beyond what the 500 tau dense continuation
+of polyequil-power-analysis can resolve. The productions it continued can,
+if they are long enough: the length rule of
+:func:`~polyequil.observables.autocorrelation_time` needs an equilibrated
+window of about 20 (tau_int + 2 s.e.), and in practice about 33 tau_int. At
+N = 50 the Rouse time is about 1700 tau (k_theta = 0) and 3500 tau
+(k_theta = 1.5), tau_int of R_g^2 about 800 and 1650 tau, so the 20000 tau
+productions of the current sets leave R_g^2 and the MSID ``too_short``
+(D-165, partially fixed): they need about 33000 and 65000 tau. A tau_int
+that passes the rule just barely tends to be low (the runs that pass are
+those that underestimate), so the window is not to be moved to obtain
+``resolved``. This module opens the productions for ``polyequil-power-analyse
+--parents-from DIR --parent-window T_EQ T1``
+(``conventions.POWER_ANALYSIS_PARENTS``).
 
 Matching. DIR is the run set (or a copy of it) whose productions the
 manifest's continuations branched from. Every parent the manifest lists must
@@ -27,7 +36,10 @@ starts, never subsampled.
 
 Conversion. The text dumps (traj.lammpstrj) are converted with
 :func:`~polyequil.io.lammps.convert_lammps` into a scratch directory the
-caller owns (a temporary directory), never into the set.
+caller owns, never into the set. polyequil-power-analyse makes it with
+:mod:`tempfile`, so it is under ``$TMPDIR`` (``/tmp`` if unset) and needs
+about 0.4 times the dumps' size while it runs (0.76 GB for 16 productions
+of 5000 beads and 220 frames); a SIGTERM removes it (D-252).
 
 Andrea Aude
 12/2026
@@ -38,7 +50,6 @@ Andrea Aude
 # ============================================================
 
 # ----- standard library -----
-import hashlib
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -50,7 +61,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
-from polyequil._run import read_json
+from polyequil._run import file_sha256, read_json
 from polyequil.conventions import POWER_ANALYSIS_PARENTS
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
@@ -62,10 +73,6 @@ from polyequil.trajectory import TIME_TOLERANCE_IN_STEPS, Trajectory
 # ============================================================
 # CONSTANTS
 # ============================================================
-
-# A production's timestep is the manifest's if it differs by no more than this
-# relatively (as runset.TIMESTEP_TOLERANCE for one given on a command line).
-TIMESTEP_MATCH = runset.TIMESTEP_TOLERANCE
 
 # ============================================================
 # TYPES
@@ -91,12 +98,31 @@ class Parents:
 
     Examples
     --------
-    :func:`open_parents` returns one; ``tests/test_power_analysis_parents.py``
-    writes productions to open:
+    :func:`open_parents` makes one from a set; by hand, from two replicas of
+    a dimer with frames every 100 tau:
 
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> import numpy as np
+    >>> from polyequil import Box, ChainConfiguration, TrajectoryEnsemble
+    >>> from polyequil.io.hdf5 import TrajectoryWriter
     >>> from polyequil.power_analysis.parents import Parents
-    >>> [name for name in Parents.__slots__]
-    ['ensemble', 'times', 'spacing', 'record']
+    >>> from polyequil.topology import linear_chains
+    >>> chain, box = linear_chains([2]), Box(np.zeros(3), np.full(3, 10.0))
+    >>> images = np.zeros((2, 3), dtype=np.int32)
+    >>> folder = tempfile.TemporaryDirectory()
+    >>> paths = [Path(folder.name) / f"rep{r}.h5" for r in (0, 1)]
+    >>> for r, path in enumerate(paths):
+    ...     with TrajectoryWriter(path, chain, {"dt": 1.0, "root_seed": r}) as w:
+    ...         for k in range(3):
+    ...             x = np.array([[1.0, 1.0, 1.0], [2.0 + 0.1 * (r + k), 1.0, 1.0]])
+    ...             step, time = 100 * k, 100.0 * k
+    ...             w.append(ChainConfiguration(box, x, images, chain, step, time))
+    >>> times = np.array([100.0, 200.0])
+    >>> opened = Parents(TrajectoryEnsemble(paths), times, 100.0, {"t_eq": 100.0})
+    >>> len(opened.ensemble), opened.spacing, opened.times.tolist()
+    (2, 100.0, [100.0, 200.0])
+    >>> folder.cleanup()
     """
 
     ensemble: TrajectoryEnsemble
@@ -117,7 +143,8 @@ def check_parent_window(window: object) -> tuple[float, float]:
     ----------
     window : object
         (t_eq, t1), tau: the time from which the set is known to be
-        equilibrated, and the window's end.
+        equilibrated, and the window's end; a sequence or a 1-d array of two
+        real numbers (not bools, strings or bytes, D-253).
 
     Returns
     -------
@@ -136,7 +163,10 @@ def check_parent_window(window: object) -> tuple[float, float]:
     >>> check_parent_window((4000, 20000))
     (4000.0, 20000.0)
     """
-    values = tuple(window) if isinstance(window, Sequence) else ()
+    if isinstance(window, np.ndarray):
+        window = window.tolist()  # one dimension: numbers; more: refused below
+    text = isinstance(window, str | bytes | bytearray)
+    values = tuple(window) if isinstance(window, Sequence) and not text else ()
     if len(values) != 2 or not all(
         isinstance(v, int | float | np.number) and not isinstance(v, bool)
         for v in values
@@ -381,16 +411,16 @@ def _check_production(
             "so its production cannot be identified; rerun polyequil-power-analysis"
         )
     restart = production.directory / runset.RESTART
-    if hashlib.sha256(restart.read_bytes()).hexdigest() != expected:
+    if file_sha256(restart) != expected:
         raise ValidationError(
             f"{restart} is not the state the continuation started from (its "
             "SHA-256 differs from the manifest's restart_sha256): the production "
             "was redone or extended after polyequil-power-analysis"
         )
     timestep = manifest.get("timestep")
-    if not isinstance(timestep, int | float) or abs(
-        production.timestep - timestep
-    ) > TIMESTEP_MATCH * abs(production.timestep):
+    if not isinstance(timestep, int | float) or not math.isclose(
+        production.timestep, timestep, rel_tol=runset.TIMESTEP_TOLERANCE
+    ):
         raise ValidationError(
             f"{production.directory}: timestep {production.timestep:g}, but the "
             f"manifest's is {timestep!r}"

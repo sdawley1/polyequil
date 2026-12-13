@@ -52,10 +52,20 @@ its timestep and its chains, and its frames in [T_EQ, T1] must be uniformly
 spaced (the slow part of the production's two-rate grid). T_EQ, from when
 the set is equilibrated, is a per-set choice and is never assumed: DIR
 without a window is refused. The text dumps are converted into a temporary
-directory, never into the set. tau_int, sigma and the model of those
-diagnostics then come from the parents' series (``tau_source``
-"parents"; the continuation's own tau_int and sigma are kept under
-``dense``), the others' from the continuation (``tau_source`` "dense").
+directory, never into the set: under $TMPDIR (/tmp if unset), about 0.4
+times the dumps' size (0.76 GB for 16 productions of 5000 beads), removed
+at the end, on a refusal and on SIGTERM (exit 143; D-252). For each of those
+diagnostics the continuation's tau_int is kept when it is resolved, since it
+samples the short lags of the WP8 windows; otherwise tau_int, sigma and the
+model come from the parents' series (``tau_source`` "parents", the other
+source's series, sd and tau under ``dense`` or ``parents``; D-250). A
+parents' model is computed only for windows from one parents' spacing on
+(``model.window_status``): below it the faster modes were not sampled. On
+the current N = 50 sets of 20000 tau, R_g^2 and the MSID at N - 1 are still
+``too_short`` there (D-165, partially fixed). A tau_int resolved just above
+the length rule tends to be low; do not move T_EQ or T1 to obtain it. A
+drift between the halves of any series of 2 standard errors or more
+(``drift_z``, ``conventions.POWER_ANALYSIS_DRIFT_Z``) is warned of (D-251).
 
 Output, beside power_analysis.json (in <set>/power_analysis, or
 <set>/power_analysis/T<temperature> for a set with a thermal history):
@@ -90,12 +100,13 @@ import hashlib
 import json
 import math
 import re
+import signal
 import sys
 import tempfile
 from collections.abc import Callable, Collection, Mapping, Sequence
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NoReturn
 
 # ----- third party -----
 import numpy as np
@@ -125,6 +136,7 @@ from polyequil.conventions import (
     DETECTION_POWER,
     DETECTION_Z,
     POWER_ANALYSIS,
+    POWER_ANALYSIS_DRIFT_Z,
     POWER_ANALYSIS_MEASURED,
     POWER_ANALYSIS_SPREAD,
     POWER_ANALYSIS_STAGE,
@@ -179,7 +191,9 @@ from polyequil.trajectory import TIME_TOLERANCE_IN_STEPS, Trajectory
 # CONSTANTS
 # ============================================================
 
-POWER_SCHEMA = 1  # of POWER
+# of POWER; 2 adds parents, tau_source, dense / parents, model.window_status
+# and window_reason, and drift_warning_z (D-165, D-250, D-251)
+POWER_SCHEMA = 2
 OPTIONS = "power_options.json"  # this command's options, beside the manifest
 REPLICAS: tuple[int, ...] = (4, 8, 16, 32)  # parents M of the tables
 # Windows [t0, t1] after the branch, tau: spanning the WP8 artifact production
@@ -219,10 +233,21 @@ CHAIN_NOTE = (
 PARENT_NOTE = (
     "chain-scale: tau_int, sd and the model from the parent productions over "
     "[t_eq = {t_eq:g}, {end:g}] tau, every {every:g} tau "
-    "(conventions.POWER_ANALYSIS_PARENTS); the {run_time:g} tau continuation's "
-    "own are under dense"
+    "(conventions.POWER_ANALYSIS_PARENTS), as the {run_time:g} tau "
+    "continuation's own (under dense) is not resolved; the model only for "
+    "windows from one parents' spacing on (model.window_status). A tau_int "
+    "resolved just above the length rule (conventions.AUTOCORRELATION_TIME) "
+    "tends to be low: the runs that pass it are those that underestimate; do "
+    "not move t_eq or t1 to obtain resolved"
 )
-DENSE_KEYS: tuple[str, ...] = ("series", "sd", "tau")  # kept of the continuation
+PARENT_WINDOW_REASON = (
+    "the window starts below the parents' spacing ({spacing:g} tau): their "
+    "tau_int is measured at lags of {spacing:g} tau and more, and the "
+    "autocorrelation at shorter lags, which a chain-scale diagnostic's faster "
+    "modes dominate, was not measured (D-250); required_window, long after the "
+    "branch, is kept"
+)
+KEPT_KEYS: tuple[str, ...] = ("series", "sd", "tau")  # of the source not chosen
 STATUS_NOTES: dict[str, str | None] = {
     RESOLVED: None,
     BELOW_SPACING: "tau_int is below one spacing, the only statement supported "
@@ -243,7 +268,7 @@ MODEL_KEYS: tuple[str, ...] = (
     "status", "reason", "tau_ou", "frames", "window_sd", "sigma_d",
     "detectable_effect", "required_replicas", "required_window",
     "required_window_form", "tau_ou_bracket", "sigma_d_bracket",
-    "detectable_effect_bracket",
+    "detectable_effect_bracket", "window_status", "window_reason",
 )  # fmt: skip
 NOT_COMPUTED = "not_computed"  # model statuses
 COMPUTED = "computed"
@@ -426,11 +451,13 @@ def diagnostic_power(
     tau = _tau_entry(result)
     setting = {"counts": table[1], "effect": delta, "z": z, "power": power}
     setting |= {"centred": bool(centred), "spacing": step}
+    model = _model(sd, tau, frames, setting)
+    model["window_status"] = [model["status"]] * len(frames["times"])
     return {
         "series": {"spacing": step, "length": int(x.shape[0]), "replicas": x.shape[1]},
         "sd": sd,
         "tau": tau,
-        "model": _model(sd, tau, frames, setting),
+        "model": model,
         "model_accuracy": MODEL_ACCURACY,
     }
 
@@ -681,9 +708,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     Raises
     ------
     SystemExit
-        With code 2 for a usage error, and with code 1 if :func:`analyse`
-        refuses the set or fails (any package error, or an OSError); the
-        reason is printed to stderr.
+        With code 2 for a usage error, with code 1 if :func:`analyse`
+        refuses the set or fails (any package error, or an OSError), the
+        reason printed to stderr, and with 143 on SIGTERM, after the
+        temporary directory of the parents is removed (D-252).
 
     Examples
     --------
@@ -705,6 +733,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         if a.jobs == 1
         else ExecutionPolicy("outer", total_cpus=a.jobs, ensemble_workers=a.jobs)
     )
+    # SIGTERM (scancel, a time limit) unwinds, so the scratch is removed (D-252)
+    previous = signal.signal(signal.SIGTERM, _terminate)
     try:
         report = analyse(
             a.set, temperature=a.temperature, separations=a.separations,
@@ -717,6 +747,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     except (PolyequilError, OSError) as exc:
         print(f"{a.set}: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(1) from exc
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     print_report(report)
 
 
@@ -728,7 +760,7 @@ def print_report(report: Mapping[str, Any]) -> None:
             text = f"tau_int = {tau['value']:.4g} +- {tau['error']:.2g} tau"
         else:
             text = f"tau_int {tau['status']}"
-        if entry["tau_source"] == "parents":
+        if entry.get("tau_source") == "parents":  # absent before schema 2
             text += " (parents)"
         source = entry["preferred"] or "none (tau_int unresolved, no detection.json)"
         print(
@@ -743,6 +775,11 @@ def print_report(report: Mapping[str, Any]) -> None:
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
+
+
+def _terminate(signum: int, frame: object) -> NoReturn:
+    """Turn a signal into SystemExit(128 + signum), so context managers run."""
+    raise SystemExit(128 + signum)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1605,6 +1642,7 @@ def _report(
             "s_q_centred_paired": S_Q_CENTRED_PAIRED,
             "stage": POWER_ANALYSIS_STAGE,
         },
+        "drift_warning_z": POWER_ANALYSIS_DRIFT_Z,
         "critical_values": {
             str(m): critical_value(m, z=options["z"]) for m in options["replicas"]
         },
@@ -1623,47 +1661,31 @@ def _diagnostics(
 
     A diagnostic's model sums over the frames of the WP8 production, the
     pressure's over its thermo rows (``PRODUCTION_GRID``). A chain-scale
-    diagnostic with ``parents`` (:func:`_parent_series`) is measured on the
-    parents' series, the continuation's entry kept under ``dense`` (D-165).
-    A refusal names the diagnostic.
+    diagnostic with ``parents`` (:func:`_parent_series`) keeps the
+    continuation's entry if its tau_int is resolved, else takes the
+    parents' (:func:`_chosen`, D-250). A refusal names the diagnostic.
     """
     notes = _notes(plan, manifest, parents)
-    from_parents = {} if parents is None else parents["series"]
     entries, skipped, warnings = {}, {}, []
-    limit = critical_value(plan["replicas"], z=options["z"])
     for name, scale in plan["scales"].items():
-        x = from_parents.get(name, series[name])
-        if np.ptp(x) == 0.0:
+        entry = _chosen(name, series, parents, manifest, options)
+        if entry is None:
             skipped[name] = "constant over every replica and frame: no decorrelation"
             continue
-        if name in from_parents:
-            assert parents is not None, "a parents' series"
-            entry = _entry(name, x, parents["spacing"], options)
-            entry |= {
-                "tau_source": "parents",
-                "dense": _dense(name, series, manifest, options),
-            }
-        else:
-            entry = _entry(name, x, _spacing(name, manifest), options)
-            entry |= {"tau_source": "dense"}
         found = measured.get(name)
         preferred = "model" if entry["model"]["status"] == COMPUTED else None
+        from_parents = entry["tau_source"] == "parents"
         entry |= {
             "scale": scale,
-            "note": None
-            if scale != "chain"
-            else notes[1 if name in from_parents else 0],
+            "note": None if scale != "chain" else notes[1 if from_parents else 0],
             "effect": options["effects"].get(name),
             "measured": found,
             "preferred": "measured" if found is not None else preferred,
         }
+        where = "parent window" if from_parents else "continuation"
         drift = entry["tau"]["drift_z"]
-        if drift is not None and abs(drift) > limit:
-            where = "parent window" if name in from_parents else "continuation"
-            warnings.append(
-                f"{name}: second- minus first-half drift_z = {drift:.3g} beyond "
-                f"t_c = {limit:.3g}: the {where} may not be stationary"
-            )
+        warning = None if drift is None else _drift_warning(name, drift, where)
+        warnings += [w for w in (warning, _disagreement(name, entry, options)) if w]
         entries[name] = entry
     if not entries:
         raise ValidationError(
@@ -1675,6 +1697,109 @@ def _diagnostics(
         "diagnostics": entries, "not_analysed": skipped, "warnings": warnings,
         "parents": record,
     }  # fmt: skip
+
+
+def _chosen(
+    name: str,
+    series: Mapping[str, FloatArray],
+    parents: Mapping[str, Any] | None,
+    manifest: Mapping[str, Any],
+    options: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Return a diagnostic's entry from its tau_int source, or None if constant.
+
+    The continuation's entry, unless the parents measure the diagnostic and
+    the continuation's tau_int is not resolved (D-250): a resolved tau_int
+    of the continuation samples the short lags the WP8 windows need. The
+    entry not chosen is kept under ``parents`` or ``dense`` (series, sd,
+    tau).
+    """
+    x = series[name]
+    dense = None
+    if np.ptp(x) != 0.0:
+        dense = _entry(name, x, _spacing(name, manifest), options)
+    if parents is None or name not in parents["series"]:
+        return None if dense is None else dense | {"tau_source": "dense"}
+    y = parents["series"][name]
+    other = None
+    if np.ptp(y) != 0.0:
+        other = _entry(name, y, parents["spacing"], options)
+        other["model"] = _on_parent_grid(
+            other["model"], options["windows"], parents["spacing"]
+        )
+    if dense is not None and (other is None or dense["tau"]["status"] == RESOLVED):
+        return dense | {"tau_source": "dense", "parents": _kept(other)}
+    if other is None:
+        return None
+    return other | {"tau_source": "parents", "dense": _kept(dense)}
+
+
+def _kept(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Return the series, sd and tau of the entry not chosen, for comparison."""
+    return None if entry is None else {key: entry[key] for key in KEPT_KEYS}
+
+
+def _on_parent_grid(
+    model: dict[str, Any], windows: Sequence[Sequence[float]], spacing: float
+) -> dict[str, Any]:
+    """Return a parents' model, not computed in windows below their spacing.
+
+    The parents' tau_int is measured at lags of ``spacing`` and more; a
+    window [t0, t1] with t0 < spacing sums the autocorrelation at shorter
+    lags, which a single exponential gets wrong for a sum of modes (2x too
+    small a sigma_d for the MSID at N - 1 of a Rouse chain in [1, 10] tau;
+    D-250).
+    """
+    if model["status"] not in (COMPUTED, BRACKET):
+        return model
+    below = [w for w, (t0, _) in enumerate(windows) if t0 < spacing * (1 - TIME_MATCH)]
+    for w in below:
+        for key in ("window_sd", "sigma_d", "required_replicas", "sigma_d_bracket"):
+            if isinstance(model[key], list):
+                model[key][w] = None
+        for key in ("detectable_effect", "detectable_effect_bracket"):
+            for table in (model[key] or {}).values():
+                table[w] = None
+        model["window_status"][w] = NOT_COMPUTED
+    if below:
+        model["window_reason"] = PARENT_WINDOW_REASON.format(spacing=spacing)
+    if all(status == NOT_COMPUTED for status in model["window_status"]):
+        model["status"] = NOT_COMPUTED
+        model["reason"] = model["window_reason"]
+    return model
+
+
+def _drift_warning(name: str, drift: float, where: str) -> str | None:
+    """Return the warning of a drift at or beyond POWER_ANALYSIS_DRIFT_Z (D-251)."""
+    if abs(drift) < POWER_ANALYSIS_DRIFT_Z:
+        return None
+    return (
+        f"{name}: second- minus first-half drift_z = {drift:.3g}, |drift_z| >= "
+        f"{POWER_ANALYSIS_DRIFT_Z:g} (conventions.POWER_ANALYSIS_DRIFT_Z): the "
+        f"{where} may not be stationary"
+    )
+
+
+def _disagreement(
+    name: str, entry: Mapping[str, Any], options: Mapping[str, Any]
+) -> str | None:
+    """Return a warning if both sources' tau_int resolve and differ beyond z errors."""
+    other = entry.get("parents") or entry.get("dense")
+    if other is None or other["tau"]["status"] != RESOLVED:
+        return None
+    if entry["tau"]["status"] != RESOLVED:
+        return None
+    pair = [entry["tau"], other["tau"]]
+    if entry["tau_source"] == "parents":
+        pair.reverse()
+    (a, ea), (b, eb) = ((t["value"], t["error"]) for t in pair)
+    if abs(a - b) <= options["z"] * math.hypot(ea, eb):
+        return None
+    return (
+        f"{name}: tau_int of the continuation ({a:.4g} +- {ea:.2g} tau) and of "
+        f"the parents ({b:.4g} +- {eb:.2g} tau) differ by more than "
+        f"{options['z']:g} combined errors: the decay may have several modes"
+    )
 
 
 def _notes(
@@ -1694,23 +1819,6 @@ def _notes(
         run_time=run_time,
     )  # fmt: skip
     return dense, found
-
-
-def _dense(
-    name: str,
-    series: Mapping[str, FloatArray],
-    manifest: Mapping[str, Any],
-    options: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    """Return the continuation's series, sd and tau of a parents' diagnostic.
-
-    Kept for comparison; None if the diagnostic is constant there.
-    """
-    x = series[name]
-    if np.ptp(x) == 0.0:
-        return None
-    entry = _entry(name, x, _spacing(name, manifest), options)
-    return {key: entry[key] for key in DENSE_KEYS}
 
 
 def _spacing(name: str, manifest: Mapping[str, Any]) -> float:

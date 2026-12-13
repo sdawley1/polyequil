@@ -1,7 +1,6 @@
 """Shared fixtures and Hypothesis profiles."""
 
 import ast
-import hashlib
 import json
 import math
 import re
@@ -19,6 +18,7 @@ import numpy as np
 import pytest
 from hypothesis import HealthCheck, settings
 
+from polyequil._run import file_sha256
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.io.atomistic import AtomisticTopology
@@ -423,6 +423,19 @@ def write_dcd(
 def strict_json(text: str) -> Any:
     """Parse JSON as a strict reader does: NaN and Infinity are not JSON."""
     return json.loads(text, parse_constant=pytest.fail)
+
+
+def read_strict(path: Path) -> Any:
+    """A JSON file read as strict JSON (no NaN or Infinity)."""
+    return strict_json(path.read_text())
+
+
+def run_power_analyse(*arguments: object) -> subprocess.CompletedProcess[str]:
+    """Run polyequil-power-analyse in a subprocess; return the finished process."""
+    command = [sys.executable, "-m", "polyequil.power_analysis.analysis"]
+    return subprocess.run(
+        [*command, *map(str, arguments)], capture_output=True, text=True
+    )
 
 
 def frc_msid(n, c, b=1.0):
@@ -1539,19 +1552,24 @@ def write_parent_productions(
     chain_lengths: tuple[int, ...] = (6, 6, 6),
     seed: int = 0,
     out: Path | None = None,
+    stages: Sequence[float] | None = None,
 ) -> list[Path]:
     """Give every parent of a :func:`write_power_set` manifest its production.
 
-    Kremer-Grest layout (the production in rep<NNN>/): seeds.json with the
-    parent's root_seed, final.data (the last frame), final.restart (a few
-    distinct bytes) and traj.lammpstrj on the two-rate grid of
-    :func:`parent_steps`. The frames on the slow grid are
+    Kremer-Grest layout by default (the production in rep<NNN>/); with
+    ``stages``, a Grest thermal history with one production per stage
+    temperature in rep<NNN>/T<temperature>/ (seeds.json records the model
+    and the stages), of which the manifest's temperature is the one
+    continued. Each production has final.data (the last frame),
+    final.restart (a few bytes, distinct per production) and traj.lammpstrj
+    on the two-rate grid of :func:`parent_steps`; seeds.json holds the
+    parent's root_seed. The frames on the slow grid are
     :func:`ar1_bond_frames` with ``phi`` per slow spacing (100 tau), so a
     quadratic diagnostic has tau_int = 100 (1 + phi^2) / (2 (1 - phi^2)) tau
     exactly; the dense frames before 100 tau are independent random walks
     (a preparation the window leaves out). The manifest in ``out`` (default
     <set>/power_analysis) gains each parent's restart_sha256, as the stage
-    driver records it. Returns the production directories.
+    driver records it. Returns the production directories it continued.
     """
     out = set_dir / "power_analysis" if out is None else out
     manifest = json.loads((out / "power_analysis.json").read_text())
@@ -1562,7 +1580,7 @@ def write_parent_productions(
     for i, parent in enumerate(manifest["parents"]):
         replica = set_dir / parent["replica"]
         replica.mkdir(parents=True, exist_ok=True)
-        seeds = {"root_seed": parent["root_seed"], "kappa": 1.5}
+        seeds = _parent_seeds(replica, parent["root_seed"], stages)
         (replica / "seeds.json").write_text(json.dumps(seeds))
         slow = ar1_bond_frames(
             topology, box, rng, n_frames=slow_frames, phi=phi, stride=PARENT_SLOW_STEPS
@@ -1573,12 +1591,36 @@ def write_parent_productions(
             if s % PARENT_SLOW_STEPS
         ]
         frames = sorted([*slow, *dense], key=lambda f: f.step)
-        write_dump(replica / runset.DUMP, frames)
         cell = frames[-1].unwrapped().reshape(len(chain_lengths), -1, 3)
-        write_data(replica / runset.FINAL_DATA, cell, box.lengths)
-        restart = replica / runset.RESTART
-        restart.write_bytes(f"restart of {parent['replica']} {i}".encode())
-        parent["restart_sha256"] = hashlib.sha256(restart.read_bytes()).hexdigest()
-        directories.append(replica)
+        temperatures: list[float | None] = [None] if stages is None else [*stages]
+        for t in temperatures:
+            directory = replica if t is None else replica / temperature_label(t)
+            directory.mkdir(exist_ok=True)
+            write_dump(directory / runset.DUMP, frames)
+            write_data(directory / runset.FINAL_DATA, cell, box.lengths)
+            restart = directory / runset.RESTART
+            restart.write_bytes(f"restart of {directory} {i}".encode())
+            if t is None or t == manifest["temperature"]:
+                parent["restart_sha256"] = file_sha256(restart)
+                directories.append(directory)
     (out / "power_analysis.json").write_text(json.dumps(manifest, indent=2))
     return directories
+
+
+def _parent_seeds(
+    replica: Path, root_seed: int, stages: Sequence[float] | None
+) -> dict[str, Any]:
+    """Return a parent's seeds.json: Kremer-Grest, or a Grest history."""
+    seeds: dict[str, Any] = {"root_seed": root_seed, "kappa": 1.5}
+    if stages is None:
+        return seeds
+    (replica / "tables").mkdir(exist_ok=True)
+    return seeds | {
+        "model": {"name": "grest", "variables": MODEL_VARIABLES["grest"]},
+        "timestep": 0.01,
+        "stages": {
+            temperature_label(t): {"index": k, "t_stop": t, "timestep": 0.01}
+            for k, t in enumerate(stages)
+        },
+        "damping_times": {"thermostat": 2.0, "barostat": 10.0},
+    }
