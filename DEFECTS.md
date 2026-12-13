@@ -14,6 +14,8 @@ The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were giv
 
 D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
+D-270–D-279 were reserved for the C++ orient kernel and its ctypes binding (WP7, gap build D2); D-274–D-279 are unused.
+
 D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
 D-341–D-349 were reserved for the Stage 2 science tests and fixes (WP15, `wp15-science-tests`); used: D-341–D-343.
@@ -1967,6 +1969,46 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a resolved tau_int can be low beyond its stated error, so sigma_d and the required parents of the model are too small; the E3 science review finds the same low selection at the margin of the length rule (S4). The planted test uses fixed seeds and 4 s.e. until this is resolved.
 - **Regression test:** none yet
 - **Fix:** —
+
+## D-270 — `frame_window_variance` and `frame_paired_sd` drift on long windows (plain running sum)
+- **Found:** 2026-12-13, while working on the C++ orient kernel (WP7, gap build D2): the full suite drew a failing case of `test_required_window_on_a_grid_is_the_shortest_that_detects` at random (dev profile); the cause was located in PR #66's review
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`frame_window_variance`, `frame_paired_sd`: the O(n) recursion over the lagged terms)
+- **Symptom:** `total += 2.0 * lagged` over millions of nearly equal non-negative terms rounds with a systematic bias: `frame_window_variance` is off by -1.4e-11 relative at 1e6 frames, -2.1e-11 at 2e6 and +7.3e-10 at 4.6e7 (tau = 40.65, spacing 0.5), against the closed form. `required_window(0.3, 1.0, 40.6545840413311, 2, spacing=0.5)` is right: 45 707 066 frames (45 707 065 intervals), where the exact sum gives a detectable effect of 0.2999999999845; the drifting sum gave 0.3000000000942, so the grid property, which checks the window with `frame_window_variance`, failed.
+- **Repro:** `frame_window_variance(1.0, 40.6545840413311, 0.5 * np.arange(2_000_000))` is 2.1e-11 relative below the closed form; `detectable_effect(math.sqrt(2 * frame_window_variance(1.0, 40.6545840413311, 0.5 * np.arange(45707066))), 2)` -> 0.3000000000942 (expected 0.2999999999845 <= 0.3).
+- **Impact:** frame sums of the power analysis over windows of about 1e6 frames or more, at the 1e-11 to 1e-9 level; no reported result changes in practice. `required_window` itself sums by the closed form above `DIRECT_FRAMES` and was right.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D270_frame_sums_do_not_drift_on_long_windows (1e6 and 2e6 frames against the closed form, rel 1e-13); the property test `test_frame_sums_on_an_even_grid_equal_the_closed_form`, pinned by `@example(40.6545840413311, 0.5, 2_000_000)`; the reported repro itself (4.6e7 frames, about 8 s and 1 GB) as `test_regression_D270_the_reported_window_detects_and_one_frame_less_does_not`, marked `slow`. No tolerance was widened.
+- **Fix:** both functions sum the lagged terms with one compensated (Neumaier) helper, `_lagged_sum`, which converts the frames to Python floats in bounded chunks (as fast as the old loop); the error against the closed form is 1.0e-14 at 1e6, 2e6 and 4.6e7 frames.
+
+## D-271 — a rebuilt orient kernel at the same path was not reloaded in the same process
+- **Found:** 2026-12-13, in the review of PR #66 (WP7, gap build D2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/native.py (`build_kernel`, `load_kernel`)
+- **Symptom:** `build_kernel` always wrote `liborient_kernel.{so,dylib}`. After the source changed, a second `build_kernel` into the same directory and `load_kernel` returned the old code: `dlopen` hands back the image it already loaded for that path. A changed source flipping the force sign gave `[-0.15, 0, 0.15]` both times.
+- **Repro:** build and load; change `3.0` to `-3.0` in the force prefactor of a copy of the source; build into the same directory and load again: the forces are unchanged (expected the opposite sign).
+- **Impact:** a stale kernel tested in place of the current source, silently, in any process that rebuilds (an interactive session, a test run that edits the source); no released result.
+- **Regression test:** tests/test_orient_kernel.py::test_regression_D271_a_changed_source_loads_new_code_in_the_same_process; property test `test_the_loaded_kernel_always_runs_the_current_source` (pinned by `@example(-3.0)`); `test_a_built_kernel_is_reused_without_compiling`
+- **Fix:** the library is named `liborient_kernel-<hash>`, by SHA-256 over the source, the header, the compiler (resolved on PATH) and the flags; a library of that name is reused without compiling, and a new one is compiled to a temporary file and moved into place with `os.replace`, so concurrent builds never see a partial file.
+
+## D-272 — a span too long to square gave a silent wrong result
+- **Found:** 2026-12-13, in the review of PR #66 (WP7, gap build D2); never released
+- **Status:** fixed (Python side); the C kernel and the LAMMPS fix are unchanged
+- **Where:** src/polyequil/orientational_susceptibility/native.py (`OrientKernel.segment_forces`); the same arithmetic in `orient_kernel.cpp`, `fix_orient_field.cpp` and `field.py`
+- **Symptom:** a finite span whose squared length overflows (|span| above about 1.3e154) makes r infinite: zero force, energy h/2 and all `u u` products 0 (trace 0, not 1), with no error (hard rule 5).
+- **Repro:** `kernel.segment_forces([[1e200, 0, 1e200]], [0, 0, 1], 1.0)` -> `([[0, 0, 0]], [0.5], [[0, 0, 0, 0, 0, 0]])`; expected a ValidationError.
+- **Impact:** only inputs far outside any simulation box; LAMMPS cannot produce such a span, so the fix was left as it is (this package does not change its behaviour). `field.field_forces` has the same blind spot and is also left as it is.
+- **Regression test:** tests/test_orient_kernel.py::test_regression_D272_an_overflowing_span_is_refused; property test `test_spans_too_long_to_square_are_refused_and_named` (pinned by `@example(np.array([[1.0, 0.0, 1.0]]), 1e200, 0)`)
+- **Fix:** `segment_forces` forms the kernel's sum of squares and raises ValidationError naming the first segment whose squared length is not finite, before calling C.
+
+## D-273 — without a C++ compiler the kernel doctests failed, and CI could have skipped the kernel silently
+- **Found:** 2026-12-13, in the review of PR #66 (WP7, gap build D2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/native.py (doctests); tests/test_orient_kernel.py (fixture); tests/conftest.py; .github/workflows/ci.yml
+- **Symptom:** with no compiler, `uv run pytest` failed the four doctests of `native.py` (PolyequilError: no C++ compiler) while the 21 kernel tests skipped; and on a CI runner that lost its compiler, only those doctests would have shown that the C++ check no longer ran.
+- **Repro:** `env -u CXX PATH=/nonexistent python -m pytest --noconftest src/polyequil/orientational_susceptibility/native.py` -> 4 failed.
+- **Impact:** a red default suite on a machine without a compiler; a possible silent loss of the C++ check in CI.
+- **Regression test:** tests/test_orient_kernel.py::test_regression_D273_no_compiler_skips_and_ci_fails; `test_the_kernel_doctests_follow_the_same_policy`
+- **Fix:** one policy, `need_cxx` in tests/conftest.py: skip without a compiler, fail instead under `POLYEQUIL_REQUIRE_CXX=1`, which ci.yml sets on the test step; a `pytest_collection_modifyitems` hook gives the `native.py` doctests the same skip (and leaves them to fail under the variable). Running the `native.py` doctests without `tests/` collected bypasses the hook.
 
 ## D-290 — `analyse` is 70 lines by one count of the 60-line rule and 59 by another: which does style.md mean?
 - **Found:** 2026-12-13, while working on WP11 (logging), by the function-length check of the stage-1 review run on the new main

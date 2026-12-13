@@ -5,6 +5,7 @@ import functools
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import signal
@@ -29,6 +30,7 @@ from polyequil.melts import driver as melt_driver
 from polyequil.melts import runset
 from polyequil.melts.cell.build_melt import write_data
 from polyequil.melts.history import temperature_label
+from polyequil.orientational_susceptibility import native
 from polyequil.topology import ChainTopology, linear_chains
 from polyequil.trajectory import WindowData
 
@@ -64,6 +66,32 @@ def _restore_package_logger():
 
 REPO = Path(__file__).resolve().parents[1]
 EX_FILES = tuple(sorted((REPO / "trajectories" / "ex").glob("*.h5")))
+
+# ----- the C++ compiler of the orient kernel (polyequil...native) -----
+NO_CXX = "no C++ compiler: set CXX or put c++, clang++ or g++ on PATH"
+REQUIRE_CXX = "POLYEQUIL_REQUIRE_CXX"  # "1" in CI: a missing compiler fails
+
+
+def need_cxx() -> None:
+    """Skip without a C++ compiler; fail instead when ``REQUIRE_CXX`` is 1."""
+    if native.default_compiler() is not None:
+        return
+    if os.environ.get(REQUIRE_CXX) == "1":
+        pytest.fail(f"{NO_CXX}, and {REQUIRE_CXX}=1 forbids skipping the C++ kernel")
+    pytest.skip(NO_CXX)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip the doctests of native.py as need_cxx skips the tests (D-273).
+
+    Under ``REQUIRE_CXX=1`` they are left to run, and fail, without a compiler.
+    """
+    if native.default_compiler() is not None or os.environ.get(REQUIRE_CXX) == "1":
+        return
+    source = Path(native.__file__).resolve()
+    for item in items:
+        if type(item).__name__ == "DoctestItem" and item.path.resolve() == source:
+            item.add_marker(pytest.mark.skip(reason=NO_CXX))
 
 
 @pytest.fixture
