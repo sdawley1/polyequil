@@ -173,7 +173,9 @@ def pair_energy(r: float | FloatArray, cutoff: float = CUTOFF) -> float | FloatA
     Returns
     -------
     float or NDArray[np.float64]
-        Energy, eps: a float for a float, otherwise an array of r's shape.
+        Energy, eps: a float for a float, otherwise an array of r's shape;
+        +inf where r^-6 or its square overflows (r below about 1e-26
+        sigma), never NaN (D-210).
 
     Raises
     ------
@@ -191,6 +193,8 @@ def pair_energy(r: float | FloatArray, cutoff: float = CUTOFF) -> float | FloatA
     -0.983683
     >>> pair_energy(np.array([2.5, 3.0])).tolist()
     [0.0, 0.0]
+    >>> pair_energy(1e-60)
+    inf
     """
     shift = energy_shift(cutoff)
     x = _distances(r)
@@ -223,7 +227,8 @@ def pair_force(r: float | FloatArray, cutoff: float = CUTOFF) -> float | FloatAr
     -------
     float or NDArray[np.float64]
         Force, eps / sigma: a float for a float, otherwise an array of r's
-        shape.
+        shape; +inf where r^-6 or its square overflows (r below about 1e-26
+        sigma), never NaN (D-210).
 
     Raises
     ------
@@ -238,6 +243,8 @@ def pair_force(r: float | FloatArray, cutoff: float = CUTOFF) -> float | FloatAr
     -1.158
     >>> pair_force(2.5)
     0.0
+    >>> pair_force(1e-60)
+    inf
     """
     energy_shift(cutoff)  # checks the cutoff
     x = _distances(r)
