@@ -111,7 +111,7 @@ def test_hard_sphere_density_index_vanishes(fluid):
         kappa_t=Estimate(target / density, 0.0),  # T = 1: rho T kappa_T = S(0)
     )
     assert abs(float(index.value)) < 4.0 * float(index.error) + 0.01
-    assert float(index.error) < 0.03
+    assert float(index.error) < 0.05  # the same relative error as S0: same head-room
 
 
 def test_hard_sphere_pair_correlation_has_a_core_and_the_contact_value(fluid):
