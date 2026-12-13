@@ -11,18 +11,21 @@ version and date.
 ### Added
 
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
-  from the same fit over an early window of the same logs (`--glassy-window`,
-  default 10 to 50 τ, provisional), and calls the late one relaxed only if the
-  two windows and the late window's halves agree by a paired $t$ over parents
-  (`relaxed_status`, `window_t`, `drift_t`); `estimate.kappa_T_windows` and
-  `run_average(..., until=...)`. Opt-in NPT volume-fluctuation cross-check:
-  `--npt-time`/`--npt-damping` run `npt.in` (`fix nph` with the production's
-  Langevin thermostat) per parent at its own unstrained pressure, and
-  `fluctuation.kappa_T_from_volume` (finite-run bias of the variance
-  corrected) and `compare_with_response` report it beside $\kappa_T$, which it
-  never changes. `kappa_T.json` schema 3 adds keys only; NPT runs may be added
-  to a folder made without them. Prototype with provisional defaults (WP7, #PR).
-
+  from the same fit over an early window [T0, T1) of the same logs
+  (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
+  relaxation between them: a paired $t$ over parents of the two windows and of
+  the late window's halves (`relaxation_status`: `no_relaxation_detected`,
+  which is not evidence of relaxation, with the difference the test could
+  detect; `relaxation_detected: ...`; `not_tested` below 4 parents or when the
+  windows overlap); `estimate.kappa_T_windows`. Opt-in NPT volume-fluctuation
+  cross-check: `--npt-time`/`--npt-damping` run `npt.in` (`fix nph` with the
+  production's Langevin thermostat) per parent at its own unstrained pressure,
+  in a folder named by those options, and `fluctuation.kappa_T_from_volume`
+  (finite-run bias of the variance corrected, with a block standard error)
+  and `compare_with_response` (ratio with its error, `inconclusive` below 4
+  parents) report it beside $\kappa_T$, which it never changes;
+  `polyequil-study` counts the NPT runs in its wall time (D-232). Prototype
+  with pilot defaults (WP7, #PR).
 - `.pre-commit-config.yaml`: file-hygiene hooks and `ruff check`/`ruff format`
   (pinned to the ruff in `uv.lock`), run with `prek` on every commit after
   `uvx prek install`, and on all files by a new CI job; `.github/dependabot.yml`
@@ -466,6 +469,9 @@ version and date.
 
 ### Changed
 
+- `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
+  `until=`, the exclusive end of its window, and `driver.analyse` takes
+  `glassy_window=` (WP7, #PR).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the
