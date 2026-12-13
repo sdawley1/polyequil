@@ -12,6 +12,8 @@ The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220�
 
 The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; its review needed D-230 to D-232. D-227 to D-232 were all used.
 
+D-240–D-249 were reserved for the open driver defects (WP4, E2, `wp4-driver-defects`: D-105, D-106, D-107, D-125 and the finished-run rule); used: D-240, D-241.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1065,33 +1067,33 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-105 — tests.conftest.make_set cannot make a Kremer-Grest set
 - **Found:** 2026-12-12, while writing the `@lammps` test of polyequil-power-analysis (WP7, P2)
-- **Status:** open
+- **Status:** fixed
 - **Where:** tests/conftest.py (`make_set`, `SMALL_MELT`)
 - **Symptom:** `make_set` says it runs "a model's command" on SMALL_MELT, but SMALL_MELT holds `--switch-time 20`, which only the models with a switch-on take; `make_set("kg", ...)` ends in `polyequil-kg: error: unrecognized arguments: --switch-time 20` (exit 2, CalledProcessError).
 - **Repro:** `make_set("kg", tmp_path, "--replicas", "2", "--kappa", "1.5")` with `lmp` on PATH.
 - **Impact:** no `@lammps` test could make a Kremer-Grest set with the shared helper; none did until now (they all use grest or hsu_kremer). No package code affected.
-- **Regression test:** none yet; tests/test_power_analysis_driver.py runs `polyequil.melts.models.kg` itself with `SMALL_MELT` minus `--switch-time` (`small_kg_set`).
-- **Fix:** none yet. Proposed: `make_set` drops `--switch-time` for `module == "kg"`; left to the package that owns tests/conftest.py tonight (P1 edits it), to keep the shared file single-writer.
+- **Regression test:** tests/test_melts_kg.py::test_regression_D105_make_set_passes_options_the_model_takes (a property test over the three models, the repro pinned by `@example(module="kg")`; it parses the command line make_set builds with the model's own parser, LAMMPS not run)
+- **Fix:** `make_set` drops `--switch-time` for `module == "kg"` (WP4, E2); the power-analysis `@lammps` test uses it, and its own `small_kg_set` is gone.
 
 ## D-106 — the run-and-check helpers of the LAMMPS commands are copied between drivers
 - **Found:** 2026-12-12, standards review of polyequil-power-analysis (WP7, P2, S1)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/power_analysis/driver.py (`_finished`, `_reuse_mismatch`, `_execute`, `_convert`/`_write_trajectory`, the clear loop of `_start_runs`); src/polyequil/artifact_response/driver.py (`_finished`, `_reuse_mismatch`, `_execute`, `_convert`, `_clear_outputs`); src/polyequil/orientational_susceptibility/driver.py (`_finished`, `_run`, `LOG_TAIL`); src/polyequil/isothermal_compressibility/driver.py (`_finished`); and the velocity-free dump text built by the stand-ins of tests/test_power_analysis_driver.py and tests/test_artifact_response_driver.py
 - **Symptom:** `_reuse_mismatch` exists twice, the finished-run check four times with four criteria (log tail; final files and stages; exit status), the convert-to-.tmp-then-replace sequence twice, and the dump text of the test stand-ins twice (AGENTS.md §5, "the second copy is the signal").
 - **Repro:** compare the bodies of `_reuse_mismatch` in the power-analysis and artifact drivers: the same.
 - **Impact:** a fix to one copy (D-015, D-077, D-109, D-112) does not reach the others; no wrong number today.
-- **Regression test:** none yet.
-- **Fix:** none yet. Proposed: one follow-up package factors them into `polyequil._run` (and the dump text into tests/conftest.py); `_run.py` and conftest were single-writer tonight.
+- **Regression test:** tests/test_run.py::test_regression_D106_every_command_judges_a_run_by_the_one_rule (a property test over the four commands and three statuses, the kappa-t "Loop time of" case pinned by `@example`); the shared pieces are tested in tests/test_run.py
+- **Fix:** (WP4, E2) one copy each in `polyequil._run`: `finished_run` (one rule, D-240; each command adds only what is its own: final.restart, final.data and the stage marks, the plugin message), `run_lammps` (start, exit status recorded, failures reported), `reuse_mismatch`, `absolute_command` (D-107) and `replace_atomically` (the .tmp-then-replace of both converters; the artifacts' copy no longer leaves a .tmp behind on a failed conversion). The stand-ins' dump text is `FAKE_DUMP_FRAME` in tests/conftest.py. The clear loops (two `unlink` lines over different file lists) are left as they are: not logic worth a function.
 
 ## D-107 — a relative --lammps with a directory part passes the check, then every run fails
 - **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #4)
-- **Status:** fixed in polyequil-power-analysis; open in polyequil-chi, polyequil-kappa-t and polyequil-artifacts, which have the same lines
+- **Status:** fixed (polyequil-power-analysis first; polyequil-chi, polyequil-kappa-t and polyequil-artifacts in WP4, E2)
 - **Where:** src/polyequil/power_analysis/driver.py (`_check_values`: `shutil.which` relative to the caller's directory; `_execute` runs in the run directory)
 - **Symptom:** `--lammps ./lmp` or `build/lmp` is found by the check, then every run, started in its own directory, fails with "cannot start LAMMPS: No such file or directory", after options.json and the run directories were written.
 - **Repro:** `polyequil-power-analysis SET --lammps ./fake_lammps` from the directory holding fake_lammps: "1 runs failed", exit 1.
 - **Impact:** a failed invocation; no wrong number.
-- **Regression test:** `test_regression_D107_a_relative_lammps_path_is_made_absolute` and the property test `test_a_lammps_command_with_a_directory_becomes_absolute` (the repro pinned by `@example`), tests/test_power_analysis_driver.py
-- **Fix:** `_absolute_command` replaces a program with a directory part by its resolved absolute path once the check has found it; a bare name is left to PATH.
+- **Regression test:** `test_regression_D107_a_relative_lammps_path_is_made_absolute` in tests/test_power_analysis_driver.py, tests/test_orientational_susceptibility.py, tests/test_isothermal_compressibility.py and tests/test_artifact_response_driver.py; the property test `test_a_lammps_command_with_a_directory_becomes_absolute` (the repro pinned by `@example`), now in tests/test_run.py
+- **Fix:** `polyequil._run.absolute_command` (was the power-analysis driver's `_absolute_command`) refuses a program that is not found and replaces one with a directory part by its resolved absolute path; a bare name is left to PATH. All four commands call it in `_check_values`. polyequil-kappa-t did not check its LAMMPS at all: a missing one now is a usage error before anything is written, as in the other three.
 
 ## D-108 — polyequil-power-analysis reuses a run made on another time grid
 - **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #1); never released
@@ -1245,13 +1247,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-125 — the response commands leave their LAMMPS runs behind on SIGTERM
 - **Found:** 2026-12-12, while writing the SLURM job template (WP10, polyequil-study); not a regression
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/isothermal_compressibility/driver.py:831, src/polyequil/orientational_susceptibility/driver.py:480, src/polyequil/power_analysis/driver.py:503, src/polyequil/artifact_response/driver.py:747 (`main`: no SIGTERM handler; the melt driver has one, src/polyequil/melts/driver.py:555 `_Session.on_signal`)
 - **Symptom:** SIGTERM (what `sbatch --signal=B:TERM@120` and the job script's trap send before a time limit) ends the Python process at once with the default action; the LAMMPS subprocesses it started keep running, unwatched, until SLURM kills the job at the limit. The flock of `output_lock` is released by the kernel, so no stale lock is left, and an unfinished run is run again by the next invocation (a run is finished only with final.restart and exit status 0).
 - **Repro:** `polyequil-kappa-t <set> --lammps <lmp> &`, then `kill -TERM %1` while a run is going: the `lmp` processes are still in `ps`.
 - **Impact:** wasted core time between the signal and the job's end (at most the 120 s of the template), and LAMMPS still writing files of a run the next invocation starts again; no wrong number found. Outside SLURM, Ctrl-C reaches the whole process group and stops the runs.
-- **Regression test:** none yet (open)
-- **Fix:** none yet. Proposed: one handler in `polyequil._run` shared by the four commands (terminate the running LAMMPS processes, exit 128 + signal), as `melts.driver._Session` does; or start the command in its own process group in the job template and signal the group (needs care with the melt driver, which handles TERM itself).
+- **Regression test:** tests/test_run.py::test_regression_D125_sigterm_stops_the_running_lammps_and_exits_143 (in-process: the running LAMMPS is terminated, the queued one never starts, its status is recorded) and `test_every_command_stops_its_lammps_runs_on_sigterm`, over the four commands as subprocesses (exit 143, no LAMMPS left)
+- **Fix:** `polyequil._run.stop_on_sigterm` around each command's loop over sets: SIGTERM terminates every LAMMPS process `run_lammps` started, keeps any other from starting, and raises SystemExit(128 + 15) in the main thread; the worker threads record each run's exit status (-15), so the next invocation runs them again. As in `melts.driver._Session`, but SIGINT is left to its default (Ctrl-C reaches the whole process group).
 
 ## D-126 — polyequil-kappa-t's main takes no argument list
 - **Found:** 2026-12-12, while checking the commands' parsers for the study driver (WP10); not a regression
@@ -1911,3 +1913,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** the SLURM wall time of the kappa-t job was too short by the NPT runs, which could be killed before the analysis.
 - **Regression test:** `test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs` and the property test `test_the_kappa_t_estimate_is_its_response_and_npt_step_counts` (pinned by `@example(npt_time=1000.0, damping=None, discard=50.0)`), tests/test_study_matrix.py
 - **Fix:** `_steps` adds (max(discard, NPT_DISCARD_DAMPINGS x damping) + npt_time) / dt per parent when `--npt-time` is given, as the driver's plan does.
+
+## D-240 — polyequil-chi, polyequil-kappa-t and polyequil-artifacts take a run LAMMPS reported as failed as finished
+- **Found:** 2026-12-13, checking the Stage 1 review's note that `_finished` differs across the response drivers (WP4, E2)
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_finished`: "Loop time of" anywhere in the log; `_run` ignores the exit status), src/polyequil/orientational_susceptibility/driver.py (`_finished`: the log's head and tail; `_run` ignores the exit status), src/polyequil/artifact_response/driver.py (`_finished`: the files and the stage marks; the exit status is not kept)
+- **Symptom:** four commands, four rules for "finished"; only polyequil-power-analysis requires exit status 0 (D-112). A run that wrote its whole log and then exited non-zero is analysed by polyequil-kappa-t and polyequil-chi in the same invocation, with no message, and is taken as finished by polyequil-artifacts on the next invocation. A run whose LAMMPS outlived a killed driver (D-125) and finished is likewise kept with no recorded outcome. The review's stronger claim, that kappa-t accepts a run killed between two `run` commands, does not hold today: response.in and npt.in have one `run` each, and "Loop time of" is printed only after it. It would hold for any input given a second `run`.
+- **Repro:** the kappa-t stand-in for LAMMPS of tests/test_isothermal_compressibility.py, ending with `sys.exit(3)`: `polyequil-kappa-t SET --lammps fake` exits 0 and writes kappa_T.json.
+- **Impact:** a run that LAMMPS (or its MPI launcher) reported as failed used as data; no wrong number known.
+- **Regression test:** `test_regression_D240_a_response_run_that_exited_non_zero_is_not_analysed` (tests/test_isothermal_compressibility.py), `test_regression_D240_a_chi_run_that_exited_non_zero_is_not_analysed` (tests/test_orientational_susceptibility.py), `test_regression_D240_a_run_that_exited_non_zero_is_run_again` (tests/test_artifact_response_driver.py); the property test tests/test_run.py::test_a_run_is_finished_exactly_by_the_one_rule (status 3 with a complete log pinned by `@example`)
+- **Fix:** one rule, `polyequil._run.finished_run`, for the four commands: the log ends with "Total wall time" (its last 500 bytes), the command's last files are written, and the run's record holds exit status 0. `run_lammps` writes the status (None just before LAMMPS starts, then its exit status) to seeds.json (power-analysis, artifacts) or status.json (chi, kappa-t, which kept no record). A run with no status recorded was made before this change; it is kept by chi, kappa-t and artifacts (their runs on disk would otherwise all be redone), and refused by power-analysis, whose runs always recorded it (D-112). A started run whose end was not seen (status None) is never finished.
+
+## D-241 — polyequil-kappa-t stops with a traceback on a log that is not UTF-8
+- **Found:** 2026-12-13, with D-240
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_finished`: `log.read_text()` of the whole log)
+- **Symptom:** a log with one byte that is not UTF-8 (a run killed while writing, a corrupted file) raises UnicodeDecodeError out of `_commands`, which `main` does not catch: a traceback, and the other sets are not measured. Every check also reads every log whole, twice per invocation.
+- **Repro:** `_finished(run)` where run/log.lammps is `b"Loop time of 1\n\xff\n"`: UnicodeDecodeError.
+- **Impact:** a failed invocation; no wrong number.
+- **Regression test:** tests/test_isothermal_compressibility.py::test_regression_D241_a_log_that_is_not_utf8_is_judged_not_raised, and the property test tests/test_run.py::test_a_run_is_finished_exactly_by_the_one_rule over arbitrary bytes before the closing line (2000 bytes of 0xff pinned by `@example`)
+- **Fix:** the shared rule reads the last 500 bytes of the log as bytes (D-240). A log that is not UTF-8 may still stop the analysis that reads it (D-102).

@@ -716,6 +716,18 @@ version and date.
 
 ### Fixed
 
+- D-240, D-241, D-106, D-107, D-125: the four commands that run LAMMPS for a
+  set (`polyequil-chi`, `polyequil-kappa-t`, `polyequil-power-analysis`,
+  `polyequil-artifacts`) judge a run by one rule (`polyequil._run.finished_run`):
+  the log ends with LAMMPS's closing line, the last files are written, and
+  exit status 0 is recorded. Chi and kappa-t no longer analyse a run that
+  LAMMPS reported as failed, and artifacts no longer take one as finished on
+  the next invocation; kappa-t no longer stops on a log that is not UTF-8.
+  A relative `--lammps ./lmp` is made absolute in every command, and
+  kappa-t refuses a LAMMPS that is not found before writing anything. On
+  SIGTERM (SLURM's warning before a time limit) each command terminates the
+  LAMMPS runs it started and exits with 143. `tests.conftest.make_set` makes
+  a Kremer-Grest set (D-105) (WP4, #PR).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).
