@@ -88,6 +88,15 @@ class Parents:
         Time between those frames, tau.
     record : dict[str, Any]
         What power.json records of them (strict JSON values).
+
+    Examples
+    --------
+    :func:`open_parents` returns one; ``tests/test_power_analysis_parents.py``
+    writes productions to open:
+
+    >>> from polyequil.power_analysis.parents import Parents
+    >>> [name for name in Parents.__slots__]
+    ['ensemble', 'times', 'spacing', 'record']
     """
 
     ensemble: TrajectoryEnsemble
