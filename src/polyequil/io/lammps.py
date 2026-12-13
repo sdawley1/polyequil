@@ -21,7 +21,7 @@ Sam Dawley
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, TypeVar
 
 # ----- third party -----
 import numpy as np
@@ -54,6 +54,8 @@ ATOM_STYLE_COLUMNS: dict[str, int] = {"bond": 3, "angle": 3, "molecular": 3, "fu
 # TYPES
 # ============================================================
 
+IntegerT = TypeVar("IntegerT", np.int32, np.int64)
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LammpsData:
@@ -77,7 +79,10 @@ def read_data(path: str | Path) -> LammpsData:
     ------
     FormatError
         On a triclinic box, an unsupported atom style, ids not ``1..n``, a
-        section row that is not numeric, or a missing or malformed
+        section row that is not numeric, Atoms rows of a width the style
+        does not have (with or without three image flags), a position that
+        is not finite, an image flag, atom type or bond or angle atom that is
+        not an integer, bytes that are not UTF-8, or a missing or malformed
         ``xlo xhi`` (``ylo yhi``, ``zlo zhi``) line: not two finite numbers
         with hi > lo.
 
@@ -119,7 +124,7 @@ def read_data(path: str | Path) -> LammpsData:
     [0, 1, 1]
     >>> folder.cleanup()
     """
-    header, sections = _data_sections(Path(path).read_text().splitlines())
+    header, sections = _data_sections(_read_text(path).splitlines())
     if "xy xz yz" in header:
         raise FormatError(f"{path}: triclinic boxes are not supported")
     box = _bounds_box(_data_bounds(header, path), str(path))
@@ -131,22 +136,17 @@ def read_data(path: str | Path) -> LammpsData:
     table = _numeric_table(rows, f"{path} Atoms")
     order = _id_order(table[:, 0], f"{path} Atoms")
     table = table[order]
-    first = ATOM_STYLE_COLUMNS[style]
-    positions = table[:, first : first + 3]
-    stored = table.shape[1] >= first + 6
-    images: NDArray[np.float64] | NDArray[np.int32] | None = (
-        table[:, first + 3 : first + 6] if stored else None
-    )
+    positions, images = _atom_columns(table, style, f"{path} Atoms")
     _, mol_index = np.unique(table[:, 1], return_inverse=True)
     topology = ChainTopology(
         bonds=_index_rows(sections.get("Bonds", ("", []))[1], 2, f"{path} Bonds"),
         angles=_index_rows(sections.get("Angles", ("", []))[1], 3, f"{path} Angles"),
         chain_id=_first_appearance_labels(mol_index),
-        bead_type=table[:, 2].astype(np.int64),
+        bead_type=_integers(table[:, 2], "atom type", f"{path} Atoms", np.int64),
     )
     if images is None:
         images = topology.make_whole(positions, box)
-    return LammpsData(topology, box, positions, np.asarray(images, dtype=np.int32))
+    return LammpsData(topology, box, positions, images)
 
 
 # ============================================================
@@ -156,17 +156,11 @@ def read_data(path: str | Path) -> LammpsData:
 
 def dump_images_source(path: str | Path) -> str:
     """Return where image flags of the dump's frames will come from."""
-    with open(path) as handle:
-        for line in handle:
-            if line.startswith("ITEM: ATOMS"):
-                columns = line.split()[2:]
-                kind = _position_kind(columns, str(path))
-                unwrapped = POSITION_COLUMNS[kind][2]
-                has_images = all(c in columns for c in IMAGE_COLUMNS)
-                return (
-                    IMAGES_FROM_DUMP if unwrapped or has_images else IMAGES_FROM_BONDS
-                )
-    raise FormatError(f"{path}: no ITEM: ATOMS line")
+    columns = _first_atoms_columns(path)
+    kind = _position_kind(columns, str(path))
+    unwrapped = POSITION_COLUMNS[kind][2]
+    has_images = all(c in columns for c in IMAGE_COLUMNS)
+    return IMAGES_FROM_DUMP if unwrapped or has_images else IMAGES_FROM_BONDS
 
 
 def iter_dump(
@@ -194,8 +188,10 @@ def iter_dump(
         If ``dt`` is not positive, or a frame is malformed, truncated,
         triclinic, has the wrong atom count or ids not ``1..n``, a header or
         row that is not numeric, box bounds that are not finite or have
-        hi <= lo, no ``id`` column, or column names that do not match its
-        rows; the message names the frame.
+        hi <= lo, no ``id`` column, column names that do not match its rows,
+        a position that is not finite, an image flag that is not an int32
+        (stored, or implied by an unwrapped position), or bytes that are not
+        UTF-8; the message names the frame.
 
     Examples
     --------
@@ -230,7 +226,7 @@ def iter_dump(
     """
     if not dt > 0.0:
         raise FormatError(f"dt must be positive, got {dt}")
-    with open(path) as handle:
+    with open(path, encoding="utf-8") as handle:
         for index in range(np.iinfo(np.int64).max):
             frame = _read_dump_frame(handle, topology, dt, f"{path} frame {index}")
             if frame is None:
@@ -248,9 +244,11 @@ def read_log(path: str | Path, block: int = -1) -> dict[str, NDArray[Any]]:
 
     Blocks start at a header line beginning with ``Step`` and end at
     ``Loop time``; non-numeric lines inside a block (warnings) are skipped.
-    ``step`` is int64; every other column is float64.
+    ``step`` is int64; every other column is float64. A file that is not
+    UTF-8, has no such block, or has a step that is not an integer raises
+    FormatError.
     """
-    blocks = _thermo_blocks(Path(path).read_text().splitlines())
+    blocks = _thermo_blocks(_read_text(path).splitlines())
     if not blocks:
         raise FormatError(f"{path}: no thermo block found")
     try:
@@ -261,7 +259,7 @@ def read_log(path: str | Path, block: int = -1) -> dict[str, NDArray[Any]]:
     columns: dict[str, NDArray[Any]] = {
         name.lower(): data[:, k] for k, name in enumerate(header)
     }
-    columns["step"] = columns["step"].astype(np.int64)
+    columns["step"] = _integers(columns["step"], "step", str(path), np.int64)
     return columns
 
 
@@ -447,6 +445,92 @@ def _numeric_table(rows: list[str], where: str) -> NDArray[np.float64]:
     return flat.reshape(len(rows), widths.pop())
 
 
+def _read_text(path: str | Path) -> str:
+    """Return a text file's contents; bytes that are not UTF-8 name the file (D-102)."""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise FormatError(f"{path}: the file is not UTF-8 text ({exc})") from exc
+
+
+def _readline(handle: IO[str], where: str) -> str:
+    """Return the next line of a dump; bytes that are not UTF-8 name the frame.
+
+    The decoder reads ahead, so the bad bytes may lie in a later frame.
+    """
+    try:
+        return handle.readline()
+    except UnicodeDecodeError as exc:
+        raise FormatError(f"{where}: the file is not UTF-8 text ({exc})") from exc
+
+
+def _first_atoms_columns(path: str | Path) -> list[str]:
+    """Return the column names of a dump's first ``ITEM: ATOMS`` line."""
+    with open(path, encoding="utf-8") as handle:
+        for _ in range(np.iinfo(np.int64).max):
+            line = _readline(handle, str(path))
+            if not line:
+                break
+            if line.startswith("ITEM: ATOMS"):
+                return line.split()[2:]
+    raise FormatError(f"{path}: no ITEM: ATOMS line")
+
+
+def _finite_positions(
+    positions: NDArray[np.float64], where: str
+) -> NDArray[np.float64]:
+    """Return id-sorted positions, or name the first atom that is not finite."""
+    bad = ~np.all(np.isfinite(positions), axis=1)
+    if np.any(bad):
+        k = int(np.flatnonzero(bad)[0])
+        raise FormatError(
+            f"{where}: the position of atom {k + 1} is not finite: "
+            f"{positions[k].tolist()}"
+        )
+    return positions
+
+
+def _integers(
+    values: NDArray[np.float64], what: str, where: str, dtype: type[IntegerT]
+) -> NDArray[IntegerT]:
+    """Return values cast to ``dtype``; each must be an integer in its range.
+
+    Rows are named by their position (for id-sorted atoms, the atom id).
+    """
+    info = np.iinfo(dtype)
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(values) & (values == np.rint(values))
+        ok &= (values >= info.min) & (values <= info.max)
+    if not np.all(ok):
+        index = tuple(int(k) for k in np.argwhere(~ok)[0])
+        raise FormatError(
+            f"{where}: {what} {float(values[index])!r} in row {index[0] + 1} is "
+            f"not an integer of {np.dtype(dtype).name}"
+        )
+    return values.astype(dtype)
+
+
+def _atom_columns(
+    table: NDArray[np.float64], style: str, where: str
+) -> tuple[NDArray[np.float64], NDArray[np.int32] | None]:
+    """Return the positions and image flags (None if absent) of id-sorted Atoms rows.
+
+    A style has its fixed columns, then x y z, then optionally ix iy iz;
+    any other width is refused (D-102).
+    """
+    first = ATOM_STYLE_COLUMNS[style]
+    if table.shape[1] not in (first + 3, first + 6):
+        raise FormatError(
+            f"{where}: atom style {style!r} needs {first + 3} or {first + 6} "
+            f"columns, got {table.shape[1]}"
+        )
+    positions = _finite_positions(table[:, first : first + 3], where)
+    if table.shape[1] == first + 3:
+        return positions, None
+    flags = table[:, first + 3 : first + 6]
+    return positions, _integers(flags, "image flag", where, np.int32)
+
+
 def _header_int(line: str, what: str, where: str) -> int:
     """Return the non-negative integer on a dump header line (D-072).
 
@@ -513,7 +597,7 @@ def _index_rows(rows: list[str], width: int, where: str) -> NDArray[np.int64]:
     table = _numeric_table(rows, where)
     if table.shape[1] != width + 2:
         raise FormatError(f"{where}: expected {width + 2} columns")
-    return table[:, 2:].astype(np.int64) - 1
+    return _integers(table[:, 2:], "atom", where, np.int64) - 1
 
 
 def _first_appearance_labels(labels: NDArray[np.int64]) -> NDArray[np.int64]:
@@ -539,10 +623,10 @@ def _read_dump_table(
     handle: IO[str], n_atoms: int, where: str
 ) -> tuple[int, Box, NDArray[np.float64], list[str]] | None:
     """Read one dump frame as (step, box, id-sorted table, columns); None at EOF."""
-    first = handle.readline()
+    first = _readline(handle, where)
     if not first:
         return None
-    lines = [first] + [handle.readline() for _ in range(8)]
+    lines = [first] + [_readline(handle, where) for _ in range(8)]
     if lines[0].strip() != "ITEM: TIMESTEP" or not lines[8].startswith("ITEM: ATOMS"):
         raise FormatError(f"{where}: malformed frame header")
     if len(lines[4].split()) > 6 or len(lines[5].split()) != 2:
@@ -551,7 +635,7 @@ def _read_dump_table(
     n = _header_int(lines[3], "the atom count", where)
     if n != n_atoms:
         raise FormatError(f"{where}: {n} atoms but the topology has {n_atoms}")
-    rows = [handle.readline() for _ in range(n)]
+    rows = [_readline(handle, where) for _ in range(n)]
     if not rows[-1].strip():
         raise FormatError(f"{where}: truncated frame")
     box = _bounds_box(_header_bounds(lines[5:8], where), where)
@@ -596,15 +680,15 @@ def _frame_coordinates(
     """Return stored positions and image flags for one sorted dump frame."""
     kind = _position_kind(columns, where)
     names, scaled, unwrapped = POSITION_COLUMNS[kind]
-    raw = table[:, [columns.index(c) for c in names]]
+    raw = _finite_positions(table[:, [columns.index(c) for c in names]], where)
     positions = box.to_cartesian(raw) if scaled else raw
     if unwrapped:
         wrapped = box.wrap(positions)
-        images = np.rint((positions - wrapped) / box.lengths).astype(np.int32)
-        return wrapped, images
+        shift = np.rint((positions - wrapped) / box.lengths)
+        return wrapped, _integers(shift, "implied image flag", where, np.int32)
     if all(c in columns for c in IMAGE_COLUMNS):
         flags = table[:, [columns.index(c) for c in IMAGE_COLUMNS]]
-        return positions, flags.astype(np.int32)
+        return positions, _integers(flags, "image flag", where, np.int32)
     return positions, topology.make_whole(positions, box)
 
 

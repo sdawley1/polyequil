@@ -652,6 +652,12 @@ version and date.
 
 ### Fixed
 
+- D-102: the LAMMPS readers (`read_data`, `iter_dump`, `dump_images_source`,
+  `read_log`, and `io.atomistic`, which shares them) raise `FormatError`
+  naming the file for a position that is not finite, an image flag, atom
+  type, bond or angle atom or log step that is not an integer (cast silently
+  before: an image flag of 0.5 was read as 0), Atoms rows of a width the
+  style does not have, and bytes that are not UTF-8 (WP4, #PR).
 - D-098, D-234: `chain_statistics` (for chains of three beads or more) and
   `bond_order_tensor` of `polyequil.melts.cell.build_melt` raise
   `ValidationError` naming a zero-length bond, instead of returning a NaN

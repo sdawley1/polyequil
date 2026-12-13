@@ -1043,7 +1043,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-102 — the LAMMPS readers still let other malformed inputs through as bare errors or silent casts
 - **Found:** 2026-12-12, in the software review of the P1 open-defect fixes (WP4 open defects, P1); not fixed there
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/io/lammps.py (`_frame_coordinates`, `read_data`, `_index_rows`, `read_log`), and `io.atomistic`, which shares them
 - **Symptom:** none of these give a FormatError naming the file (AGENTS.md rule 5):
   - a position `nan` (dump or data file without images): `AssertionError: image reconstruction stayed finite` from `make_whole`, an assert tripped by user input; `inf` gives a RuntimeWarning, then the same;
@@ -1052,8 +1052,8 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
   - non-UTF-8 bytes in a dump, data or log file: UnicodeDecodeError.
 - **Repro:** `read_data` of a data file without image flags whose first atom row has x = `nan` raises AssertionError; an image column `0.5` in a dump is read as image 0.
 - **Impact:** malformed files only; a silently truncated image flag would put a bead one box away in `unwrapped()` (a wrong number); the rest are unnamed failures.
-- **Regression test:** none yet
-- **Fix:** pending (validate positions finite and image/index columns integral before casting; check the Atoms row width against the style; open text files with an explicit encoding and turn UnicodeDecodeError into FormatError)
+- **Regression test:** tests/test_lammps.py::test_regression_D102_malformed_data_files_are_format_errors (nan and inf positions with and without images, image flags 0.5, nan and 1e30, an atom type 1.5, a bond atom nan, an angle atom 2.5, Atoms rows of 2, 5 and 8 columns), `test_regression_D102_malformed_dump_rows_are_format_errors` (nan and -inf positions, an unwrapped 1e30 whose image is beyond int32, image flags 0.5, nan and 1e30), `test_regression_D102_log_step_that_is_no_integer_is_a_format_error`, `test_regression_D102_non_utf8_bytes_are_format_errors` (data, dump, log, `dump_images_source`); the property tests `test_any_image_flag_that_is_no_int32_is_a_format_error` (the repro, image 0.5, pinned by `@example`) and `test_any_non_finite_position_in_a_data_file_is_a_format_error` (the repro, x = nan without images, pinned by `@example`); tests/test_atomistic.py::test_regression_D102_malformed_atomistic_lammps_files_are_format_errors (the shared readers through `convert_lammps_atomistic`)
+- **Fix:** new helpers in io/lammps.py, shared with io.atomistic: `_read_text` and `_readline` open text as UTF-8 and turn UnicodeDecodeError into FormatError naming the file (and the frame; the decoder reads ahead, so the bad bytes may lie in a later frame); `_first_atoms_columns` is the one scan for the first `ITEM: ATOMS` line (dump_images_source and its atomistic copy); `_finite_positions` names the first atom whose position is not finite; `_integers` casts image flags (int32, stored or implied by an unwrapped position), atom types, bond and angle atoms, Masses types and log steps (int64) only when every value is a finite integer in range, else names the value and row; `_atom_columns` accepts only the style's width with or without three image flags. Valid files read as before.
 
 ## D-105 — tests.conftest.make_set cannot make a Kremer-Grest set
 - **Found:** 2026-12-12, while writing the `@lammps` test of polyequil-power-analysis (WP7, P2)
