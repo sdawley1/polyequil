@@ -479,7 +479,7 @@ def _first_atoms_columns(path: str | Path) -> list[str]:
 def _finite_positions(
     positions: NDArray[np.float64], where: str
 ) -> NDArray[np.float64]:
-    """Return id-sorted positions, or name the first atom that is not finite."""
+    """Return the positions, or name the first row that is not finite."""
     bad = ~np.all(np.isfinite(positions), axis=1)
     if np.any(bad):
         k = int(np.flatnonzero(bad)[0])

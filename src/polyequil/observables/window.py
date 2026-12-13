@@ -69,7 +69,9 @@ def window_mean(
         every frame (fixed by topology or geometry, such as shell counts)
         and drop the others, which describe one frame only (such as the pair
         counts of ``pair_correlation``, D-010); ``frame_dependent`` names the
-        dropped entries (a sorted tuple) and ``frame_count`` the frames.
+        dropped entries (a sorted tuple) and ``frame_count`` the frames;
+        these two overwrite any entries of the same name the observable
+        returns.
 
     Raises
     ------

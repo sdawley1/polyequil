@@ -3,6 +3,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from polyequil.box import Box
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.execution import ExecutionPolicy
@@ -11,8 +12,9 @@ from polyequil.observables.structure import structure_factor
 from polyequil.observables.window import window_mean
 from polyequil.results import ObservableResult
 from polyequil.topology import linear_chains
-from polyequil.trajectory import Trajectory, WindowData
+from polyequil.trajectory import Trajectory
 from tests import observable_fixtures as fx
+from tests.conftest import window_from_unwrapped
 
 
 def test_window_mean_equals_a_hand_loop(ex_files):
@@ -82,19 +84,19 @@ def _tagged(config, *, threads=1, tags):
     )
 
 
-def _window(n_frames):
-    rod = np.array([[0.0, 0, 0], [1, 0, 0]])
-    return WindowData(
-        topology=linear_chains([2]),
-        steps=np.arange(n_frames),
-        times=np.arange(n_frames, dtype=np.float64),
-        box_lo=np.zeros((n_frames, 3)),
-        box_hi=np.full((n_frames, 3), 10.0),
-        positions=np.stack([rod] * n_frames),
-        images=np.zeros((n_frames, 2, 3), dtype=np.int32),
-        velocities=None,
-        images_source="dump",
+def _keyed(config, *, threads=1, keys):
+    """A frame observable whose auxiliary has the keys ``keys[step]``."""
+    return ObservableResult(
+        values=0.0,
+        convention={"quantity": "zero"},
+        auxiliary={key: 0 for key in keys[config.step]},
     )
+
+
+def _window(n_frames):
+    rod = np.array([[[0.0, 0, 0], [1, 0, 0]]] * n_frames)
+    box = Box(lo=[0.0] * 3, lengths=[10.0] * 3)
+    return window_from_unwrapped(rod, linear_chains([2]), box, np.arange(n_frames))
 
 
 @given(st.lists(st.integers(0, 3), min_size=1, max_size=6))
@@ -109,3 +111,14 @@ def test_window_keeps_auxiliary_data_only_where_every_frame_agrees(tags):
     else:
         assert "tag" not in got.auxiliary
         assert got.auxiliary["frame_dependent"] == ("tag",)
+
+
+@given(st.lists(st.sets(st.sampled_from("abc")), min_size=1, max_size=4))
+@example(keys=[{"c", "a", "b"}, {"a"}])  # D-010: keys missing in a frame
+def test_window_names_every_key_missing_from_some_frame_sorted(keys):
+    got = window_mean(_window(len(keys)), frame_observable=_keyed, keys=keys)
+    everywhere = set.intersection(*keys)
+    assert got.auxiliary["frame_dependent"] == tuple(
+        sorted(set.union(*keys) - everywhere)
+    )
+    assert set(got.auxiliary) == everywhere | {"frame_count", "frame_dependent"}

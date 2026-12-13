@@ -469,8 +469,18 @@ def test_regression_D102_malformed_dump_rows_are_format_errors(
 @given(
     st.integers(0, TOPOLOGY.n_beads - 1),
     st.integers(3, 5),
-    st.floats(allow_nan=True, allow_infinity=True).filter(
-        lambda v: not (np.isfinite(v) and v == round(v) and abs(v) < 2**31)
+    st.one_of(
+        st.sampled_from([np.nan, np.inf, -np.inf]),
+        st.builds(
+            lambda v, sign: sign * v,
+            st.floats(min_value=2.0**31, max_value=1e300),
+            st.sampled_from([1.0, -1.0]),
+        ),
+        st.builds(
+            lambda n, f: n + f,
+            st.integers(-(2**20), 2**20),
+            st.floats(min_value=0.01, max_value=0.99),
+        ),
     ),
 )
 @example(row=0, column=3, value=0.5)  # D-102 repro: read as image 0
