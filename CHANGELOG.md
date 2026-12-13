@@ -12,12 +12,16 @@ version and date.
 
 - `polyequil.orientational_susceptibility.chain_length` and the command
   `polyequil-chi-extrapolate` (prototype): chi(N) extrapolated from run sets
-  of several chain lengths, chi_inf + a/N by default, a weighted fit whose
-  errors are multiplied by max(1, sqrt(chi2/dof)); the forms 1/N + 1/N^2,
-  1/sqrt(N) and constant are always fitted and their spread reported beside
-  the error; p < 0.01 is flagged `inconsistent` and a fit through two chain
-  lengths `unchecked: dof = 0`. The result is an `Estimate` for
-  `orientational_index`; the defaults are provisional
+  of several chain lengths, chi_inf + a/M by default in M = N - n_s segments
+  per chain, a weighted fit (1/se^2 or `--weights pooled`) whose errors are
+  multiplied by max(1, sqrt(chi2/dof)); the forms 1/N + 1/N^2, 1/sqrt(N) and
+  constant are always fitted. The status is `inconsistent`, `unchecked`,
+  `form-limited` (a form the data do not reject differs by more than two
+  errors) or `consistent`; the spread over the forms not rejected is reported
+  beside the error, or added with `chi(systematic=True)`. Each set's parents,
+  density, run options and own checks are recorded and warned on;
+  Kremer-Grest sets must share their density; `--out` is never inside a set
+  and replaces a file only with `--force`. The defaults are provisional
   (`conventions.CHI_CHAIN_LENGTH`) (WP7, #PR).
 - `polyequil.reference`: the registry of reference trajectory sets
   (`REFERENCE_SETS`: files with SHA-256 and size, and the system's metadata,

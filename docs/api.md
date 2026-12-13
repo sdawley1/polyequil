@@ -283,14 +283,19 @@ polyequil-hsu-kremer --kappa 1.5 --history stepwise --temperature 0.5 \
 The command `polyequil-chi-extrapolate` reads the `chi.json` that
 `polyequil-chi` wrote in run sets differing only in chain length, and
 extrapolates chi to a target N (a prototype; its defaults are provisional).
-In Python the extrapolated chi is an `Estimate` for `orientational_index`:
+In Python, read the status first, then take chi as an `Estimate` for
+`orientational_index`. The target is the N of the melt being diagnosed (500
+here), and the error of that chi is common to every melt of that N, so it
+does not count as independent between them. `chi(systematic=True)` adds the
+spread over the forms the data do not reject:
 
 ```python
 from polyequil.indices import Estimate, orientational_index
 from polyequil.orientational_susceptibility.chain_length import chi_extrapolation
 
-result = chi_extrapolation([10, 20, 40], Estimate([0.20, 0.25, 0.275], 0.01), target_n=500)
-x_q = orientational_index(sq0, temperature=1.0, chi=result.fit.chi_target)
+result = chi_extrapolation(lengths, Estimate(chis, errors), target_n=500, segment_bonds=1)
+print(result.status, result.warnings)  # consistent, form-limited, unchecked, inconsistent
+x_q = orientational_index(sq0, temperature=1.0, chi=result.chi(systematic=True))
 ```
 
 ```{eval-rst}
