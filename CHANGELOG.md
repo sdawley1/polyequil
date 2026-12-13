@@ -451,6 +451,23 @@ version and date.
   parents' productions is not built (D-165); worker processes outlive a
   SIGTERM of `--jobs` (D-169, open) (WP9, #51).
 
+- `polyequil-power-analyse --parents-from DIR --parent-window T_EQ T1`
+  (`analyse(..., parents_from=, parent_window=)`) and
+  `polyequil.power_analysis.parents` (`open_parents`,
+  `parent_window_times`, `check_parent_window`): R_g^2, the MSID at N - 1,
+  q_aa and the centred S_Q(0) take tau_int, sigma and the model from the
+  parent productions of the set over [t_eq, t1], which the 500 tau
+  continuation cannot resolve at N = 50. Each parent's production is
+  matched by root_seed, the SHA-256 of its final.restart, its timestep and
+  its chains; its text dump is converted into a temporary directory, never
+  into the set; the window's frames must be uniformly spaced (the slow
+  part of the two-rate grid; a mixed window is refused, naming where the
+  uniform part starts); t_eq is never assumed. power.json records
+  `parents` (window, grid, dumps, restart SHA-256s) and each diagnostic's
+  `tau_source`, with the continuation's own tau_int under `dense`
+  (`conventions.POWER_ANALYSIS_PARENTS`, `melts.runset.DUMP`). Fixes D-165
+  (WP9, #PR).
+
 ### Changed
 
 - The API reference documents `polyequil.isothermal_compressibility` and
