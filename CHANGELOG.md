@@ -21,7 +21,7 @@ version and date.
   refuses a device backend outside serial execution. CI drives the device
   path with a NumPy stand-in that refuses host arrays like CuPy; the
   `gpu`-marked CPU/GPU agreement tests run by hand, and the tolerance
-  `GPU_TOLERANCE` is not yet measured on a device (D-260) (WP6, #PR).
+  `GPU_TOLERANCE` is not yet measured on a device (D-260) (WP6, #67).
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
   from the same fit over an early window [T0, T1) of the same logs
   (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
@@ -729,7 +729,7 @@ version and date.
 ### Fixed
 
 - D-261: `collective_amplitudes` returns the empty (0, c) sum for no modes
-  instead of raising NumPy's ValueError (WP6, #PR).
+  instead of raising NumPy's ValueError (WP6, #67).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).
