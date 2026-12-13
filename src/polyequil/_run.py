@@ -16,6 +16,15 @@ the refusal of a non-finite number in a JSON record read (check_finite). A
 command's options are checked by another module through usage_errors.
 Each piece is defined here once; a command imports the ones it needs.
 
+The four commands that run LAMMPS for a run set (polyequil-chi,
+polyequil-kappa-t, polyequil-power-analysis, polyequil-artifacts) also share
+how a run is started and judged: the LAMMPS program made absolute
+(absolute_command), the run started in its directory with its exit status
+recorded (run_lammps), one rule for a finished run (finished_run), the
+comparison of a finished run's record with the plan (reuse_mismatch), the
+replacement of a converted file through a temporary one (replace_atomically),
+and the stop of every running LAMMPS on SIGTERM (stop_on_sigterm).
+
 Andrea Aude
 12/2026
 """
@@ -32,7 +41,11 @@ import json
 import math
 import os
 import shlex
+import shutil
+import signal
 import subprocess
+import sys
+import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -57,6 +70,42 @@ SEED_STAGE = (
     "with a switch-on; first uint32 mod MAX_SEED, plus 1"
 )
 LOCK = ".lock"  # in an output directory: the file output_lock holds
+LOG = "log.lammps"  # a run's log, in its directory
+LOG_TAIL = 500  # bytes at the end of a log that hold LAMMPS's closing line
+CLOSING_LINE = b"Total wall time"  # LAMMPS's last line, written at a normal exit
+EXIT_STATUS = "exit_status"  # in a run's record: None while LAMMPS runs
+STATUS = "status.json"  # the record of a run whose command keeps no other
+
+# ============================================================
+# PROCESS STATE
+# ============================================================
+
+
+class _Children:
+    """The LAMMPS processes run_lammps started, and whether SIGTERM came."""
+
+    def __init__(self) -> None:
+        self.guard = threading.RLock()  # the handler may run while it is held
+        self.running: set[subprocess.Popen[bytes]] = set()
+        self.stopping = False
+
+
+_CHILDREN = _Children()
+
+
+def _on_sigterm(signum: int, _frame: object) -> None:
+    """Terminate the running LAMMPS processes, start none, and exit 128 + signum."""
+    with _CHILDREN.guard:
+        _CHILDREN.stopping = True
+        for child in _CHILDREN.running:
+            child.terminate()
+    print(
+        f"stopping on signal {signum}: the running LAMMPS runs were terminated",
+        file=sys.stderr,
+        flush=True,
+    )
+    raise SystemExit(128 + signum)
+
 
 # ============================================================
 # PUBLIC API
@@ -464,6 +513,249 @@ def lammps_command(
     for name, value in variables.items():
         command += ["-var", name, str(value)]
     return command
+
+
+def absolute_command(lammps: str) -> str:
+    """Return a LAMMPS command whose program, if it has a directory part, is absolute.
+
+    Every run starts in its own directory, so a relative program such as
+    ``./lmp`` would not be found there (D-107). A bare name is left to PATH,
+    as a shell would.
+
+    Parameters
+    ----------
+    lammps : str
+        The LAMMPS command (--lammps), split as a shell would.
+
+    Returns
+    -------
+    str
+        The same command, its first word resolved if it has a directory part.
+
+    Raises
+    ------
+    ValidationError
+        If the command is empty or its program is not found.
+
+    Examples
+    --------
+    >>> absolute_command("sh -c true")
+    'sh -c true'
+    """
+    words = shlex.split(lammps)
+    found = shutil.which(words[0]) if words else None
+    if found is None:
+        raise ValidationError(f"LAMMPS not found: {lammps!r} (set --lammps)")
+    if os.sep in words[0]:
+        words[0] = str(Path(found).resolve())
+    return shlex.join(words)
+
+
+def finished_run(
+    run: Path,
+    record: str = STATUS,
+    *,
+    outputs: Sequence[str] = (),
+    status_required: bool = False,
+) -> bool:
+    """Return whether LAMMPS finished a run: the one rule of the four commands.
+
+    A run is finished when its log ends with LAMMPS's closing line (read
+    from the last LOG_TAIL bytes, so a log that is not UTF-8 is judged, not
+    raised on; D-241), every file of ``outputs`` is there and not empty, and
+    its record holds exit status 0 (D-112, D-240). A record that says None
+    (LAMMPS started and its end was not seen) or another status is not
+    finished. A record without the key belongs to a run made before the
+    status was kept; it counts as finished unless ``status_required``.
+
+    Parameters
+    ----------
+    run : Path
+        The run's directory.
+    record : str, optional
+        The JSON file in it that run_lammps writes the status to.
+    outputs : Sequence[str], optional
+        Files the run writes last, e.g. final.restart.
+    status_required : bool, optional
+        Refuse a run whose record holds no status.
+
+    Returns
+    -------
+    bool
+        Whether the run can be analysed.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     _ = (Path(tmp) / LOG).write_text("Total wall time: 0:00:01")
+    ...     write_json(Path(tmp) / STATUS, {EXIT_STATUS: 3})
+    ...     finished_run(Path(tmp))
+    False
+    """
+    log = run / LOG
+    if not log.is_file():
+        return False
+    for name in outputs:
+        path = run / name
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+    recorded = read_json(run / record) or {}
+    if recorded.get(EXIT_STATUS, None if status_required else 0) != 0:
+        return False
+    with log.open("rb") as stream:
+        stream.seek(max(0, log.stat().st_size - LOG_TAIL))
+        return CLOSING_LINE in stream.read()
+
+
+def run_lammps(run: Path, command: list[str], record: str = STATUS) -> int | None:
+    """Run one LAMMPS command in a run's directory; record its exit status.
+
+    The record (made if missing; its other keys are kept) says None from
+    just before LAMMPS starts, and the exit status once it ended, so that a
+    run whose end was not seen, its driver killed, is never finished. A
+    failure to start, or an exit status other than 0, is reported on
+    stderr, naming the run. Under :func:`stop_on_sigterm`, once SIGTERM has
+    come nothing more is started.
+
+    Parameters
+    ----------
+    run : Path
+        The run's directory; made if missing.
+    command : list[str]
+        The LAMMPS command (lammps_command).
+    record : str, optional
+        The JSON file in ``run`` to record the status in.
+
+    Returns
+    -------
+    int | None
+        The exit status, or None if LAMMPS was not started.
+
+    Examples
+    --------
+    >>> import sys, tempfile
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     status = run_lammps(Path(tmp), [sys.executable, "-c", "pass"])
+    ...     status, read_json(Path(tmp) / STATUS)
+    (0, {'exit_status': 0})
+    """
+    run.mkdir(parents=True, exist_ok=True)
+    with _CHILDREN.guard:
+        if _CHILDREN.stopping:
+            return None
+        write_json(run / record, (read_json(run / record) or {}) | {EXIT_STATUS: None})
+        try:
+            child = subprocess.Popen(command, cwd=run)
+        except OSError as exc:
+            print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
+            return None
+        _CHILDREN.running.add(child)
+    status = child.wait()
+    with _CHILDREN.guard:
+        _CHILDREN.running.discard(child)
+    write_json(run / record, (read_json(run / record) or {}) | {EXIT_STATUS: status})
+    if status != 0:
+        print(f"{run}: LAMMPS exited with status {status}", file=sys.stderr, flush=True)
+    return status
+
+
+@contextmanager
+def stop_on_sigterm() -> Iterator[None]:
+    """Stop the command on SIGTERM, terminating the LAMMPS runs it started.
+
+    SIGTERM is what SLURM sends before a time limit (``--signal``) and what
+    the study's job scripts pass on (D-125). Inside the block the signal
+    terminates every LAMMPS process started by :func:`run_lammps`, keeps any
+    other from starting, and raises SystemExit(128 + SIGTERM) in the main
+    thread; the threads that ran LAMMPS record each run's exit status, so
+    the next invocation runs them again. The handler before the block is
+    restored after it. Outside the main thread, where Python cannot handle
+    signals, the block runs with none.
+
+    Examples
+    --------
+    >>> with stop_on_sigterm():
+    ...     signal.getsignal(signal.SIGTERM) is _on_sigterm
+    True
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    with _CHILDREN.guard:
+        _CHILDREN.stopping = False
+    before = signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+        with _CHILDREN.guard:
+            _CHILDREN.stopping = False
+
+
+def reuse_mismatch(
+    run: Path, expected: Mapping[str, object], record: str = "seeds.json"
+) -> dict[str, Any]:
+    """Return the fields of a finished run's record that differ from the plan.
+
+    Parameters
+    ----------
+    run : Path
+        The run's directory.
+    expected : Mapping[str, object]
+        What the record must hold for the run to be reused.
+    record : str, optional
+        The JSON file in ``run``; a missing or unreadable one differs in
+        every field.
+
+    Returns
+    -------
+    dict[str, Any]
+        (recorded, expected) by field; empty if the run can be reused.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     write_json(Path(tmp) / "seeds.json", {"seed": 4, "dt": 0.01})
+    ...     reuse_mismatch(Path(tmp), {"seed": 5, "dt": 0.01})
+    {'seed': (4, 5)}
+    """
+    recorded = read_json(run / record) or {}
+    return {
+        key: (recorded.get(key), value)
+        for key, value in expected.items()
+        if recorded.get(key) != value
+    }
+
+
+def replace_atomically(target: Path, write: Callable[[Path], object]) -> None:
+    """Make ``target`` by writing a temporary file beside it, then renaming it.
+
+    ``write`` writes (and may check) the temporary file; whatever happens,
+    no temporary file is left, and ``target`` appears only complete.
+
+    Parameters
+    ----------
+    target : Path
+        The file to make.
+    write : Callable[[Path], object]
+        Writes the file it is given; may raise.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     replace_atomically(Path(tmp) / "a.h5", lambda p: p.write_text("x"))
+    ...     sorted(p.name for p in Path(tmp).iterdir())
+    ['a.h5']
+    """
+    temporary = target.with_name(target.name + ".tmp")
+    try:
+        write(temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def record_options(
