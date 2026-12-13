@@ -98,13 +98,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-010 — window_mean keeps the first frame's auxiliary data, which is wrong for per-frame counts
 - **Found:** 2026-12-03, while reviewing WP4 (`pair_correlation`)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/observables/window.py (`window_mean`, `auxiliary={**reference.auxiliary, ...}`)
 - **Symptom:** the averaged result carries the auxiliary data of the window's first frame. That is harmless when the auxiliary data are fixed by topology or geometry (`msid` pair counts, `structure_factor` shell counts) but not for `pair_correlation`, whose `pair_counts` change from frame to frame.
 - **Repro:** for a 3-frame window of a KG run (19800–20000 τ, `kg_N50_k0_rep000.h5`), `window_mean(window, frame_observable=pair_correlation, r_max=9.0, n_bins=450).auxiliary["pair_counts"]` equals frame 0's counts, while the three frames' counts differ.
 - **Impact:** auxiliary data only; the averaged g(r) values are correct. A caller reading `pair_counts` from a window result gets one frame's counts, not the window's.
-- **Regression test:** none yet.
-- **Fix:** — (options: sum or drop auxiliary arrays that differ between frames; changes `window_mean`, so for the maintainer)
+- **Regression test:** tests/test_window.py::test_regression_D010_frame_dependent_auxiliary_data_are_not_one_frames (pair_correlation over a two-frame window of trajectories/ex, whose frames' pair counts differ; nearby edge: structure_factor keeps its shell counts) and the property test `test_window_keeps_auxiliary_data_only_where_every_frame_agrees` (any sequence of per-frame tags; frame 0 differing from the rest pinned by `@example(tags=[5, 7, 7])`)
+- **Fix:** `window_mean` keeps an auxiliary entry only when it is equal (`metadata_equal`) in every frame, drops the others (and any entry some frame lacks), and names the dropped ones in a new `auxiliary["frame_dependent"]`, a sorted tuple (empty when nothing is dropped). Dropping rather than summing, because the auxiliary data are documented as never averaged and not every per-frame entry is a count (`bond_angle_distribution`'s `mean_cos` is a mean). No signature changes; the result's auxiliary contents change (a windowed `pair_correlation` no longer has `pair_counts`, every window result gains `frame_dependent`), so flagged for maintainer sign-off. The `pair_correlation` docstring says so.
 
 ## D-011 — pair_correlation invariance test assumes distances are bit-identical under an axis permutation
 - **Found:** 2026-12-08, while working on WP7 (`polyequil.kg`); unrelated to it

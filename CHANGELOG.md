@@ -652,6 +652,11 @@ version and date.
 
 ### Fixed
 
+- D-010: `window_mean` no longer passes off the first frame's auxiliary data
+  as the window's: an entry that differs between frames (the pair counts of
+  `pair_correlation`) is dropped and named in the new
+  `auxiliary["frame_dependent"]`; entries equal in every frame (shell
+  counts, msid pair counts) are kept (WP4, #PR).
 - D-233: `msd` and `end_to_end_autocorrelation` refuse a window whose pair
   time differences (not only its frame spacings) lie within twice the lag
   tolerance of each other, instead of counting a pair of one lag at its
