@@ -2061,6 +2061,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** hand-written pytest command lines only; the default run (`uv run pytest`, testpaths) and CI are not affected. No result is wrong.
 - **Regression test:** none yet
 - **Fix:** none yet. Workaround: put README.md and src/ paths after the tests/ files.
+
 ## D-341 — the standard error of the centred S_Q(0) is low by sqrt((M - 2) / (M - 1)), and zero at M = 2
 - **Found:** 2026-12-13, Stage 2 science review (C1), confirmed while working on WP15
 - **Status:** fixed
