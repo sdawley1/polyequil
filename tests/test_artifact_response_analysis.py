@@ -1,6 +1,7 @@
 import functools
 import json
 import math
+import pickle
 import re
 import shutil
 from types import SimpleNamespace
@@ -15,8 +16,10 @@ from scipy.stats import ttest_rel
 
 from polyequil.artifact_response import analysis
 from polyequil.artifact_response.analysis import (
+    VectorDetection,
     _check_grid,
     _diagnostic_report,
+    _g_r_pair_counts,
     _mean_order_squared,
     _mean_order_squared_error,
     _score_diagnostic,
@@ -24,23 +27,29 @@ from polyequil.artifact_response.analysis import (
     analyse,
     main_analyse,
     paired_detection,
+    paired_vector_detection,
 )
-from polyequil.conventions import DETECTION_Z
+from polyequil.box import Box
+from polyequil.conventions import ARTIFACT_G_R_MIN_PAIRS, DETECTION_Z, VECTOR_RULES
 from polyequil.errors import EnsembleError, FormatError, ValidationError
 from polyequil.indices import paired_estimate
 from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.observables import (
     msid,
     order_tensor,
+    pair_correlation,
     radius_of_gyration,
     small_k_limit,
     structure_factor,
 )
+from polyequil.topology import linear_chains
 from polyequil.trajectory import Trajectory
 from tests.conftest import (
     centred_contributions,
+    correlated_noise,
     frame_from_unwrapped,
     planted_branches,
+    random_walk_frame,
     shared_chi_indices,
     write_artifact_set,
     write_trajectory,
@@ -1196,6 +1205,67 @@ def test_g_r_with_sign_flip_is_the_rule_of_the_report(stretched_set, monkeypatch
     assert entry["vector"]["rule"] == "sign_flip" and "sign_flip" not in entry["vector"]
     assert report["options"]["vector_rule"] == "sign_flip"
     assert [star["value"] for star in entry["lambda_star"]] == [0.05, 0.05]
+    assert entry["vector"]["level"] == 1 / 512  # floor(0.0027 x 512) / 512
+    default = analyse(stretched_set, windows=WINDOWS, k_fit=K_FIT, g_r=G_R)
+    beside = default["operators"]["align"]["diagnostics"]["g_r"]["vector"]
+    assert entry["critical"] == beside["sign_flip"]["critical"]  # the rule used
+    assert entry["critical"][0] != entry["critical"][1]  # each branch's own null
+    assert beside["sign_flip"]["level"] == 1 / 512
+
+
+def test_g_r_is_scored_at_the_z_given(stretched_set, monkeypatch):
+    monkeypatch.setattr(analysis, "ARTIFACT_G_R_MIN_PAIRS", 1.0)
+    report = analyse(stretched_set, windows=WINDOWS, k_fit=K_FIT, z=2.0, g_r=G_R)
+    entry = report["operators"]["align"]["diagnostics"]["g_r"]
+    alpha = math.erfc(2.0 / math.sqrt(2.0))
+    family = entry["vector"]["family"]
+    assert entry["alpha"] == alpha and entry["vector"]["level"] == alpha
+    assert entry["critical"][0][0] == student_t.isf(alpha / (2 * family), 9)
+    assert entry["vector"]["scalar_critical"] == student_t.isf(alpha / 2, 9)
+    assert entry["vector"]["sign_flip"]["level"] == math.floor(alpha * 512) / 512
+    detectable = np.array(entry["vector"]["smallest_detectable_difference"])
+    expected = np.array(entry["critical"])[..., None] * entry["difference"]["error"]
+    np.testing.assert_allclose(detectable, expected, rtol=1e-15)
+
+
+def _pairs_by_loop(frame, r_max, n_bins):
+    """Unordered pairs per bin at minimum-image distances, from scratch."""
+    x, lengths = frame.positions, frame.box.lengths
+    counts = np.zeros(n_bins)
+    for i in range(x.shape[0]):
+        d = x[i + 1 :] - x[i]
+        d -= lengths * np.round(d / lengths)
+        r = np.sqrt(np.sum(d * d, axis=1))
+        counts += np.histogram(r[r < r_max], bins=n_bins, range=(0.0, r_max))[0]
+    return counts
+
+
+@given(st.integers(0, 2**32 - 1), st.integers(1, 12), st.floats(1.0, 2.9))
+@example(0, 10, 2.5)
+def test_g_r_pair_counts_invert_the_normalization_of_pair_correlation(
+    seed, n_bins, r_max
+):
+    """The mask's pair count from g(r), against a histogram of the frame."""
+    box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
+    frame = random_walk_frame(linear_chains([6] * 5), box, np.random.default_rng(seed))
+    g = pair_correlation(frame, r_max=r_max, n_bins=n_bins).values
+    counts = _g_r_pair_counts(np.stack([[g, g]]), (r_max, n_bins), (6.0, 7.0, 8.0), 30)
+    np.testing.assert_allclose(
+        counts, _pairs_by_loop(frame, r_max, n_bins), rtol=1e-9, atol=1e-9
+    )
+
+
+def test_g_r_is_scored_with_the_real_threshold_on_a_denser_set(tmp_path):
+    """Thirty chains of six beads (16 110 pairs a frame) in the 6 x 7 x 8 box:
+    the three bins below 0.75 sigma hold under ARTIFACT_G_R_MIN_PAIRS pairs."""
+    out = tmp_path / "artifacts"
+    write_artifact_set(out, chains=30, levels=(("align", 0.05),), logs=False)
+    report = analyse(out, windows=WINDOWS, k_fit=K_FIT, g_r=G_R)
+    entry = report["operators"]["align"]["diagnostics"]["g_r"]
+    assert report["options"]["g_r"]["min_pairs"] == ARTIFACT_G_R_MIN_PAIRS == 100.0
+    assert entry["status"] == "scored"
+    assert entry["vector"]["excluded_bins"] == 3
+    assert entry["vector"]["r"] == [0.875, 1.125, 1.375, 1.625, 1.875, 2.125, 2.375]
 
 
 def test_g_r_is_not_scored_when_no_bin_has_enough_pairs(artifact_set):
@@ -1223,11 +1293,74 @@ def test_g_r_with_sign_flip_below_its_parents_is_not_scored(
     assert "align g_r: not scored" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("n_bins", ["10.7", "inf", "nan"])
+def test_regression_D221_analyse_cli_refuses_a_fractional_n_bins(
+    tmp_path, n_bins, capsys
+):
+    """D-221: int() truncated 10.7 to 10 bins, and inf or nan raised a raw
+    OverflowError or ValueError, before the check could refuse them."""
+    arguments = [str(tmp_path), "--window", "0.1", "0.2", "--k-fit", "1.5"]
+    with pytest.raises(SystemExit) as stop:
+        main_analyse([*arguments, "--g-r", "2.5", n_bins])
+    assert stop.value.code == 1
+    assert "n_bins" in capsys.readouterr().err
+    assert not (tmp_path / "detection.json").exists()
+
+
+@given(st.floats(0.0, 1e6).filter(lambda x: not x.is_integer()))
+@example(10.7)
+def test_analyse_cli_refuses_every_non_integral_n_bins(n_bins):
+    arguments = ["/nonexistent", "--window", "0.1", "0.2", "--k-fit", "1.5"]
+    with pytest.raises(SystemExit) as stop:
+        main_analyse([*arguments, "--g-r", "2.5", repr(n_bins)])
+    assert stop.value.code == 1
+
+
+def test_regression_D223_a_z_too_large_for_g_r_is_refused_first():
+    """D-223: at z = 38 the per-bin level is below the smallest normal float;
+    the analysis ran and then failed with an OverflowError."""
+    with pytest.raises(ValidationError, match="z = 38"):
+        analysis.check_analysis_options([(0.1, 0.2)], K_FIT, 2, 38.0, g_r=(2.5, 10))
+    analysis.check_analysis_options([(0.1, 0.2)], K_FIT, 2, 38.0)  # no g(r): as before
+
+
+def test_regression_D224_numpy_numbers_and_non_numbers_are_validated():
+    """D-224: NumPy scalars were refused as g_r, a non-numeric align_stretch
+    raised TypeError, and a string g_r was named as a bad r_max."""
+    axis = analysis.check_analysis_options(
+        [(0.1, 0.2)], K_FIT, 2, 3.0, g_r=(np.float64(2.5), np.int64(10))
+    )
+    assert axis.shape == (1, 2)
+    with pytest.raises(ValidationError, match="align_stretch"):
+        analysis.AnalysedSet((0.0, 1.0), 0.01, 6, 1, (6.0,) * 3, align_stretch="x")
+    with pytest.raises(ValidationError, match=r"g_r must be \(r_max, n_bins\)"):
+        analysis.check_analysis_options([(0.1, 0.2)], K_FIT, 2, 3.0, g_r="ab")
+
+
+@given(
+    st.floats(1e-3, 1e3),
+    st.integers(-2, 50),
+    st.sampled_from([(float, int), (np.float64, np.int64), (np.float32, np.int32)]),
+)
+@example(2.5, 10, (np.float64, np.int64))
+def test_g_r_options_are_judged_by_value_not_by_numeric_type(r_max, n_bins, types):
+    def accepted(g_r):
+        try:
+            analysis.check_analysis_options([(0.1, 0.2)], K_FIT, 2, 3.0, g_r=g_r)
+        except ValidationError:
+            return False
+        return True
+
+    as_type = (types[0](r_max), types[1](n_bins))
+    assert accepted(as_type) == accepted((float(as_type[0]), n_bins))
+
+
 @pytest.mark.parametrize(
     ("g_r", "rule", "match"),
     [
         ((2.9, 10), "bonferroni", "r_max"),  # above 6 exp(-0.1 / 2) / 2 = 2.85
         ((2.5, 0), "bonferroni", "n_bins"),
+        ((2.5, 10_001), "bonferroni", "n_bins"),  # above G_R_MAX_BINS
         ((2.5, True), "bonferroni", "n_bins"),
         ((2.5, 2.0), "bonferroni", "n_bins"),
         ((np.nan, 10), "bonferroni", "r_max"),
@@ -1274,3 +1407,103 @@ def test_r_max_is_refused_exactly_above_half_the_most_aligned_edge(
 def test_an_analysed_set_refuses_a_bad_stretch_or_axis(change, match):
     with pytest.raises(ValidationError, match=match):
         analysis.AnalysedSet((0.0, 1.0), 0.01, 6, 1, (6.0, 6.0, 6.0), **change)
+
+
+# ============================================================
+# paired_vector_detection
+# ============================================================
+
+
+@given(paired_branch_sets())
+@example(
+    {
+        "levels": np.array([[[1.0, 2.0, 3.0, 6.0]]]),
+        "base": np.zeros((1, 4)),
+        "control": np.array([[0.1, -0.1, 0.2, -0.2]]),
+        "amplitudes": np.array([0.5]),
+    }
+)
+def test_one_bin_reduces_to_the_scalar_paired_detection(case):
+    args = (case["levels"], case["base"], case["control"], case["amplitudes"])
+    scalar = paired_detection(*args)
+    vector = paired_vector_detection(
+        *(np.asarray(a)[..., None] for a in args[:3]), args[3]
+    )
+    assert isinstance(vector, VectorDetection)
+    assert (vector.family, vector.rule) == (1, "bonferroni")
+    np.testing.assert_array_equal(vector.detection.score, scalar.score)
+    np.testing.assert_allclose(vector.detection.critical, scalar.critical, rtol=1e-12)
+    np.testing.assert_array_equal(vector.detection.detected, scalar.detected)
+    np.testing.assert_array_equal(vector.detection.amplitudes, scalar.amplitudes)
+    np.testing.assert_array_equal(
+        vector.detection.lambda_star, scalar.lambda_star
+    )  # NaN compares equal in assert_array_equal
+    assert vector.detection.alpha == scalar.alpha
+    assert np.all(vector.peak_bin == 0)
+
+
+def test_paired_vector_detection_finds_the_planted_bin():
+    rng = np.random.default_rng(11)
+    parents, bins = 12, 8
+    base = correlated_noise(rng, (2, parents, bins), 0.5)
+    control = base + 0.3 * rng.standard_normal(base.shape)
+    levels = np.stack([base + 0.3 * rng.standard_normal(base.shape) for _ in range(2)])
+    levels[0, :, :, 5] += 2.0  # the larger level (0.2, first) moves bin 5
+    for rule in VECTOR_RULES:
+        result = paired_vector_detection(levels, base, control, [0.2, 0.1], rule=rule)
+        assert result.detection.amplitudes.tolist() == [0.0, 0.1, 0.2]
+        assert result.detection.lambda_star.tolist() == [0.2, 0.2]
+        assert result.peak_bin[2].tolist() == [5, 5]
+        assert result.detection.critical.shape == (3, 2)
+        assert not result.detection.false_positive.any()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "change", "match"),
+    [
+        ({"rule": "hotelling"}, None, "rule"),
+        ({"z": 0.0}, None, "z"),
+        ({"rule": "sign_flip"}, None, "M = 10"),
+        ({}, "flat", r"lambda = 0\.1.*bin 2"),
+        ({}, "repeat", "distinct"),
+        ({}, "2d", "shape"),
+    ],
+)
+def test_paired_vector_detection_refuses_bad_input(kwargs, change, match):
+    rng = np.random.default_rng(3)
+    base = rng.normal(size=(1, 4, 3))
+    control = base + rng.normal(size=base.shape)
+    levels = base[None] + rng.normal(size=(2, 1, 4, 3))
+    amplitudes = [0.1, 0.2]
+    if change == "flat":
+        levels[0, :, :, 2] = base[:, :, 2] + 1.0
+    elif change == "repeat":
+        amplitudes = [0.1, 0.1]
+    elif change == "2d":
+        levels, base, control = levels[..., 0], base[..., 0], control[..., 0]
+    with pytest.raises(ValidationError, match=match):
+        paired_vector_detection(levels, base, control, amplitudes, **kwargs)
+
+
+def test_vector_detection_is_validated_frozen_and_pickles():
+    rng = np.random.default_rng(12)
+    base = rng.normal(size=(2, 6, 4))
+    levels = base[None] + rng.normal(size=(1, 2, 6, 4))
+    result = paired_vector_detection(
+        levels, base, base + rng.normal(size=base.shape), [0.1]
+    )
+    assert not result.peak_bin.flags.writeable
+    assert pickle.loads(pickle.dumps(result)) == result
+    assert result != VectorDetection(result.detection, result.peak_bin, 4, "sign_flip")
+    for change, match in (
+        ({"peak_bin": np.zeros((3, 2), dtype=int)}, "peak_bin"),
+        ({"peak_bin": np.full((2, 2), 4)}, "peak_bin"),
+        ({"family": 0}, "family"),
+        ({"family": True}, "family"),
+        ({"rule": "nonsense"}, "rule"),
+        ({"detection": "x"}, "detection"),
+    ):
+        fields = {"detection": result.detection, "peak_bin": result.peak_bin,
+                  "family": 4, "rule": "bonferroni"} | change  # fmt: skip
+        with pytest.raises(ValidationError, match=match):
+            VectorDetection(**fields)

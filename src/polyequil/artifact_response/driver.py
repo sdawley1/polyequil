@@ -188,6 +188,7 @@ from polyequil.artifact_response.estimate import (
     amplitude_measure,
     retained_amplitude,
 )
+from polyequil.artifact_response.vector import sign_flip_min_parents
 from polyequil.artifacts import align, stiffen
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
@@ -203,6 +204,7 @@ from polyequil.conventions import (
     ARTIFACT_SHORT_SEPARATION,
     DETECTION_Z,
     RETAINED_AMPLITUDE,
+    SIGN_FLIP_MAX_PARENTS,
     VECTOR_RULE,
 )
 from polyequil.errors import FormatError, PolyequilError, ValidationError
@@ -1082,6 +1084,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
             options["z"], analysed=analysed, g_r=options["g_r"],
             vector_rule=options["vector_rule"],
         )  # fmt: skip
+        _check_sign_flip(options, len(found))
     options = {
         "amplitudes": a.amplitudes, "axis": a.axis, "cap_speed": a.cap_speed,
         "capped_time": a.capped_time, "free_time": a.free_time,
@@ -1144,6 +1147,23 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
         _print_report(set_dir, record)
         if a.analysis is not None:  # analyse reads the manifest just written
             _analyse(set_dir, out, a.analysis)
+
+
+def _check_sign_flip(options: Mapping[str, Any], parents: int) -> None:
+    """Refuse g(r) by sign_flip before any run when the set has too few parents.
+
+    analyse would report g(r) as not scored after every run; the plan
+    already knows M and z.
+    """
+    if options["g_r"] is None or options["vector_rule"] != "sign_flip":
+        return
+    least = sign_flip_min_parents(math.erfc(options["z"] / math.sqrt(2.0)))
+    if not least <= parents <= SIGN_FLIP_MAX_PARENTS:
+        raise ValidationError(
+            f"--vector-rule sign_flip needs M = {least} to {SIGN_FLIP_MAX_PARENTS} "
+            f"parents at z = {options['z']:g}, and the set has M = {parents}; "
+            "use bonferroni"
+        )
 
 
 def _record_options(out: Path, options: dict[str, Any]) -> None:

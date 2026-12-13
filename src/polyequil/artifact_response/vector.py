@@ -11,7 +11,10 @@ two-sided Student t quantile at alpha / B, holds for any dependence between
 bins and any M >= 2, and is conservative when bins are correlated.
 :func:`sign_flip_critical` enumerates the 2^(M - 1) sign patterns of whole
 parents (under the null each parent's difference vector is symmetric about
-zero), which is exact for any dependence but needs 2^(M - 1) >= 1 / alpha.
+zero), which is exact for any dependence but needs 2^(M - 1) >= 1 / alpha
+and attains the level ``floor(alpha n) / n`` (:func:`sign_flip_level`). On
+synthetic data it gains power over Bonferroni only when many bins move
+together; for a change in one bin the two agree.
 
 The sign-flip null uses that a flip leaves each bin's sum of squares
 unchanged: with ``U = D / sqrt(sum_i D_ib^2)`` and ``s = signs @ U``,
@@ -34,17 +37,20 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.stats import t as student_t
 
 # ----- local -----
+from polyequil.conventions import SIGN_FLIP_MAX_PARENTS
 from polyequil.errors import ValidationError
 
 # ============================================================
 # CONSTANTS
 # ============================================================
 
-# Exact enumeration costs 2^(M - 1) patterns; above this a Monte Carlo
-# sample of flips would be needed, which this prototype does not build.
-SIGN_FLIP_MAX_PARENTS: int = 20
-SIGN_FLIP_CHUNK: int = 1 << 14  # sign patterns per matrix product
-VECTOR_RULES: tuple[str, ...] = ("bonferroni", "sign_flip")
+# Floats of each temporary of the enumeration (16 MB): a chunk holds
+# SIGN_FLIP_CHUNK_ELEMENTS // B sign patterns, at least one (D-222).
+SIGN_FLIP_CHUNK_ELEMENTS: int = 1 << 21
+# A null value within this relative distance of the observed score is the
+# same pattern value computed by another formula, so it counts as reaching it
+# (the conservative side): exact ties arise when a parent did not move (D-220).
+SIGN_FLIP_TIE_RTOL: float = 1e-12
 
 # ============================================================
 # TYPES
@@ -157,13 +163,35 @@ def sign_flip_min_parents(alpha: float) -> int:
     10
     """
     level = _alpha(alpha)
-    m = max(2, 1 + math.ceil(math.log2(1.0 / level)))
-    # the logarithm may round across an integer: settle on floor(alpha n) >= 1
-    if m > 2 and math.floor(level * 2.0 ** (m - 2)) >= 1:
+    # -log2, not log2(1 / alpha), which overflows below about 5.6e-309 (D-223)
+    m = max(2, 1 + math.ceil(-math.log2(level)))
+    # the logarithm may round across an integer: settle on floor(alpha n) >= 1;
+    # ldexp scales by a power of 2 exactly
+    if m > 2 and math.ldexp(level, m - 2) >= 1.0:
         m -= 1
-    if math.floor(level * 2.0 ** (m - 1)) < 1:
+    if math.ldexp(level, m - 1) < 1.0:
         m += 1
     return m
+
+
+def sign_flip_level(alpha: float, parents: int) -> float:
+    """Return the level the sign-flip rule attains, ``floor(alpha n) / n``.
+
+    With ``n = 2^(M - 1)`` sign patterns the test rejects when at most
+    ``k = floor(alpha n)`` of them reach the observed score, so its
+    false-positive probability is ``k / n <= alpha``: 0 below
+    :func:`sign_flip_min_parents`, 1/512 at M = 10 and z = 3, and close to
+    alpha only as M grows.
+
+    Examples
+    --------
+    >>> from polyequil.artifact_response.vector import sign_flip_level
+    >>> sign_flip_level(0.0027, 10) * 512
+    1.0
+    """
+    level = _alpha(alpha)
+    m = _count(parents, "parents", 2)
+    return math.floor(math.ldexp(level, m - 1)) / 2.0 ** (m - 1)
 
 
 def sign_flip_critical(differences: ArrayLike, alpha: float) -> FloatArray:
@@ -173,10 +201,12 @@ def sign_flip_critical(differences: ArrayLike, alpha: float) -> FloatArray:
     2^(M - 1), the identity included), gives a null value of
     ``T = max_b |t_b|``; the critical value is the (k + 1)-th largest, with
     ``k = floor(alpha n)``, so that ``T > critical`` exactly when at most k
-    patterns reach the observed T: a test at level ``k / n <= alpha`` for any
-    dependence between bins. The identity's value is the observed T of
-    :func:`max_abs_t` itself, so the observed score ties with its own entry
-    exactly.
+    patterns reach the observed T: a test at level ``k / n <= alpha``
+    (:func:`sign_flip_level`) for any dependence between bins. Every null
+    value within ``SIGN_FLIP_TIE_RTOL`` of the observed T of
+    :func:`max_abs_t`, the identity's among them, is set to it, so that the
+    identity and any pattern tying with it (a parent that did not move)
+    count as reaching it whatever the rounding (D-220).
 
     Parameters
     ----------
@@ -230,7 +260,10 @@ def sign_flip_critical(differences: ArrayLike, alpha: float) -> FloatArray:
     critical = np.empty(d.shape[0])
     for t in range(d.shape[0]):
         null = _null_scores(d[t])
-        null[0] = observed[t]  # the identity pattern is row 0
+        # the identity (row 0) and any pattern tying with it become the
+        # observed score itself, so each counts as reaching it
+        tie = np.abs(null - observed[t]) <= SIGN_FLIP_TIE_RTOL * observed[t]
+        null[tie] = observed[t]
         critical[t] = -np.partition(-null, k)[k]
     return critical
 
@@ -260,19 +293,30 @@ def _differences(differences: ArrayLike) -> FloatArray:
 
 def _null_scores(d: FloatArray) -> FloatArray:
     """Return max ``|t|`` of every sign pattern of one (M, B) slice, identity first."""
-    m = d.shape[0]
+    m, b = d.shape
     u = d / np.sqrt(np.sum(d * d, axis=0))
     n = 1 << (m - 1)
     out = np.empty(n)
     bits = np.arange(m - 1)
-    for start in range(0, n, SIGN_FLIP_CHUNK):  # at most 2^19 / 2^14 = 32 chunks
-        rows = np.arange(start, min(start + SIGN_FLIP_CHUNK, n))
+    # Two (rows, B) buffers, reused: memory is bounded by elements, whatever
+    # B (D-222); at most 2^19 chunks, one pattern each, when B is huge.
+    size = min(n, max(1, SIGN_FLIP_CHUNK_ELEMENTS // b))
+    s_buffer, q_buffer = np.empty((size, b)), np.empty((size, b))
+    for start in range(0, n, size):
+        rows = np.arange(start, min(start + size, n))
         signs = np.ones((rows.size, m))
         signs[:, 1:] = 1.0 - 2.0 * ((rows[:, None] >> bits) & 1)  # parent 0 fixed
-        s = signs @ u
-        # |s| <= sqrt(M) by Cauchy-Schwarz; equality needs zero spread
-        t = np.abs(s) * math.sqrt(m - 1) / np.sqrt(np.maximum(m - s * s, 1e-300))
-        out[rows] = t.max(axis=1)
+        s, q = s_buffer[: rows.size], q_buffer[: rows.size]
+        np.matmul(signs, u, out=s)
+        # |t| = |s| sqrt(M - 1) / sqrt(M - s^2); |s| <= sqrt(M) by
+        # Cauchy-Schwarz, equality needing zero spread
+        np.multiply(s, s, out=q)
+        np.subtract(m, q, out=q)
+        np.maximum(q, 1e-300, out=q)
+        np.sqrt(q, out=q)
+        np.abs(s, out=s)
+        np.divide(s, q, out=s)
+        out[rows] = s.max(axis=1) * math.sqrt(m - 1)
     return out
 
 
