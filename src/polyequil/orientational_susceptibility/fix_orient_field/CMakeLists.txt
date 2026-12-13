@@ -1,4 +1,6 @@
-# Builds fix orient/field as a LAMMPS plugin: orient_field_plugin.so.
+# Builds fix orient/field as a LAMMPS plugin: orient_field_plugin.so. Its
+# per-segment arithmetic is orient_kernel.cpp, which has no LAMMPS headers;
+# polyequil.orientational_susceptibility.native compiles that file alone.
 #
 #   cmake -S . -B build -D LAMMPS_HEADER_DIR=/path/to/lammps/src
 #   cmake --build build
@@ -31,7 +33,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-add_library(orient_field_plugin MODULE plugin.cpp fix_orient_field.cpp)
+add_library(orient_field_plugin MODULE plugin.cpp fix_orient_field.cpp orient_kernel.cpp)
 set_target_properties(orient_field_plugin PROPERTIES PREFIX "" SUFFIX ".so")
 target_include_directories(orient_field_plugin PRIVATE "${LAMMPS_HEADER_DIR}")
 string(TOUPPER "${LAMMPS_SIZES}" LAMMPS_SIZES_UPPER)
