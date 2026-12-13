@@ -131,6 +131,28 @@ def test_a_k_max_spelled_as_an_axis_shell_keeps_every_mode_of_it(length, n, spel
     )
 
 
+def test_regression_D331_a_huge_k_max_is_refused_before_allocating():
+    """D-331: the mode count overflowed int64 and went negative, so the guard
+    passed and the mode grid was allocated (an OOM kill on the CI runner)."""
+    box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
+    with pytest.raises(ValidationError, match="modes"):
+        reciprocal_shells(box, 1e6, include_zero=True)
+
+
+@given(
+    k_max=st.floats(1e3, 1e300, allow_nan=False, allow_infinity=False),
+    side=st.floats(1.0, 1e3),
+    include_zero=st.booleans(),
+)
+@example(k_max=1e6, side=6.0, include_zero=True)
+@example(k_max=1e9, side=8.0, include_zero=False)
+def test_every_k_max_beyond_the_mode_limit_is_refused(k_max, side, include_zero):
+    """D-331: past MAX_DIRECT_MODES the refusal holds for any magnitude."""
+    box = Box(lo=np.zeros(3), lengths=np.full(3, side))
+    with pytest.raises(ValidationError, match="modes"):
+        reciprocal_shells(box, k_max, include_zero=include_zero)
+
+
 def test_zero_only_when_k_max_is_below_the_first_shell():
     shells = reciprocal_shells(CUBE, 0.0, include_zero=True)
     np.testing.assert_array_equal(shells.modes, [[0, 0, 0]])
