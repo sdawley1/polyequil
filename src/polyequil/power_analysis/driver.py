@@ -130,6 +130,8 @@ import numpy as np
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
+    add_verbose_argument,
+    configure_logging,
     default_jobs,
     lammps_command,
     lammps_info,
@@ -512,6 +514,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     _check_values(ap, a)
     failed = False
     for set_dir in a.sets:
@@ -573,6 +576,7 @@ def _parser() -> argparse.ArgumentParser:
         "--delete-dump", action="store_true",
         help=f"delete each run's text dump ({DUMP}) once its HDF5 is written",
     )  # fmt: skip
+    add_verbose_argument(ap)
     return ap
 
 

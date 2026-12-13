@@ -88,7 +88,9 @@ from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
 from polyequil._run import (
+    add_verbose_argument,
     check_finite,
+    configure_logging,
     finite_or_null,
     output_lock,
     read_json,
@@ -636,6 +638,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     if a.jobs < 1:
         ap.error(f"--jobs must be at least 1, got {a.jobs}")
     names = [name for name, _ in a.effects]
@@ -722,6 +725,7 @@ def _parser() -> argparse.ArgumentParser:
         "--jobs", type=int, default=1,
         help="worker processes of the evaluations (default: 1, serial)",
     )  # fmt: skip
+    add_verbose_argument(ap)
     return ap
 
 

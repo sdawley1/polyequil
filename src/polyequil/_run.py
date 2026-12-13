@@ -13,7 +13,10 @@ a set's output directory was first made with (record_options), a lock
 that keeps two invocations out of one output directory (output_lock), the
 encoding of an infinite statistic in a strict record (finite_or_null), and
 the refusal of a non-finite number in a JSON record read (check_finite). A
-command's options are checked by another module through usage_errors.
+command's options are checked by another module through usage_errors. Every
+console command takes -v/--verbose (add_verbose_argument) and configures the
+package's logging from it (configure_logging): the library itself never
+configures logging.
 Each piece is defined here once; a command imports the ones it needs.
 
 Andrea Aude
@@ -25,18 +28,21 @@ Andrea Aude
 # ============================================================
 
 # ----- standard library -----
+import argparse
 import contextlib
 import fcntl
 import io
 import json
+import logging
 import math
 import os
 import shlex
 import subprocess
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 # ----- third party -----
 import numpy as np
@@ -57,6 +63,10 @@ SEED_STAGE = (
     "with a switch-on; first uint32 mod MAX_SEED, plus 1"
 )
 LOCK = ".lock"  # in an output directory: the file output_lock holds
+# The package logger level at each -v count: none, -v, -vv (and more).
+VERBOSITY_LEVELS = (logging.WARNING, logging.INFO, logging.DEBUG)
+LOG_HANDLER = "polyequil-command"  # name of the handler configure_logging installs
+LOG_FORMAT = "%(levelname)s %(name)s: %(message)s"
 
 # ============================================================
 # PUBLIC API
@@ -530,6 +540,52 @@ def record_options(
         )
 
 
+def add_verbose_argument(ap: argparse.ArgumentParser) -> None:
+    """Give a command's parser -v/--verbose, counted into ``verbose``."""
+    ap.add_argument(
+        "-v", "--verbose", action="count", default=0,
+        help="log progress to stderr: -v for INFO, -vv for DEBUG",
+    )  # fmt: skip
+
+
+def configure_logging(verbosity: int) -> None:
+    """Show the package's log records on stderr at a command's verbosity.
+
+    Only console commands call this; library code never configures logging.
+    It sets the level of the ``polyequil`` logger and gives it one stderr
+    handler, replacing the one an earlier call installed; the root logger is
+    left alone.
+
+    Parameters
+    ----------
+    verbosity : int
+        The -v count: 0 shows WARNING and above, 1 INFO, 2 or more DEBUG.
+
+    Raises
+    ------
+    ValidationError
+        If ``verbosity`` is negative.
+
+    Examples
+    --------
+    >>> import logging
+    >>> configure_logging(1)
+    >>> logging.getLogger("polyequil").level == logging.INFO
+    True
+    >>> configure_logging(0)
+    """
+    if verbosity < 0:
+        raise ValidationError(f"verbosity {verbosity} is negative")
+    logger = logging.getLogger("polyequil")
+    for old in [h for h in logger.handlers if h.get_name() == LOG_HANDLER]:
+        logger.removeHandler(old)
+    handler = _StderrHandler()
+    handler.set_name(LOG_HANDLER)
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logger.addHandler(handler)
+    logger.setLevel(VERBOSITY_LEVELS[min(verbosity, len(VERBOSITY_LEVELS) - 1)])
+
+
 @contextmanager
 def usage_errors(where: str) -> Iterator[None]:
     """Turn a command's usage error inside the block into a ValidationError.
@@ -617,3 +673,21 @@ def output_lock(out: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+# ============================================================
+# PRIVATE HELPERS
+# ============================================================
+
+
+class _StderrHandler(logging.StreamHandler[TextIO]):
+    """A stream handler that writes to ``sys.stderr`` as it is at each record.
+
+    A command run in-process (tests, doctests) may have stderr replaced after
+    logging was configured; the records follow it.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Write the record to the present sys.stderr."""
+        self.stream = sys.stderr
+        super().emit(record)
