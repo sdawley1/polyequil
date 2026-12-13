@@ -4,6 +4,8 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 
 On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs).
 
+The glassy and relaxed kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1593,3 +1595,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a run set prepared without what that key was meant to say, unnoticed.
 - **Regression test:** `test_regression_D187_an_unknown_key_of_a_preparation_is_refused` and the property test `test_a_preparation_takes_only_its_options` (pinned by `@example(key="x")`), tests/test_study_matrix.py
 - **Fix:** a preparation table may hold only `options`; any other key is refused, named.
+
+## D-225 — the NPT cross-check's resolution flag can almost never fire
+- **Found:** 2026-12-12, while building the NPT volume-fluctuation cross-check (WP7, P11-D); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/fluctuation.py (`NPT_MAX_CORRECTION`, `kappa_T_from_volume`)
+- **Symptom:** the planned rule flags a run as unresolved when the finite-run correction se^2 / s2 exceeds 0.1, se the standard error of the mean volume from 10 blocks. But se^2 = var(block means, ddof=1) / B and s2 is at least the variance of the block means, so se^2 / s2 <= 1 / (B - 1) = 0.111 whatever the correlation, and the block estimate is low as it nears that ceiling: the flag fired for 1 of 20 AR(1) series whose tau_int is a third of the run (true Var(mean) / s2 about 0.8).
+- **Repro:** `kappa_T_from_volume(x, 1.0)` over `ar1_series(0.995, 600, 20, seed=12) + 100` (tests/conftest.py): with the threshold at 0.1, 19 of 20 are reported resolved.
+- **Impact:** a run far too short for the volume's correlation time would have been reported as resolved, its kappa_T biased low by up to some 80 %.
+- **Regression test:** `test_regression_D225_a_run_shorter_than_its_correlation_is_not_resolved` and the property test `test_the_correction_is_at_most_one_over_blocks_minus_one` (pinned by `@example([0.0] * 10 + [1.0] * 10, 10)`, where the bound is reached), tests/test_kappa_t_fluctuation.py
+- **Fix:** the threshold is 0.05, well below the ceiling (reached at tau_int about n / 30, where some 3 % of the variance is still missing; provisional), and s2, the mean and se are taken over the same samples, so the bound holds exactly.
