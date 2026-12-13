@@ -10,8 +10,8 @@
 
 #include <cmath>
 
-int orient_segment(const double del[3], const double axis[3], double strength,
-                   double force[3], double *energy, double uu[6])
+int polyequil_orient_segment(const double del[3], const double axis[3], double strength,
+                             double force[3], double *energy, double uu[6])
 {
   const double r = std::sqrt(del[0] * del[0] + del[1] * del[1] + del[2] * del[2]);
   if (r == 0.0) return 1;
@@ -32,11 +32,13 @@ int orient_segment(const double del[3], const double axis[3], double strength,
   return 0;
 }
 
-std::size_t orient_segments(std::size_t n, const double *del, const double axis[3],
-                            double strength, double *force, double *energy, double *uu)
+std::size_t polyequil_orient_segments(std::size_t n, const double *del,
+                                      const double axis[3], double strength, double *force,
+                                      double *energy, double *uu)
 {
   for (std::size_t s = 0; s < n; s++)
-    if (orient_segment(del + 3 * s, axis, strength, force + 3 * s, energy + s, uu + 6 * s))
+    if (polyequil_orient_segment(del + 3 * s, axis, strength, force + 3 * s, energy + s,
+                                 uu + 6 * s))
       return s;
   return n;
 }

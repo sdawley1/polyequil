@@ -244,7 +244,7 @@ void FixOrientField::add_segment(int i, int j, const double *del, bool take_i, b
 {
   // force on atom j (the opposite on atom i), energy, and the products u u
   double fj[3], energy, uu[6];
-  if (orient_segment(del, axis, strength, fj, &energy, uu) != 0)
+  if (polyequil_orient_segment(del, axis, strength, fj, &energy, uu) != 0)
     error->one(FLERR, "Fix orient/field: a segment has zero length");
   if (take_i)
     for (int k = 0; k < 3; k++) ffield[i][k] -= fj[k];

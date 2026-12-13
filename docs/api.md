@@ -347,7 +347,10 @@ other values run new NPT runs and redo no response run.
 `polyequil.orientational_susceptibility.native` compiles it with the system
 C++ compiler (`$CXX`, else `c++`, `clang++` or `g++`), loads it with
 `ctypes` and calls it on NumPy arrays; the tests check it against `field.py`
-in CI, with no LAMMPS executable. It raises when there is no compiler.
+in CI, with no LAMMPS executable. It raises when there is no compiler. A
+built library is named by a hash of what built it and reused. Without a
+compiler the kernel tests skip, unless `POLYEQUIL_REQUIRE_CXX=1` (set in CI)
+makes them fail.
 
 ```{eval-rst}
 .. automodule:: polyequil.orientational_susceptibility.native

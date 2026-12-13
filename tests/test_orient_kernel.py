@@ -2,11 +2,13 @@
 
 The kernel (``fix_orient_field/orient_kernel.cpp``) is the arithmetic of
 ``fix orient/field`` without LAMMPS. A module fixture compiles it once with
-the system C++ compiler; the tests skip, saying so, only when there is none.
+the system C++ compiler; the tests skip, saying so, only when there is none,
+and fail instead under ``POLYEQUIL_REQUIRE_CXX=1`` (set in CI).
 """
 
 import ctypes
 import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +30,7 @@ from polyequil.orientational_susceptibility.native import (
     default_compiler,
     load_kernel,
 )
+from tests.conftest import NO_CXX, REQUIRE_CXX, need_cxx
 from tests.strategies import directions, segment_spans
 
 strengths = st.floats(-5.0, 5.0, allow_nan=False, allow_subnormal=False)
@@ -36,8 +39,7 @@ strengths = st.floats(-5.0, 5.0, allow_nan=False, allow_subnormal=False)
 @pytest.fixture(scope="module")
 def kernel(tmp_path_factory):
     """The kernel built from the package's source, or a skip without a compiler."""
-    if default_compiler() is None:
-        pytest.skip("no C++ compiler: set CXX or put c++, clang++ or g++ on PATH")
+    need_cxx()
     return load_kernel(build_kernel(tmp_path_factory.mktemp("kernel")))
 
 
@@ -189,10 +191,37 @@ def test_bad_direction_is_refused(kernel, direction):
         kernel.segment_forces(np.ones((1, 3)), direction, 1.0)
 
 
-@pytest.mark.parametrize("strength", [np.nan, np.inf, "0.5", None])
+@pytest.mark.parametrize(
+    "strength", [np.nan, np.inf, "0.5", None, True, np.bool_(True), np.ones(1)]
+)
 def test_bad_strength_is_refused(kernel, strength):
     with pytest.raises(ValidationError, match="strength"):
         kernel.segment_forces(np.ones((1, 3)), [0.0, 0.0, 1.0], strength)
+
+
+@pytest.mark.parametrize("strength", [np.int64(2), np.float32(2.0), 2, np.float64(2.0)])
+def test_numpy_and_python_real_strengths_are_accepted(kernel, strength):
+    _, energy, _ = kernel.segment_forces([[0.0, 0.0, 1.0]], [0.0, 0.0, 1.0], strength)
+    assert energy.tolist() == [-2.0]
+
+
+def test_regression_D272_an_overflowing_span_is_refused(kernel):
+    """D-272: |span| = inf gave zero force, energy h/2 and u u = 0, silently."""
+    for span in ([1e200, 0.0, 1e200], [1e155, 1e155, 1e155]):
+        with pytest.raises(ValidationError, match=r"spans: segment 0 .* overflows"):
+            kernel.segment_forces([span], [0.0, 0.0, 1.0], 1.0)
+
+
+@settings(deadline=None)
+@given(segment_spans(), st.floats(1e154, 1e300), st.integers(0, 19))
+@example(np.array([[1.0, 0.0, 1.0]]), 1e200, 0)
+def test_spans_too_long_to_square_are_refused_and_named(kernel, spans, size, which):
+    """Every span whose length overflows is refused, never computed."""
+    which = which % spans.shape[0]
+    spans = spans.copy()
+    spans[which] = [size, size, size]
+    with pytest.raises(ValidationError, match=f"segment {which} "):
+        kernel.segment_forces(spans, [1.0, 0.0, 0.0], 0.5)
 
 
 def test_loading_a_missing_library_raises(tmp_path):
@@ -260,11 +289,119 @@ def test_build_into_a_file_raises(tmp_path):
         build_kernel(path)
 
 
-def test_built_library_exports_the_c_abi(kernel, tmp_path):
-    """Both C functions are there, and the source ships next to the C++ fix."""
+def test_built_library_exports_the_prefixed_c_abi_only(kernel):
+    """polyequil_ names: a plugin loaded RTLD_GLOBAL must not interpose others."""
     library = ctypes.CDLL(str(kernel.path))
-    assert hasattr(library, "orient_segment")
-    assert hasattr(library, "orient_segments")
-    assert KERNEL_SOURCE.name == "orient_kernel.cpp"
-    assert KERNEL_SOURCE.parent.name == "fix_orient_field"
-    assert isinstance(kernel.path, Path)
+    assert hasattr(library, "polyequil_orient_segment")
+    assert hasattr(library, "polyequil_orient_segments")
+    assert not hasattr(library, "orient_segments")
+
+
+def copy_kernel_source(directory):
+    """The kernel source and header copied into ``directory``; the source path."""
+    directory.mkdir()
+    for name in ("orient_kernel.cpp", "orient_kernel.h"):
+        shutil.copy(KERNEL_SOURCE.with_name(name), directory / name)
+    return directory / "orient_kernel.cpp"
+
+
+FORCE_LINE = "const double pre = 3.0 * strength * c / r;"
+
+
+def test_regression_D271_a_changed_source_loads_new_code_in_the_same_process(
+    monkeypatch, tmp_path
+):
+    """D-271: a rebuild at the same path gave back the library dlopen had loaded."""
+    need_cxx()
+    source = copy_kernel_source(tmp_path / "src")
+    monkeypatch.setattr(native, "KERNEL_SOURCE", source)
+    segment = ([[2.0, 0.0, 2.0]], [0.0, 0.0, 1.0], 0.4)
+    before = load_kernel(build_kernel(tmp_path / "build")).segment_forces(*segment)[0]
+    text = source.read_text()
+    assert FORCE_LINE in text
+    source.write_text(text.replace(FORCE_LINE, FORCE_LINE.replace("3.0", "-3.0")))
+    after = load_kernel(build_kernel(tmp_path / "build")).segment_forces(*segment)[0]
+    np.testing.assert_array_equal(after, -before)
+
+
+@settings(max_examples=3, deadline=None)
+@given(st.sampled_from([-3.0, 1.5, 6.0, 0.75]))
+@example(-3.0)
+def test_the_loaded_kernel_always_runs_the_current_source(tmp_path_factory, factor):
+    """Build, change the force prefactor, build into the same directory, load."""
+    need_cxx()
+    root = tmp_path_factory.mktemp("rebuild")
+    source = copy_kernel_source(root / "src")
+    segment = ([[2.0, 0.0, 2.0]], [0.0, 0.0, 1.0], 0.4)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(native, "KERNEL_SOURCE", source)
+        first = load_kernel(build_kernel(root / "build")).segment_forces(*segment)[0]
+        changed = FORCE_LINE.replace("3.0", repr(factor))
+        source.write_text(source.read_text().replace(FORCE_LINE, changed))
+        then = load_kernel(build_kernel(root / "build")).segment_forces(*segment)[0]
+    np.testing.assert_allclose(then, first * factor / 3.0, rtol=1e-15)
+
+
+def test_a_built_kernel_is_reused_without_compiling(monkeypatch, tmp_path):
+    need_cxx()
+    path = build_kernel(tmp_path)
+
+    def no_compiler(*args, **kwargs):
+        raise AssertionError("compiled again")
+
+    monkeypatch.setattr(native.subprocess, "run", no_compiler)
+    assert build_kernel(tmp_path) == path
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]  # no temporary left
+
+
+def test_compiler_command_with_arguments_is_split(tmp_path):
+    """$CXX may hold a launcher and flags, e.g. "ccache g++" or "c++ -O1"."""
+    need_cxx()
+    compiler = default_compiler()
+    path = build_kernel(tmp_path, compiler=f"{compiler} -O1")
+    assert load_kernel(path).segment_forces([[0.0, 1.0, 0.0]], [1, 0, 0], 1.0)[1] == 0.5
+
+
+def test_a_compiler_that_hangs_is_stopped(monkeypatch, tmp_path):
+    def hang(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(native.subprocess, "run", hang)
+    with pytest.raises(PolyequilError, match="did not finish within"):
+        build_kernel(tmp_path, compiler="c++")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_empty_compiler_command_is_refused(tmp_path):
+    with pytest.raises(PolyequilError, match="compiler command is empty"):
+        build_kernel(tmp_path, compiler="  ")
+
+
+# ============================================================
+# THE COMPILER POLICY OF THE TEST SUITE
+# ============================================================
+
+
+def test_regression_D273_no_compiler_skips_and_ci_fails(monkeypatch):
+    """D-273: without a compiler the doctests failed and the tests skipped."""
+    monkeypatch.setattr(native, "default_compiler", lambda: None)
+    monkeypatch.delenv(REQUIRE_CXX, raising=False)
+    with pytest.raises(pytest.skip.Exception, match="no C\\+\\+ compiler"):
+        need_cxx()
+    monkeypatch.setenv(REQUIRE_CXX, "1")
+    with pytest.raises(pytest.fail.Exception, match=REQUIRE_CXX):
+        need_cxx()
+
+
+def test_the_kernel_doctests_follow_the_same_policy(request):
+    """The native doctests carry the skip exactly when the tests would skip."""
+    doctests = [
+        item
+        for item in request.session.items
+        if item.path.name == "native.py" and type(item).__name__ == "DoctestItem"
+    ]
+    for item in doctests:
+        skips = [
+            m for m in item.iter_markers("skip") if m.kwargs.get("reason") == NO_CXX
+        ]
+        assert bool(skips) == (default_compiler() is None)
