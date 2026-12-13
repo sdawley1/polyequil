@@ -155,6 +155,8 @@ every pull request; merges to `main` publish the docs.
 See [`AGENTS.md`](AGENTS.md): one branch per work package (`wp<N>-<slug>`),
 tests first, a pull request with green CI, and a line in
 [`CHANGELOG.md`](CHANGELOG.md). Log defects in [`DEFECTS.md`](DEFECTS.md).
+Run `uvx prek install` once to check formatting and lint on every commit
+(`.pre-commit-config.yaml`).
 
 ## Team and license
 
