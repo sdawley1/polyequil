@@ -9,7 +9,7 @@ equilibrium, with error bars across independent replicas.
 
 | Diagnostic | Tests | Function |
 |---|---|---|
-| $R_g$, MSID $\langle R^2(n)\rangle$, bond angles | chain conformations have relaxed | `radius_of_gyration`, `msid`, `bond_angle_distribution` |
+| $R_g$, MSID $\langle R^2(n)\rangle$, bond angles, form factor $P(q)$ | chain conformations have relaxed | `radius_of_gyration`, `msid`, `bond_angle_distribution`, `chain_form_factor` |
 | density, $g(r)$, $S(k)$ | local packing, density fluctuations | `density`, `pair_correlation`, `structure_factor` |
 | $X_\rho = S(0)/(\rho T \kappa_T) - 1$ | density fluctuation–response relation | `density_index` |
 | $X_Q = S_Q(0)/(T\chi) - 1$ | orientational fluctuation–response relation | `orientational_index` |

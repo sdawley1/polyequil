@@ -10,6 +10,14 @@ version and date.
 
 ### Added
 
+- `polyequil.observables.chain_form_factor`: the orientationally averaged
+  single-chain form factor P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
+  unwrapped chains, normalised to P(0) = 1 and averaged with equal weight
+  over chains (`conventions.FORM_FACTOR_NORMALIZATION`); chains of unequal
+  length are refused. Test T3 now covers the Debye form factor: Gaussian and
+  freely jointed chains against their exact discrete sums at finite N, a
+  rigid rod, the continuous Debye limit of both, and the Guinier slope
+  -R_g^2 / 3 against `radius_of_gyration` (WP4, #62).
 - `.github/workflows/cd.yml`: on pull requests, by hand and on a pushed tag
   `v*`, builds the sdist and wheel, runs `twine check --strict`, compares
   both with the tracked files they should hold, installs the wheel in a
