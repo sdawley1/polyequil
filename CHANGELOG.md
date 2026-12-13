@@ -523,6 +523,33 @@ version and date.
   parents' productions is not built (D-165); worker processes outlive a
   SIGTERM of `--jobs` (D-169, open) (WP9, #51).
 
+- `polyequil-power-analyse --parents-from DIR --parent-window T_EQ T1`
+  (`analyse(..., parents_from=, parent_window=)`) and
+  `polyequil.power_analysis.parents` (`open_parents`,
+  `parent_window_times`, `check_parent_window`, `Parents`): R_g^2, the
+  MSID at N - 1, q_aa and the centred S_Q(0) whose tau_int the 500 tau
+  continuation does not resolve take tau_int, sigma and the model from the
+  parent productions of the set over [t_eq, t1]; a resolved tau_int of the
+  continuation is kept (D-250). Each parent's production is matched by
+  root_seed, the SHA-256 of its final.restart, its timestep and its
+  chains; its text dump is converted into a temporary directory under
+  $TMPDIR, never into the set, and removed on SIGTERM too (D-252); the
+  window's frames must be uniformly spaced (the slow part of the two-rate
+  grid; a mixed window is refused, naming where the uniform part starts);
+  t_eq is never assumed. A parents' model is computed only for windows
+  from one parents' spacing on (D-250). power.json is schema 2: `parents`
+  (window, grid, dumps, restart SHA-256s), each diagnostic's `tau_source`
+  with the other source under `dense` or `parents`, `model.window_status`
+  and `window_reason`, and `drift_warning_z`. A drift of |drift_z| >= 2
+  (`conventions.POWER_ANALYSIS_DRIFT_Z`) is now warned of (D-251).
+  `check_parent_window` refuses bytes and reads an array, and
+  `print_report` reads an older power.json (D-253).
+  `conventions.POWER_ANALYSIS_PARENTS`, `melts.runset.DUMP`,
+  `_run.file_sha256`. D-165 is partially fixed: on the current 20000 tau
+  N = 50 sets the parents' R_g^2 and MSID are still too short to resolve.
+  D-254 (the jackknife error of `autocorrelation_time` undercovers) is
+  logged, open (WP9, #60).
+
 ### Changed
 
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes

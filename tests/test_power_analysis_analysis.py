@@ -15,8 +15,6 @@ import json
 import math
 import os
 import shutil
-import subprocess
-import sys
 from importlib.metadata import entry_points
 
 import h5py
@@ -69,6 +67,8 @@ from tests.conftest import (
     ar1_ensemble,
     complex_ar1_ensemble,
     power_stage_set,
+    read_strict,
+    run_power_analyse,
     run_power_stage,
     write_artifact_set,
     write_power_log,
@@ -78,19 +78,6 @@ from tests.conftest import (
 
 WINDOWS = ((1.0, 10.0), (10.0, 100.0))
 GRID = (4, 16)
-
-
-def strict(path):
-    """A JSON file read as strict JSON (no NaN or Infinity)."""
-    return json.loads(path.read_text(), parse_constant=pytest.fail)
-
-
-def run_main(*arguments):
-    """Run the command in a subprocess; return the finished process."""
-    command = [sys.executable, "-m", "polyequil.power_analysis.analysis"]
-    return subprocess.run(
-        [*command, *map(str, arguments)], capture_output=True, text=True
-    )
 
 
 # ============================================================
@@ -266,7 +253,7 @@ def test_analyse_writes_strict_json_with_conventions_and_options(tmp_path):
     written = write_power_set(tmp_path / "set")
     report = analyse(tmp_path / "set", windows=WINDOWS, replicas=GRID)
     out = written["out"]
-    assert strict(out / POWER) == json.loads(json.dumps(report))
+    assert read_strict(out / POWER) == json.loads(json.dumps(report))
     assert report["conventions"] == {
         "autocorrelation_time": AUTOCORRELATION_TIME,
         "power_analysis": POWER_ANALYSIS,
@@ -282,7 +269,7 @@ def test_analyse_writes_strict_json_with_conventions_and_options(tmp_path):
         "production": 3000.0, "fast_every": 1.0, "fast_until": 100.0,
         "slow_every": 10.0, "thermo_every": 1.0,
     }  # fmt: skip
-    options = strict(out / OPTIONS)
+    options = read_strict(out / OPTIONS)
     assert report["options"] == options
     assert options["windows"] == [list(w) for w in WINDOWS]
     assert options["replicas"] == list(GRID)
@@ -408,7 +395,7 @@ def test_options_are_written_first_and_a_failure_leaves_no_report(
 
     def fail(*args, **kwargs):
         assert (written["out"] / OPTIONS).is_file()
-        assert strict(written["out"] / OPTIONS)["windows"] == [[2.0, 3.0]]
+        assert read_strict(written["out"] / OPTIONS)["windows"] == [[2.0, 3.0]]
         assert not (written["out"] / POWER).exists()
         raise ValidationError("stop")
 
@@ -708,7 +695,7 @@ def test_main_writes_the_report_and_prints_a_line_per_diagnostic(tmp_path, capsy
     written = write_power_set(tmp_path / "set")
     main([str(tmp_path / "set"), "--window", "1", "10", "--replicas", "4", "16",
           "--effect", "rg2=0.5", "--k-fit", "2.0", "--jobs", "2"])  # fmt: skip
-    report = strict(written["out"] / POWER)
+    report = read_strict(written["out"] / POWER)
     assert report["options"]["effects"] == {"rg2": 0.5}
     assert report["options"]["k_fit"] == 2.0
     printed = capsys.readouterr().out
@@ -718,7 +705,7 @@ def test_main_writes_the_report_and_prints_a_line_per_diagnostic(tmp_path, capsy
 
 def test_main_refusal_exits_1_with_the_reason(tmp_path):
     (tmp_path / "set").mkdir()
-    done = run_main(tmp_path / "set")
+    done = run_power_analyse(tmp_path / "set")
     assert done.returncode == 1
     assert "polyequil-power-analysis" in done.stderr
 
@@ -734,12 +721,12 @@ def test_main_refusal_exits_1_with_the_reason(tmp_path):
     ],
 )
 def test_main_usage_errors_exit_2(tmp_path, arguments):
-    done = run_main(tmp_path, *arguments)
+    done = run_power_analyse(tmp_path, *arguments)
     assert done.returncode == 2
 
 
 def test_main_help_names_the_command():
-    done = run_main("--help")
+    done = run_power_analyse("--help")
     assert done.returncode == 0
     assert "polyequil-power-analyse" in done.stdout
     assert os.sep not in done.stdout.splitlines()[0]
@@ -1203,7 +1190,7 @@ def test_an_error_in_one_diagnostic_names_it(tmp_path):
 
 @pytest.mark.parametrize("text", ["rg2=1_0", "rg2=nan"])
 def test_main_refuses_an_effect_python_alone_would_read(tmp_path, text):
-    assert run_main(tmp_path, "--effect", text).returncode == 2
+    assert run_power_analyse(tmp_path, "--effect", text).returncode == 2
 
 
 def test_numpy_separations_are_read():

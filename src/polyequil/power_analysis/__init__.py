@@ -8,7 +8,9 @@ a new Langevin seed (power_analysis.in), and stores closely spaced frames
 without velocities. `polyequil-power-analyse`
 (polyequil.power_analysis.analysis) measures the decorrelation time of each
 diagnostic on them and the effect the paired artifact test of M parents
-detects in a window (estimate).
+detects in a window (estimate); the chain-scale diagnostics, which a short
+continuation cannot resolve, it can measure on the parent productions
+instead (parents).
 
 Andrea Aude
 12/2026
