@@ -2069,4 +2069,3 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** documentation; a reader could take a null result at M = 3 as proof of equilibrium.
 - **Regression test:** none (wording); the README doctests still run.
 - **Fix:** the README says necessary-not-sufficient, states the resolution at a given M, and marks the example's M = 3 as a demonstration, not a test.
-
