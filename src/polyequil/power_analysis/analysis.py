@@ -43,7 +43,19 @@ it measures, from the M replicas' series (:func:`diagnostic_power`):
 Chain-scale diagnostics (R_g^2, the MSID at N - 1, the order tensor)
 decorrelate over times that grow with N, beyond what a short continuation
 can resolve at large N: their status says so and their model is then null.
-They need the parents' productions (DEFECTS.md D-165, open).
+With --parents-from DIR --parent-window T_EQ T1 they are measured on the
+parent productions instead (:mod:`polyequil.power_analysis.parents`,
+``conventions.POWER_ANALYSIS_PARENTS``, D-165): DIR is the run set (or a
+copy) whose productions the continuations branched from, every parent's
+production is matched by its root_seed, the SHA-256 of its final.restart,
+its timestep and its chains, and its frames in [T_EQ, T1] must be uniformly
+spaced (the slow part of the production's two-rate grid). T_EQ, from when
+the set is equilibrated, is a per-set choice and is never assumed: DIR
+without a window is refused. The text dumps are converted into a temporary
+directory, never into the set. tau_int, sigma and the model of those
+diagnostics then come from the parents' series (``tau_source``
+"parents"; the continuation's own tau_int and sigma are kept under
+``dense``), the others' from the continuation (``tau_source`` "dense").
 
 Output, beside power_analysis.json (in <set>/power_analysis, or
 <set>/power_analysis/T<temperature> for a set with a thermal history):
@@ -61,6 +73,8 @@ Usage::
         --detection kg_runs/N50_k1.5_fjc/artifacts/detection.json
     polyequil-power-analyse kg_runs/grest_N50 --temperature 0.6 \
         --window 1 10 --window 10 100 --replicas 8 16 32 --jobs 4
+    polyequil-power-analyse kg_runs/N50_k1.5_fjc \
+        --parents-from kg_runs/N50_k1.5_fjc --parent-window 4000 20000
 
 Andrea Aude
 12/2026
@@ -77,7 +91,8 @@ import json
 import math
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import tempfile
+from collections.abc import Callable, Collection, Mapping, Sequence
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -152,6 +167,11 @@ from polyequil.power_analysis.estimate import (
     required_replicas,
     required_window,
 )
+from polyequil.power_analysis.parents import (
+    Parents,
+    check_parent_window,
+    open_parents,
+)
 from polyequil.reciprocal import reciprocal_shells
 from polyequil.trajectory import TIME_TOLERANCE_IN_STEPS, Trajectory
 
@@ -194,8 +214,15 @@ CHAIN_NOTE = (
     "chain-scale: tau_int grows with N (as the Rouse time for R_g^2 and the "
     "MSID at N - 1) and at N = {n} may exceed what this {run_time:g} tau "
     "continuation resolves; unless resolved here, take it from the parent "
-    "productions (DEFECTS.md D-165, open)"
+    "productions (--parents-from DIR --parent-window T_EQ T1, D-165)"
 )
+PARENT_NOTE = (
+    "chain-scale: tau_int, sd and the model from the parent productions over "
+    "[t_eq = {t_eq:g}, {end:g}] tau, every {every:g} tau "
+    "(conventions.POWER_ANALYSIS_PARENTS); the {run_time:g} tau continuation's "
+    "own are under dense"
+)
+DENSE_KEYS: tuple[str, ...] = ("series", "sd", "tau")  # kept of the continuation
 STATUS_NOTES: dict[str, str | None] = {
     RESOLVED: None,
     BELOW_SPACING: "tau_int is below one spacing, the only statement supported "
@@ -421,6 +448,8 @@ def check_options(
     z: float = DETECTION_Z,
     power: float = DETECTION_POWER,
     detection: str | Path | None = None,
+    parents_from: str | Path | None = None,
+    parent_window: Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """Return the options of :func:`analyse` as JSON values once each is valid.
 
@@ -434,6 +463,8 @@ def check_options(
         As in :func:`analyse`.
     windows, replicas, effects, z, power, detection : optional
         As in :func:`analyse`.
+    parents_from, parent_window : optional
+        As in :func:`analyse`: both or neither.
 
     Returns
     -------
@@ -443,7 +474,8 @@ def check_options(
     Raises
     ------
     ValidationError
-        If an option is out of range; the message names it.
+        If an option is out of range, or only one of ``parents_from`` and
+        ``parent_window`` is given; the message names it.
 
     Examples
     --------
@@ -471,6 +503,7 @@ def check_options(
     named = dict(effects or {})
     for name, value in named.items():
         _positive(value, f"effect {name!r}")
+    window = _parent_options(parents_from, parent_window)
     return {
         "temperature": None if temperature is None else float(temperature),
         "separations": None if separations is None else [int(n) for n in separations],
@@ -483,6 +516,8 @@ def check_options(
         "z": float(z),
         "power": float(power),
         "detection": None if detection is None else str(detection),
+        "parents_from": None if parents_from is None else str(parents_from),
+        "parent_window": window,
     }
 
 
@@ -501,6 +536,8 @@ def analyse(
     power: float = DETECTION_POWER,
     detection: str | Path | None = None,
     execution: ExecutionPolicy | None = None,
+    parents_from: str | Path | None = None,
+    parent_window: Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """Measure every diagnostic of a set's dense continuations; write power.json.
 
@@ -543,6 +580,15 @@ def analyse(
         (its long separation N - 1): the measured sigma_d of its control.
     execution : ExecutionPolicy or None, optional
         Passed to the ensemble evaluations.
+    parents_from : str | Path or None, optional
+        The run set (or a copy) holding the productions the continuations
+        branched from: the chain-scale diagnostics (``scale`` "chain") are
+        measured there (:func:`~polyequil.power_analysis.parents.open_parents`,
+        ``conventions.POWER_ANALYSIS_PARENTS``). Needs ``parent_window``.
+    parent_window : Sequence[float] or None, optional
+        (t_eq, t1), tau, of the parent productions: t_eq, from when the set
+        is equilibrated, is never assumed. Its frames must be uniformly
+        spaced. Needs ``parents_from``.
 
     Returns
     -------
@@ -551,19 +597,26 @@ def analyse(
         frame grid, options, separations, conventions (AUTOCORRELATION_TIME,
         POWER_ANALYSIS, WINDOW_VARIANCE, POWER_ANALYSIS_STAGE), the critical
         value t_c of each M, ``diagnostics`` (each :func:`diagnostic_power`
-        plus ``scale``, ``note``, ``effect``, ``measured`` and ``preferred``:
-        "measured", "model" or null), ``not_analysed`` with reasons, and
-        ``warnings`` (a drift beyond the critical value).
+        plus ``scale``, ``note``, ``effect``, ``measured``, ``preferred``:
+        "measured", "model" or null, ``tau_source``: "dense" or "parents",
+        and for "parents" ``dense``, the continuation's series, sd and
+        tau), ``parents`` (null, or the productions, window, frame grid and
+        convention), ``not_analysed`` with reasons, and ``warnings`` (a
+        drift beyond the critical value).
 
     Raises
     ------
     ValidationError
         If an option is out of range, the set has no manifest (or several and
         no ``temperature``), the manifest or detection.json is inconsistent
-        as above, the directory is in use, or every diagnostic is constant.
+        as above, the parent productions are not the manifest's (another
+        set, a missing file, another N or timestep, an unrecorded
+        restart_sha256) or their window is not uniform, the directory is in
+        use, or every diagnostic is constant.
     FormatError
-        If a trajectory is not a readable HDF5 file, or a log has no thermo
-        block or no ``time`` or ``press`` column.
+        If a trajectory is not a readable HDF5 file, a log has no thermo
+        block or no ``time`` or ``press`` column, or a parent's dump or data
+        file cannot be read.
     EnsembleError
         If an observable fails on a frame.
     OSError
@@ -585,6 +638,7 @@ def analyse(
         temperature=temperature, separations=separations, k_fit=k_fit, axis=axis,
         segment_bonds=segment_bonds, windows=windows, replicas=replicas,
         effects=effects, z=z, power=power, detection=detection,
+        parents_from=parents_from, parent_window=parent_window,
     )  # fmt: skip
     found = None if detection is None else _read_detection(Path(detection))
     root = Path(set_dir)
@@ -594,15 +648,19 @@ def analyse(
     plan = _plan(options, ensemble)
     measured = {} if found is None else _measured(found, plan, options, manifest)
     pressure = _pressure(root, manifest)
-    with output_lock(out):
-        write_json(out / OPTIONS, options, strict=True)
-        (out / POWER).unlink(missing_ok=True)  # a failure leaves no report
-        series = _series(ensemble, plan, execution) | {"pressure": pressure}
-        report = _report(root, out, manifest, options, plan) | {
-            "manifest_sha256": digest
-        }
-        report |= _diagnostics(series, plan, options, manifest, measured)
-        write_json(out / POWER, report, strict=True)
+    # the parents' dumps are converted here, never into the set (D-165)
+    with tempfile.TemporaryDirectory(prefix="polyequil-parents-") as scratch:
+        parents = _parents(options, manifest, ensemble, scratch)
+        with output_lock(out):
+            write_json(out / OPTIONS, options, strict=True)
+            (out / POWER).unlink(missing_ok=True)  # a failure leaves no report
+            series = _series(ensemble, plan, execution) | {"pressure": pressure}
+            chain = _parent_series(parents, plan, execution)
+            report = _report(root, out, manifest, options, plan) | {
+                "manifest_sha256": digest
+            }
+            report |= _diagnostics(series, plan, options, manifest, measured, chain)
+            write_json(out / POWER, report, strict=True)
     return report
 
 
@@ -615,7 +673,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         ``SET [--temperature T] [--window T0 T1 ...] [--replicas M ...]
         [--separations n ...] [--k-fit K] [--axis A] [--segment-bonds n]
         [--effect NAME=DELTA ...] [--detection PATH] [--z Z] [--power P]
-        [--jobs J]``; None reads ``sys.argv``. ``--jobs`` above 1 evaluates
+        [--parents-from DIR --parent-window T_EQ T1] [--jobs J]``; None
+        reads ``sys.argv``. ``--jobs`` above 1 evaluates
         in that many worker processes, with a result bit-identical to the
         serial one.
 
@@ -653,6 +712,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             windows=[tuple(w) for w in a.windows or WINDOWS],
             replicas=a.replicas, effects=dict(a.effects), z=a.z, power=a.power,
             detection=a.detection, execution=execution,
+            parents_from=a.parents_from, parent_window=a.parent_window,
         )  # fmt: skip
     except (PolyequilError, OSError) as exc:
         print(f"{a.set}: {exc}", file=sys.stderr, flush=True)
@@ -668,6 +728,8 @@ def print_report(report: Mapping[str, Any]) -> None:
             text = f"tau_int = {tau['value']:.4g} +- {tau['error']:.2g} tau"
         else:
             text = f"tau_int {tau['status']}"
+        if entry["tau_source"] == "parents":
+            text += " (parents)"
         source = entry["preferred"] or "none (tau_int unresolved, no detection.json)"
         print(
             f"{name}: {text}; sd {entry['sd']:.4g}; sigma_d from {source}", flush=True
@@ -716,6 +778,16 @@ def _parser() -> argparse.ArgumentParser:
         metavar="NAME=DELTA", help="an effect to plan for; repeat for more",
     )  # fmt: skip
     ap.add_argument("--detection", type=Path, help="a detection.json of WP8")
+    ap.add_argument(
+        "--parents-from", type=Path, metavar="DIR",
+        help="the run set holding the parent productions: measure the "
+        "chain-scale diagnostics there (needs --parent-window)",
+    )  # fmt: skip
+    ap.add_argument(
+        "--parent-window", nargs=2, type=float, metavar=("T_EQ", "T1"),
+        help="the parents' window, tau, from their equilibration time T_EQ; its "
+        "frames must be uniformly spaced",
+    )  # fmt: skip
     ap.add_argument("--z", type=float, default=DETECTION_Z)
     ap.add_argument("--power", type=float, default=DETECTION_POWER)
     ap.add_argument(
@@ -747,6 +819,26 @@ def _is_count(value: object, least: int) -> bool:
     """Return whether ``value`` is an int (not a bool) of at least ``least``."""
     integer = isinstance(value, int | np.integer) and not isinstance(value, bool)
     return integer and int(value) >= least  # type: ignore[call-overload]
+
+
+def _parent_options(
+    parents_from: str | Path | None, parent_window: Sequence[float] | None
+) -> list[float] | None:
+    """Return the parent window as JSON once both options are given, or neither."""
+    if parents_from is None and parent_window is None:
+        return None
+    if parent_window is None:
+        raise ValidationError(
+            f"t_eq is not recorded: --parents-from {parents_from} needs "
+            "--parent-window T_EQ T1, the parents' window from the time T_EQ the "
+            "set is equilibrated, a per-set choice that is never assumed"
+        )
+    if parents_from is None:
+        raise ValidationError(
+            "--parent-window (parent_window) needs --parents-from, the run set "
+            "holding the parent productions"
+        )
+    return list(check_parent_window(parent_window))
 
 
 def _check_table(
@@ -1223,32 +1315,80 @@ def _series(
     ensemble: TrajectoryEnsemble,
     plan: Mapping[str, Any],
     execution: ExecutionPolicy | None,
+    *,
+    times: FloatArray | None = None,
+    names: Collection[str] | None = None,
 ) -> dict[str, FloatArray]:
-    """Return each frame diagnostic's series, (T, M), one replica per column."""
+    """Return each frame diagnostic's series, (T, M), one replica per column.
+
+    ``times`` (default every frame) and ``names`` (default every frame
+    diagnostic of the plan) select what is evaluated: the parents give the
+    chain-scale ones in their window (D-165).
+    """
+    wanted = set(plan["scales"] if names is None else names) & set(plan["scales"])
     run: dict[str, Any] = {"execution": execution, "retain_samples": True}
+    run["times"] = None if times is None else times.tolist()
 
     def samples(observable: Callable[..., Any], **parameters: Any) -> FloatArray:
         result = ensemble.evaluate(observable, **run, **parameters)
         assert result.samples is not None, "evaluated with retain_samples=True"
         return np.asarray(result.samples, dtype=np.float64)
 
-    out = {"s_kmin": samples(structure_factor, k_max=plan["k_max"])[..., 0]}
-    if plan["k_fit"] is not None:
+    out = {}
+    if "s_kmin" in wanted:
+        out["s_kmin"] = samples(structure_factor, k_max=plan["k_max"])[..., 0]
+    if "s0" in wanted:
         out["s0"] = samples(
             small_k_limit, frame_observable=structure_factor, k_fit=plan["k_fit"]
         )[..., 0]
-    order = ensemble.evaluate(order_tensor, segment_bonds=plan["segment_bonds"], **run)
-    if "centred_s_q0" in plan["scales"]:
-        n_segments = ensemble.topology.pairs_at_separation(plan["segment_bonds"])[0]
+    if wanted & {"centred_s_q0", "axial_order"}:
+        bonds = plan["segment_bonds"]
+        order = ensemble.evaluate(order_tensor, segment_bonds=bonds, **run)
+        a = plan["axis"]
+        out["axial_order"] = np.asarray(order.samples, dtype=np.float64)[..., a, a]
+    if "centred_s_q0" in wanted:
+        n_segments = ensemble.topology.pairs_at_separation(bonds)[0]
         centred = centred_orientational_fluctuation(order, n_segments=n_segments.size)
         out["centred_s_q0"] = np.asarray(centred.samples, dtype=np.float64)
-    a = plan["axis"]
-    out["axial_order"] = np.asarray(order.samples, dtype=np.float64)[..., a, a]
-    chain = samples(msid, separations=plan["separations"])
-    for j, s in enumerate(plan["separations"]):
-        out[f"msid_n{s}"] = chain[..., j]
-    out["rg2"] = samples(radius_of_gyration)
-    return out
+    separations = [n for n in plan["separations"] if f"msid_n{n}" in wanted]
+    if separations:
+        chain = samples(msid, separations=separations)
+        for j, n in enumerate(separations):
+            out[f"msid_n{n}"] = chain[..., j]
+    if "rg2" in wanted:
+        out["rg2"] = samples(radius_of_gyration)
+    return {name: x for name, x in out.items() if name in wanted}
+
+
+def _parents(
+    options: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    ensemble: TrajectoryEnsemble,
+    scratch: str,
+) -> Parents | None:
+    """Return the parent productions over their window, or None without them."""
+    if options["parents_from"] is None:
+        return None
+    return open_parents(
+        options["parents_from"], manifest, window=options["parent_window"],
+        topology=ensemble.topology, scratch=scratch,
+    )  # fmt: skip
+
+
+def _parent_series(
+    parents: Parents | None,
+    plan: Mapping[str, Any],
+    execution: ExecutionPolicy | None,
+) -> dict[str, Any] | None:
+    """Return the chain-scale series of the parents, their spacing and record."""
+    if parents is None:
+        return None
+    names = [name for name, scale in plan["scales"].items() if scale == "chain"]
+    series = _series(
+        parents.ensemble, plan, execution, times=parents.times, names=names
+    )
+    record = parents.record | {"diagnostics": sorted(series)}
+    return {"series": series, "spacing": parents.spacing, "record": record}
 
 
 def _pressure(root: Path, manifest: Mapping[str, Any]) -> FloatArray:
@@ -1477,53 +1617,52 @@ def _diagnostics(
     options: Mapping[str, Any],
     manifest: Mapping[str, Any],
     measured: Mapping[str, dict[str, Any]],
+    parents: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return every diagnostic's entry, those not analysed, and the warnings.
 
     A diagnostic's model sums over the frames of the WP8 production, the
-    pressure's over its thermo rows (``PRODUCTION_GRID``). A refusal names
-    the diagnostic.
+    pressure's over its thermo rows (``PRODUCTION_GRID``). A chain-scale
+    diagnostic with ``parents`` (:func:`_parent_series`) is measured on the
+    parents' series, the continuation's entry kept under ``dense`` (D-165).
+    A refusal names the diagnostic.
     """
-    frames = manifest["frames"]
-    every = float(frames["every"])
-    thermo = float(manifest["options"]["thermo_every"])
-    note = CHAIN_NOTE.format(
-        n=plan["chain_length"], run_time=every * (frames["count"] - 1)
-    )
-    grids = {"frames": production_grid(), "thermo": _thermo_grid()}
+    notes = _notes(plan, manifest, parents)
+    from_parents = {} if parents is None else parents["series"]
     entries, skipped, warnings = {}, {}, []
     limit = critical_value(plan["replicas"], z=options["z"])
     for name, scale in plan["scales"].items():
-        x = series[name]
+        x = from_parents.get(name, series[name])
         if np.ptp(x) == 0.0:
             skipped[name] = "constant over every replica and frame: no decorrelation"
             continue
-        pressure = name == "pressure"
-        effect = options["effects"].get(name)
-        try:
-            entry = diagnostic_power(
-                x, spacing=thermo if pressure else every,
-                grid=grids["thermo" if pressure else "frames"],
-                windows=options["windows"], replicas=options["replicas"],
-                effect=effect, z=options["z"], power=options["power"],
-                centred=name == CENTRED,
-            )  # fmt: skip
-        except ValidationError as exc:
-            raise ValidationError(f"{name}: {exc}") from exc
+        if name in from_parents:
+            assert parents is not None, "a parents' series"
+            entry = _entry(name, x, parents["spacing"], options)
+            entry |= {
+                "tau_source": "parents",
+                "dense": _dense(name, series, manifest, options),
+            }
+        else:
+            entry = _entry(name, x, _spacing(name, manifest), options)
+            entry |= {"tau_source": "dense"}
         found = measured.get(name)
         preferred = "model" if entry["model"]["status"] == COMPUTED else None
         entry |= {
             "scale": scale,
-            "note": note if scale == "chain" else None,
-            "effect": effect,
+            "note": None
+            if scale != "chain"
+            else notes[1 if name in from_parents else 0],
+            "effect": options["effects"].get(name),
             "measured": found,
             "preferred": "measured" if found is not None else preferred,
         }
         drift = entry["tau"]["drift_z"]
         if drift is not None and abs(drift) > limit:
+            where = "parent window" if name in from_parents else "continuation"
             warnings.append(
                 f"{name}: second- minus first-half drift_z = {drift:.3g} beyond "
-                f"t_c = {limit:.3g}: the continuation may not be stationary"
+                f"t_c = {limit:.3g}: the {where} may not be stationary"
             )
         entries[name] = entry
     if not entries:
@@ -1531,7 +1670,70 @@ def _diagnostics(
             f"every diagnostic is constant over every replica and frame ({skipped}); "
             "the trajectories repeat one frame"
         )
-    return {"diagnostics": entries, "not_analysed": skipped, "warnings": warnings}
+    record = None if parents is None else parents["record"]
+    return {
+        "diagnostics": entries, "not_analysed": skipped, "warnings": warnings,
+        "parents": record,
+    }  # fmt: skip
+
+
+def _notes(
+    plan: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    parents: Mapping[str, Any] | None,
+) -> tuple[str, str | None]:
+    """Return the note of a chain-scale entry: (dense, parents)."""
+    frames = manifest["frames"]
+    run_time = float(frames["every"]) * (frames["count"] - 1)
+    dense = CHAIN_NOTE.format(n=plan["chain_length"], run_time=run_time)
+    if parents is None:
+        return dense, None
+    record = parents["record"]
+    found = PARENT_NOTE.format(
+        t_eq=record["t_eq"], end=record["window"][1], every=record["grid"]["every"],
+        run_time=run_time,
+    )  # fmt: skip
+    return dense, found
+
+
+def _dense(
+    name: str,
+    series: Mapping[str, FloatArray],
+    manifest: Mapping[str, Any],
+    options: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Return the continuation's series, sd and tau of a parents' diagnostic.
+
+    Kept for comparison; None if the diagnostic is constant there.
+    """
+    x = series[name]
+    if np.ptp(x) == 0.0:
+        return None
+    entry = _entry(name, x, _spacing(name, manifest), options)
+    return {key: entry[key] for key in DENSE_KEYS}
+
+
+def _spacing(name: str, manifest: Mapping[str, Any]) -> float:
+    """Return the continuation's spacing of a diagnostic: thermo or frames."""
+    if name == "pressure":
+        return float(manifest["options"]["thermo_every"])
+    return float(manifest["frames"]["every"])
+
+
+def _entry(
+    name: str, x: FloatArray, spacing: float, options: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return :func:`diagnostic_power` of one series; a refusal names it."""
+    pressure = name == "pressure"
+    grid = _thermo_grid() if pressure else production_grid()
+    try:
+        return diagnostic_power(
+            x, spacing=spacing, grid=grid, windows=options["windows"],
+            replicas=options["replicas"], effect=options["effects"].get(name),
+            z=options["z"], power=options["power"], centred=name == CENTRED,
+        )  # fmt: skip
+    except ValidationError as exc:
+        raise ValidationError(f"{name}: {exc}") from exc
 
 
 def _thermo_grid() -> FloatArray:
