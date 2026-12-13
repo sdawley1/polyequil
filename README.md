@@ -147,6 +147,12 @@ uv run pytest -m "slow or gpu or lammps"   # extended suite, where available
 uv run ruff format . && uv run ruff check . && uv run mypy
 ```
 
+The same checks run through [nox](https://nox.thea.codes/) with
+`uvx nox` (no install needed): `uvx nox -s tests` runs the suite on
+Python 3.11–3.13 with CI's settings, `uvx nox -s lint`, `uvx nox -s mypy`
+and `uvx nox -s docs` the rest of CI, and `uvx nox -s extended` the marked
+tests. See [`docs/dev/tasks.md`](docs/dev/tasks.md).
+
 The README's `>>>` examples are tests too. [CI](.github/workflows/ci.yml)
 runs lint, `mypy --strict` and the tests with coverage on Ubuntu
 (Python 3.11–3.13) and macOS, and builds the docs (warnings as errors) on
