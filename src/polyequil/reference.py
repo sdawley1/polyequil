@@ -37,6 +37,7 @@ Andrea Aude
 # ----- standard library -----
 import hashlib
 import http.client
+import logging
 import math
 import os
 import re
@@ -58,6 +59,7 @@ from polyequil.errors import FormatError, ValidationError
 # ============================================================
 
 REFERENCE_ENV: str = "POLYEQUIL_REFERENCE"
+_LOG = logging.getLogger(__name__)
 DEFAULT_SET: str = "kg_N20_k0"
 CACHE_ENV: str = "XDG_CACHE_HOME"
 HASH_CHUNK_BYTES: int = 1 << 20
@@ -465,9 +467,9 @@ def reference_paths(
     cache = reference_cache(entry.name)
     for folder in places:
         if all((folder / f.name).is_file() for f in entry.files):
-            return _verified(entry, folder, retry=folder == cache)
+            return _logged(entry, _verified(entry, folder, retry=folder == cache))
     if root is None and download and entry.url is not None:
-        return _download(entry)
+        return _logged(entry, _download(entry))
     raise ValidationError(_not_found(entry, places, root is None))
 
 
@@ -556,6 +558,15 @@ def _verified(
     return paths
 
 
+def _logged(entry: ReferenceSet, paths: tuple[Path, ...]) -> tuple[Path, ...]:
+    """Log where the verified files of a set were found; return them."""
+    _LOG.info(
+        "reference set %s: %d files verified in %s",
+        entry.name, len(paths), paths[0].parent,
+    )  # fmt: skip
+    return paths
+
+
 def _check_file(spec: ReferenceFile, path: Path) -> None:
     """Raise FormatError if ``path`` differs from ``spec`` in size or SHA-256."""
     size = path.stat().st_size
@@ -603,6 +614,7 @@ def _fetch(url: str, spec: ReferenceFile, cache: Path) -> None:
             "to a writable folder, or put the files somewhere and pass root="
         ) from exc
     partial = Path(name)
+    _LOG.info("downloading %s into %s", url, cache)
     try:
         try:
             with (
