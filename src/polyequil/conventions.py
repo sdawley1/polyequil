@@ -480,12 +480,15 @@ CHI_COMBINATION: str = (
 # For entangled melts chi cannot be measured by response (docs/design.md
 # section 3, item 8), so it is extrapolated from the brute-force chain
 # lengths (polyequil.orientational_susceptibility.chain_length). Provisional
-# defaults, not settled: chi is static, so smooth in N through N_e, and with
-# per-segment normalisation the leading finite-N term is the fraction of
-# segments near a chain end, of order 1/N. Each form is chi_inf plus one term
-# a_p N^(-p) per power p; 1/sqrt(N) is the melt's long-range bond correlation
-# (Wittmer et al.), kept as an alternative, not a claim. The level is that of
-# the replica and age checks.
+# defaults, not settled. chi is static, so smooth in N through N_e; it is
+# normalised per segment, and for intra-chain correlations shorter than the
+# chain the end correction is exactly of order 1/M, M = N - n_s segments per
+# chain (n_s bonds per segment), so the forms are written in M. Each form is
+# chi_inf plus one term a_p M^(-p) per power p; 1/sqrt(N) is the melt's
+# long-range bond correlation (Wittmer et al.), kept as an alternative, not a
+# claim. The level is that of the replica and age checks, and is nominal only
+# for exact input errors: with errors from two parents per direction it is
+# reached 6 to 10 times as often (hence the parent floor and pooled weights).
 CHI_EXTRAPOLATION_FORMS: dict[str, tuple[float, ...]] = {
     "1/N": (1.0,),
     "1/N + 1/N^2": (1.0, 2.0),
@@ -494,15 +497,33 @@ CHI_EXTRAPOLATION_FORMS: dict[str, tuple[float, ...]] = {
 }
 CHI_EXTRAPOLATION_DEFAULT_FORM: str = "1/N"
 CHI_EXTRAPOLATION_SIGNIFICANCE: float = 0.01
+# An alternative form that the data do not reject (dof > 0, p at least the
+# level) and that differs from the chosen one by more than this many of its
+# errors makes the result form-limited: the data cannot tell the forms apart.
+CHI_EXTRAPOLATION_FORM_ERRORS: float = 2.0
+# Weights: "inverse-variance" (1 / se^2 of each set) or "pooled" (one
+# relative error for the series, the rms of the sets', sigma_k = r chi_k).
+CHI_EXTRAPOLATION_WEIGHTS: tuple[str, ...] = ("inverse-variance", "pooled")
+CHI_EXTRAPOLATION_DEFAULT_WEIGHTS: str = "inverse-variance"
+# Fewer parents than this per field direction in a set: its error is itself
+# too noisy for the weights and the level (about where the level is met).
+CHI_EXTRAPOLATION_MIN_PARENTS: int = 8
+# A set's own check (plateau, isotropy, nonlinearity) beyond this z warns.
+CHI_EXTRAPOLATION_CHECK_Z: float = 3.0
 CHI_CHAIN_LENGTH: str = (
-    "provisional: chi(N) = chi_inf + a / N by default (N beads per chain), "
-    "weighted least squares with weights 1 / se^2 over run sets of one model, "
-    "temperature, stiffness and segment length; errors from the input errors, "
-    "multiplied by max(1, sqrt(chi2 / dof)); chi2 probability below "
-    f"{CHI_EXTRAPOLATION_SIGNIFICANCE:g} is reported as inconsistent and "
-    "dof = 0 as unchecked; the spread of the extrapolated value over the "
-    "alternative forms (1/N + 1/N^2, 1/sqrt(N), constant) is reported beside "
-    "the error, not added to it"
+    "provisional: chi(N) = chi_inf + a / M by default, M = N - n_s segments per "
+    "chain (N beads, n_s bonds per segment), fitted by weighted least squares "
+    "over run sets of one model, temperature, stiffness, segment length and "
+    "(Kremer-Grest) density; weights 1 / se^2 (or one pooled relative error); "
+    "errors from the input errors, multiplied by max(1, sqrt(chi2 / dof)); "
+    "chi2 probability below "
+    f"{CHI_EXTRAPOLATION_SIGNIFICANCE:g} (nominal for exact input errors) is "
+    "inconsistent, dof = 0 unchecked, an alternative form (1/N + 1/N^2, "
+    "1/sqrt(N), constant) that is not rejected and differs by more than "
+    f"{CHI_EXTRAPOLATION_FORM_ERRORS:g} errors form-limited, else consistent; "
+    "the spread over the alternatives not rejected is reported beside the "
+    "error, not added to it; the constant form's probability tests whether "
+    "any N dependence is resolved"
 )
 
 # ----- power analysis: the dense continuation (WP7) -----
