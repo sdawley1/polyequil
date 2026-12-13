@@ -18,6 +18,10 @@ D-270–D-279 were reserved for the C++ orient kernel and its ctypes binding (WP
 
 D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
+D-310–D-319 were reserved for the release workflow and the sdist contents (WP11, D6); used: D-310 and D-311.
+
+D-320–D-329 were reserved for the single-chain form factor (WP4, `chain_form_factor`, test T3); D-320 and D-321 are used, D-322–D-329 unused.
+
 D-330–D-339 were reserved for the umbrella command `polyequil` (WP11, `wp11-cli`).
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
@@ -2039,3 +2043,43 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** tests and debugging only; no number is affected, and a real command runs in its own process.
 - **Regression test:** tests/test_logging.py::test_regression_D292_a_command_does_not_hide_later_tests_records (runs the two halves of the repro, in order, in a fresh pytest session with `--log-cli-level=DEBUG`)
 - **Fix:** an autouse fixture in tests/conftest.py saves the level, handlers and propagate flag of the `polyequil` logger before every test and restores them after; the manual restores in the logging tests are gone.
+
+## D-310 — tests, doctests and examples that read trajectories/ex fail in an unpacked sdist
+- **Found:** 2026-12-13, while working on WP11 (release workflow, sdist contents); never released
+- **Status:** fixed
+- **Where:** tests/conftest.py (`EX_FILES`, `ex_files`), tests/test_reference.py, tests/test_tutorial.py, README.md (quick start), docs/index.md, src/polyequil/reference.py (doctests of `reference_paths`, `reference_ensemble`), examples/check_equilibration.py (`DATA`)
+- **Symptom:** the sdist ships `tests/`, `examples/` and the README but not `trajectories/ex` (19 MB of HDF5). From the unpacked sdist the files that read the set gave 9 failures and 24 errors, 457 passed (measured in review): every user of the `ex_files` fixture or `EX_FILES` (AssertionError, `len(EX_FILES) == 3`), `test_tutorial.py::test_notebook_runs_and_prints_the_documented_numbers`, the README doctest (it globbed `trajectories/ex`), the doctests of `reference_paths` and `reference_ensemble`, and the checkout-only tests of test_reference.py. `examples/check_equilibration.py` hard-coded `trajectories/ex`, and the README said the replicas "ship in `trajectories/ex/`".
+- **Repro:** `uv build`, unpack `polyequil-0.1.0.tar.gz`, install it with pytest and hypothesis, run `pytest tests/test_reference.py README.md src/polyequil/reference.py` in it: `test_registry_checksums_equal_the_committed_files`, the README doctest and the two doctests fail (expected: the set is found through `POLYEQUIL_REFERENCE`, or the tests skip with a reason that names it).
+- **Impact:** a packager who runs the tests from the sdist; no package result. A checkout and CI were not affected. Created by this PR's include list; never in a released sdist.
+- **Regression test:** tests/test_packaging.py::test_regression_D310_an_sdist_finds_the_set_through_the_reference_search; property test tests/test_packaging.py::test_only_an_sdist_may_skip_and_a_checkout_must_hold_the_set (the sdist-without-set case pinned by `@example`); `cd.yml` runs the reference-set tests from the unpacked sdist.
+- **Fix:** conftest detects an unpacked sdist by its `PKG-INFO` and resolves the set through `reference_paths` (`POLYEQUIL_REFERENCE`, then the cache; never a download); only an sdist without the set skips, with a reason naming `POLYEQUIL_REFERENCE`, and every tree without `PKG-INFO` still asserts three files. A collection hook skips the three doctests that load the set in that case; the checkout-only tests are marked `checkout_only`; the tutorial test passes the found folder as `POLYEQUIL_REFERENCE`. The README, `docs/index.md` and the example load the set with `polyequil.reference`.
+
+## D-311 — a tests/ file given after README.md on the pytest command line loses the shared fixtures
+- **Found:** 2026-12-13, while working on WP11 (running the D-310 tests); also on main
+- **Status:** open
+- **Where:** tests/conftest.py and the doctest paths in `[tool.pytest.ini_options] testpaths` (README.md); how pytest attaches conftest fixtures when the arguments mix them
+- **Symptom:** `pytest tests/test_box.py README.md tests/test_trajectory.py` reports 6 passed and 4 errors, "fixture 'ex_files' not found" (also 'synthetic' for other files): a tests/ file given after README.md does not see tests/conftest.py. With README.md last, or alone with tests/ files after it, every test passes.
+- **Repro:** the command above on origin/main (6 passed, 4 errors; expected 10 passed).
+- **Impact:** hand-written pytest command lines only; the default run (`uv run pytest`, testpaths) and CI are not affected. No result is wrong.
+- **Regression test:** none yet
+- **Fix:** none yet. Workaround: put README.md and src/ paths after the tests/ files.
+
+## D-320 — `chain_form_factor` raised TypeError for an int wavenumber beyond float range
+- **Found:** 2026-12-13, in review of PR #62 (WP4, `chain_form_factor`)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/chain.py (`_checked_wavenumbers`)
+- **Symptom:** a Python int too large for a float reached `np.isfinite`, which raised `TypeError: ufunc 'isfinite' not supported for the input types` instead of the documented `ValidationError` (hard rule 5).
+- **Repro:** `chain_form_factor(rod, q=[10**400])` raises TypeError (expected ValidationError naming the value).
+- **Impact:** the error contract of `chain_form_factor` only; no value was ever computed.
+- **Regression test:** tests/test_chain_observables.py::test_regression_D320_an_int_beyond_float_range_raises_validation_error, and the property test `test_any_non_negative_q_gives_a_bounded_p_or_validation_error` (repro pinned)
+- **Fix:** each wavenumber is converted with `float()` inside `try/except OverflowError` before the finiteness check, so an out-of-range int raises `ValidationError` ("finite and >= 0").
+
+## D-321 — `chain_form_factor` returned NaN when q r overflowed
+- **Found:** 2026-12-13, in review of PR #62 (WP4, `chain_form_factor`)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/chain.py (`_pair_sinc_sums`)
+- **Symptom:** a finite but huge q made q r_ij overflow to inf, so sin(inf) gave NaN and P(q) was returned as NaN with only NumPy RuntimeWarnings, although the docstring promises 0 <= P <= 1 and allows no NaN (hard rule 5).
+- **Repro:** `chain_form_factor(rod3, q=[1e308])` returns `[nan]` (expected ValidationError).
+- **Impact:** only unphysical q (q r beyond 1.8e308); the error contract of `chain_form_factor`.
+- **Regression test:** tests/test_chain_observables.py::test_regression_D321_q_r_beyond_float_range_raises_validation_error, and the property test `test_any_non_negative_q_gives_a_bounded_p_or_validation_error` (repro pinned)
+- **Fix:** `_pair_sinc_sums` refuses a block where max(q) max(r) is not finite, with a `ValidationError` naming the largest q ("overflow").

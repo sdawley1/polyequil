@@ -9,7 +9,7 @@ equilibrium, with error bars across independent replicas.
 
 | Diagnostic | Tests | Function |
 |---|---|---|
-| $R_g$, MSID $\langle R^2(n)\rangle$, bond angles | chain conformations have relaxed | `radius_of_gyration`, `msid`, `bond_angle_distribution` |
+| $R_g$, MSID $\langle R^2(n)\rangle$, bond angles, form factor $P(q)$ | chain conformations have relaxed | `radius_of_gyration`, `msid`, `bond_angle_distribution`, `chain_form_factor` |
 | density, $g(r)$, $S(k)$ | local packing, density fluctuations | `density`, `pair_correlation`, `structure_factor` |
 | $X_\rho = S(0)/(\rho T \kappa_T) - 1$ | density fluctuation–response relation | `density_index` |
 | $X_Q = S_Q(0)/(T\chi) - 1$ | orientational fluctuation–response relation | `orientational_index` |
@@ -39,7 +39,9 @@ Optional extras: `plot` (matplotlib) and `atomistic` (RDKit), e.g.
 
 ## Quick start
 
-Three reference replicas ship in `trajectories/ex/`. From the shell:
+Three reference replicas, the set `kg_N20_k0`, come with a clone in
+`trajectories/ex/`; elsewhere, point `POLYEQUIL_REFERENCE` at a copy or call
+`reference_paths(download=True)` (`polyequil.reference`). From the shell:
 
 ```bash
 uv run polyequil info trajectories/ex/kg_N20_k0_rep000.h5   # frames, chains, box, units
@@ -58,10 +60,10 @@ of zero is necessary for equilibrium, not sufficient.
 In Python, $R_g^2$ at every time, averaged across replicas:
 
 ```python
->>> from pathlib import Path
->>> from polyequil import ExecutionPolicy, TrajectoryEnsemble
+>>> from polyequil import ExecutionPolicy
 >>> from polyequil.observables.chain import radius_of_gyration
->>> ensemble = TrajectoryEnsemble(sorted(Path("trajectories/ex").glob("*.h5")))
+>>> from polyequil.reference import reference_ensemble
+>>> ensemble = reference_ensemble("kg_N20_k0")
 >>> result = ensemble.evaluate(radius_of_gyration, execution=ExecutionPolicy("outer"))
 >>> result.mean.shape == result.standard_error.shape == result.times.shape  # one row per time slice
 True

@@ -23,6 +23,22 @@ version and date.
   and which S_Q(0) X_Q uses. Default window: the later half of the run. Bad
   options exit 2, failures after them exit 1. `polyequil --help` lists the
   other commands (WP11, #69).
+- `polyequil.observables.chain_form_factor`: the orientationally averaged
+  single-chain form factor P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
+  unwrapped chains, normalised to P(0) = 1 and averaged with equal weight
+  over chains (`conventions.FORM_FACTOR_NORMALIZATION`); chains of unequal
+  length are refused. Test T3 now covers the Debye form factor: Gaussian and
+  freely jointed chains against their exact discrete sums at finite N, a
+  rigid rod, the continuous Debye limit of both, and the Guinier slope
+  -R_g^2 / 3 against `radius_of_gyration` (WP4, #62).
+- `.github/workflows/cd.yml`: on pull requests, by hand and on a pushed tag
+  `v*`, builds the sdist and wheel, runs `twine check --strict`, compares
+  both with the tracked files they should hold, installs the wheel in a
+  clean Python 3.11 venv and runs `import polyequil` and every console
+  script's `--help`, runs the reference-set tests from the unpacked sdist,
+  and keeps both files as a run artifact; on a tag it first checks that the
+  tag matches the version. It publishes nothing; how to turn on TestPyPI and
+  how to tag a release are in `docs/dev/style.md` §6 (WP11, #63).
 - `polyequil.orientational_susceptibility.native` (`build_kernel`,
   `load_kernel`, `OrientKernel.segment_forces`, `default_compiler`): the
   per-segment arithmetic of `fix orient/field` moves into
@@ -575,6 +591,15 @@ version and date.
 
 ### Changed
 
+- The sdist ships only `src/polyequil`, `tests`, `docs`, `examples`,
+  `README.md`, `CHANGELOG.md`, `LICENSE` and `pyproject.toml`: 1.2 MB instead
+  of 20.7 MB, without `trajectories/ex`, `uv.lock`, `DEFECTS.md` or the agent
+  and CI files. The wheel is unchanged. From an unpacked sdist the tests
+  find the reference set through `POLYEQUIL_REFERENCE` (or the cache) and
+  skip with that reason without it; in a checkout they still require
+  `trajectories/ex`. The README quick start, `docs/index.md` and
+  `examples/check_equilibration.py` load the set with `polyequil.reference`
+  instead of a relative `trajectories/ex` (WP11, #63).
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
   `until=`, the exclusive end of its window, and `driver.analyse` takes
   `glassy_window=` (WP7, #59).

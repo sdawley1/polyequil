@@ -20,12 +20,11 @@ uv run pytest           # run the fast test suite
 ## Quick start
 
 ```python
-from pathlib import Path
-
-from polyequil import ExecutionPolicy, TrajectoryEnsemble
+from polyequil import ExecutionPolicy
 from polyequil.observables.chain import radius_of_gyration
+from polyequil.reference import reference_ensemble
 
-ensemble = TrajectoryEnsemble(sorted(Path("trajectories/ex").glob("*.h5")))
+ensemble = reference_ensemble("kg_N20_k0")  # trajectories/ex of a clone, verified
 result = ensemble.evaluate(radius_of_gyration, execution=ExecutionPolicy("outer"))
 result.times, result.mean, result.standard_error   # one row per time slice
 ```
