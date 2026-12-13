@@ -118,7 +118,7 @@ Audited at `heteromorph` v0.9.0 (commit `3abe3ca`).
 | `_metadata` | `_metadata` | as is, minus `passthrough_types` |
 | `results` | `observables` | `ObservableResult`, `SeparableAxes`, `PointSet`; `AffineGrid` dropped until S(q) grids need it |
 | `accumulators` | `accumulators` | as is |
-| `execution` | `execution` | `serial`/`outer` only; threadpoolctl required |
+| `execution` | `execution` | `serial`/`outer`, then `inner` and the hybrid `outer` with threads per worker (WP14); threadpoolctl required |
 | `_randomness` | `ensemble` helpers | per-task streams keyed `spawn_key = (replica, slice)` |
 | `box` | `cell`, `domain` | orthorhombic only; closed-form minimum image with the same `+L/2 -> -L/2` tie rule |
 | `ensemble` | `ensemble` | `TrajectoryEnsemble` / `TimeResolvedResult` replace `Ensemble` / `EnsembleResult` |
