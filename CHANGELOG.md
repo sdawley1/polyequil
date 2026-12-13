@@ -18,7 +18,7 @@ version and date.
   Every console command takes `-v`/`--verbose` (repeatable: INFO, then
   DEBUG, to stderr). `docs/dev/debugging.md` lists the loggers and the
   debugging workflow (`pytest --pdb`, `--log-cli-level`, `caplog`)
-  (WP11, #PR).
+  (WP11, #65).
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
   from the same fit over an early window [T0, T1) of the same logs
   (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
