@@ -24,7 +24,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 # ----- local -----
-from polyequil.backends import array_namespace, to_numpy
+from polyequil.backends import array_namespace, device_errors, to_numpy
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     FOURIER_KERNEL,
@@ -78,7 +78,7 @@ def structure_factor(
         Reserved by the execution layer; single-threaded.
     backend : str
         Array backend of the mode sum (:data:`polyequil.backends.BACKENDS`),
-        recorded as ``convention["backend"]``; values are host arrays.
+        recorded as ``provenance["backend"]``; values are host arrays.
 
     Returns
     -------
@@ -120,7 +120,6 @@ def structure_factor(
     [3, 6, 4, 3]
     """
     check_threads(threads)
-    array_namespace(backend)
     shells = reciprocal_shells(configuration.box, k_max, include_zero=False)
     amplitude = collective_amplitudes(
         configuration.positions, None, configuration.box, shells.modes, backend=backend
@@ -132,9 +131,8 @@ def structure_factor(
         "fourier_kernel": FOURIER_KERNEL,
         "reciprocal_vectors": RECIPROCAL_VECTORS,
         "shells": SHELLS,
-        "backend": backend,
     }
-    return _shell_result(shell_mean(intensity, shells), shells, convention)
+    return _shell_result(shell_mean(intensity, shells), shells, convention, backend)
 
 
 def orientational_structure_factor(
@@ -163,7 +161,7 @@ def orientational_structure_factor(
         Reserved by the execution layer; single-threaded.
     backend : str
         Array backend of the mode sum (:data:`polyequil.backends.BACKENDS`),
-        recorded as ``convention["backend"]``; values are host arrays.
+        recorded as ``provenance["backend"]``; values are host arrays.
 
     Returns
     -------
@@ -203,7 +201,6 @@ def orientational_structure_factor(
     0.8
     """
     check_threads(threads)
-    array_namespace(backend)
     u, midpoints = segments(configuration, segment_bonds)
     shells = reciprocal_shells(configuration.box, k_max, include_zero=True)
     amplitude = collective_amplitudes(
@@ -220,9 +217,8 @@ def orientational_structure_factor(
         "fourier_kernel": FOURIER_KERNEL,
         "reciprocal_vectors": RECIPROCAL_VECTORS,
         "shells": SHELLS,
-        "backend": backend,
     }
-    return _shell_result(shell_mean(per_mode, shells), shells, convention)
+    return _shell_result(shell_mean(per_mode, shells), shells, convention, backend)
 
 
 def order_tensor(
@@ -247,8 +243,12 @@ def order_tensor(
     threads : int
         Reserved by the execution layer; single-threaded.
     backend : str
-        Array backend of the mode sum (:data:`polyequil.backends.BACKENDS`),
-        recorded as ``convention["backend"]``; values are host arrays.
+        Array backend of the product ``sum_s u_s u_s``
+        (:data:`polyequil.backends.BACKENDS`), recorded as
+        ``provenance["backend"]``; the value is a host array. A (3, 3) product
+        of N_seg rows costs more to copy to a device than to compute, so
+        ``"cupy"`` gains nothing here; it exists so that one ``backend`` runs
+        every observable of the orientational index on the same device.
 
     Returns
     -------
@@ -282,14 +282,15 @@ def order_tensor(
     >>> result = order_tensor(config)
     >>> np.diag(result.values).round(12).tolist()
     [-0.333333333333, -0.333333333333, 0.666666666667]
-    >>> result.convention["backend"]
+    >>> result.provenance["backend"]
     'numpy'
     """
     check_threads(threads)
     xp = array_namespace(backend)
     u, _ = segments(configuration, segment_bonds)
-    on_device = xp.asarray(u)
-    tensor = to_numpy(on_device.T @ on_device) / u.shape[0] - np.eye(3) / 3.0
+    with device_errors(backend):
+        on_device = xp.asarray(u)
+        tensor = to_numpy(on_device.T @ on_device) / u.shape[0] - np.eye(3) / 3.0
     return ObservableResult(
         values=tensor,
         coordinates=SeparableAxes((("i", TENSOR_INDEX), ("j", TENSOR_INDEX))),
@@ -297,8 +298,8 @@ def order_tensor(
             "quantity": "mean segment order tensor Q/N_seg",
             "segment": SEGMENT_DEFINITION,
             "segment_bonds": segment_bonds,
-            "backend": backend,
         },
+        provenance={"backend": backend},
     )
 
 
@@ -376,11 +377,13 @@ def _shell_result(
     values: NDArray[np.float64],
     shells: ReciprocalShells,
     convention: Mapping[str, object],
+    backend: str,
 ) -> ObservableResult:
-    """Wrap shell values with their wavenumbers and degeneracies."""
+    """Wrap shell values with their wavenumbers, degeneracies and backend."""
     return ObservableResult(
         values=values,
         coordinates=SeparableAxes((("k", shells.shell_k),)),
         convention=convention,
         auxiliary={"shell_counts": shells.shell_counts},
+        provenance={"backend": backend},
     )

@@ -57,15 +57,22 @@ SHELL_RELATIVE_TOLERANCE: float = 1e-10
 S_K_NORMALIZATION: str = "|sum_j exp(-i k.r_j)|^2 / N over monomers; k = 0 excluded"
 
 # ----- array backends (WP6) -----
-# CPU/GPU agreement of every reciprocal-space value (amplitudes, S(k), S_Q(k),
-# Q / N_seg), float64 on both: |gpu - cpu| <= GPU_RTOL |cpu| + GPU_ATOL_PER_TERM *
-# n_terms, n_terms the beads or segments summed. Proposed, not yet measured on
-# a device (D-260): the two backends only sum the same terms in another order.
-GPU_RTOL: float = 1e-10
-GPU_ATOL_PER_TERM: float = 1e-10
+# CPU/GPU agreement, float64 on both. The bound is on the amplitudes, per unit
+# of summed weight: the backends differ by about one ulp per phase table entry
+# and in summation order, so the error grows with sum_j |w_j|, not with |A|.
+# 1e-13 is about 50 times the coherent worst case at N = 5e4; proposed, not yet
+# measured on a device (D-260). Intensities inherit it: with
+# delta = GPU_ATOL_PER_TERM sum_j |w_j|, ||A|^2 - |A'|^2| <= 2 delta |A| +
+# delta^2, so S(k) = |A|^2 / N (unit weights) moves by at most
+# 2 eps sqrt(N S) + eps^2 N. Q / N_seg (entries of mean u u, |u_i u_j| <= 1)
+# moves by at most GPU_ATOL_PER_TERM.
+GPU_ATOL_PER_TERM: float = 1e-13
 GPU_TOLERANCE: str = (
-    "float64 on host and device; |gpu - cpu| <= 1e-10 |cpu| + 1e-10 n_terms, "
-    "n_terms = beads or segments summed (proposed, unmeasured on a device)"
+    f"float64 on host and device; amplitudes |dA_c(k)| <= {GPU_ATOL_PER_TERM:g} "
+    f"sum_j |w_jc|; intensities |d|A|^2| <= 2 delta |A| + delta^2 with that "
+    f"delta, so |dS(k)| <= 2 eps sqrt(N S) + eps^2 N; Q / N_seg within "
+    f"{GPU_ATOL_PER_TERM:g}; eps = {GPU_ATOL_PER_TERM:g} (proposed, unmeasured "
+    "on a device)"
 )
 
 # ----- orientation -----

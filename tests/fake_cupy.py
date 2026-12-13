@@ -36,8 +36,12 @@ class DeviceArray:
 
     __array_ufunc__ = None  # numpy ufuncs raise TypeError and defer operators
 
-    def __init__(self, data: np.ndarray) -> None:
+    def __init__(self, data: np.ndarray, calls: list[str]) -> None:
         self._data = data
+        self._calls = calls  # the owning module's call record
+
+    def _new(self, data: Any) -> "DeviceArray":
+        return DeviceArray(np.asarray(data), self._calls)
 
     def __array__(self, *args: Any, **kwargs: Any) -> np.ndarray:
         raise TypeError("implicit conversion of a device array to a host array")
@@ -46,7 +50,8 @@ class DeviceArray:
         raise TypeError("a numpy function was called on a device array")
 
     def get(self) -> np.ndarray:
-        """Return a host copy, as ``cupy.ndarray.get`` does."""
+        """Return a host copy, as ``cupy.ndarray.get`` does; recorded as ``get``."""
+        self._calls.append("get")
         return self._data.copy()
 
     @property
@@ -63,24 +68,24 @@ class DeviceArray:
 
     @property
     def T(self) -> "DeviceArray":
-        return DeviceArray(self._data.T)
+        return self._new(self._data.T)
 
     @property
     def real(self) -> "DeviceArray":
-        return DeviceArray(self._data.real)
+        return self._new(self._data.real)
 
     @property
     def imag(self) -> "DeviceArray":
-        return DeviceArray(self._data.imag)
+        return self._new(self._data.imag)
 
     def __getitem__(self, key: Any) -> "DeviceArray":
-        return DeviceArray(np.asarray(self._data[_index(key)]))
+        return self._new(self._data[_index(key)])
 
     def __setitem__(self, key: Any, value: Any) -> None:
         self._data[_index(key)] = _operand(value)
 
     def __neg__(self) -> "DeviceArray":
-        return DeviceArray(-self._data)
+        return self._new(-self._data)
 
 
 def _binary(op: Callable[[Any, Any], Any], swap: bool = False) -> Callable[..., Any]:
@@ -88,7 +93,7 @@ def _binary(op: Callable[[Any, Any], Any], swap: bool = False) -> Callable[..., 
 
     def method(self: DeviceArray, other: Any) -> DeviceArray:
         a, b = (_operand(other), self._data) if swap else (self._data, _operand(other))
-        return DeviceArray(np.asarray(op(a, b)))
+        return self._new(op(a, b))
 
     return method
 
@@ -120,13 +125,21 @@ for _name, _op in {
 # ============================================================
 
 
+class OutOfMemoryError(MemoryError):
+    """Stands in for ``cupy.cuda.memory.OutOfMemoryError``."""
+
+
 def make_fake_cupy(
-    device_count: int = 1, device_error: Exception | None = None
+    device_count: int = 1,
+    device_error: Exception | None = None,
+    failing_call: str | None = None,
 ) -> types.ModuleType:
     """Return a stand-in ``cupy`` module with ``device_count`` fake devices.
 
     With ``device_error`` the device query raises it, as CuPy does on a machine
-    without a CUDA driver.
+    without a CUDA driver. With ``failing_call`` that namespace function raises
+    :class:`OutOfMemoryError`, as a device can after the availability check.
+    ``module.calls`` records every namespace call and every ``get``.
     """
     module = types.ModuleType("cupy")
     calls: list[str] = []
@@ -134,8 +147,11 @@ def make_fake_cupy(
     def recorded(name: str, function: Callable[..., Any]) -> Callable[..., Any]:
         def call(*args: Any, **kwargs: Any) -> Any:
             calls.append(name)
+            if name == failing_call:
+                raise OutOfMemoryError(f"out of memory in {name}")
             raw_args = [_operand(a, host_ok=name == "asarray") for a in args]
-            return DeviceArray(np.array(function(*raw_args, **kwargs), copy=True))
+            data = np.array(function(*raw_args, **kwargs), copy=True)
+            return DeviceArray(data, calls)
 
         return call
 
@@ -151,6 +167,7 @@ def make_fake_cupy(
     module.cuda = types.SimpleNamespace(runtime=runtime)  # type: ignore[attr-defined]
     module.asnumpy = lambda array: array.get()  # type: ignore[attr-defined]
     module.calls = calls  # type: ignore[attr-defined]
+    module.ndarray = DeviceArray  # type: ignore[attr-defined]
     return module
 
 

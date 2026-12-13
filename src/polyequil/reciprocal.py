@@ -25,7 +25,12 @@ from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
 from polyequil._arrays import frozen_array
-from polyequil.backends import ArrayNamespace, array_namespace, to_numpy
+from polyequil.backends import (
+    ArrayNamespace,
+    array_namespace,
+    device_errors,
+    to_numpy,
+)
 from polyequil.box import Box
 from polyequil.conventions import SHELL_RELATIVE_TOLERANCE, SPATIAL_DIMENSION
 from polyequil.errors import ValidationError
@@ -245,21 +250,14 @@ def collective_amplitudes(
         modes, name="modes", dtype=np.int64, shape=(None, SPATIAL_DIMENSION)
     )
     xp = array_namespace(backend)
+    if mode_array.shape[0] == 0:
+        return np.zeros((0, w.shape[1]), dtype=np.complex128)  # the empty sum
     # Phases are referenced to the origin, not box.lo, so the result is
     # exactly sum_j w_j exp(-i k.r_j); wrapping is exact for integer modes.
     fractional = x / box.lengths
     fractional -= np.floor(fractional)
-    n_max = np.abs(mode_array).max(axis=0) if mode_array.size else np.zeros(3, int)
-    # Inputs cross to the device once; only the (M, c) sum comes back.
-    on_device = (xp.asarray(fractional), xp.asarray(w))
-    columns = xp.asarray(mode_array + n_max)
-    out = xp.zeros((mode_array.shape[0], w.shape[1]), dtype=np.complex128)
-    for start in range(0, n, PARTICLE_BLOCK):
-        stop = min(n, start + PARTICLE_BLOCK)
-        block = (on_device[0][start:stop], on_device[1][start:stop])
-        out += _block_amplitudes(*block, columns, n_max, xp)
-    amplitudes: NDArray[np.complex128] = to_numpy(out)
-    return amplitudes
+    with device_errors(backend):
+        return _amplitude_sum(fractional, w, mode_array, xp)
 
 
 def shell_mean(per_mode: ArrayLike, shells: ReciprocalShells) -> NDArray[np.float64]:
@@ -303,6 +301,27 @@ def _group_equal(sorted_k2: FloatArray) -> tuple[IntArray, IntArray]:
     index = np.concatenate([[0], np.cumsum(breaks)]).astype(np.int64)
     first = np.concatenate([[0], np.flatnonzero(breaks) + 1]).astype(np.int64)
     return index, first
+
+
+def _amplitude_sum(
+    fractional: FloatArray, weights: FloatArray, modes: IntArray, xp: ArrayNamespace
+) -> NDArray[np.complex128]:
+    """Sum every particle block on namespace ``xp``; return the host (M, c) result.
+
+    Inputs cross to the device once and only the sum comes back: one host copy
+    per call, never one per block.
+    """
+    n = fractional.shape[0]
+    n_max = np.abs(modes).max(axis=0)
+    on_device = (xp.asarray(fractional), xp.asarray(weights))
+    columns = xp.asarray(modes + n_max)
+    out = xp.zeros((modes.shape[0], weights.shape[1]), dtype=np.complex128)
+    for start in range(0, n, PARTICLE_BLOCK):
+        stop = min(n, start + PARTICLE_BLOCK)
+        block = (on_device[0][start:stop], on_device[1][start:stop])
+        out += _block_amplitudes(*block, columns, n_max, xp)
+    amplitudes: NDArray[np.complex128] = to_numpy(out)
+    return amplitudes
 
 
 def _block_amplitudes(

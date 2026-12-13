@@ -221,6 +221,15 @@ def synthetic(tmp_path: Path) -> Path:
     return write_trajectory(tmp_path / "synthetic.h5")
 
 
+def naive_amplitudes(
+    positions: np.ndarray, weights: np.ndarray, box: Box, modes: np.ndarray
+) -> np.ndarray:
+    """Return ``sum_j w_j exp(-i k.r_j)`` (M, c) by one dense exponential (oracle)."""
+    k = 2 * np.pi * modes / box.lengths
+    amplitudes: np.ndarray = np.exp(-1j * k @ positions.T) @ weights
+    return amplitudes
+
+
 def point_configuration(positions: np.ndarray, box: Box) -> ChainConfiguration:
     """Return unbonded points (one-bead chains) stored wrapped with images."""
     wrapped, images = wrapped_with_images(positions, box)

@@ -19,7 +19,9 @@ Andrea Aude
 # ============================================================
 
 # ----- standard library -----
+import contextlib
 import importlib
+from collections.abc import Iterator
 from typing import Any, Protocol, cast
 
 # ----- third party -----
@@ -27,14 +29,14 @@ import numpy as np
 from numpy.typing import NDArray
 
 # ----- local -----
-from polyequil.errors import BackendUnavailableError, ValidationError
+from polyequil.errors import BackendUnavailableError, PolyequilError, ValidationError
 
 # ============================================================
 # CONSTANTS
 # ============================================================
 
 BACKENDS: tuple[str, ...] = ("numpy", "cupy")
-CUPY_INSTALL_HINT: str = (
+_CUPY_INSTALL_HINT: str = (
     "install the CuPy wheel for the machine's CUDA version, e.g. "
     "`uv pip install cupy-cuda12x`"
 )
@@ -121,8 +123,9 @@ def to_numpy(array: Any) -> NDArray[Any]:
     Parameters
     ----------
     array : numpy.ndarray or device array
-        A NumPy array, or an array with a ``get()`` method returning its host
-        copy (a CuPy array).
+        Exactly a ``numpy.ndarray`` (subclasses and NumPy scalars are refused),
+        or an array with a ``get()`` method returning its host copy (a CuPy
+        array).
 
     Returns
     -------
@@ -158,6 +161,52 @@ def to_numpy(array: Any) -> NDArray[Any]:
     return host
 
 
+@contextlib.contextmanager
+def device_errors(backend: str) -> Iterator[None]:
+    """Re-raise a device failure inside the block as ``BackendUnavailableError``.
+
+    The availability check cannot foresee every failure: a device can run out
+    of memory, or a CUDA library (NVRTC, cuBLAS) can fail to load at the first
+    kernel. Such an error from the ``backend`` computation is raised as a
+    package error that keeps the original as its cause. Package errors pass
+    unchanged, and so does everything on the ``"numpy"`` backend.
+
+    Parameters
+    ----------
+    backend : str
+        The backend the block computes on.
+
+    Yields
+    ------
+    None
+        Run the device computation inside the ``with`` block.
+
+    Raises
+    ------
+    BackendUnavailableError
+        If the block raises anything but a package error on a device backend.
+
+    Examples
+    --------
+    >>> from polyequil.backends import device_errors
+    >>> with device_errors("cupy"):  # doctest: +ELLIPSIS
+    ...     raise MemoryError("out of memory")
+    Traceback (most recent call last):
+    ...
+    polyequil.errors.BackendUnavailableError: backend 'cupy' failed on the device (...)
+    """
+    try:
+        yield
+    except PolyequilError:
+        raise
+    except Exception as exc:
+        if backend == "numpy":
+            raise
+        raise BackendUnavailableError(
+            f"backend {backend!r} failed on the device ({type(exc).__name__}: {exc})"
+        ) from exc
+
+
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
@@ -170,7 +219,7 @@ def _cupy() -> ArrayNamespace:
     except Exception as exc:  # ImportError, or a CUDA library that fails to load
         raise BackendUnavailableError(
             f"backend 'cupy' is unavailable: CuPy could not be imported "
-            f"({type(exc).__name__}: {exc}); {CUPY_INSTALL_HINT}"
+            f"({type(exc).__name__}: {exc}); {_CUPY_INSTALL_HINT}"
         ) from exc
     try:
         count = int(module.cuda.runtime.getDeviceCount())

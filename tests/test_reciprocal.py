@@ -9,6 +9,7 @@ from hypothesis.extra import numpy as hnp
 from polyequil.box import Box
 from polyequil.errors import ValidationError
 from polyequil.reciprocal import collective_amplitudes, reciprocal_shells, shell_mean
+from tests.conftest import naive_amplitudes
 
 CUBE = Box(lo=np.zeros(3), lengths=np.full(3, 5.0))
 BRICK = Box(lo=np.array([-1.0, 0.5, 2.0]), lengths=np.array([4.0, 5.0, 7.0]))
@@ -137,11 +138,6 @@ def test_zero_only_when_k_max_is_below_the_first_shell():
     np.testing.assert_array_equal(shells.shell_counts, [1])
 
 
-def _naive(positions, weights, box, modes):
-    k = 2 * np.pi * modes / box.lengths
-    return np.exp(-1j * k @ positions.T) @ weights
-
-
 coords = st.floats(-30, 30, allow_nan=False, allow_subnormal=False)
 
 
@@ -154,7 +150,7 @@ def test_amplitudes_match_a_naive_exponential_sum(positions, c, seed):
     weights = np.random.default_rng(seed).normal(size=(positions.shape[0], c))
     modes = reciprocal_shells(BRICK, 5.0, include_zero=True).modes
     got = collective_amplitudes(positions, weights, BRICK, modes)
-    want = _naive(positions, weights, BRICK, modes)
+    want = naive_amplitudes(positions, weights, BRICK, modes)
     scale = np.abs(weights).sum()
     np.testing.assert_allclose(got, want, atol=1e-9 * scale)
 
@@ -247,5 +243,7 @@ def test_amplitudes_of_any_mode_count_match_the_naive_sum(positions, c, m):
     got = collective_amplitudes(positions, weights, BRICK, modes)
     assert got.shape == (m, c)
     np.testing.assert_allclose(
-        got, _naive(positions, weights, BRICK, modes), atol=1e-9 * (1 + len(positions))
+        got,
+        naive_amplitudes(positions, weights, BRICK, modes),
+        atol=1e-9 * (1 + len(positions)),
     )
