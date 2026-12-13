@@ -135,10 +135,7 @@ Andrea Aude
 import argparse
 import hashlib
 import math
-import os
 import shlex
-import shutil
-import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -152,13 +149,19 @@ import numpy as np
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
+    absolute_command,
     default_jobs,
+    finished_run,
     lammps_command,
     lammps_info,
     output_lock,
     read_json,
     record_options,
+    replace_atomically,
     response_seed,
+    reuse_mismatch,
+    run_lammps,
+    stop_on_sigterm,
     write_json,
 )
 from polyequil.artifact_response._manifest import (
@@ -761,12 +764,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     a = ap.parse_args(argv)
     _check_values(ap, a)
     failed = False
-    for set_dir in a.sets:
-        try:
-            _run_set(a, set_dir.resolve())
-        except (PolyequilError, OSError) as exc:
-            print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
-            failed = True
+    with stop_on_sigterm():  # SLURM's warning stops the runs too (D-125)
+        for set_dir in a.sets:
+            try:
+                _run_set(a, set_dir.resolve())
+            except (PolyequilError, OSError) as exc:
+                print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
+                failed = True
     if failed:
         raise SystemExit(1)
 
@@ -931,10 +935,11 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
             ap.error(f"--{name.replace('_', '-')} must be >= {least}, got {value}")
     if a.out is not None and len(a.sets) > 1:
         ap.error("--out takes one set")
-    command = shlex.split(a.lammps)
-    if not command or shutil.which(command[0]) is None:
-        ap.error(f"LAMMPS not found: {a.lammps!r} (set --lammps)")
-    a.lammps_version, words = lammps_info(command)
+    try:  # the runs start in their own directory (D-107)
+        a.lammps = absolute_command(a.lammps)
+    except ValidationError as exc:
+        ap.error(str(exc))
+    a.lammps_version, words = lammps_info(shlex.split(a.lammps))
     if words and "MOLECULE" not in words:  # no package list: not checked
         ap.error(f"{a.lammps!r} lacks the LAMMPS package MOLECULE")
 
@@ -1226,7 +1231,7 @@ def _start_runs(
                 continue
             expected = {"parent_sha256": parent.sha256, "velocity_seed": seeds[0],
                         "langevin_seed": seeds[1]}  # fmt: skip
-            mismatch = _reuse_mismatch(run, expected)
+            mismatch = reuse_mismatch(run, expected)
             if mismatch:
                 foreign.append(f"{run}: (recorded, planned) {mismatch}")
     if foreign:
@@ -1255,34 +1260,22 @@ def _start_runs(
 
 
 def _finished(run: Path) -> bool:
-    """Return whether a run is finished (D-077).
+    """Return whether a run is finished (D-077, D-240).
 
-    relax.in writes final.data, then final.restart, last; the log must also
+    The shared rule (polyequil._run.finished_run): the log ends with
+    LAMMPS's closing line, relax.in's last files, final.data and
+    final.restart, are written, and seeds.json records exit status 0 (or
+    none, for a run made before the status was kept). The log must also
     name the three stages, which the relaxation checks read.
     """
-    for name in (runset.RESTART, runset.FINAL_DATA, "log.lammps"):
-        path = run / name
-        if not path.is_file() or path.stat().st_size == 0:
-            return False
+    outputs = (runset.RESTART, runset.FINAL_DATA)
+    if not finished_run(run, "seeds.json", outputs=outputs):
+        return False
     try:
         stage_warnings(run / "log.lammps")
     except FormatError:
         return False
     return True
-
-
-def _reuse_mismatch(run: Path, expected: Mapping[str, object]) -> dict[str, Any]:
-    """Return the fields of a run's seeds.json that differ from ``expected``.
-
-    Each is (recorded, expected); a missing or unreadable seeds.json differs
-    in every field.
-    """
-    recorded = read_json(run / "seeds.json") or {}
-    return {
-        key: (recorded.get(key), value)
-        for key, value in expected.items()
-        if recorded.get(key) != value
-    }
 
 
 def _clear_outputs(run: Path) -> None:
@@ -1331,16 +1324,12 @@ def _write_start(
 
 
 def _execute(task: tuple[Path, list[str]]) -> bool:
-    """Run one LAMMPS command in its directory; return whether it finished."""
+    """Run one LAMMPS command in its directory; return whether it finished.
+
+    The exit status is recorded in the run's seeds.json (D-240).
+    """
     run, command = task
-    try:
-        status = subprocess.run(command, cwd=run, check=False).returncode
-    except OSError as exc:
-        print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
-        return False
-    if status != 0:
-        print(f"{run}: LAMMPS exited with status {status}", file=sys.stderr, flush=True)
-    return status == 0 and _finished(run)
+    return run_lammps(run, command, "seeds.json") == 0 and _finished(run)
 
 
 def _convert(
@@ -1353,17 +1342,15 @@ def _convert(
     target = run / "traj.h5"
     if target.exists():
         return
-    temporary = run / "traj.h5.tmp"
     attrs = {
         "root_seed": parent.root_seed,
         "artifact_branch": branch.name,
         "artifact_parent": parent.production.replica.name,
     }
-    convert_lammps(
+    replace_atomically(target, lambda temporary: convert_lammps(
         run / "initial.data", run / "traj.lammpstrj", temporary,
         log=run / "log.lammps", dt=dt, attrs=attrs, overwrite=True,
-    )  # fmt: skip
-    os.replace(temporary, target)
+    ))  # fmt: skip
     if delete_dump:
         (run / "traj.lammpstrj").unlink()
 

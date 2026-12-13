@@ -167,7 +167,6 @@ Andrea Aude
 # ----- standard library -----
 import argparse
 import math
-import subprocess
 import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -182,13 +181,17 @@ from numpy.typing import NDArray
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
+    absolute_command,
     default_jobs,
+    finished_run,
     finite_or_null,
     lammps_command,
     output_lock,
     read_json,
     record_options,
     response_seed,
+    run_lammps,
+    stop_on_sigterm,
     temperature_check,
     temperature_offset,
     temperature_warning,
@@ -619,9 +622,13 @@ def analyse(
 
 
 def _finished(run: Path) -> bool:
-    """Return whether the run's LAMMPS log reached the end of the run."""
-    log = run / "log.lammps"
-    return log.exists() and "Loop time of" in log.read_text()
+    """Return whether LAMMPS finished the run (D-240, D-241).
+
+    The shared rule, polyequil._run.finished_run: the log ends with LAMMPS's
+    closing line and status.json records exit status 0 (or none, for a run
+    made before the status was kept).
+    """
+    return finished_run(run)
 
 
 def _fit_runs(
@@ -810,6 +817,10 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         ap.error(f"--jobs must be at least 1, got {a.jobs}")
     if a.out is not None and len(a.sets) > 1:
         ap.error("--out names one directory; give one set, or leave it out")
+    try:  # the runs start in their own directory (D-107)
+        a.lammps = absolute_command(a.lammps)
+    except ValidationError as exc:
+        ap.error(str(exc))
     _check_window_and_npt(ap, a)
 
 
@@ -1107,13 +1118,7 @@ def _response_pressure(plan: dict[str, Any], replica: str) -> float:
 def _run(task: tuple[Path, list[str]]) -> bool:
     """Run one LAMMPS command in its directory; return whether it finished."""
     run, command = task
-    run.mkdir(parents=True, exist_ok=True)
-    try:
-        subprocess.run(command, cwd=run, check=False)
-    except OSError as exc:
-        print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
-        return False
-    return _finished(run)
+    return run_lammps(run, command) == 0 and _finished(run)
 
 
 def _run_set(
@@ -1566,25 +1571,26 @@ def main(argv: Sequence[str] | None = None) -> None:
     _check_values(ap, a)
     jobs = a.jobs or default_jobs()
     failed = False
-    for set_dir in a.sets:
-        with ExitStack() as held:
-            try:
-                plan = _plan(a, set_dir)
-            except (ValidationError, FormatError, OSError) as exc:
-                ap.error(str(exc))
-            try:
-                # the lock first: a second invocation records nothing (D-040)
-                held.enter_context(output_lock(plan["out"]))
-            except ValidationError as exc:
-                # a folder in use is not a usage error: go on (D-147)
-                print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
-                failed = True
-                continue
-            try:
-                _record_options(plan)
-            except (ValidationError, FormatError, OSError) as exc:
-                ap.error(str(exc))
-            failed |= not _run_set(set_dir, plan, _commands(a, plan), jobs)
+    with stop_on_sigterm():  # SLURM's warning stops the runs too (D-125)
+        for set_dir in a.sets:
+            with ExitStack() as held:
+                try:
+                    plan = _plan(a, set_dir)
+                except (ValidationError, FormatError, OSError) as exc:
+                    ap.error(str(exc))
+                try:
+                    # the lock first: a second invocation records nothing (D-040)
+                    held.enter_context(output_lock(plan["out"]))
+                except ValidationError as exc:
+                    # a folder in use is not a usage error: go on (D-147)
+                    print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
+                    failed = True
+                    continue
+                try:
+                    _record_options(plan)
+                except (ValidationError, FormatError, OSError) as exc:
+                    ap.error(str(exc))
+                failed |= not _run_set(set_dir, plan, _commands(a, plan), jobs)
     if failed:
         raise SystemExit(1)
 

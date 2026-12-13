@@ -414,7 +414,8 @@ def test_estimator_refuses_bad_input():
 
 # Stands in for LAMMPS: writes the log a melt with chi = 0.2 (axis) or 0.3
 # (diagonal) and c2 = 0.05 would give, without noise, at the thermostat's
-# temperature times $FAKE_TEMPERATURE_FACTOR.
+# temperature times $FAKE_TEMPERATURE_FACTOR, then exits with $FAKE_EXIT
+# (default 0).
 FAKE_LAMMPS = """#!{python}
 import os, sys
 start = sys.argv.index("-var")
@@ -431,6 +432,7 @@ for k in range(0, int(v["nsteps"]) + 1, 10):
 rows += ["Loop time of 1", "Total wall time: 0:00:00", ""]
 open("log.lammps", "w").write("\\n".join(rows))
 open("variables.txt", "w").write(repr(v))
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
 
 
@@ -1617,3 +1619,32 @@ def test_regression_D044_a_directory_that_is_not_rep_digits_is_refused(tmp_path)
     refused = run_chi(set_dir, fake)
     assert refused.returncode == 1 and "rep000.bak" in refused.stderr
     assert not (set_dir / "chi").exists()
+
+
+# ============================================================
+# the finished-run rule, the LAMMPS path (D-240, D-107)
+# ============================================================
+
+
+def test_regression_D240_a_chi_run_that_exited_non_zero_is_not_analysed(tmp_path):
+    """D-240: a run that wrote its whole log, then exited 3, was analysed with
+    no message. It fails the set, is named, and is run again next time."""
+    set_dir, fake = fake_set(tmp_path)
+    failed = run_chi(set_dir, fake, env={**os.environ, "FAKE_EXIT": "3"})
+    assert failed.returncode == 1
+    assert "LAMMPS exited with status 3" in failed.stderr
+    assert not (set_dir / "chi" / "chi.json").exists()
+    again = run_chi(set_dir, fake)
+    assert again.returncode == 0, again.stderr
+    assert f"{4 * len(STANDARD_FIELDS)} runs to do" in again.stdout
+
+
+def test_regression_D107_a_relative_lammps_path_is_made_absolute(tmp_path):
+    """D-107: --lammps ./fake_lammps passed the check, then every run, started
+    in its own directory, could not find it."""
+    set_dir, _ = fake_set(tmp_path)
+    command = [sys.executable, "-m", "polyequil.orientational_susceptibility.driver"]
+    command += [str(set_dir), "--lammps", "./fake_lammps", "--discard", "1"]
+    command += ["--run-time", "2"]
+    done = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr

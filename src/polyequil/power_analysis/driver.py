@@ -111,11 +111,8 @@ Andrea Aude
 import argparse
 import hashlib
 import math
-import os
 import re
 import shlex
-import shutil
-import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -130,13 +127,19 @@ import numpy as np
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
+    absolute_command,
     default_jobs,
+    finished_run,
     lammps_command,
     lammps_info,
     output_lock,
     read_json,
     record_options,
+    replace_atomically,
     response_seed,
+    reuse_mismatch,
+    run_lammps,
+    stop_on_sigterm,
     temperature_check,
     temperature_warning,
     write_json,
@@ -180,7 +183,6 @@ PARENT_MARK = "polyequil-power-analysis: parent step "
 # closely (relatively, of the larger value, with a floor of 1).
 STATE_COLUMNS: tuple[str, ...] = ("poteng", "e_bond", "e_angle", "pxx", "pyy", "pzz")
 STATE_TOLERANCE = 1e-6
-LOG_TAIL = 500  # bytes of a log that hold LAMMPS's closing line
 DUMP = "traj.lammpstrj"
 # What a run writes after it starts: removed before it starts again, so that
 # no file of an earlier attempt is taken for this one's.
@@ -514,12 +516,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     a = ap.parse_args(argv)
     _check_values(ap, a)
     failed = False
-    for set_dir in a.sets:
-        try:
-            _run_set(a, set_dir.resolve())
-        except (PolyequilError, OSError) as exc:
-            print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
-            failed = True
+    with stop_on_sigterm():  # SLURM's warning stops the runs too (D-125)
+        for set_dir in a.sets:
+            try:
+                _run_set(a, set_dir.resolve())
+            except (PolyequilError, OSError) as exc:
+                print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
+                failed = True
     if failed:
         raise SystemExit(1)
 
@@ -588,25 +591,13 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         ap.error(f"--root-seed must be >= 0, got {a.root_seed}")
     if a.jobs is not None and a.jobs < 1:
         ap.error(f"--jobs must be >= 1, got {a.jobs}")
-    command = shlex.split(a.lammps)
-    if not command or shutil.which(command[0]) is None:
-        ap.error(f"LAMMPS not found: {a.lammps!r} (set --lammps)")
-    a.lammps = _absolute_command(a.lammps)  # the runs start in their own directory
+    try:  # the runs start in their own directory (D-107)
+        a.lammps = absolute_command(a.lammps)
+    except ValidationError as exc:
+        ap.error(str(exc))
     _, words = lammps_info(shlex.split(a.lammps))
     if words and "MOLECULE" not in words:  # no package list: not checked
         ap.error(f"{a.lammps!r} lacks the LAMMPS package MOLECULE")
-
-
-def _absolute_command(lammps: str) -> str:
-    """Return a LAMMPS command whose program, if it has a directory part, is absolute.
-
-    A bare name is left to PATH, as a shell would (D-107).
-    """
-    words = shlex.split(lammps)
-    found = shutil.which(words[0])
-    if os.sep in words[0] and found is not None:
-        words[0] = str(Path(found).resolve())
-    return shlex.join(words)
 
 
 def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
@@ -755,7 +746,7 @@ def _start_runs(
         if not _finished(run):
             starts.append(i)
             continue
-        mismatch = _reuse_mismatch(run, _expected(plan, i))
+        mismatch = reuse_mismatch(run, _expected(plan, i))
         trajectory = run / trajectory_name(production)
         if trajectory.exists():
             mismatch |= _trajectory_mismatch(trajectory, _attributes(plan, i))
@@ -796,27 +787,13 @@ def _start_runs(
 def _finished(run: Path) -> bool:
     """Return whether LAMMPS finished a run.
 
-    final.restart is written, the log ends with LAMMPS's closing line, and
-    seeds.json records exit status 0 (D-112).
+    The shared rule (polyequil._run.finished_run): the log ends with
+    LAMMPS's closing line, final.restart is written, and seeds.json records
+    exit status 0, which every run of this command has recorded (D-112).
     """
-    log, restart = run / "log.lammps", run / runset.RESTART
-    if not (log.is_file() and restart.is_file() and restart.stat().st_size > 0):
-        return False
-    if (read_json(run / "seeds.json") or {}).get("exit_status") != 0:
-        return False
-    with log.open("rb") as stream:
-        stream.seek(max(0, log.stat().st_size - LOG_TAIL))
-        return b"Total wall time" in stream.read()
-
-
-def _reuse_mismatch(run: Path, expected: Mapping[str, object]) -> dict[str, Any]:
-    """Return the fields of a run's seeds.json that differ, (recorded, expected)."""
-    recorded = read_json(run / "seeds.json") or {}
-    return {
-        key: (recorded.get(key), value)
-        for key, value in expected.items()
-        if recorded.get(key) != value
-    }
+    return finished_run(
+        run, "seeds.json", outputs=(runset.RESTART,), status_required=True
+    )
 
 
 def _trajectory_mismatch(path: Path, expected: Mapping[str, object]) -> dict[str, Any]:
@@ -840,16 +817,7 @@ def _execute(
     run's seeds.json, which :func:`_finished` reads.
     """
     i, run, command = task
-    try:
-        status = subprocess.run(command, cwd=run, check=False).returncode
-    except OSError as exc:
-        print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
-        return False
-    write_json(run / "seeds.json", (read_json(run / "seeds.json") or {})
-               | {"exit_status": status})  # fmt: skip
-    if status != 0:
-        print(f"{run}: LAMMPS exited with status {status}", file=sys.stderr, flush=True)
-    if not (status == 0 and _finished(run)):
+    if not (run_lammps(run, command, "seeds.json") == 0 and _finished(run)):
         return False
     try:
         _convert(plan, i, delete_dump)
@@ -896,7 +864,6 @@ def _write_trajectory(plan: dict[str, Any], i: int, target: Path, count: int) ->
     production, options = plan["productions"][i], plan["options"]
     run = target.parent
     step = parent_step(run / "log.lammps")
-    temporary = target.with_name(target.name + ".tmp")
     attrs = {
         "root_seed": plan["root_seeds"][i],
         "replica_index": production.number,
@@ -908,7 +875,8 @@ def _write_trajectory(plan: dict[str, Any], i: int, target: Path, count: int) ->
         "power_analysis_parent_step": step,
         "power_analysis_parent_time": step * options["dt"],
     } | _attributes(plan, i)
-    try:
+
+    def write(temporary: Path) -> None:
         convert_lammps(
             production.directory / runset.FINAL_DATA, run / DUMP, temporary,
             log=run / "log.lammps", dt=options["dt"], attrs=attrs, overwrite=True,
@@ -916,9 +884,8 @@ def _write_trajectory(plan: dict[str, Any], i: int, target: Path, count: int) ->
         frames = len(Trajectory(temporary))
         if frames != count:
             raise FormatError(f"{run / DUMP}: {frames} frames, planned {count}")
-        os.replace(temporary, target)
-    finally:
-        temporary.unlink(missing_ok=True)
+
+    replace_atomically(target, write)
 
 
 def _parent_check(production: runset.Production, log: Path) -> dict[str, Any]:
