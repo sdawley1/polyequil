@@ -41,7 +41,13 @@ from scipy.stats import t as student_t
 
 # ----- local -----
 from polyequil._arrays import frozen_array
-from polyequil.conventions import DETECTION_Z, S_Q_CENTRED, S_Q_PREFACTOR
+from polyequil.conventions import (
+    DETECTION_Z,
+    S_Q_CENTRED,
+    S_Q_CENTRED_ERROR,
+    S_Q_CENTRED_MIN_PARENTS,
+    S_Q_PREFACTOR,
+)
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
 from polyequil.results import SeparableAxes
@@ -558,15 +564,23 @@ def centred_orientational_fluctuation(
         Scalar values: ``samples`` holds each replica's contribution
         ``(3/10) N_seg M / (M - 1) |q_i - <q>|^2``, and ``mean`` and the
         deviations are taken over them, ready for :func:`estimate_from` or
-        :func:`paired_estimate`. The contributions share ``<q>``, so the
-        standard error is a few percent low for M near 16 and an absolute
-        interval is not Gaussian (the estimate is a scaled chi-squared).
+        :func:`paired_estimate`. The contributions share ``<q>``, so their
+        spread understates the error of their mean by
+        ``sqrt((M - 2) / (M - 1))``; ``standard_deviation`` and
+        ``standard_error`` are corrected by the inverse factor
+        (``conventions.S_Q_CENTRED_ERROR``), so the deviation is the
+        effective one, ``sqrt(M)`` times the error, not the plain spread of
+        the contributions. A paired score of the ``samples`` applies the
+        same factor itself (``conventions.S_Q_CENTRED_PAIRED``). The
+        estimate is a scaled chi-squared, so an absolute interval at small M
+        is not Gaussian.
 
     Raises
     ------
     ValidationError
         If ``order`` is not a frame result of 3 x 3 tensors with retained,
-        finite samples from at least 2 replicas, or ``n_segments`` is not a
+        finite samples from at least 3 replicas (at M = 2 both contributions
+        are equal and the error is undefined), or ``n_segments`` is not a
         positive int.
 
     Examples
@@ -579,30 +593,30 @@ def centred_orientational_fluctuation(
     >>> from polyequil.indices import centred_orientational_fluctuation
     >>> from polyequil.results import SeparableAxes
     >>> q = np.diag([-1.0, -1.0, 2.0]) / 3.0
-    >>> samples = np.array([[q, q]])  # one slice, two replicas, both aligned
+    >>> samples = np.array([[q, q, q]])  # one slice, three replicas, all aligned
     >>> order = TimeResolvedResult(
     ...     kind="frame", times=np.array([0.0]), mean=samples.mean(axis=1),
     ...     standard_deviation=np.zeros((1, 3, 3)),
-    ...     standard_error=np.zeros((1, 3, 3)), replica_count=2,
+    ...     standard_error=np.zeros((1, 3, 3)), replica_count=3,
     ...     coordinates=SeparableAxes((("i", np.arange(3.0)), ("j", np.arange(3.0)))),
     ...     metadata={}, samples=samples,
     ... )
     >>> centred_orientational_fluctuation(order, n_segments=100).mean.tolist()
     [0.0]
     """
-    q = _order_samples(order)
-    if isinstance(n_segments, bool) or not isinstance(n_segments, int | np.integer):
-        raise ValidationError(f"n_segments must be an int, got {n_segments!r}")
-    if n_segments < 1:
-        raise ValidationError(f"n_segments must be positive, got {n_segments}")
-    m = q.shape[1]
-    deviation = q - q.mean(axis=1, keepdims=True)
-    scale = S_Q_PREFACTOR * int(n_segments) * m / (m - 1)
-    contribution = scale * np.sum(deviation**2, axis=(2, 3))
-    spread = contribution.std(axis=1, ddof=1)
+    contribution = _centred_contributions(order, n_segments)
+    m = contribution.shape[1]
+    if m < S_Q_CENTRED_MIN_PARENTS:
+        raise ValidationError(
+            f"the centred S_Q(0) needs at least {S_Q_CENTRED_MIN_PARENTS} "
+            f"replicas for a standard error, got M = {m}: the contributions "
+            "share <q>, so at M = 2 they are equal"
+        )
+    spread = _centred_error_factor(m) * contribution.std(axis=1, ddof=1)
     metadata = dict(order.metadata) | {
         "quantity": "centred orientational fluctuation S_Q(0) about <Q>",
         "normalization": S_Q_CENTRED,
+        "standard_error": S_Q_CENTRED_ERROR,
         "n_segments": int(n_segments),
     }
     return TimeResolvedResult(
@@ -902,6 +916,35 @@ def _numeric(values: ArrayLike, name: str) -> FloatArray:
     if array.dtype.kind not in "iuf":
         raise ValidationError(f"{name} must be real numbers, got {values!r}")
     return np.asarray(array, dtype=np.float64)
+
+
+def _centred_contributions(order: object, n_segments: object) -> FloatArray:
+    """Return each replica's centred S_Q(0) contribution, (T, M); validate.
+
+    ``(3/10) N_seg M / (M - 1) |q_i - <q>|^2`` (``conventions.S_Q_CENTRED``),
+    defined from M = 2. The paired scoring uses these alone and corrects its
+    own error (``conventions.S_Q_CENTRED_PAIRED``).
+    """
+    q = _order_samples(order)
+    if isinstance(n_segments, bool) or not isinstance(n_segments, int | np.integer):
+        raise ValidationError(f"n_segments must be an int, got {n_segments!r}")
+    if n_segments < 1:
+        raise ValidationError(f"n_segments must be positive, got {n_segments}")
+    m = q.shape[1]
+    deviation = q - q.mean(axis=1, keepdims=True)
+    scale = S_Q_PREFACTOR * int(n_segments) * m / (m - 1)
+    contribution: FloatArray = scale * np.sum(deviation**2, axis=(2, 3))
+    return contribution
+
+
+def _centred_error_factor(m: int) -> float:
+    """Return sqrt((M - 1) / (M - 2)), the centred S_Q(0) error's correction.
+
+    The M contributions share ``<q>``, so their spread understates the error
+    of their mean (``conventions.S_Q_CENTRED_ERROR``); M >= 3.
+    """
+    assert m >= S_Q_CENTRED_MIN_PARENTS, "callers refuse M = 2 first"
+    return math.sqrt((m - 1) / (m - 2))
 
 
 def _order_samples(order: object) -> FloatArray:

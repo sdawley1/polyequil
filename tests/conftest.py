@@ -1,6 +1,7 @@
 """Shared fixtures and Hypothesis profiles."""
 
 import ast
+import functools
 import json
 import logging
 import math
@@ -572,6 +573,13 @@ class DiscreteRouse:
     variances: np.ndarray
     rates: np.ndarray
     end_weights: np.ndarray
+    vectors: np.ndarray
+
+    def g1(self, t: Any) -> np.ndarray:
+        """Bead-averaged mean-squared displacement, centre of mass included."""
+        t = np.asarray(t, dtype=np.float64)
+        relaxed = 1.0 - np.exp(-np.multiply.outer(t, self.rates))
+        return np.asarray(self.g3(t) + 6.0 * relaxed @ self.variances / self.n_beads)
 
     def g3(self, t: Any) -> np.ndarray:
         """Centre-of-mass mean-squared displacement, 6 D t with D = 1 / N."""
@@ -604,7 +612,40 @@ def discrete_rouse(n_beads: int) -> DiscreteRouse:
         variances=variances,
         rates=k * w,
         end_weights=(v[-1] - v[0]) ** 2,
+        vectors=v,
     )
+
+
+def rouse_window(
+    rng: np.random.Generator,
+    rouse: DiscreteRouse,
+    n_chains: int,
+    times: np.ndarray,
+    box: Box,
+) -> WindowData:
+    """An equilibrium window of free Rouse chains at ``times``, with no time step.
+
+    Every normal mode of ``rouse`` is an Ornstein-Uhlenbeck process advanced
+    by its exact transition density, and each centre of mass a Brownian path
+    with D = 1 / N (Doi and Edwards, The Theory of Polymer Dynamics, 4.1).
+    """
+    shape = (n_chains, rouse.n_beads - 1, 3)
+    sd = np.sqrt(rouse.variances)[:, None]
+    amplitude = rng.normal(size=shape) * sd
+    centre = rng.uniform(0.0, 1.0, (n_chains, 3)) * box.lengths + box.lo
+    path = np.empty((times.size, n_chains, rouse.n_beads, 3))
+    for f in range(times.size):
+        if f:
+            step = times[f] - times[f - 1]
+            keep = np.exp(-rouse.rates * step)[:, None]
+            noise = rng.normal(size=shape) * sd * np.sqrt(1.0 - keep**2)
+            amplitude = keep * amplitude + noise
+            centre = centre + math.sqrt(2.0 * step / rouse.n_beads) * rng.normal(
+                size=centre.shape
+            )
+        path[f] = centre[:, None] + np.einsum("np,cpk->cnk", rouse.vectors, amplitude)
+    topology = linear_chains([rouse.n_beads] * n_chains)
+    return window_from_unwrapped(path.reshape(times.size, -1, 3), topology, box, times)
 
 
 def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
@@ -700,6 +741,25 @@ def centred_contributions(
         contribution = parents / (parents - 1) * np.sum(q * q, axis=-1)
         out[:, start : start + size] = contribution.mean(axis=2)
     return out
+
+
+def gaussian_order_tensors(
+    rng: np.random.Generator, shape: tuple[int, ...], sd: float
+) -> np.ndarray:
+    """Return traceless symmetric 3 x 3 tensors of five N(0, sd^2) components.
+
+    The components are those of the orthonormal basis ``conventions.Q_BASIS``,
+    so ``q:q`` is their sum of squares and the replica variance of ``q`` has
+    trace ``5 sd^2`` exactly. Shape ``(*shape, 3, 3)``.
+    """
+    c = rng.normal(scale=sd, size=(*shape, 5))
+    q = np.zeros((*shape, 3, 3))
+    q[..., 0, 0] = c[..., 0] / math.sqrt(2.0) - c[..., 1] / math.sqrt(6.0)
+    q[..., 1, 1] = -c[..., 0] / math.sqrt(2.0) - c[..., 1] / math.sqrt(6.0)
+    q[..., 2, 2] = 2.0 * c[..., 1] / math.sqrt(6.0)
+    for (i, j), a in (((0, 1), 2), ((0, 2), 3), ((1, 2), 4)):
+        q[..., i, j] = q[..., j, i] = c[..., a] / math.sqrt(2.0)
+    return q
 
 
 ARTIFACT_FRAMES = 5  # frames of every branch, at t = 0, 0.1, ..., 0.4
@@ -1656,3 +1716,270 @@ def _parent_seeds(
         },
         "damping_times": {"thermostat": 2.0, "barostat": 10.0},
     }
+
+
+# ----- exactly solvable systems: the Stage 2 science tests (WP15) -----
+# Each builder's observable has a closed form at fixed N in a periodic box, so
+# a test of it needs only a statistical tolerance (testing.md section 3).
+
+
+def replica_mean(samples: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Mean and standard error over axis 0 of independent samples (ddof 1)."""
+    samples = np.asarray(samples, dtype=np.float64)
+    return samples.mean(axis=0), samples.std(axis=0, ddof=1) / math.sqrt(len(samples))
+
+
+def gaussian_clusters(
+    rng: np.random.Generator, n_clusters: int, size: int, sigma: float, box: Box
+) -> ChainConfiguration:
+    """``n_clusters`` uniform centres, each with ``size`` points at N(0, sigma^2 I).
+
+    At fixed N and any k != 0 of the reciprocal lattice,
+    ``S(k) = 1 + (size - 1) exp(-k^2 sigma^2)`` exactly: wrapping does not
+    change a characteristic function at a lattice vector.
+    """
+    centres = rng.uniform(0.0, 1.0, (n_clusters, 1, 3)) * box.lengths + box.lo
+    points = centres + sigma * rng.normal(size=(n_clusters, size, 3))
+    return point_configuration(points.reshape(-1, 3), box)
+
+
+def cluster_structure_factor(k: Any, size: int, sigma: float) -> np.ndarray:
+    """Exact S(k) of :func:`gaussian_clusters`."""
+    return np.asarray(1.0 + (size - 1) * np.exp(-(np.asarray(k) ** 2) * sigma**2))
+
+
+def cluster_pair_correlation(
+    edges: np.ndarray, n_clusters: int, size: int, sigma: float, volume: float
+) -> np.ndarray:
+    """Exact <g(r)> per bin of :func:`gaussian_clusters`, as pair_correlation scales it.
+
+    Same-cluster separations are N(0, 2 sigma^2 I), so |d| is Maxwell with
+    scale sigma sqrt 2; other pairs are uniform on the torus. Valid while the
+    Gaussian tail beyond L/2 is negligible.
+    """
+    x = edges / (sigma * math.sqrt(2.0))
+    erf = np.array([math.erf(v / math.sqrt(2.0)) for v in x])
+    cdf = erf - math.sqrt(2.0 / math.pi) * x * np.exp(-0.5 * x * x)
+    n = n_clusters * size
+    pairs = 0.5 * n * (n - 1)
+    intra = 0.5 * n_clusters * size * (size - 1)
+    shell = (4.0 * math.pi / 3.0) * np.diff(edges**3) / volume
+    return np.asarray(
+        (intra * np.diff(cdf) + (pairs - intra) * shell) / (pairs * shell)
+    )
+
+
+def einstein_crystal(
+    rng: np.random.Generator, cells: int, spacing: float, sigma: float
+) -> ChainConfiguration:
+    """Simple cubic lattice of ``cells^3`` sites, each displaced by N(0, sigma^2 I).
+
+    ``S(k) = 1 - exp(-k^2 sigma^2) + N exp(-k^2 sigma^2) [k a reciprocal
+    vector of the crystal]`` (Debye-Waller): hyperuniform, S(k -> 0) = 0.
+    """
+    box = Box(lo=np.zeros(3), lengths=np.full(3, cells * spacing))
+    grid = np.arange(cells) * spacing
+    sites = np.stack(np.meshgrid(grid, grid, grid, indexing="ij"), axis=-1)
+    points = sites.reshape(-1, 3) + sigma * rng.normal(size=(cells**3, 3))
+    return point_configuration(points, box)
+
+
+def gaussian_chains(
+    rng: np.random.Generator, n_chains: int, n_beads: int, bond: float, box: Box
+) -> ChainConfiguration:
+    """Ideal chains with Gaussian bonds, <b^2> = bond^2, at uniform starts (T3)."""
+    steps = rng.normal(scale=bond / math.sqrt(3.0), size=(n_chains, n_beads, 3))
+    steps[:, 0] = rng.uniform(0.0, 1.0, (n_chains, 3)) * box.lengths + box.lo
+    unwrapped = np.cumsum(steps, axis=1).reshape(-1, 3)
+    return frame_from_unwrapped(unwrapped, linear_chains([n_beads] * n_chains), box)
+
+
+def debye_structure_factor(k: Any, n_beads: int, bond: float) -> np.ndarray:
+    """Exact monomer S(k) of non-interacting Gaussian chains: the discrete Debye sum.
+
+    ``S(k) = (1/n) sum_ij exp(-k^2 b^2 |i - j| / 6) = n P(k)``; chains at
+    independent uniform positions add nothing at k != 0.
+    """
+    lag = np.arange(1, n_beads)
+    decay = np.exp(-np.multiply.outer(np.asarray(k) ** 2, lag) * bond**2 / 6.0)
+    return np.asarray(1.0 + 2.0 * (decay * (n_beads - lag)).sum(axis=-1) / n_beads)
+
+
+def _hard_sphere_sweeps(
+    x: np.ndarray, length: float, picks: np.ndarray, moves: np.ndarray
+) -> int:  # pragma: no cover (numba-compiled by hard_sphere_frames)
+    """Metropolis moves of hard spheres of diameter 1, in place.
+
+    Move ``m`` displaces sphere ``picks[m]`` by ``moves[m]``; the random
+    numbers come from the caller's Generator, so numba needs no seeding.
+    """
+    n = x.shape[0]
+    accepted = 0
+    # scalar arithmetic only: numba would allocate a vector per pair otherwise
+    for m in range(picks.size):
+        i = picks[m]
+        tx = x[i, 0] + moves[m, 0]
+        ty = x[i, 1] + moves[m, 1]
+        tz = x[i, 2] + moves[m, 2]
+        free = True
+        for j in range(n):
+            if j == i:
+                continue
+            dx = tx - x[j, 0]
+            dy = ty - x[j, 1]
+            dz = tz - x[j, 2]
+            dx -= length * np.rint(dx / length)
+            dy -= length * np.rint(dy / length)
+            dz -= length * np.rint(dz / length)
+            if dx * dx + dy * dy + dz * dz < 1.0:
+                free = False
+                break
+        if free:
+            x[i, 0] = tx - length * np.floor(tx / length)
+            x[i, 1] = ty - length * np.floor(ty / length)
+            x[i, 2] = tz - length * np.floor(tz / length)
+            accepted += 1
+    return accepted
+
+
+@functools.cache
+def _hard_sphere_kernel() -> Callable[..., int]:
+    """The numba-compiled sweeps, compiled on first use only."""
+    from numba import njit
+
+    kernel: Callable[..., int] = njit(cache=False)(_hard_sphere_sweeps)
+    return kernel
+
+
+def hard_sphere_frames(
+    cells: int,
+    packing: float,
+    *,
+    seed: int,
+    equilibration: int,
+    frames: int,
+    every: int,
+    step: float = 0.35,
+) -> tuple[Box, np.ndarray]:
+    """Equilibrium hard spheres (diameter 1) by Metropolis Monte Carlo.
+
+    From a simple cubic start of ``cells^3`` spheres at packing fraction
+    ``packing``; returns the box and positions (frames, cells^3, 3), ``every``
+    sweeps of single-sphere moves (uniform in a cube of side ``step``) apart,
+    after ``equilibration`` sweeps. Frames of one call are correlated: an
+    error bar needs independent calls (seeds).
+    """
+    sweep = _hard_sphere_kernel()
+    rng = np.random.default_rng(seed)
+    n = cells**3
+    length = (n * math.pi / (6.0 * packing)) ** (1.0 / 3.0)
+    assert length / cells > 1.0, "the simple cubic start must not overlap"
+    grid = (np.arange(cells) + 0.5) * length / cells
+    x = np.stack(np.meshgrid(grid, grid, grid, indexing="ij"), axis=-1).reshape(-1, 3)
+    x = np.ascontiguousarray(x)
+    out = np.empty((frames, n, 3))
+    for f in range(-1, frames):
+        count = n * (equilibration if f < 0 else every)
+        moves = step * (rng.random((count, 3)) - 0.5)
+        sweep(x, length, rng.integers(0, n, count), moves)
+        if f >= 0:
+            out[f] = x
+    return Box(lo=np.zeros(3), lengths=np.full(3, length)), out
+
+
+def percus_yevick_structure_factor(k: Any, packing: float) -> np.ndarray:
+    """Percus-Yevick S(k) of hard spheres of diameter 1, by quadrature of c(r).
+
+    Wertheim's ``c(r) = -(l1 + 6 eta l2 r + eta l1 r^3 / 2)`` in the core,
+    ``l1 = (1 + 2 eta)^2 / (1 - eta)^4``, ``l2 = -(1 + eta/2)^2 / (1 - eta)^4``
+    (Hansen and McDonald, Theory of Simple Liquids, 4th ed., 4.4), and
+    ``S = 1 / (1 - rho c(k))``.
+    """
+    eta = packing
+    l1 = (1.0 + 2.0 * eta) ** 2 / (1.0 - eta) ** 4
+    l2 = -((1.0 + 0.5 * eta) ** 2) / (1.0 - eta) ** 4
+    nodes, weights = np.polynomial.legendre.leggauss(200)
+    r, w = 0.5 * (nodes + 1.0), 0.5 * weights
+    c = -(l1 + 6.0 * eta * l2 * r + 0.5 * eta * l1 * r**3)
+    kr = np.multiply.outer(np.asarray(k, dtype=np.float64), r)
+    c_k = 4.0 * math.pi * (np.sinc(kr / math.pi) * (w * r * r * c)).sum(axis=-1)
+    return np.asarray(1.0 / (1.0 - (6.0 * eta / math.pi) * c_k))
+
+
+def percus_yevick_s0(packing: float) -> float:
+    """PY S(0) = (1 - eta)^4 / (1 + 2 eta)^2, the closed form of the quadrature."""
+    return (1.0 - packing) ** 4 / (1.0 + 2.0 * packing) ** 2
+
+
+def carnahan_starling_s0(packing: float) -> float:
+    """rho k_B T kappa_T of hard spheres, from the Carnahan-Starling equation."""
+    eta = packing
+    return (1.0 - eta) ** 4 / (1.0 + 4.0 * eta + 4.0 * eta**2 - 4.0 * eta**3 + eta**4)
+
+
+def sample_rotors(
+    rng: np.random.Generator,
+    count: int,
+    *,
+    cubic: float,
+    field: float,
+    direction: Any,
+) -> np.ndarray:
+    """Unit vectors from ``exp(cubic sum_a u_a^4 + field P2(u.n))``, by rejection.
+
+    ``cubic`` and ``field`` are already divided by the temperature: a crystal
+    field of cubic symmetry and the aligning field U = -h P2(u.n).
+    """
+    n = np.asarray(direction, dtype=np.float64)
+    n = n / np.linalg.norm(n)
+    bound = max(cubic, cubic / 3.0) + max(field, -0.5 * field)
+    kept: list[np.ndarray] = []
+    have = 0
+    while have < count:
+        u = rng.normal(size=(2 * count, 3))
+        u /= np.linalg.norm(u, axis=1, keepdims=True)
+        log_w = cubic * (u**4).sum(axis=1) + field * (1.5 * (u @ n) ** 2 - 0.5)
+        u = u[np.log(rng.uniform(size=u.shape[0])) < log_w - bound]
+        kept.append(u)
+        have += u.shape[0]
+    return np.concatenate(kept)[:count]
+
+
+def rotor_susceptibility(cubic: float, direction: Any) -> float:
+    """Exact T chi = <P2(u.n)^2> - <P2(u.n)>^2 of one rotor at zero field.
+
+    By product quadrature over the sphere (Gauss-Legendre in cos theta,
+    midpoints in phi) of the weight of :func:`sample_rotors`.
+    """
+    n = np.asarray(direction, dtype=np.float64)
+    n = n / np.linalg.norm(n)
+    nodes, weights = np.polynomial.legendre.leggauss(160)
+    phi = 2.0 * math.pi * (np.arange(320) + 0.5) / 320
+    sin = np.sqrt(1.0 - nodes**2)
+    ux = np.multiply.outer(sin, np.cos(phi))
+    uy = np.multiply.outer(sin, np.sin(phi))
+    uz = np.multiply.outer(nodes, np.ones_like(phi))
+    w = weights[:, None] * np.exp(cubic * (ux**4 + uy**4 + uz**4))
+    p2 = 1.5 * (ux * n[0] + uy * n[1] + uz * n[2]) ** 2 - 0.5
+    mean = float((w * p2).sum() / w.sum())
+    return float((w * p2 * p2).sum() / w.sum()) - mean * mean
+
+
+def dimers(u: np.ndarray, rng: np.random.Generator, box: Box) -> ChainConfiguration:
+    """Two-bead chains with bond vectors ``u`` at independent uniform positions."""
+    first = rng.uniform(0.0, 1.0, u.shape) * box.lengths + box.lo
+    unwrapped = np.stack([first, first + u], axis=1).reshape(-1, 3)
+    return frame_from_unwrapped(unwrapped, linear_chains([2] * u.shape[0]), box)
+
+
+def frc_orientational_s0(n_bonds: int, cos_gamma: float) -> float:
+    """Exact S_Q(0) of independent freely rotating chains of ``n_bonds`` bonds (T4).
+
+    With free torsions <P2(u_i . u_j)> = P2(cos gamma)^|i-j| (Legendre
+    addition theorem; Flory, Statistical Mechanics of Chain Molecules, ch. I)
+    and q_i : q_j = (2/3) P2(u_i . u_j), so
+    ``S_Q(0) = (1/5) (1/n) sum_ij p^|i-j|``, p = P2(cos gamma).
+    """
+    p = 1.5 * cos_gamma**2 - 0.5
+    lag = np.arange(1, n_bonds)
+    return 0.2 * (1.0 + 2.0 * float(((n_bonds - lag) * p**lag).sum()) / n_bonds)

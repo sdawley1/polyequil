@@ -65,6 +65,20 @@ Q_BASIS: str = (
     "orthonormal traceless symmetric basis: (xx-yy)/sqrt2, (2zz-xx-yy)/sqrt6, "
     "sqrt2 xy, sqrt2 xz, sqrt2 yz; so Q:Q = sum_a q_a^2"
 )
+# One order tensor of unit segment vectors u, in two normalizations (DEFECTS.md
+# D-342): q for the fluctuation side, the Saupe tensor for P2 about an axis.
+# orientational_susceptibility/field.py runs inside LAMMPS without polyequil,
+# so it applies ORDER_TENSOR_P2_SCALE as a literal 1.5 (mean_p2).
+ORDER_TENSOR: str = (
+    "q = <u u> - I/3 over the unit segments u (observables.order_tensor): "
+    "traceless, q = Q / N_seg of Q_BASIS"
+)
+ORDER_TENSOR_SAUPE: str = (
+    "S = <(3 u u - I) / 2> = ORDER_TENSOR_P2_SCALE q (build_melt.bond_order_tensor, "
+    "bonds): n.S.n = <P2(u.n)>; eigenvalues (0, 0, 0) isotropic, (-1/2, -1/2, 1) "
+    "aligned"
+)
+ORDER_TENSOR_P2_SCALE: float = 1.5
 S_Q_PREFACTOR: float = 3.0 / 10.0
 S_Q_NORMALIZATION: str = (
     "(3/10) sum_a |sum_s q_a(u_s) exp(-i k.r_s)|^2 / N_seg; equals "
@@ -531,6 +545,16 @@ S_Q_CENTRED_PAIRED: str = (
     "PAIRED_ESTIMATE of the window-mean per-parent centred S_Q(0) contributions "
     "(S_Q_CENTRED), its standard error multiplied by sqrt((M - 1) / (M - 2)) "
     "because the contributions share <q>; not scored below M = 3"
+)
+# The same factor corrects the absolute standard error: the spread of the M
+# contributions understates the error of their mean by sqrt((M - 2) / (M - 1))
+# (DEFECTS.md D-341). Applied once per path: by
+# indices.centred_orientational_fluctuation for an absolute X_Q, and by the
+# paired scoring (S_Q_CENTRED_PAIRED), which uses the contributions alone.
+S_Q_CENTRED_ERROR: str = (
+    "standard error of the mean of the M centred contributions (S_Q_CENTRED): "
+    "their sample standard deviation / sqrt(M), times sqrt((M - 1) / (M - 2)); "
+    f"undefined below M = {S_Q_CENTRED_MIN_PARENTS}"
 )
 AXIAL_ORDER: str = (
     "q_aa = <(u.e_a)^2> - 1/3 = (2/3) <P2(u.e_a)> of the order tensor q = Q / "

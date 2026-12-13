@@ -4,7 +4,7 @@ from decimal import Decimal, localcontext
 
 import numpy as np
 import pytest
-from hypothesis import example, given
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 from scipy.stats import t as student_t
@@ -31,9 +31,15 @@ from polyequil.observables.structure import (
     order_tensor,
     orientational_structure_factor,
 )
+from polyequil.power_analysis.estimate import critical_value
 from polyequil.results import SeparableAxes
 from tests import observable_fixtures as fx
-from tests.conftest import chain_frame, frc_msid, per_chain_msid
+from tests.conftest import (
+    chain_frame,
+    frc_msid,
+    gaussian_order_tensors,
+    per_chain_msid,
+)
 from tests.strategies import (
     contours,
     detection_grids,
@@ -927,7 +933,10 @@ def test_centred_fluctuation_matches_hand_computation():
     )
     np.testing.assert_allclose(result.samples, [[1.5, 0.0, 1.5]], atol=1e-14)
     np.testing.assert_allclose(result.mean, [1.0], rtol=1e-14)
-    np.testing.assert_allclose(result.standard_error, [0.5], rtol=1e-14)
+    # spread / sqrt(3) = 0.5, times sqrt((M - 1) / (M - 2)) = sqrt(2) (D-341)
+    np.testing.assert_allclose(
+        result.standard_error, [0.5 * math.sqrt(2.0)], rtol=1e-14
+    )
     assert result.replica_count == 3
     assert result.kind == "frame"
 
@@ -968,7 +977,7 @@ def test_centred_fluctuation_is_unbiased_for_four_replicas():
     assert abs(plug_in - truth) > 20.0 * se
 
 
-@given(order_samples(), st.integers(1, 1000))
+@given(order_samples(min_parents=3), st.integers(1, 1000))
 def test_centred_fluctuation_matches_the_replica_variance(samples, n_seg):
     result = centred_orientational_fluctuation(_order_result(samples), n_segments=n_seg)
     expected = S_Q_PREFACTOR * n_seg * samples.var(axis=1, ddof=1).sum(axis=(-2, -1))
@@ -978,7 +987,7 @@ def test_centred_fluctuation_matches_the_replica_variance(samples, n_seg):
 
 
 @given(
-    order_samples(),
+    order_samples(min_parents=3),
     st.integers(1, 100),
     hnp.arrays(np.float64, (3, 3), elements=st.floats(-1.0, 1.0)),
     st.randoms(use_true_random=False),
@@ -1030,6 +1039,103 @@ def test_centred_fluctuation_agrees_with_the_structure_factor(tmp_path):
     np.testing.assert_array_equal(estimate.value, result.mean)
 
 
+# ----- D-341: the absolute standard error of the centred S_Q(0) -----
+
+
+def _centred_error_ratio(replicas, seed, slices):
+    """Reported standard error (rms over slices) over the true spread of the mean.
+
+    Gaussian order tensors (``gaussian_order_tensors``): the mean over
+    replicas is the unbiased sample variance of q, and its spread over
+    independent slices is measured directly.
+    """
+    rng = np.random.default_rng(seed)
+    order = gaussian_order_tensors(rng, (slices, replicas), 0.01)
+    result = centred_orientational_fluctuation(_order_result(order), n_segments=1000)
+    reported = math.sqrt(float(np.mean(result.standard_error**2)))
+    return reported / float(result.mean.std(ddof=1))
+
+
+def _ratio_tolerance(slices):
+    """Five standard errors of the ratio: the spread's and the rms error's."""
+    return 5.0 * math.sqrt(2.0 / slices) + 5.0 / math.sqrt(2.0 * slices)
+
+
+@pytest.mark.parametrize("replicas", [3, 4, 8, 16])
+def test_regression_D341_centred_sq_error_is_unbiased_at_small_m(replicas):
+    """D-341: the M contributions share <q>, so their spread is low.
+
+    Before the fix the ratio was sqrt((M - 2) / (M - 1)): 0.707, 0.816,
+    0.925 and 0.965 at M = 3, 4, 8, 16 (Stage 2 review, C1).
+    """
+    slices = 100_000
+    ratio = _centred_error_ratio(replicas, replicas, slices)
+    assert ratio == pytest.approx(1.0, abs=_ratio_tolerance(slices)), (
+        f"reported / true = {ratio:.3f} at M = {replicas}; "
+        f"sqrt((M - 2) / (M - 1)) = {math.sqrt((replicas - 2) / (replicas - 1)):.3f}"
+    )
+
+
+@settings(max_examples=10, deadline=None)
+@given(st.integers(3, 16), st.integers(0, 2**32 - 1))
+@example(3, 3)
+def test_centred_fluctuation_error_is_the_spread_of_its_mean(replicas, seed):
+    slices = 20_000
+    ratio = _centred_error_ratio(replicas, seed, slices)
+    assert ratio == pytest.approx(1.0, abs=_ratio_tolerance(slices))
+
+
+@settings(max_examples=6, deadline=None)
+@given(st.sampled_from([3, 4, 8, 16]), st.integers(0, 2**32 - 1))
+def test_centred_fluctuation_is_unbiased_for_gaussian_order(replicas, seed):
+    """<S_Q centred> = (3/10) N_seg tr Cov(q) = (3/10) N_seg 5 sd^2, any M >= 3."""
+    n_seg, sd, slices = 1000, 0.01, 40_000
+    order = gaussian_order_tensors(np.random.default_rng(seed), (slices, replicas), sd)
+    result = centred_orientational_fluctuation(_order_result(order), n_segments=n_seg)
+    exact = S_Q_PREFACTOR * n_seg * 5 * sd**2
+    spread = result.mean.std(ddof=1) / math.sqrt(slices)
+    assert abs(result.mean.mean() - exact) < 5.0 * spread
+
+
+def test_regression_D341_centred_fluctuation_refuses_two_replicas():
+    """At M = 2 both contributions are equal: the error was ~1e-17, not undefined."""
+    rng = np.random.default_rng(341)
+    order = _order_result(rng.normal(size=(4, 2, 3, 3)))
+    with pytest.raises(ValidationError, match="M = 2"):
+        centred_orientational_fluctuation(order, n_segments=10)
+
+
+@pytest.mark.parametrize("replicas", [4, 8, 16])
+def test_paired_and_welch_tests_keep_their_level_under_exponential_mode_noise(replicas):
+    """One frame of the lowest shell is a mean of 3 exponentials (design section 3.2).
+
+    Differences of two such skewed values are symmetric, so neither test may
+    exceed alpha = erfc(3 / sqrt 2), within 5 binomial standard errors over
+    10^6 trials, nor be so conservative that power is lost.
+    """
+    alpha = math.erfc(DETECTION_Z / math.sqrt(2.0))
+    rng = np.random.default_rng(100 + replicas)
+    trials = 1_000_000
+    a = rng.gamma(3.0, 1.0 / 3.0, (trials, replicas))
+    b = rng.gamma(3.0, 1.0 / 3.0, (trials, replicas))
+    paired = paired_estimate(a, b)
+    paired_rate = np.mean(
+        np.abs(paired.value) > critical_value(replicas) * paired.error
+    )
+    root = math.sqrt(replicas)
+    welch = detection_threshold(
+        [Estimate(b.mean(axis=1), b.std(axis=1, ddof=1) / root)] * 2,
+        [0.0, 1.0],
+        reference=Estimate(a.mean(axis=1), a.std(axis=1, ddof=1) / root),
+        replicas=replicas,
+        reference_replicas=replicas,
+    )
+    welch_rate = float(np.mean(welch.detected[1]))
+    limit = alpha + 5.0 * math.sqrt(alpha / trials)
+    assert paired_rate < limit and welch_rate < limit
+    assert paired_rate > 0.5 * alpha and welch_rate > 0.4 * alpha
+
+
 def _without_samples():
     order = _order_result(np.zeros((1, 2, 3, 3)))
     return TimeResolvedResult(
@@ -1052,6 +1158,7 @@ def _without_samples():
         (lambda: _order_result(np.zeros((1, 2, 3, 3)), kind="window"), 10, "frame"),
         (lambda: _order_result(np.zeros((1, 2, 3))), 10, r"\(3, 3\)"),
         (lambda: _order_result(np.zeros((1, 1, 3, 3))), 10, "at least 2 replicas"),
+        (lambda: _order_result(np.zeros((1, 2, 3, 3))), 10, "at least 3 replicas"),
         (lambda: _order_result(np.full((1, 2, 3, 3), np.nan)), 10, "finite"),
         (lambda: _order_result(np.zeros((1, 2, 3, 3))), 0, "n_segments"),
         (lambda: _order_result(np.zeros((1, 2, 3, 3))), True, "n_segments"),

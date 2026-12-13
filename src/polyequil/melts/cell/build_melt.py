@@ -252,6 +252,7 @@ from numpy.typing import NDArray
 from polyequil._run import MAX_SEED, write_json
 
 # ----- local -----
+from polyequil.conventions import ORDER_TENSOR_P2_SCALE
 from polyequil.errors import ValidationError
 from polyequil.melts.cell._data import atom_lines, box_lengths
 
@@ -1119,6 +1120,9 @@ def choose_aligned(
 def bond_order_tensor(x: FloatArray) -> FloatArray:
     """Return the bond order tensor Q = <(3 u u - I) / 2> of a cell.
 
+    The Saupe normalization (``conventions.ORDER_TENSOR_SAUPE``):
+    ``conventions.ORDER_TENSOR_P2_SCALE`` times the ``<u u> - I/3`` of
+    :func:`polyequil.observables.structure.order_tensor`, here over bonds.
     The average runs over the unit vectors u of all bonds. Q is symmetric and
     traceless; Q_zz = <P2(cos theta_z)> is the bond orientational order about
     z that --alignment targets. Its eigenvalues are (0, 0, 0) for isotropic
@@ -1151,7 +1155,8 @@ def bond_order_tensor(x: FloatArray) -> FloatArray:
         )
     bonds = np.diff(x, axis=1).reshape(-1, 3)
     u = bonds / np.linalg.norm(bonds, axis=1, keepdims=True)
-    q: FloatArray = 1.5 * (u.T @ u) / len(u) - 0.5 * np.eye(3)
+    scale = ORDER_TENSOR_P2_SCALE
+    q: FloatArray = scale * (u.T @ u) / len(u) - (scale / 3.0) * np.eye(3)
     return q
 
 

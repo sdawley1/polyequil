@@ -16,6 +16,8 @@ D-250–D-254 were reserved for chain-scale tau_int from the parent productions 
 
 D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
+D-341–D-349 were reserved for the Stage 2 science tests and fixes (WP15, `wp15-science-tests`); used: D-341–D-343.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1995,3 +1997,34 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** tests and debugging only; no number is affected, and a real command runs in its own process.
 - **Regression test:** tests/test_logging.py::test_regression_D292_a_command_does_not_hide_later_tests_records (runs the two halves of the repro, in order, in a fresh pytest session with `--log-cli-level=DEBUG`)
 - **Fix:** an autouse fixture in tests/conftest.py saves the level, handlers and propagate flag of the `polyequil` logger before every test and restores them after; the manual restores in the logging tests are gone.
+
+## D-341 — the standard error of the centred S_Q(0) is low by sqrt((M - 2) / (M - 1)), and zero at M = 2
+- **Found:** 2026-12-13, Stage 2 science review (C1), confirmed while working on WP15
+- **Status:** fixed
+- **Where:** src/polyequil/indices.py (`centred_orientational_fluctuation`)
+- **Symptom:** the M per-replica contributions share the slice mean <q>, so they are negatively correlated and their sample spread understates the error of their mean. The returned `standard_error` (spread / sqrt(M)), which `estimate_from` hands to `orientational_index`, was low by sqrt((M - 2) / (M - 1)): 29 % at M = 3, 18 % at M = 4, 3.5 % at M = 16. The docstring said "a few percent low for M near 16". At M = 2 both contributions are equal, so the error was about 1e-17 and an absolute X_Q got a zero error bar (hard rule 5). The paired path (`artifact_response/analysis.py`, `power_analysis/analysis.py`) already corrected its own error (D-085) from the contributions alone and was not affected.
+- **Repro:** Gaussian order tensors, 100 000 slices of M = 4 replicas: rms of `standard_error` / std of `mean` over slices = 0.816 (expected 1).
+- **Impact:** every absolute X_Q from `centred_orientational_fluctuation` -> `estimate_from` -> `orientational_index`: error bars too small, coverage of a nominal 95 % t interval 0.87–0.94; a zero error at M = 2. Paired detection unaffected.
+- **Regression test:** tests/test_indices.py::test_regression_D341_centred_sq_error_is_unbiased_at_small_m (M = 3, 4, 8, 16) and ::test_regression_D341_centred_fluctuation_refuses_two_replicas; property test ::test_centred_fluctuation_error_is_the_spread_of_its_mean (`@example(3, 3)`); the paired path's error against a Monte Carlo of its own spread, tests/test_artifact_response_analysis.py::test_the_paired_centred_s_q0_error_is_corrected_exactly_once
+- **Fix:** `standard_deviation` and `standard_error` are multiplied by sqrt((M - 1) / (M - 2)) (`conventions.S_Q_CENTRED_ERROR`), and M = 2 raises `ValidationError`. The contributions are computed by `indices._centred_contributions`, which the two paired paths now call directly, so the factor is applied once on each path (`indices._centred_error_factor`, shared by all three).
+
+## D-342 — the order tensor is normalized two ways, neither taken from conventions.py
+- **Found:** 2026-12-13, Stage 2 science review (C5), confirmed while working on WP15
+- **Status:** fixed
+- **Where:** src/polyequil/observables/structure.py (`order_tensor`: `<u u> - I/3`); src/polyequil/melts/cell/build_melt.py (`bond_order_tensor`: `<(3 u u - I) / 2>`)
+- **Symptom:** one quantity, the order tensor of unit segment vectors, in two normalizations (q and the Saupe tensor S = (3/2) q), each written inline. The factor 3/2 is applied where they meet (`conventions.AXIAL_ORDER`, `field.mean_p2`), so no number is wrong, but hard rule 3 asks for one definition per convention. They are one convention, not two quantities: S is q scaled to give <P2(u.n)> along n.
+- **Repro:** read the two functions.
+- **Impact:** none on results; a reader could mix the two (a factor 3/2).
+- **Regression test:** tests/test_structure.py::test_regression_D342_order_tensors_are_one_convention_bit_for_bit (Hypothesis over chain frames: both tensors equal their former formulas bit for bit, S = 1.5 q, and `order_tensor` names its convention)
+- **Fix:** `conventions.ORDER_TENSOR`, `ORDER_TENSOR_SAUPE` and `ORDER_TENSOR_P2_SCALE`; `bond_order_tensor` takes its scale from them with the same arithmetic, `order_tensor` records its normalization. `orientational_susceptibility/field.py` keeps a literal 1.5 because it runs inside LAMMPS without polyequil (noted at the convention).
+
+## D-343 — the README overstates what zero indices show
+- **Found:** 2026-12-13, Stage 2 science review (C6)
+- **Status:** fixed
+- **Where:** README.md (introduction and the example)
+- **Symptom:** "tests whether a melt has reached equilibrium" and "both indices are zero in equilibrium" omit that zero indices are necessary, not sufficient, and that "zero" means within the error at a given number of replicas M; the example uses M = 3 without saying how coarse that error is.
+- **Repro:** read README.md.
+- **Impact:** documentation; a reader could take a null result at M = 3 as proof of equilibrium.
+- **Regression test:** none (wording); the README doctests still run.
+- **Fix:** the README says necessary-not-sufficient, states the resolution at a given M, and marks the example's M = 3 as a demonstration, not a test.
+

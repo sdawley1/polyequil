@@ -27,6 +27,7 @@ from numpy.typing import NDArray
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     FOURIER_KERNEL,
+    ORDER_TENSOR,
     Q_BASIS,
     RECIPROCAL_VECTORS,
     S_K_NORMALIZATION,
@@ -210,7 +211,9 @@ def order_tensor(
 ) -> ObservableResult:
     """Return the mean segment order tensor ``Q / N_seg``, shape (3, 3).
 
-    Its ensemble mean is zero in an isotropic melt; a nonzero mean or unequal
+    ``q = <u u> - I/3`` (``conventions.ORDER_TENSOR``); the Saupe tensor,
+    whose ``n.S.n`` is ``<P2(u.n)>``, is ``conventions.ORDER_TENSOR_P2_SCALE``
+    times it. Its ensemble mean is zero in an isotropic melt; a nonzero mean or unequal
     components is the anisotropy diagnostic reported with the orientational
     index (``docs/design.md`` section 3, item 4).
     """
@@ -222,6 +225,7 @@ def order_tensor(
         coordinates=SeparableAxes((("i", TENSOR_INDEX), ("j", TENSOR_INDEX))),
         convention={
             "quantity": "mean segment order tensor Q/N_seg",
+            "normalization": ORDER_TENSOR,
             "segment": SEGMENT_DEFINITION,
             "segment_bonds": segment_bonds,
         },
