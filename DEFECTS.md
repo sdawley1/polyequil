@@ -10,6 +10,8 @@ D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five a
 
 The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220–D-224 and used all five, for defects found in review.
 
+D-280–D-289 were reserved for the threaded cell-list g(r) and the inner and hybrid execution modes (WP14, D3).
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1829,3 +1831,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a valid request refused from Python, and one error outside the package's types (hard rule 5); no wrong number.
 - **Regression test:** tests/test_artifact_response_analysis.py::test_regression_D224_numpy_numbers_and_non_numbers_are_validated; property test tests/test_artifact_response_analysis.py::test_g_r_options_are_judged_by_value_not_by_numeric_type (NumPy types pinned by `@example`)
 - **Fix:** one `_is_real` check (Python and NumPy reals, not bools) for r_max, z and align_stretch; n_bins may be a NumPy integer; g_r must be a tuple or list of two.
+
+## D-280 — g(r) bins an edge pair by an einsum sum, not as the double loop it is checked against
+- **Found:** 2026-12-13, while working on WP14 (threaded cell-list g(r), D3)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/pair.py (`_pair_counts`, now `observables/_pair_kernels.py`)
+- **Symptom:** the squared distance was summed with `np.einsum("ijk,ijk->ij", d, d)`, whose order of addition is not `dx dx + dy dy + dz dz` (on macOS arm64, NumPy 2, 11 of the 36 pairs of the D-024 frame differ in the last bit). A pair whose distance ties a bin edge was then counted where a double loop over the same minimum-image separations does not count it, and the order depends on NumPy's SIMD code, so it can differ between machines. This is why the D-011 tests compare counts through a bracket instead of exactly.
+- **Repro:** the D-024 frame (`random_walk_frame` of chains 2, 5, 2, seed 7, in the 6 x 7 x 8 test box) with `r_max = 0.97, n_bins = 1`: `pair_counts` `[4]` on main 2b6086d, against `[3]` from the double loop; the D-011 permuted frame (chains 2, 2, 3, seed 5): `[3]` against `[2]`.
+- **Impact:** only pairs within rounding of a bin edge, so g(r) itself is unaffected beyond one pair in a bin; the exact-equality oracle of the threaded kernel could not be stated against the old code.
+- **Regression test:** tests/test_pair.py::test_regression_D280_edge_pairs_are_binned_as_a_double_loop_bins_them; property tests tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count (both frames pinned by `@example`) and test_counts_equal_a_brute_force_double_loop_in_any_box, both with exact equality.
+- **Fix:** the cell-list kernel sums the three squares in the fixed order of the double loop, compiled without `fastmath` (no fused multiply-add in the generated code, checked on arm64); the docstring of `pair_correlation` states the order.

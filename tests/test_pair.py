@@ -1,9 +1,11 @@
 import itertools
+import threading
 from unittest import mock
 
+import numba
 import numpy as np
 import pytest
-from hypothesis import example, given
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil.box import Box
@@ -11,12 +13,12 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import PAIR_CORRELATION_NORMALIZATION
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
-from polyequil.observables import pair, pair_correlation, window_mean
-from polyequil.observables.pair import PAIR_BLOCK
+from polyequil.execution import ExecutionPolicy
+from polyequil.observables import _pair_kernels, pair_correlation, window_mean
 from polyequil.topology import linear_chains
 from polyequil.trajectory import WindowData
 from tests.conftest import point_configuration, random_walk_frame, write_trajectory
-from tests.strategies import frames
+from tests.strategies import frames, uniform_frames
 
 BOX = Box(lo=np.array([-1.0, 0.0, 2.0]), lengths=np.array([6.0, 7.0, 8.0]))
 CUBE = Box(lo=np.zeros(3), lengths=np.full(3, 6.0))
@@ -91,6 +93,48 @@ def assert_same_up_to_edge_ties(got, expected, frame, r_max, n_bins, rtol):
     )
 
 
+# Thread counts every machine of the CI matrix can run (numba's pool is the
+# machine's CPU count, at least two on every runner).
+NUMBA_THREADS: int = numba.config.NUMBA_NUM_THREADS  # type: ignore[attr-defined]
+THREADS = sorted({1, 2, min(4, NUMBA_THREADS)})
+
+
+def brute_force_counts(frame, r_max, n_bins):
+    """Every unordered pair i < j once, by a double loop: the separation
+    x_j - x_i through ``Box.minimum_image``, the distance sqrt(dx dx + dy dy +
+    dz dz), and the half-open bin ``[edges[b], edges[b + 1])`` it lies in."""
+    x, box = frame.positions, frame.box
+    edges = np.linspace(0.0, r_max, n_bins + 1)
+    counts = np.zeros(n_bins, dtype=np.int64)
+    for i, j in itertools.combinations(range(len(x)), 2):
+        d = box.minimum_image(x[j] - x[i])
+        r = np.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+        if r < edges[-1]:
+            counts[np.searchsorted(edges, r, side="right") - 1] += 1
+    return counts
+
+
+def all_pairs_counts(frame, r_max, n_bins):
+    """The all-pairs NumPy histogram pair_correlation used before the cell
+    list, vectorized over every pair i < j whatever r_max is, with the squared
+    distance summed in the fixed order of the double loop (not einsum, D-280)."""
+    x, box = frame.positions, frame.box
+    edges = np.linspace(0.0, r_max, n_bins + 1)
+    i, j = np.triu_indices(len(x), 1)
+    d = box.minimum_image(x[j] - x[i])
+    r = np.sqrt(d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1] + d[:, 2] * d[:, 2])
+    r = r[r < edges[-1]]
+    return np.bincount(
+        np.searchsorted(edges, r, side="right") - 1, minlength=n_bins
+    ).astype(np.int64)
+
+
+def counts_for(frame, r_max, n_bins, threads=1):
+    return pair_correlation(
+        frame, r_max=r_max, n_bins=n_bins, threads=threads
+    ).auxiliary["pair_counts"]
+
+
 def uniform_points(n, box, seed):
     x = box.lo + np.random.default_rng(seed).uniform(size=(n, 3)) * box.lengths
     return point_configuration(x, box)
@@ -119,16 +163,64 @@ def test_histogram_matches_a_brute_force_double_loop(frame, binning):
     )
 
 
-@given(frames(BOX), binnings, st.integers(1, 64))
-@example(D024_BRUTE_FORCE, (0.97, 1), 1)
-def test_counts_do_not_depend_on_the_block_size(frame, binning, block):
-    """Small blocks force many row blocks, down to one row each, on small frames."""
+@settings(deadline=None)
+@given(frames(BOX), binnings)
+@example(D024_BRUTE_FORCE, (0.97, 1))
+@example(D011_PERMUTED, (0.97, 1))
+@example(D011_TRANSLATED, (0.97, 1))
+def test_counts_equal_a_brute_force_double_loop_for_every_thread_count(frame, binning):
+    """Oracle: the cell-list kernel, the former all-pairs NumPy histogram and
+    a double loop bin every pair alike, so the integer counts are equal
+    exactly, pairs on a bin edge included, for every thread count."""
     r_max, n_bins = binning
-    with mock.patch.object(pair, "PAIR_BLOCK", block):
-        result = pair_correlation(frame, r_max=r_max, n_bins=n_bins)
-    assert_counts_bracketed(
-        result.auxiliary["pair_counts"], reference_distances(frame), r_max, n_bins
-    )
+    expected = brute_force_counts(frame, r_max, n_bins)
+    np.testing.assert_array_equal(all_pairs_counts(frame, r_max, n_bins), expected)
+    for threads in THREADS:
+        np.testing.assert_array_equal(
+            counts_for(frame, r_max, n_bins, threads), expected
+        )
+
+
+@settings(deadline=None)
+@given(uniform_frames(max_beads=60), st.floats(0.05, 1.0), st.integers(1, 40))
+def test_counts_equal_a_brute_force_double_loop_in_any_box(frame, fraction, n_bins):
+    """Boxes of unequal sides and dense points fill many cells of the grid."""
+    r_max = fraction * 0.5 * float(np.min(frame.box.lengths))
+    expected = brute_force_counts(frame, r_max, n_bins)
+    for threads in THREADS:
+        np.testing.assert_array_equal(
+            counts_for(frame, r_max, n_bins, threads), expected
+        )
+
+
+@settings(deadline=None)
+@given(frames(BOX), binnings, st.floats(1e-3, 1e3))
+@example(D024_BRUTE_FORCE, (0.97, 1), 1e-3)
+def test_counts_do_not_depend_on_the_cell_grid(frame, binning, cells_per_bead):
+    """Coarser grids, down to a single cell, hold the same pairs."""
+    r_max, n_bins = binning
+    expected = all_pairs_counts(frame, r_max, n_bins)
+    with mock.patch.object(_pair_kernels, "CELLS_PER_BEAD", cells_per_bead):
+        for threads in THREADS:
+            np.testing.assert_array_equal(
+                counts_for(frame, r_max, n_bins, threads), expected
+            )
+
+
+def test_large_frames_match_the_all_pairs_histogram_exactly():
+    """Thousands of beads in a melt-density box: many cells and every thread
+    count, against the vectorized all-pairs histogram (a double loop is too
+    slow here), at a short cutoff and at half the box."""
+    box = Box(lo=np.array([-2.0, 0.0, 1.0]), lengths=np.array([12.0, 13.0, 14.0]))
+    frame = uniform_points(3000, box, 11)
+    assert _pair_kernels.cell_grid(box, 2.5, 3000).tolist() == [4, 5, 5]
+    assert _pair_kernels.cell_grid(box, 6.0, 3000).tolist() == [1, 1, 1]
+    for r_max, n_bins in ((2.5, 50), (6.0, 120)):
+        expected = all_pairs_counts(frame, r_max, n_bins)
+        for threads in THREADS:
+            np.testing.assert_array_equal(
+                counts_for(frame, r_max, n_bins, threads), expected
+            )
 
 
 EDGE_BOX = Box(lo=np.zeros(3), lengths=np.full(3, 8.0))
@@ -184,8 +276,9 @@ def test_simple_cubic_lattice_shell_counts():
     """
     sites = np.array(list(itertools.product(range(4), repeat=3)), dtype=np.float64)
     frame = point_configuration(sites, Box(lo=np.zeros(3), lengths=np.full(3, 4.0)))
+    for threads in THREADS:
+        assert counts_for(frame, 2.0, 4, threads).tolist() == [0, 0, 576, 256]
     result = pair_correlation(frame, r_max=2.0, n_bins=4)
-    assert result.auxiliary["pair_counts"].tolist() == [0, 0, 64 * 18 // 2, 64 * 4]
     density = 64 * 63 / 64.0
     np.testing.assert_allclose(
         result.values[2:],
@@ -202,7 +295,7 @@ def test_ideal_gas_gives_one_within_sampling_error():
     so a bin expecting mu pairs has variance mu (1 - p) < mu."""
     n, r_max, n_bins = 2000, 5.0, 25
     box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
-    assert n * n > 2 * PAIR_BLOCK  # several blocks
+    assert np.prod(_pair_kernels.cell_grid(box, r_max, n)) == 1  # r_max = L/2
     result = pair_correlation(uniform_points(n, box, 7), r_max=r_max, n_bins=n_bins)
     edges = result.coordinates.edge_values("r")
     mu = 0.5 * n * (n - 1) * shell_volumes(edges) / box.volume
@@ -234,7 +327,6 @@ def test_matches_mdanalysis_interrdf():
         atoms, atoms, nbins=n_bins, range=(0.0, r_max), exclusion_block=(1, 1)
     ).run()
     result = pair_correlation(point_configuration(x, box), r_max=r_max, n_bins=n_bins)
-    assert n * n > 2 * PAIR_BLOCK  # several blocks
     np.testing.assert_array_equal(
         2 * result.auxiliary["pair_counts"], reference.results.count
     )
@@ -342,6 +434,20 @@ def test_regression_D024_a_pair_at_r_max_is_counted_on_either_side():
         assert_counts_bracketed(counts, reference_distances(frame), 0.97, 1)
 
 
+@pytest.mark.parametrize(
+    ("frame", "expected"), [(D024_BRUTE_FORCE, [3]), (D011_PERMUTED, [2])]
+)
+def test_regression_D280_edge_pairs_are_binned_as_a_double_loop_bins_them(
+    frame, expected
+):
+    """D-280: the squared distance was summed by einsum, whose order is not
+    the double loop's, so pairs on the last edge (r_max = 0.97, the bond)
+    were counted that the double loop excludes: 4 and 3 here."""
+    assert brute_force_counts(frame, 0.97, 1).tolist() == expected
+    for threads in THREADS:
+        assert counts_for(frame, 0.97, 1, threads).tolist() == expected
+
+
 # ----- conventions and the ensemble -----
 
 
@@ -439,3 +545,76 @@ def test_threads_that_are_not_a_positive_int_raise(threads):
     frame = uniform_points(4, CUBE, 0)
     with pytest.raises(ValidationError, match="threads"):
         pair_correlation(frame, r_max=2.0, n_bins=4, threads=threads)
+
+
+@pytest.mark.parametrize("excess", [1, 100])
+def test_threads_beyond_the_numba_pool_raise(excess):
+    frame = uniform_points(4, CUBE, 0)
+    threads = NUMBA_THREADS + excess
+    with pytest.raises(ValidationError, match=f"threads {threads} exceeds"):
+        pair_correlation(frame, r_max=2.0, n_bins=4, threads=threads)
+
+
+# ----- threads and the execution layer -----
+
+
+def test_the_numba_thread_count_is_restored_after_the_call():
+    frame = uniform_points(200, CUBE, 0)
+    previous = numba.get_num_threads()
+    try:
+        for before in THREADS:
+            numba.set_num_threads(before)
+            for threads in THREADS:
+                pair_correlation(frame, r_max=2.0, n_bins=4, threads=threads)
+                assert numba.get_num_threads() == before
+    finally:
+        numba.set_num_threads(previous)
+
+
+def test_concurrent_calls_from_python_threads_agree():
+    """Threaded kernels launched from several Python threads at once (which
+    the workqueue threading layer would abort on) give the serial counts."""
+    frame = uniform_points(1500, Box(lo=np.zeros(3), lengths=np.full(3, 11.0)), 5)
+    expected = counts_for(frame, 3.0, 30)
+    results = [None] * 4
+
+    def work(k):
+        results[k] = counts_for(frame, 3.0, 30, THREADS[-1])
+
+    workers = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    for got in results:
+        np.testing.assert_array_equal(got, expected)
+
+
+def test_serial_inner_and_hybrid_execution_agree_bit_for_bit(tmp_path):
+    """The execution policy's threads reach pair_correlation; the counts, and
+    so g(r) and its error bars, do not depend on how the CPUs are split."""
+    paths = [
+        write_trajectory(tmp_path / f"r{k}.h5", seed=k, root_seed=k) for k in range(2)
+    ]
+    ensemble = TrajectoryEnsemble(paths)
+    threads = THREADS[-1]
+    policies = [
+        ExecutionPolicy(total_cpus=threads),
+        ExecutionPolicy("inner", total_cpus=threads),
+        ExecutionPolicy(
+            "outer",
+            total_cpus=2 * threads,
+            ensemble_workers=2,
+            threads_per_worker=threads,
+        ),
+    ]
+    results = [
+        ensemble.evaluate(pair_correlation, execution=p, r_max=3.0, n_bins=12)
+        for p in policies
+    ]
+    assert results[1].metadata["execution"]["threads_per_worker"] == threads
+    for other in results[1:]:
+        np.testing.assert_array_equal(other.mean, results[0].mean)
+        np.testing.assert_array_equal(
+            other.standard_deviation, results[0].standard_deviation
+        )
