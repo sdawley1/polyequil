@@ -1034,7 +1034,8 @@ def _steps(
     """
     if stage == "kappa-t":
         run = b.run_time or kappa_t_driver.default_run_time(beads)
-        return float(len(b.ages) * (2 * len(b.strains) + 1) * (b.discard + run) / dt)
+        response = len(b.ages) * (2 * len(b.strains) + 1) * (b.discard + run) / dt
+        return float(response + _npt_steps(b, dt))
     if stage == "chi":
         fields = 1 + 2 * len(b.strengths or CHI_DEFAULT_FIELD_OVER_T)
         field = 1.0 if study.lammps.plugin else PYTHON_FIELD_COST
@@ -1046,6 +1047,19 @@ def _steps(
         branches = len(ZERO_BRANCHES) + levels
         return float(branches * (b.capped_time + b.free_time + b.production) / dt)
     return 0.0  # artifacts-analyse runs no LAMMPS
+
+
+def _npt_steps(b: argparse.Namespace, dt: float) -> float:
+    """Return the steps of a parent's NPT run of kappa-t, 0 without one (D-232).
+
+    As the driver's plan: (max(discard, NPT_DISCARD_DAMPINGS x damping) +
+    npt_time) / dt.
+    """
+    if not b.npt_time:
+        return 0.0
+    damping = kappa_t_driver.NPT_DAMPING if b.npt_damping is None else b.npt_damping
+    discard = max(b.discard, kappa_t_driver.NPT_DISCARD_DAMPINGS * damping)
+    return float((discard + b.npt_time) / dt)
 
 
 def _branch_job(
