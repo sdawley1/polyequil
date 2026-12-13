@@ -573,7 +573,7 @@ version and date.
   shells and of S_Q(0); test levels under few-mode noise. The Jensen bias of
   the pooled kappa_T is documented in `kappa_T_from_response`, and
   `docs/design.md` section 7.4 lists the known limitations the review left
-  open (WP15, #PR).
+  open (WP15, #71).
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
   `until=`, the exclusive end of its window, and `driver.analyse` takes
   `glassy_window=` (WP7, #59).
@@ -783,14 +783,14 @@ version and date.
   sqrt((M - 1) / (M - 2)) (`conventions.S_Q_CENTRED_ERROR`), and M = 2
   raises `ValidationError`. The paired scoring of the artifact analysis and
   the power analysis already corrected their own errors and still apply the
-  factor once (WP15, #PR).
+  factor once (WP15, #71).
 - D-342: the two normalizations of the order tensor, `<u u> - I/3`
   (`order_tensor`) and the Saupe `<(3 u u - I) / 2>` (`bond_order_tensor`),
   are defined once in `conventions` (`ORDER_TENSOR`, `ORDER_TENSOR_SAUPE`,
-  `ORDER_TENSOR_P2_SCALE`); both results are unchanged bit for bit (WP15, #PR).
+  `ORDER_TENSOR_P2_SCALE`); both results are unchanged bit for bit (WP15, #71).
 - D-343: the README says that zero indices are necessary, not sufficient,
   for equilibrium, that "zero" means within the error at a given M, and that
-  the M = 3 example shows the calls, not a test (WP15, #PR).
+  the M = 3 example shows the calls, not a test (WP15, #71).
 - D-270: `power_analysis.estimate.frame_window_variance` and
   `frame_paired_sd` sum their lagged terms with compensation; the plain
   running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7
