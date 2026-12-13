@@ -11,7 +11,8 @@ production's (temperature_offset, temperature_check, temperature_warning),
 the LAMMPS command line of a run (lammps_command), the record of the options
 a set's output directory was first made with (record_options), a lock
 that keeps two invocations out of one output directory (output_lock), the
-encoding of an infinite statistic in a strict record (finite_or_null). A
+encoding of an infinite statistic in a strict record (finite_or_null), and
+the refusal of a non-finite number in a JSON record read (check_finite). A
 command's options are checked by another module through usage_errors.
 Each piece is defined here once; a command imports the ones it needs.
 
@@ -334,6 +335,55 @@ def finite_or_null(value: float, reason: str) -> tuple[float | None, str | None]
     if math.isinf(value):
         return None, f"{value:+}: {reason}"
     return float(value), None
+
+
+def check_finite(document: Any, where: str) -> None:
+    """Raise if a number of parsed JSON is not finite, naming the document.
+
+    Python's JSON reader accepts NaN and Infinity, which no strict record
+    holds (D-070); the message names ``where`` (e.g. the file) and the path
+    of the first such number in it (D-166).
+
+    Parameters
+    ----------
+    document : Any
+        Parsed JSON.
+    where : str
+        What the document is, for the message, e.g. ``"the manifest"``.
+
+    Raises
+    ------
+    ValidationError
+        If a float in ``document`` is NaN or infinite.
+
+    Examples
+    --------
+    >>> check_finite({"a": [1.0, 2.0]}, "x.json")
+    >>> check_finite({"a": [1.0, math.nan]}, "x.json")
+    Traceback (most recent call last):
+    ...
+    polyequil.errors.ValidationError: x.json holds nan at /a/1; every number ...
+    """
+    found = non_finite(document)
+    if found is not None:
+        raise ValidationError(
+            f"{where} holds {found}; every number must be finite (a non-finite "
+            "value is null with a status)"
+        )
+
+
+def non_finite(document: Any) -> str | None:
+    """Return the first non-finite float of parsed JSON and its path, or None."""
+    stack: list[tuple[str, Any]] = [("", document)]
+    while stack:  # bounded: each node of the parsed JSON is visited once
+        where, node = stack.pop()
+        if isinstance(node, Mapping):
+            stack.extend((f"{where}/{key}", value) for key, value in node.items())
+        elif isinstance(node, list | tuple):
+            stack.extend((f"{where}/{k}", value) for k, value in enumerate(node))
+        elif isinstance(node, float) and not math.isfinite(node):
+            return f"{node} at {where}"
+    return None
 
 
 def from_finite_or_null(value: float | None, status: str | None) -> float:

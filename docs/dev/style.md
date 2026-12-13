@@ -201,6 +201,12 @@ def msid(
   Ubuntu (Python 3.11–3.13) and macOS (spawn start method); a docs job runs
   `sphinx-build -W --keep-going` and, on `main`, publishes the site to
   GitHub Pages.
+- `pre-commit` (`.pre-commit-config.yaml`, run with `prek`): file hygiene
+  (large files, merge markers, TOML/YAML syntax, line endings, trailing
+  whitespace) and the same `ruff check`/`ruff format`, pinned to the ruff
+  version in `uv.lock`. `uvx prek install` runs it on every `git commit`;
+  CI runs it on all files. `.github/dependabot.yml` opens a weekly pull
+  request that updates the GitHub Actions the workflows use.
 
 ## 7. Scripts and `__main__`
 

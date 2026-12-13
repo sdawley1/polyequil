@@ -38,6 +38,15 @@ jobs:
           --cov --cov-report=term
           --cov-report=markdown-append:"$GITHUB_STEP_SUMMARY"
 
+  # The hooks of .pre-commit-config.yaml on every file: the same checks a
+  # contributor's `git commit` runs once `uvx prek install` is done.
+  pre-commit:
+    name: pre-commit hooks (prek)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: j178/prek-action@v3.1.2
+
   docs:
     name: docs build (Sphinx, warnings as errors)
     runs-on: ubuntu-latest

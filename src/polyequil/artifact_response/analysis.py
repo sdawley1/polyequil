@@ -48,7 +48,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
-from polyequil._run import read_json, write_json
+from polyequil._run import check_finite, non_finite, read_json, write_json
 from polyequil.artifact_response._manifest import (
     CONTROL,
     LEVEL,
@@ -639,7 +639,7 @@ def _read_manifest(root: Path) -> dict[str, Any]:
     for key in (*required, "chain_length", "segment_bonds", "timestep", "axis"):
         if key not in manifest:
             raise ValidationError(f"{path} has no {key!r}")
-    _check_finite(manifest)
+    check_finite(manifest, "the manifest")
     _check_sizes(manifest)
     parents = manifest["parents"]
     if not isinstance(parents, list) or len(parents) < 2:
@@ -698,30 +698,6 @@ def _check_sizes(manifest: Mapping[str, Any]) -> None:
     axis = manifest["axis"]
     if isinstance(axis, bool) or axis not in AXES:
         raise ValidationError(f"the manifest's axis must be 0, 1 or 2, got {axis!r}")
-
-
-def _check_finite(manifest: Mapping[str, Any]) -> None:
-    """Raise if a number in the manifest is not finite (D-070)."""
-    found = _non_finite(manifest)
-    if found is not None:
-        raise ValidationError(
-            f"the manifest holds {found}; every number must be finite (a "
-            "non-finite value is null with a status)"
-        )
-
-
-def _non_finite(document: Any) -> str | None:
-    """Return the first non-finite float of parsed JSON and where; no recursion."""
-    stack: list[tuple[str, Any]] = [("", document)]
-    while stack:  # bounded: each node of the parsed JSON is visited once
-        where, node = stack.pop()
-        if isinstance(node, Mapping):
-            stack.extend((f"{where}/{key}", value) for key, value in node.items())
-        elif isinstance(node, list | tuple):
-            stack.extend((f"{where}/{k}", value) for k, value in enumerate(node))
-        elif isinstance(node, float) and not math.isfinite(node):
-            return f"{node} at {where}"
-    return None
 
 
 def _roles(
@@ -1198,7 +1174,7 @@ def _write_report(path: Path, report: Mapping[str, Any]) -> None:
     try:
         write_json(path, dict(report), strict=True)  # the one strict writer (D-070)
     except ValidationError:
-        raise ValidationError(f"{path} would hold {_non_finite(report)}") from None
+        raise ValidationError(f"{path} would hold {non_finite(report)}") from None
 
 
 def _star_text(star: Mapping[str, Any]) -> str:

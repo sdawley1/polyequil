@@ -39,6 +39,8 @@ polyequil-hsu-kremer = "polyequil.melts.models.hsu_kremer:main"  # the Hsu-Kreme
 polyequil-artifacts = "polyequil.artifact_response.driver:main"
 # WP8: score the branched runs, lambda* per diagnostic (detection.json)
 polyequil-artifacts-analyse = "polyequil.artifact_response.analysis:main_analyse"
+# WP9: decorrelation times and detectable effects of the dense continuations
+polyequil-power-analyse = "polyequil.power_analysis.analysis:main"
 # WP10: the study matrix as SLURM jobs (plan, write, submit, status)
 polyequil-study = "polyequil.study.driver:main"
 

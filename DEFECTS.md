@@ -2,7 +2,7 @@
 
 Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-002, ...) and never reused; entries are updated, never deleted.
 
-On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; D-165–D-174 is reserved for the power-analysis command, still in progress. Unused IDs are not back-filled (test names carry the IDs).
+On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs).
 
 D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five are used.
 
@@ -361,7 +361,6 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a test that fails on one platform; the potentials are not wrong, and nothing in the package relies on bit-identical array and scalar values.
 - **Regression test:** the test itself, which now compares to a relative tolerance of 1e-12; CI on Linux is where it is seen.
 - **Fix:** `pytest.approx(..., rel=1e-12)` for the energies and the forces in that test.
-
 
 ## D-034 — the provenance of a replica does not hash polyequil/_run.py
 - **Found:** 2026-12-10, in the review of the step that made one driver of the two (WP7); introduced by the move to `polyequil.melts`, never merged
@@ -1438,6 +1437,105 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** tests/test_dynamics.py::test_regression_D157_bad_input_raises_validation_error, ::test_regression_D157_kind_that_is_not_a_string; property `test_a_non_finite_position_is_refused_by_name` (repro pinned by `@example`)
 - **Fix:** lags must be one-dimensional, `kind` a str, the window non-empty, positions and box bounds finite (the first bad frame and bead named), all checked before any arithmetic.
 
+## D-165 — polyequil-power-analyse cannot take a chain-scale tau_int from the parent productions
+- **Found:** 2026-12-12, while building polyequil-power-analyse (WP9, P8)
+- **Status:** open
+- **Where:** src/polyequil/power_analysis/analysis.py (`analyse`, `CHAIN_NOTE`, which now states N and the continuation's run time)
+- **Symptom:** R_g^2 and the MSID at N - 1 decorrelate over the Rouse time, about 1e3 tau at N = 50, and the order tensor (q_aa, the centred S_Q(0)) may have a slow part too (how slow is not established here), but the command reads only the 500 tau dense continuations. Their tau_int is then `window_open`, `too_short` or `no_plateau`, and power.json writes null for it and for its whole Ornstein-Uhlenbeck model (with the note that it must come from the parents). It does not report a wrong number, but it gives no model for these diagnostics.
+- **Repro:** `polyequil-power-analyse` on an N = 50 set after `polyequil-power-analysis` with the defaults: `diagnostics.rg2.tau.status` is not `resolved` and `diagnostics.rg2.model.sigma_d` is null.
+- **Impact:** for chain-scale diagnostics the window and M can be planned only from a measured sigma_d (`--detection`, the zero1 - zero0 control of WP8), not from the model. Building it needs: HDF5 of the parent productions (the melt commands leave a text dump, traj.lammpstrj, which is not converted), their equilibrated window (t_eq, a per-set choice), the slow, uniform part of the production's two-rate frame grid (autocorrelation_time refuses a non-uniform grid), and a check that each production's root_seed is its continuation's parent's. An option such as `--parents-from DIR --parent-window T0 T1` would then measure these diagnostics there.
+- **Regression test:** none yet; `tests/test_power_analysis_analysis.py::test_chain_scale_diagnostics_say_where_tau_must_come_from` pins the note.
+- **Fix:** —
+
+## D-166 — a non-finite number in detection.json is reported as one in the manifest
+- **Found:** 2026-12-12, standards review of polyequil-power-analyse (WP9, P8, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`_read_detection`), which called `_check_finite` of src/polyequil/artifact_response/analysis.py, a private helper whose message always says "the manifest"
+- **Symptom:** a NaN anywhere in a detection.json given to `--detection` was refused with "the manifest holds nan at /...", naming neither the file nor the option.
+- **Repro:** replace `"alpha": ` with `"alpha": NaN, "x": ` in a detection.json and pass it: the message says "manifest".
+- **Impact:** a misleading message (the power_analysis.json was looked for, not detection.json); no wrong number.
+- **Regression test:** `test_regression_D166_a_non_finite_detection_number_names_the_detection_file` (tests/test_power_analysis_analysis.py); the doctest of `polyequil._run.check_finite`
+- **Fix:** `polyequil._run.check_finite(document, where)` (with `non_finite`), moved from the WP8 analysis, names the document; both analyses and the manifest read call it.
+
+## D-167 — a malformed control entry of detection.json ends in a traceback
+- **Found:** 2026-12-12, SWE review of polyequil-power-analyse (WP9, P8, item 1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`_control_errors`, `_read_detection`)
+- **Symptom:** a scored control entry without `difference`, with a null, a string, an empty list or a number in place of its errors, or an operator whose `diagnostics` is not an object raised KeyError, IndexError, TypeError, ValueError or AttributeError; `main` let them through as a traceback (exit 1 without the reason).
+- **Repro:** `record["operators"]["align"]["diagnostics"]["rg2"]["difference"]["error"][0][0] = None`, then `polyequil-power-analyse SET --detection detection.json`: `TypeError: float() argument must be ... not 'NoneType'`.
+- **Impact:** a hand-edited or truncated detection.json gave a traceback instead of a refusal; no wrong number.
+- **Regression test:** `test_regression_D167_a_malformed_detection_file_is_refused_not_a_traceback` (null, missing, wrong type, empty, a string) and `test_regression_D167_an_operator_whose_diagnostics_are_not_an_object`; the property test `test_any_control_entry_is_read_or_refused` (any JSON value as the errors, pinned by `@example(value=None)` and `@example(value=[[None, 1.0]])`), tests/test_power_analysis_analysis.py
+- **Fix:** the operators and their diagnostics are checked to be objects when the file is read, and a scored entry's errors are read inside one check that raises `ValidationError` naming the file and the diagnostic.
+
+## D-168 — a rerun of polyequil-power-analysis leaves power.json of the earlier continuations
+- **Found:** 2026-12-12, SWE review of polyequil-power-analyse (WP9, P8, item 2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/driver.py (`_run_set`), src/polyequil/power_analysis/analysis.py (module docstring, `_read_manifest`, `analyse`)
+- **Symptom:** the stage driver removed power_analysis.json before a rerun but not the power.json written beside it, so a report of the old continuations sat beside a new manifest; nothing in power.json tied it to the manifest it read, and the module docstring claimed that a failure always left no report.
+- **Repro:** run the stage, write power.json, run the stage again (with other options): power.json is still there.
+- **Impact:** a stale report could be read as the new set's.
+- **Regression test:** `test_regression_D168_a_rerun_of_the_stage_removes_the_report` and `test_regression_D168_the_report_records_its_manifest` (tests/test_power_analysis_analysis.py)
+- **Fix:** `driver.POWER` names the report; `_run_set` unlinks it with the manifest. power.json records `manifest_sha256`, the SHA-256 of the manifest bytes it parsed, and the docstring says both.
+
+## D-169 — SIGTERM or SIGKILL of a pooled evaluation leaves its worker processes behind
+- **Found:** 2026-12-12, SWE review of polyequil-power-analyse (WP9, P8, S4); existing behaviour, newly reachable through `polyequil-power-analyse --jobs`
+- **Status:** open
+- **Where:** src/polyequil/execution.py (`_execute_pooled`); reachable through `polyequil-power-analyse --jobs J` and `polyequil-artifacts-analyse --jobs J`
+- **Symptom:** after `kill -TERM` (exit 143) or `kill -KILL` (exit 137) of a `--jobs 4` run, the 4 workers and the multiprocessing resource tracker stay alive, reparented to pid 1 and idle (seen 20 s and 4.5 min later). They keep the parent's stdout and stderr open, so a caller that captures output (`subprocess.run(capture_output=True)`, a pipe into `tee`) blocks until they are killed.
+- **Repro:** `polyequil-power-analyse SET --jobs 4` on a production-size set; `kill -TERM <pid>` after 7 s; `pgrep -f multiprocessing` lists the workers.
+- **Impact:** leaked processes and a hung caller on a cluster node; no wrong number (the output directory holds power_options.json and no power.json, and a rerun succeeds).
+- **Regression test:** none yet
+- **Fix:** — (belongs in `execution.py`: a SIGTERM handler that shuts the pool down, or workers that exit when their parent goes; not in this package's scope)
+
+## D-170 — the model's sigma_d is a continuous-window integral, not the sum over the frames the test averages
+- **Found:** 2026-12-12, science review of polyequil-power-analyse (WP9, P8, B1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`_model`, `diagnostic_power`); src/polyequil/power_analysis/estimate.py (new `frame_window_variance`, `frame_paired_sd`, `ou_time`, `required_window(..., spacing=)`)
+- **Symptom:** sigma_d was `paired_window_sd(sd, tau_int, t0, t1)`, the continuous average of an OU variable of time tau_int over [t0, t1]. The WP8 paired test averages the production's frames (every 1 tau to 100 tau, then every 10 tau), which for tau of order the spacing are nearly independent: the reviewer's Monte Carlo of OU branch pairs on that grid gave MC / model = 3.14 and 3.17 for tau = 0.5 in [100, 1000] and [1000, 3000] (2.2 at tau = 1, 1.6 at tau = 2, 1.1 at tau = 5). tau_int, a sum over sampled lags, was also used as the exponential time without conversion, and the required window was continuous.
+- **Repro:** `ar1_ensemble(0.8, 2000, 16, seed=3)` at spacing 0.5, window [100, 1000]: the model sigma_d was 1.5x smaller than the frame sum.
+- **Impact:** the detectable effect and the replicas needed were too optimistic, by up to ~3x in sigma_d (~10x in replicas) for fast diagnostics in the late windows.
+- **Regression test:** `test_regression_D170_the_model_sums_over_the_frames_of_the_production` and the property test `test_the_model_sigma_d_is_the_frame_sum_of_every_window` (pinned by `@example(phi=0.8, seed=3)`), tests/test_power_analysis_analysis.py; in tests/test_power_analysis_estimate.py the double-loop, Monte Carlo (the reviewer's grid, within 4 s.e.), continuous-limit and independent-frame references and the properties of the frame sums, `ou_time` and the grid `required_window` (pinned by `@example`)
+- **Fix:** sigma_d = `frame_paired_sd(sd, ou_time(tau_int, spacing), frames)` over the frames of `production_grid()` in each window (the thermo rows for the pressure), summed in O(n) without cancellation; the required window is the fewest frames at the production's final spacing; power.json records the grid (`production_grid`) and the frames per window. On the reviewer's grid the frame sum matches the Monte Carlo to within 2 % (its s.e. ~1.1 %) for tau = 0.5 to 25.
+
+## D-171 — power.json calls the model's power an upper bound, which it is not
+- **Found:** 2026-12-12, science review of polyequil-power-analyse (WP9, P8, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`POWER_BOUND`, now `MODEL_ACCURACY`); src/polyequil/conventions.py (`WINDOW_VARIANCE`); src/polyequil/power_analysis/estimate.py (docstrings)
+- **Symptom:** every diagnostic carried `power_bound: "upper: ... sigma_d is a lower bound for an observable with several modes in a window shorter than tau_int"`, and `WINDOW_VARIANCE` said the same. For a sum of two OU modes the single-tau sigma_d falls on either side of the true one: equal modes of 1 and 20 tau in [1, 10] give a model 1.3x too large, equal modes of 10 and 1000 tau one 3.6x too small.
+- **Repro:** `frame_paired_sd(1, tau_int, t) / two_mode_paired_sd((0.5, 0.5), (1, 20), t)` > 1.2 for t in [1, 10] (every 0.01).
+- **Impact:** the report claimed a guaranteed direction that does not hold, so a reader could take a model power as a safe upper bound.
+- **Regression test:** `test_regression_D171_the_model_is_approximate_not_a_bound` and the property test `test_the_model_is_close_long_after_the_branch_in_a_long_window` (pinned by `@example(0.5, 1.0, 20.0)`), tests/test_power_analysis_analysis.py
+- **Fix:** `model_accuracy` says "approximate", with the direction by regime (too small when a fast mode decorrelates in a window much shorter than tau_int, too large in a window comparable with tau_int, close long after the branch in a long window); `WINDOW_VARIANCE` and the estimate docstrings say the same.
+
+## D-172 — a detection.json of other options or another set is accepted
+- **Found:** 2026-12-12, science review of polyequil-power-analyse (WP9, P8, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`_measured`, new `_check_detection`)
+- **Symptom:** only N (through the long separation) was compared. A detection.json of another model or temperature, or scored with another k_fit, segment_bonds or axis, was accepted and its sigma_d preferred to the model (a different axis silently dropped `axial_order`).
+- **Repro:** `analyse(SET, detection=..., k_fit=3.0)` with a detection.json scored at k_fit = 2: accepted.
+- **Impact:** the measured sigma_d of other diagnostics reported as this set's, and preferred.
+- **Regression test:** `test_regression_D172_a_detection_file_of_another_analysis_is_refused` (k_fit, segment_bonds, axis, model, temperature) and the property test `test_a_detection_file_is_used_only_with_its_own_options` (pinned by `@example(key="k_fit", shift=1)`), tests/test_power_analysis_analysis.py
+- **Fix:** model, temperature, N, segment_bonds and axis must match the manifest and options, and k_fit too when this analysis fits S0; a mismatch is a `ValidationError` naming both values.
+
+## D-173 — the centred S_Q(0) table leaves out its finite-M factor
+- **Found:** 2026-12-12, science review of polyequil-power-analyse (WP9, P8, S3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`diagnostic_power`, `_effects`, `_measured`)
+- **Symptom:** WP8 multiplies the centred S_Q(0)'s paired standard error by sqrt((M - 1) / (M - 2)) because the contributions share <q> (`conventions.S_Q_CENTRED_PAIRED`). The table used one sigma_d at every M (1.41x too small at M = 3, 1.03x at M = 16), gave a value at M = 2 where WP8 does not score, and the measured sigma_d carried the factor of the detection's M into every other M.
+- **Repro:** `diagnostic_power(x, spacing=0.5, replicas=(3, 4, 16))` of the centred S_Q(0): `detectable_effect["3"]` was `detectable_effect(sigma_d, 3)`.
+- **Impact:** a too optimistic detectable effect and too few replicas for the centred S_Q(0) at small M.
+- **Regression test:** `test_regression_D173_the_centred_s_q0_carries_its_finite_m_factor`, `test_a_centred_table_below_three_replicas_is_null`, the property test `test_centred_replicas_needed_detect_with_the_factor` (pinned by `@example(4, 0.5)`), and the measured check in `test_a_detection_file_gives_the_measured_sigma_d`, tests/test_power_analysis_analysis.py
+- **Fix:** `diagnostic_power(..., centred=True)` applies the factor at each table M (null below M = 3) in the detectable effect, the replicas needed and the required window; the measured sigma_d is first divided by the factor at the detection's M (`conventions.POWER_ANALYSIS_MEASURED`).
+
+## D-174 — absurd manifest sizes run out of memory, and logs are not tied to their replicas
+- **Found:** 2026-12-12, SWE review of polyequil-power-analyse (WP9, P8, N1, N2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`_ensemble`, `_pressure`, `_read_manifest`)
+- **Symptom:** `np.arange(frames["count"])` and `floor(last / thermo_every) + 1` rows were built from the manifest before any comparison with the files: `count = 1e13` or `thermo_every = 1e-12` ended in MemoryError or the process killed. The logs were matched to the trajectories by position only, so reversed or repeated logs were read as other replicas' pressures.
+- **Repro:** `m["options"]["thermo_every"] = 1e-12` in power_analysis.json, then `analyse(SET)`: `_ArrayMemoryError: Unable to allocate 582. TiB`.
+- **Impact:** a corrupted manifest crashed the process instead of being refused; a misordered one paired the pressure with the wrong replica.
+- **Regression test:** `test_regression_D174_absurd_sizes_and_misplaced_logs_are_refused` (count, thermo_every, reversed, repeated) and the property test `test_any_frame_count_but_the_files_is_refused` (pinned by `@example(count=10**13)`), tests/test_power_analysis_analysis.py
+- **Fix:** each file's frame count and each log's row count are compared with the manifest before a grid of that size is built; each log must be in its trajectory's run directory.
 ## D-175 — the module docstring of polyequil.artifact_response.driver breaks the Sphinx build
 - **Found:** 2026-12-12, while adding the `polyequil-artifacts` driver to the API reference (WP11, docs sync); present since the command was added (WP8, #41)
 - **Status:** fixed

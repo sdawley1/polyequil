@@ -278,7 +278,34 @@ polyequil-hsu-kremer --kappa 1.5 --history stepwise --temperature 0.5 \
 .. automodule:: polyequil.melts.models.hsu_kremer.potentials
 ```
 
-## chi(N) extrapolation: `polyequil.orientational_susceptibility.chain_length`
+## Response measurements: $\kappa_T$ and $\chi$
+
+Two commands continue finished run sets of any melt model with LAMMPS and
+turn the response into the inputs of the two global indices:
+`polyequil-kappa-t` measures the isothermal compressibility $\kappa_T$
+(density index) and `polyequil-chi` the orientational susceptibility $\chi$
+(orientational index). `--help` of each command is its user's guide; the text
+is the docstring of its `driver` module below.
+
+```{eval-rst}
+.. automodule:: polyequil.isothermal_compressibility
+   :no-members:
+
+.. automodule:: polyequil.isothermal_compressibility.estimate
+
+.. automodule:: polyequil.isothermal_compressibility.driver
+
+.. automodule:: polyequil.orientational_susceptibility
+   :no-members:
+
+.. automodule:: polyequil.orientational_susceptibility.estimate
+
+.. automodule:: polyequil.orientational_susceptibility.driver
+
+.. automodule:: polyequil.orientational_susceptibility.field
+```
+
+### chi(N) extrapolation: `polyequil.orientational_susceptibility.chain_length`
 
 The command `polyequil-chi-extrapolate` reads the `chi.json` that
 `polyequil-chi` wrote in run sets differing only in chain length, and
@@ -309,12 +336,17 @@ a run set in its own ensemble, with a new Langevin seed, and stores frames
 every 0.5 τ (no velocities) for 500 τ by default, from which the
 decorrelation times of the power analysis are measured (WP9). Its `--help`
 is its user's guide; the text is the docstring of the driver below.
+`polyequil-power-analyse` reads those continuations and writes `power.json`:
+the decorrelation time, single-frame spread and detectable effects of each
+diagnostic (`polyequil.power_analysis.analysis`).
 
 ```{eval-rst}
 .. automodule:: polyequil.power_analysis
    :no-members:
 
 .. automodule:: polyequil.power_analysis.driver
+
+.. automodule:: polyequil.power_analysis.analysis
 ```
 
 ## Study matrix and SLURM: `polyequil.study`
