@@ -309,6 +309,17 @@ is the docstring of its `driver` module below.
 .. automodule:: polyequil.orientational_susceptibility.field
 ```
 
+**The C++ kernel from Python.** The per-segment arithmetic of the C++ fix is
+`fix_orient_field/orient_kernel.cpp`, a C ABI with no LAMMPS header.
+`polyequil.orientational_susceptibility.native` compiles it with the system
+C++ compiler (`$CXX`, else `c++`, `clang++` or `g++`), loads it with
+`ctypes` and calls it on NumPy arrays; the tests check it against `field.py`
+in CI, with no LAMMPS executable. It raises when there is no compiler.
+
+```{eval-rst}
+.. automodule:: polyequil.orientational_susceptibility.native
+```
+
 **Virial check (test T9, prototype).** `polyequil.isothermal_compressibility.virial`
 holds the exact reference of the density-channel twin of T8: B2 and B3 of
 the WCA fluid by quadrature, its B4 at T = 1, and P, κ_T and S(0) of the

@@ -10,6 +10,14 @@ version and date.
 
 ### Added
 
+- `polyequil.orientational_susceptibility.native` (`build_kernel`,
+  `load_kernel`, `OrientKernel.segment_forces`, `default_compiler`): the
+  per-segment arithmetic of `fix orient/field` moves into
+  `fix_orient_field/orient_kernel.cpp`, C++ with a C ABI and no LAMMPS
+  header, which the fix calls and Python compiles on demand and calls through
+  `ctypes`. CI now checks the C++ against `field.py` without LAMMPS. The
+  fix's forces are unchanged to the bit; its energy and order sums can differ
+  in the last bits where the compiler fuses multiply-adds (WP7, #PR).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values

@@ -4,6 +4,8 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 
 On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs). D-200–D-209 were reserved for the relaxation times and the S0 sensitivity (WP5); unused: D-208–D-209.
 
+D-270–D-279 were reserved for the C++ orient kernel and its ctypes binding (WP7, gap build D2).
+
 D-210–D-214 were reserved for the virial check of the dilute WCA fluid (WP7, test T9); all five are used.
 
 D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five are used.
