@@ -1831,3 +1831,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a valid request refused from Python, and one error outside the package's types (hard rule 5); no wrong number.
 - **Regression test:** tests/test_artifact_response_analysis.py::test_regression_D224_numpy_numbers_and_non_numbers_are_validated; property test tests/test_artifact_response_analysis.py::test_g_r_options_are_judged_by_value_not_by_numeric_type (NumPy types pinned by `@example`)
 - **Fix:** one `_is_real` check (Python and NumPy reals, not bools) for r_max, z and align_stretch; n_bins may be a NumPy integer; g_r must be a tuple or list of two.
+
+## D-270 — the grid required-window property test fails on a one-frame knife edge at ~5e7 frames
+- **Found:** 2026-12-13, while working on the C++ orient kernel (WP7, gap build D2); the full suite drew it at random (dev profile); not in this package's files
+- **Status:** open
+- **Where:** tests/test_power_analysis_estimate.py:516 (`test_required_window_on_a_grid_is_the_shortest_that_detects`); src/polyequil/power_analysis/estimate.py (`_fewest_frames`, `_evenly_spaced_ratio`)
+- **Symptom:** `required_window(0.3, 1.0, 40.6545840413311, 2, spacing=0.5)` gives 45707065 frames; the test's independent `frame_window_variance` (O(n) recursion) puts `detectable_effect` at that frame count at 0.3000000000942 > 0.3, so `detects(frames)` is False. The closed form that `_fewest_frames` bisects on and the recursion differ by about 1e-10 relative at n ~ 4.6e7, so the shortest detecting frame count differs by one (45707067 detects by the recursion).
+- **Repro:** the call above, then `detectable_effect(math.sqrt(2 * frame_window_variance(1.0, 40.6545840413311, 0.5 * np.arange(45707066))), 2)` -> 0.3000000000942 (expected <= 0.3).
+- **Impact:** none on results (one frame in 4.6e7, a 2e-8 relative change of the window); the test fails whenever Hypothesis draws m = 2 with a long tau and fine spacing. CI's derandomized profile has not drawn it.
+- **Regression test:** none yet.
+- **Fix:** (proposed) compare the two sides of the boundary with a relative tolerance of about 1e-9 on the detectable effect, or bound the frame count the property draws; the library may be left as is.
