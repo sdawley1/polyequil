@@ -1488,7 +1488,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Symptom:** after `kill -TERM` (exit 143) or `kill -KILL` (exit 137) of a `--jobs 4` run, the 4 workers and the multiprocessing resource tracker stay alive, reparented to pid 1 and idle (seen 20 s and 4.5 min later). They keep the parent's stdout and stderr open, so a caller that captures output (`subprocess.run(capture_output=True)`, a pipe into `tee`) blocks until they are killed.
 - **Repro:** `polyequil-power-analyse SET --jobs 4` on a production-size set; `kill -TERM <pid>` after 7 s; `pgrep -f multiprocessing` lists the workers.
 - **Impact:** leaked processes and a hung caller on a cluster node; no wrong number (the output directory holds power_options.json and no power.json, and a rerun succeeds).
-- **Regression test:** tests/test_execution.py::test_regression_D169_sigterm_of_a_pooled_run_ends_its_workers (a real child process runs a two-worker spawn pool, gets SIGTERM; its workers must be gone and its captured output closed within 15 s; seen failing: the workers outlived it) and the slow property test `test_no_worker_outlives_a_signalled_parent` over SIGTERM, SIGINT and SIGKILL with spawn and forkserver (SIGTERM and SIGKILL with spawn pinned by `@example`)
+- **Regression test:** tests/test_execution.py::test_regression_D169_a_signalled_pooled_run_ends_its_workers (a real child runs a two-worker spawn pool and gets SIGTERM, then SIGKILL: its workers must be gone, its captured output closed within 15 s and its return code -15 / -9; the SIGTERM case was seen failing), `test_sigint_of_a_pooled_run_raises_keyboard_interrupt` (rc -2, KeyboardInterrupt), the in-process tests of `_EndWorkersOnSignal` with a stub pool (workers ended and the previous handler called; a default action re-raised; an ignored signal left ignored; nothing installed off the main thread; handlers restored), and the slow property test `test_no_worker_outlives_a_signalled_parent` over SIGTERM, SIGINT and SIGKILL with spawn and forkserver (SIGTERM with spawn and SIGKILL with forkserver pinned by `@example`)
 - **Fix:** in execution.py. (1) While a pool exists in the main thread, `_EndWorkersOnSignal` handles SIGTERM and SIGINT: it terminates the pool's workers, then hands the signal on as before (the previous handler is called, so SIGINT still raises KeyboardInterrupt; the default disposition is restored and the signal re-raised, so SIGTERM still ends the process with 143; an ignored signal is left ignored). The previous handlers are restored when the pool closes. It reads the executor's private `_processes` (no public way to stop running workers before Python 3.14). (2) The worker initializer starts a daemon thread that waits on `multiprocessing.parent_process()`'s sentinel and calls `os._exit(1)` when the parent dies, which also covers SIGKILL (no handler can run). The parent id cannot be used: under forkserver a worker's parent is the fork server, which lives as long as any worker does (seen: forkserver workers survived a SIGKILL with a ppid check). Not covered: signals set up from a thread other than the main one (Python allows handlers only there), and a worker stuck in native code holding the GIL, which exits when that call returns. The resource tracker exits by itself once the parent and workers are gone.
 
 ## D-170 — the model's sigma_d is a continuous-window integral, not the sum over the frames the test averages
@@ -1819,4 +1819,34 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** an API regression for hand-built or re-origined windows (the package's own windows carry absolute `step * dt`, so no pipeline was affected); never released.
 - **Regression test:** tests/test_dynamics.py::test_regression_D236_windows_shifted_to_their_start_are_counted (t0 = 5e3, 2e4 and 1e5; dt 0.005 and 0.01), `test_regression_D236_times_rounded_beyond_the_tolerance_are_named` (the D-233 repro moved to 0: refused with the `(step - step0) * dt` advice), and the property test `test_lags_match_exactly_the_pairs_of_frames_that_far_apart`, now also over shifted origins and with an independent oracle (both D-236 cases pinned by `@example`)
 - **Fix:** per-lag matching of whole groups of pair differences, the band scaled by the smallest frame spacing (`conventions.LAG_SAME_FRACTION`); see D-233.
+
+## D-237 — a SIGTERM handler that returns makes a pooled run stop with an error that blames the tasks
+- **Found:** 2026-12-13, in the SWE review of the E1 fixes (WP4 open defects, E1, S2); never released (a consequence of the D-169 fix)
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`_EndWorkersOnSignal._handle`, `_pool_failure`)
+- **Symptom:** a program with its own SIGTERM handler that only records the signal (a graceful-shutdown flag) used to let a pooled evaluation finish. Since D-169 the workers are ended first, the handler returns, and `execute` raised "a worker process terminated before returning; ... No task completed first, which usually means the pool failed to start: check that the calling script guards its entry point with if __name__ == "__main__"".
+- **Repro:** `signal.signal(signal.SIGTERM, lambda s, f: None)`, then a pooled `execute`, then `kill -TERM`: the error above.
+- **Impact:** a misleading error message for programs that handle SIGTERM themselves; the run stopping is intended (D-169) and is now documented as a behaviour change.
+- **Regression test:** tests/test_execution.py::test_regression_D237_a_returning_handler_gets_an_error_naming_the_signal (a real child with such a handler), and `test_the_guard_ends_workers_then_calls_the_previous_handler` (the guard records the signal)
+- **Fix:** the guard records the signal it acted on (`received`), and `_pool_failure` then raises an EnsembleError that names it ("the workers were ended on SIGTERM and the handler installed for it returned, so the run stops").
+
+## D-238 — Box.wrap promises bit-exact idempotency it does not have
+- **Found:** 2026-12-13, in the science review of the E1 fixes (WP4 open defects, E1, N9); present before E1
+- **Status:** fixed
+- **Where:** src/polyequil/box.py (`Box.wrap` docstring: "wrapping is idempotent and leaves positions already inside the box unchanged")
+- **Symptom:** the round trip `lo + ((x - lo) / L) L` can move a point already inside the box by one ulp, so wrapping twice can differ from wrapping once in the last bit (the reviewer's probe: 109 of 20000 random boxes not bit-idempotent; 3624 on main before the D-097 clamp).
+- **Repro:** `probe_d097.py` of the review: random lo and L, points inside the box; `box.wrap(box.wrap(x)) != box.wrap(x)` for some.
+- **Impact:** documentation only; the error is one ulp and every result stays in [lo, lo + L).
+- **Regression test:** none (a docstring claim); the property test `test_wrap_lands_in_the_box_and_is_idempotent` checks idempotency to rounding, which is what holds
+- **Fix:** the docstring says that wrapping is idempotent and leaves positions inside the box unchanged to within an ulp of the box (the round trip through fractional coordinates).
+
+## D-239 — the D-169 signal guard leaks or raises when pooled runs close out of order or from another thread
+- **Found:** 2026-12-13, in the SWE review of the E1 fixes (WP4 open defects, E1, N1, N2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`_EndWorkersOnSignal.__exit__`)
+- **Symptom:** two `execute` generators open at once in the main thread and closed in the order they opened left the first one's handler installed for good, pinning its pool; a generator opened in the main thread and closed from another thread raised `ValueError: signal only works in main thread of the main interpreter` out of the guard and left its handler installed.
+- **Repro:** the review's `d169/probe.py interleaved` and `crossthread`.
+- **Impact:** a stale handler (the signal still acted as before) and, across threads, an unexpected ValueError when a pooled evaluation is closed.
+- **Regression test:** tests/test_execution.py::test_regression_D239_guards_closed_out_of_order_leave_the_first_handler and `test_regression_D239_a_guard_closed_from_another_thread_raises_nothing`
+- **Fix:** on exit the guard drops its pool (from then on its handler only passes the signal on), restores the previous handler when it is the current one and this is the main thread, and otherwise unlinks itself from the chain of guards (the later guard's previous handler becomes its own previous one); off the main thread it never calls `signal.signal`.
 
