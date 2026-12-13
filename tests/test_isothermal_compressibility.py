@@ -19,6 +19,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
+import scipy.stats
 from hypothesis import example, given
 from hypothesis import strategies as st
 
@@ -27,7 +28,7 @@ from polyequil._run import MAX_SEED
 from polyequil.errors import FormatError, ValidationError
 from polyequil.indices import Estimate, density_index
 from polyequil.io.lammps import read_log
-from polyequil.isothermal_compressibility import driver, estimate
+from polyequil.isothermal_compressibility import driver, estimate, fluctuation
 from polyequil.melts import runset
 from polyequil.melts.volume import read_volume, read_volume_halves
 from tests.conftest import (
@@ -87,6 +88,51 @@ def test_run_average_shifts_with_the_values(values, shift):
 def test_run_average_rejects_bad_input(time, values, discard):
     with pytest.raises(ValidationError):
         estimate.run_average(time, values, discard=discard)
+
+
+def test_run_average_until_keeps_the_rows_inside_the_window():
+    """[discard, until): the row at until is left out, so a window ending
+    where the late one (t >= discard) starts shares no row with it."""
+    time = np.arange(6.0)
+    values = [9.0, 1.0, 2.0, 3.0, 4.0, 9.0]
+    assert estimate.run_average(time, values, discard=1.0, until=5.0) == 2.5
+    assert estimate.run_average(time, values, discard=1.0, until=4.0) == 2.0
+
+
+@given(
+    st.lists(pressures, min_size=3, max_size=30),
+    st.floats(0.0, 5.0),
+)
+def test_run_average_without_until_is_unchanged(values, discard):
+    """until=None (and an until past the last row) keep the plain mean bit for bit."""
+    time = np.arange(len(values), dtype=float) * 0.25
+    kept = np.asarray(values)[time >= discard]
+    if kept.size < 2:
+        return
+    plain = estimate.run_average(time, values, discard=discard)
+    assert plain == float(kept.mean())
+    assert estimate.run_average(time, values, discard=discard, until=None) == plain
+    late = estimate.run_average(
+        time, values, discard=discard, until=float(time[-1]) + 1.0
+    )
+    assert late == plain
+
+
+@pytest.mark.parametrize(
+    ("discard", "until", "message"),
+    [
+        (2.0, 1.0, "until"),  # the window ends before it starts
+        (2.0, 2.0, "until"),  # an empty window
+        (0.0, np.nan, "until"),
+        (0.0, np.inf, "until"),
+        (2.0, 2.5, "rows remain"),  # one row inside
+    ],
+)
+def test_run_average_rejects_a_bad_window(discard, until, message):
+    with pytest.raises(ValidationError, match=message):
+        estimate.run_average(
+            np.arange(5.0), np.arange(5.0), discard=discard, until=until
+        )
 
 
 # ============================================================
@@ -337,6 +383,247 @@ def test_kappa_t_from_response_names_the_run_with_a_modulus_that_is_not_positive
 
 
 # ============================================================
+# kappa_T_windows: the glassy and the late window
+# ============================================================
+
+GLASSY = (10.0, 50.0)  # tau after the density step
+RUN_END = 2000.0  # tau
+
+
+def _two_timescale(late, glassy, relaxation, *, parents=8, noise=0.001, seed=1):
+    """Window means of P(t, eps) = 5 + K(t) ln(1 + eps) + noise per run mean.
+
+    A noise of 0.001 (half a standard error of the pilot's runs) puts
+    0.03 / K of scatter on each fitted K, 0.15 % at K = 20: the tests compare
+    with rtol 6e-3, four times it.
+
+    K(t) = late_m + (glassy - late) exp(-t / relaxation), late_m = late plus a
+    spread across parents; logged every 0.1 tau. Returns the arguments of
+    kappa_T_windows and the exact window means of K(t) per parent, (M, 3):
+    early, late, and late halves.
+    """
+    rng = np.random.default_rng(seed)
+    time = np.arange(0.0, RUN_END + 1e-9, 0.1)
+    late_m = late * (1.0 + 0.01 * rng.standard_normal(parents))
+    shape = np.exp(-time / relaxation)
+    kept = time >= GLASSY[1]
+    half = int(kept.sum()) // 2
+    windows = [
+        (time >= GLASSY[0]) & (time <= GLASSY[1]),
+        kept,
+        np.flatnonzero(kept)[:half],
+        np.flatnonzero(kept)[half:],
+    ]
+    excess = np.array([shape[w].mean() for w in windows]) * (glassy - late)
+    exact = late_m[:, None] + excess  # (M, 4) window means of K(t)
+    density = np.broadcast_to(0.85 * (1.0 + STRAINS), (parents, 1, STRAINS.size))
+    x = np.log(1.0 + STRAINS)
+    means = 5.0 + exact[:, None, :, None] * x  # (M, 1, 4, S)
+    means = means + rng.normal(0.0, noise, means.shape)
+    early, late_p = means[:, :, 0], means[:, :, 1]
+    halves = np.moveaxis(means[:, :, 2:], 2, -1)  # (M, 1, S, 2)
+    return (STRAINS, density.copy(), early, late_p, halves), exact
+
+
+def test_windows_of_a_slow_relaxation_detect_it():
+    """Relaxation time 300 tau in a 2000 tau run: the early window gives the
+    stiffer, glassy modulus, and the late window is still relaxing."""
+    arguments, exact = _two_timescale(20.0, 40.0, 300.0)
+    result = estimate.kappa_T_windows(*arguments)
+    np.testing.assert_allclose(
+        result.glassy.per_parent[:, 0], 1.0 / exact[:, 0], rtol=6e-3
+    )
+    np.testing.assert_allclose(
+        result.late.per_parent[:, 0], 1.0 / exact[:, 1], rtol=6e-3
+    )
+    assert float(result.glassy.pooled.value) < float(result.late.pooled.value)
+    critical = scipy.stats.t.ppf(1.0 - estimate.AGE_SIGNIFICANCE / 2.0, 7)
+    assert result.window_t > 10.0 * critical  # late minus early kappa_T > 0
+    assert result.drift_t < -critical  # K falls from the first half to the second
+    assert result.relaxation_status.startswith("relaxation_detected: ")
+    assert "glassy" in result.relaxation_status and "halves" in result.relaxation_status
+
+
+def test_windows_of_a_fast_relaxation_agree_and_detect_none():
+    arguments, exact = _two_timescale(20.0, 40.0, 1.0)
+    result = estimate.kappa_T_windows(*arguments)
+    np.testing.assert_allclose(
+        result.glassy.per_parent, result.late.per_parent, rtol=6e-3
+    )
+    np.testing.assert_allclose(
+        result.late.per_parent[:, 0], 1.0 / exact[:, 1], rtol=6e-3
+    )
+    assert result.relaxation_status == "no_relaxation_detected"
+
+
+def test_windows_of_one_modulus_differ_by_zero_within_the_error():
+    arguments, _ = _two_timescale(20.0, 20.0, 300.0, noise=0.01)
+    result = estimate.kappa_T_windows(*arguments)
+    difference = result.difference
+    assert float(difference.error) > 0.0
+    assert abs(float(difference.value)) < 3.0 * float(difference.error)
+    assert result.relaxation_status == "no_relaxation_detected"
+
+
+def test_window_t_is_the_paired_t_over_parents():
+    """window_t against scipy's paired t test of the per-parent kappa_T means
+    over ages; drift_t against it on the bulk moduli of the halves."""
+    arguments, _ = _two_timescale(20.0, 30.0, 100.0, noise=0.05, seed=3)
+    strains, density, early, late, halves = arguments
+    two_ages = [np.concatenate([a, a * 1.001], axis=1) for a in (density, early, late)]
+    halves = np.concatenate([halves, halves], axis=1)
+    result = estimate.kappa_T_windows(strains, *two_ages, halves)
+    glassy = result.glassy.per_parent.mean(axis=1)
+    late = result.late.per_parent.mean(axis=1)
+    expected = scipy.stats.ttest_rel(late, glassy).statistic
+    np.testing.assert_allclose(result.window_t, expected, rtol=1e-9)
+    np.testing.assert_allclose(float(result.difference.value), np.mean(glassy - late))
+    moduli = [
+        1.0
+        / estimate.kappa_T_from_response(
+            strains, two_ages[0], halves[..., h]
+        ).per_parent
+        for h in (0, 1)
+    ]
+    expected_drift = scipy.stats.ttest_rel(
+        moduli[1].mean(axis=1), moduli[0].mean(axis=1)
+    ).statistic
+    np.testing.assert_allclose(result.drift_t, expected_drift, rtol=1e-9)
+
+
+@given(
+    st.lists(st.lists(moduli, min_size=2, max_size=2), min_size=2, max_size=4),
+    curvatures,
+    st.floats(0.5, 2.0),
+)
+@example([[22.0, 22.0], [22.0, 22.0]], 0.0, 1.0)  # identical windows: t = 0
+@example([[22.0, 22.0]] * 4, 0.0, 1.0)  # and enough parents for a verdict
+def test_the_late_window_is_kappa_t_from_response(rows, curvature, factor):
+    """The late field is kappa_T_from_response's result, field by field,
+    whatever the early window and the halves hold."""
+    density, late = _response(rows, curvature)
+    _, early = _response(np.asarray(rows) * factor, curvature)
+    halves = np.stack([late, late], axis=-1)
+    result = estimate.kappa_T_windows(STRAINS, density, early, late, halves)
+    expected = estimate.kappa_T_from_response(STRAINS, density, late)
+    np.testing.assert_array_equal(result.late.per_parent, expected.per_parent)
+    for got, want in (
+        (result.late.pooled, expected.pooled),
+        (result.late.per_age, expected.per_age),
+    ):
+        np.testing.assert_array_equal(got.value, want.value)
+        np.testing.assert_array_equal(got.error, want.error)
+    assert result.late.age_t == expected.age_t
+    assert result.late.consistent == expected.consistent
+    assert result.drift_t == 0.0
+    if factor == 1.0:
+        assert result.window_t == 0.0
+        assert result.relaxation_status == (
+            "no_relaxation_detected"
+            if len(rows) >= estimate.MIN_VERDICT_PARENTS
+            else f"not_tested: too few parents ({len(rows)}; a verdict needs 4)"
+        )
+
+
+def test_a_difference_equal_in_every_parent_has_an_infinite_t():
+    """As age_t: a nonzero difference without spread is +-inf, never 0."""
+    density, late = _response([[20.0], [22.0], [24.0], [26.0]], curvature=0.0)
+    _, early = _response([[40.0], [44.0], [48.0], [52.0]], curvature=0.0)
+    halves = np.stack([late, late], axis=-1)
+    result = estimate.kappa_T_windows(STRAINS, density, early, late, halves)
+    # kappa_late - kappa_early = 1 / (2 K): not equal across parents, finite
+    assert math.isfinite(result.window_t) and result.window_t > 0.0
+    _, same = _response([[40.0]] * 4, curvature=0.0)
+    density, late = _response([[20.0]] * 4, curvature=0.0)
+    result = estimate.kappa_T_windows(STRAINS, density, same, late, halves)
+    assert result.window_t == np.inf
+    assert result.relaxation_status.startswith("relaxation_detected: ")
+
+
+@pytest.mark.parametrize("parents", [2, 3])
+def test_regression_D230_few_parents_give_no_verdict(parents):
+    """D-230: with two parents a 20 % glassy/late gap was called "relaxed"
+    three times in four (the 0.01 quantile of t with one degree of freedom
+    is 63.7). Below MIN_VERDICT_PARENTS the status is not_tested, whatever
+    the data; the t values are still reported."""
+    arguments, _ = _two_timescale(20.0, 20.0, 1.0, parents=parents)
+    result = estimate.kappa_T_windows(*arguments)
+    assert result.relaxation_status.startswith("not_tested: too few parents")
+    assert math.isfinite(result.window_t)
+    assert "relaxed" not in result.relaxation_status.replace("relaxation", "")
+
+
+@given(st.integers(2, 12), st.floats(0.0, 0.5), st.integers(0, 2**16))
+@example(2, 0.2, 0)  # the repro: two parents, a 20 % gap
+def test_a_status_never_claims_relaxation_and_names_its_resolution(parents, gap, seed):
+    """D-230: the accepting status says what was shown, no relaxation
+    detected, never "relaxed"; it is given only from MIN_VERDICT_PARENTS on,
+    and `detectable` is the smallest relative glassy/late difference the
+    test could reject: critical t times the paired standard error over the
+    mean late kappa_T."""
+    late_modulus = 20.0
+    arguments, _ = _two_timescale(
+        late_modulus, late_modulus * (1.0 + gap), 300.0, parents=parents, seed=seed
+    )
+    result = estimate.kappa_T_windows(*arguments)
+    status = result.relaxation_status
+    if parents < estimate.MIN_VERDICT_PARENTS:
+        assert status.startswith("not_tested: ")
+    else:
+        assert status == "no_relaxation_detected" or status.startswith(
+            "relaxation_detected: "
+        )
+    critical = scipy.stats.t.ppf(1.0 - estimate.AGE_SIGNIFICANCE / 2.0, parents - 1)
+    window = (result.late.per_parent - result.glassy.per_parent).mean(axis=1)
+    expected = (
+        critical
+        * window.std(ddof=1)
+        / math.sqrt(parents)
+        / result.late.per_parent.mean()
+    )
+    assert result.detectable == pytest.approx(expected, rel=1e-9, abs=1e-15)
+
+
+def test_window_t_per_age_is_the_paired_t_at_each_age():
+    """The age average hides an age dependence: window_t is also given per
+    age, each a paired t over parents at that age."""
+    arguments, _ = _two_timescale(20.0, 30.0, 100.0, noise=0.05, seed=4)
+    strains, density, early, late, halves = arguments
+    early2 = np.concatenate([early, early * 1.002], axis=1)
+    density2, late2 = (np.concatenate([a, a], axis=1) for a in (density, late))
+    halves2 = np.concatenate([halves, halves], axis=1)
+    result = estimate.kappa_T_windows(strains, density2, early2, late2, halves2)
+    assert len(result.window_t_per_age) == 2
+    for a in range(2):
+        expected = scipy.stats.ttest_rel(
+            result.late.per_parent[:, a], result.glassy.per_parent[:, a]
+        ).statistic
+        assert result.window_t_per_age[a] == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("early_shape", "pressure_early"),
+        ("halves_shape", "pressure_late_halves"),
+        ("early_nan", "finite"),
+    ],
+)
+def test_kappa_t_windows_rejects_bad_input(change, message):
+    density, late = _response([[22.0], [22.0]])
+    early = late.copy()
+    halves = np.stack([late, late], axis=-1)
+    if change == "early_shape":
+        early = early[:, :, :3]
+    elif change == "halves_shape":
+        halves = halves[..., :1]
+    else:
+        early[0, 0, 0] = np.nan
+    with pytest.raises(ValidationError, match=message):
+        estimate.kappa_T_windows(STRAINS, density, early, late, halves)
+
+
+# ============================================================
 # frames and ages
 # ============================================================
 
@@ -446,6 +733,113 @@ def test_every_lammps_variable_is_passed_by_the_driver(tmp_path, model):
     assert set(driver.LAMMPS_VARIABLES) <= used
 
 
+# ----- npt.in, the constant-pressure cross-check -----
+
+
+def _commands_of(path, prefixes):
+    """Return the lines of a LAMMPS file that start with one of prefixes,
+    single-spaced, comments dropped."""
+    lines = [
+        " ".join(line.split("#")[0].split()) for line in path.read_text().split("\n")
+    ]
+    return [line for line in lines if line.startswith(prefixes)]
+
+
+def test_npt_in_restores_the_frame_and_logs_as_response_in():
+    """The same restore, force field and thermo lines; no rescaling."""
+    shared = ("units", "atom_style", "boundary", "read_data", "read_dump", "include",
+              "reset_timestep", "timestep", "thermo")  # fmt: skip
+    npt = _commands_of(HERE / "npt.in", shared)
+    assert npt == _commands_of(HERE / "response.in", shared)
+    text = (HERE / "npt.in").read_text()
+    assert "change_box" not in text and "${eps}" not in text
+    assert "fix         integrate" not in text  # nph integrates
+
+
+def test_npt_in_holds_the_pressure_as_stage_in_does():
+    """fix nph (Nose-Hoover/MTK) with a Langevin thermostat, never Berendsen:
+    stage.in's two lines with its variable names replaced by npt.in's."""
+    stage = _commands_of(STAGES / "stage.in", ("fix thermostat", "fix barostat"))
+    stage = [
+        line.replace("v_tnow", "${temp}").replace("${tstop}", "${temp}")
+        for line in stage
+    ]
+    assert _commands_of(HERE / "npt.in", ("fix ",)) == stage
+    commands = _commands_of(HERE / "npt.in", ("",))
+    assert not [line for line in commands if "berendsen" in line.lower()]
+
+
+# How LAMMPS heads the columns of the thermo keywords npt.in and response.in
+# log (thermo.cpp of the stable release), lower-cased as read_log reads them.
+LAMMPS_THERMO_HEADERS = {
+    "step": "step", "time": "time", "temp": "temp", "press": "press",
+    "pe": "poteng", "ebond": "e_bond", "eangle": "e_angle", "density": "density",
+    "vol": "volume",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("name", "columns"),
+    [("npt.in", driver.NPT_THERMO_COLUMNS), ("response.in", driver.THERMO_COLUMNS)],
+)
+def test_regression_D226_the_columns_read_are_the_ones_lammps_writes(name, columns):
+    """D-226: the NPT analysis read a column "vol", which LAMMPS heads
+    "Volume"; the stand-in for LAMMPS wrote "Vol", so only a real run failed.
+    The nearby edge: response.in's columns, read the same way."""
+    (style,) = _commands_of(HERE / name, ("thermo_style",))
+    keywords = style.split()[2:]
+    assert style.split()[1] == "custom"
+    written = {LAMMPS_THERMO_HEADERS[keyword] for keyword in keywords}
+    assert set(columns) <= written, set(columns) - written
+
+
+NPT_KEYWORDS = _commands_of(HERE / "npt.in", ("thermo_style",))[0].split()[2:]
+
+
+@given(st.sampled_from(NPT_KEYWORDS))
+@example("vol")  # the repro
+def test_the_driver_reads_an_npt_log_only_under_the_headers_lammps_writes(keyword):
+    """D-226 through driver._thermo: a log headed as LAMMPS heads npt.in's
+    keywords is read; one with a keyword's own name in place of its header
+    is refused exactly when the driver reads that column under the header."""
+    with tempfile.TemporaryDirectory() as tmp:
+        run = Path(tmp)
+        heads = [LAMMPS_THERMO_HEADERS[k].capitalize() for k in NPT_KEYWORDS]
+        row = " ".join("1.0" for _ in heads)
+        log = "\n".join([" ".join(heads), row, row, "Loop time of 1 s\n"])
+        (run / "log.lammps").write_text(log)
+        thermo = driver._thermo(run, driver.NPT_THERMO_COLUMNS)
+        assert set(driver.NPT_THERMO_COLUMNS) <= set(thermo)
+        i = NPT_KEYWORDS.index(keyword)
+        heads[i] = keyword.capitalize()
+        (run / "log.lammps").write_text(
+            log.replace(log.split("\n")[0], " ".join(heads))
+        )
+        header = LAMMPS_THERMO_HEADERS[keyword]
+        if header != keyword and header in driver.NPT_THERMO_COLUMNS:
+            with pytest.raises(FormatError, match=header):
+                driver._thermo(run, driver.NPT_THERMO_COLUMNS)
+        else:
+            driver._thermo(run, driver.NPT_THERMO_COLUMNS)
+
+
+@pytest.mark.parametrize("model", MELT_MODELS)
+def test_every_npt_variable_is_passed_by_the_driver(tmp_path, model):
+    text = with_model_forcefield((HERE / "npt.in").read_text(), model)
+    code = "\n".join(line.split("#")[0] for line in text.split("\n"))
+    defined = set(re.findall(r"^\s*variable\s+(\w+)\s", code, re.MULTILINE))
+    used = set(re.findall(r"\$\{(\w+)\}", code))
+    production = runset.productions(make_run_set(tmp_path / "set", model=model))[0]
+    forcefield = runset.forcefield_variables(production, 1.5, driver.NPT_VARIABLES)
+    assert not set(forcefield) & set(driver.NPT_VARIABLES)
+    assert used <= defined | {*driver.NPT_VARIABLES, *forcefield}, used
+    assert set(driver.NPT_VARIABLES) <= used
+    assert "eps" not in driver.NPT_VARIABLES
+    assert set(driver.NPT_VARIABLES) == {*driver.LAMMPS_VARIABLES, "press", "pdamp"} - {
+        "eps"
+    }
+
+
 def test_the_force_field_is_the_one_of_production():
     """response.in must sample the ensemble the S(k) frames were drawn from.
 
@@ -546,6 +940,19 @@ def test_conventions_name_the_estimator():
     assert "parents" in conventions.KAPPA_T_POOLING
 
 
+def test_conventions_name_the_windows_and_the_cross_check():
+    assert conventions.KAPPA_T_GLASSY_START < conventions.KAPPA_T_GLASSY_STOP
+    assert conventions.KAPPA_T_GLASSY_STOP == driver.DISCARD  # the default discard
+    # the glassy definition holds for any window: it names none (S4)
+    assert "[T0, T1)" in conventions.KAPPA_T_GLASSY
+    assert re.search(r"\b\d", conventions.KAPPA_T_GLASSY) is None
+    assert "not evidence" in conventions.KAPPA_T_RELAXATION_TEST
+    assert "cross-check only" in conventions.KAPPA_T_FLUCTUATION
+    assert "never changes" in conventions.KAPPA_T_FLUCTUATION_CHECK
+    for text in (conventions.KAPPA_T_GLASSY, conventions.KAPPA_T_FLUCTUATION):
+        assert "[PILOT]" in text
+
+
 COMMAND = [sys.executable, "-m", "polyequil.isothermal_compressibility.driver"]
 
 
@@ -574,22 +981,54 @@ def test_the_command_refuses_a_set_with_one_replica(tmp_path, finished):
 # at the thermostat's temperature times $FAKE_TEMPERATURE_FACTOR, and the
 # variables it was given. K = $FAKE_MODULUS (default 20) plus
 # $FAKE_AGE_SLOPE (default 0) times the step of the frame: the same in every
-# parent.
+# parent; plus $FAKE_GLASSY_EXCESS (default 0) times exp(-t / $FAKE_GLASSY_TIME)
+# (default 1 tau), a modulus that relaxes after the density step. Called
+# with npt.in (no eps), it writes a log at the pressure press, with volumes
+# drawn about 1000 with standard deviation $FAKE_NPT_SPREAD (default 5),
+# seeded by lseed, and the thermostat's temperature but in the first row
+# (+5). $FAKE_NPT_FAIL: it stops before the end; $FAKE_NPT_NO_VOLUME: no
+# Volume column; $FAKE_NPT_NAN_TEMP: the last temperature is nan;
+# $FAKE_NPT_DRIFT_IN: in a run whose datafile path holds it, the volume
+# jumps by 40 halfway (a bias the correction flags).
 FAKE_LAMMPS = """#!{python}
-import math, os, sys
+import math, os, random, sys
 start = sys.argv.index("-var")
 v = dict(zip(sys.argv[start + 1::3], sys.argv[start + 2::3]))
-eps, dt = float(v["eps"]), float(v["dt"])
+dt, every = float(v["dt"]), int(v["thermoevery"])
 temp = float(v["temp"]) * float(os.environ.get("FAKE_TEMPERATURE_FACTOR", "1"))
+open("variables.txt", "w").write(repr(v))
+if "eps" not in v:  # npt.in
+    if os.environ.get("FAKE_NPT_FAIL"):
+        sys.exit(1)
+    draw = random.Random(int(v["lseed"]))
+    spread = float(os.environ.get("FAKE_NPT_SPREAD", "5"))
+    drifts = os.environ.get("FAKE_NPT_DRIFT_IN", "@") in v["datafile"]
+    nsteps = int(v["nsteps"])
+    head = "Step Time Temp Press Density"
+    lines = [head if os.environ.get("FAKE_NPT_NO_VOLUME") else head + " Volume"]
+    for k in range(0, nsteps + 1, every):
+        press = float(v["press"]) + draw.gauss(0.0, 0.01)
+        volume = 1000.0 + draw.gauss(0.0, spread)
+        volume += (20.0 if 2 * k > nsteps else -20.0) if drifts else 0.0
+        now = temp + 5.0 if k == 0 else temp  # the first row is discarded
+        if os.environ.get("FAKE_NPT_NAN_TEMP") and k == nsteps:
+            now = math.nan
+        lines.append(f"{{k}} {{k * dt}} {{now}} {{press}} 0.85 {{volume}}")
+    lines += ["Loop time of 1", ""]
+    open("log.lammps", "w").write("\\n".join(lines))
+    sys.exit(0)
+eps = float(v["eps"])
 modulus = float(os.environ.get("FAKE_MODULUS", "20"))
 modulus += float(os.environ.get("FAKE_AGE_SLOPE", "0")) * int(v["step"])
+excess = float(os.environ.get("FAKE_GLASSY_EXCESS", "0"))
+relaxation = float(os.environ.get("FAKE_GLASSY_TIME", "1"))
 rows = ["Step Time Temp Press Density"]
-for k in range(0, int(v["nsteps"]) + 1, int(v["thermoevery"])):
-    press, density = 5 + modulus * math.log(1 + eps), 0.85 * (1 + eps)
+for k in range(0, int(v["nsteps"]) + 1, every):
+    now = modulus + excess * math.exp(-k * dt / relaxation)
+    press, density = 5 + now * math.log(1 + eps), 0.85 * (1 + eps)
     rows.append(f"{{k}} {{k * dt}} {{temp}} {{press}} {{density}}")
 rows += ["Loop time of 1", ""]
 open("log.lammps", "w").write("\\n".join(rows))
-open("variables.txt", "w").write(repr(v))
 """
 
 
@@ -888,7 +1327,7 @@ def test_regression_D084_kappa_t_json_is_strict_json(tmp_path, fake):
     done = run_kappa(set_dir, fake, env=env)
     assert done.returncode == 0, done.stderr
     record = strict_json((set_dir / "kappa_T" / "kappa_T.json").read_text())
-    assert record["schema"] == driver.KAPPA_T_SCHEMA == 2
+    assert record["schema"] == driver.KAPPA_T_SCHEMA == 3
     per_age = record["per_age"]
     assert per_age["t_against_last_age"] == [None, None, 0.0]
     status = f"+inf: {driver.AGE_T_INFINITE}"
@@ -969,7 +1408,7 @@ def test_an_old_kappa_t_folder_is_still_accepted(tmp_path, fake):
     assert not (out / "options.json").exists()  # a refusal records nothing
     again = run_kappa(set_dir, fake)
     assert again.returncode == 0 and "0 to run" in again.stdout, again.stderr
-    assert strict_json((out / "kappa_T.json").read_text())["schema"] == 2
+    assert strict_json((out / "kappa_T.json").read_text())["schema"] == 3
     recorded = strict_json((out / "options.json").read_text())
     assert recorded["root_seed"] == 20261209 and recorded["model"] == "kg"
 
@@ -1001,6 +1440,7 @@ def test_an_old_folder_accepts_exactly_the_options_of_its_kappa_t_json(
         (old["options"] if name in OPTIONS else old).pop(name)
     (out / "kappa_T.json").write_text(json.dumps(old))
     plan = {"out": out, "options": OPTIONS | now, "model": "kg", "temperature": 1.0}
+    plan["npt"] = {"npt_time": 0.0}  # no NPT runs
     if all(name in missing or OPTIONS[name] == now[name] for name in now):
         driver._record_options(plan)
         assert json.loads((out / "options.json").read_text())["model"] == "kg"
@@ -1021,7 +1461,7 @@ def test_a_failed_analysis_is_reported_and_names_the_set(error, message):
     """Whatever package error the analysis raises, the set is reported as
     failed on stderr, naming it, and nothing is raised (D-145)."""
     plan = {"unfinished": "", "productions": [], "steps": [], "nsteps": 1}
-    plan |= {"temperature": 1.0, "options": {"strains": []}}
+    plan |= {"temperature": 1.0, "options": {"strains": []}, "npt": {"npt_time": 0}}
     plan["out"] = Path("SET", "kappa_T")  # not there: nothing to remove
     stderr, stdout = io.StringIO(), io.StringIO()
     with (
@@ -1084,6 +1524,7 @@ def test_recorded_options_refuse_any_change(tmp_path_factory, name, value):
     naming options.json, and the unchanged plan is accepted."""
     out = tmp_path_factory.mktemp("kappa_T")
     plan = {"out": out, "options": dict(OPTIONS), "model": "kg", "temperature": 1.0}
+    plan["npt"] = {"npt_time": 0.0}  # no NPT runs
     driver._record_options(plan)
     changed = {**plan, "options": dict(OPTIONS)}
     (changed["options"] if name in OPTIONS else changed)[name] = value
@@ -1272,6 +1713,7 @@ def test_options_are_recorded_only_where_no_runs_are_unaccounted_for(
     if locked:
         (out / _run.LOCK).touch()
     plan = {"out": out, "options": dict(OPTIONS), "model": "kg", "temperature": 1.0}
+    plan["npt"] = {"npt_time": 0.0}  # no NPT runs
     if replicas:
         with pytest.raises(ValidationError, match="unknown options") as error:
             driver._record_options(plan)
@@ -1316,7 +1758,7 @@ def test_kappa_t_json_exists_exactly_after_a_set_that_succeeded(
         (out / "kappa_T.json").write_text('{"schema": 2}')
 
     plan = {"out": out, "unfinished": "", "productions": [], "steps": [], "nsteps": 1}
-    plan |= {"temperature": 1.0, "options": {"strains": []}}
+    plan |= {"temperature": 1.0, "options": {"strains": []}, "npt": {"npt_time": 0}}
     with (
         mock.patch.object(driver, "_run", return_value=runs_finish),
         mock.patch.object(driver, "_report", report),
@@ -1389,9 +1831,467 @@ def test_a_seed_depends_on_the_replica_s_number_and_stage_alone(numbers, model):
         assert seed == driver.langevin_seed(7, number, step, strain, stage)
 
 
-@pytest.mark.lammps
-def test_protocol_runs_end_to_end_on_a_small_melt(tmp_path):
-    """Two ages of two small flexible melts; kappa_T near the N = 50 pilot's 0.045."""
+# ============================================================
+# the glassy window and the NPT cross-check, with a stand-in for LAMMPS
+# ============================================================
+
+# The keys of a kappa_T.json of schema 2; schema 3 only adds keys.
+SCHEMA_2_KEYS = {
+    "schema", "quantity", "pooling", "model", "temperature", "options",
+    "seed_scheme", "n_beads", "parents", "parent_count", "ages_tau", "ages_since",
+    "steps", "kappa_t_by_parent_and_age", "per_age", "pooled", "ages_consistent",
+    "age_significance", "temperature_check", "checks",
+}  # fmt: skip
+NPT = ["--npt-time", "2", "--npt-damping", "0.1"]
+NPT_DIR = "npt_t2_p0.1"  # the folder of NPT's runs, named by their options
+
+
+def with_env(**values):
+    return os.environ | {name: str(value) for name, value in values.items()}
+
+
+def kappa_record(set_dir, *parts):
+    return strict_json(
+        (set_dir.joinpath("kappa_T", *parts, "kappa_T.json")).read_text()
+    )
+
+
+def test_a_default_run_reports_no_npt_and_names_why_no_glassy_value(tmp_path, fake):
+    """The runs (3 tau) end before the glassy window (10 to 50 tau): the
+    record says so, and every key of schema 2 keeps its value."""
+    set_dir = make_run_set(tmp_path / "set")
+    done = run_kappa(set_dir, fake)
+    assert done.returncode == 0, done.stderr
+    out = set_dir / "kappa_T"
+    record = kappa_record(set_dir)
+    assert record["schema"] == driver.KAPPA_T_SCHEMA == 3
+    assert set(record) >= SCHEMA_2_KEYS
+    np.testing.assert_allclose(record["pooled"]["kappa_t"], 1 / 20, rtol=1e-3)
+    assert record["npt"] == {"status": "not_requested"}
+    assert not list(out.rglob("npt*"))
+    glassy = record["glassy"]
+    assert glassy["status"] == "not_measured"
+    assert "fewer than two log rows in [10, 50) tau" in glassy["reason"]
+    assert glassy["window_tau"] == [10.0, 50.0] and glassy["pilot"] is True
+    assert glassy["definition"] == conventions.KAPPA_T_GLASSY
+    assert record["relaxation_status"].startswith("not_tested: ")
+    assert record["window_t"] is None and record["drift_t"] is None
+    assert "glassy: no value" in done.stdout
+    assert "npt_time" not in strict_json((out / "options.json").read_text())
+
+
+def test_a_glassy_window_inside_the_runs_is_measured(tmp_path, fake):
+    """One modulus in both windows: the glassy value is the late one, t = 0,
+    and no relaxation is detected (never "relaxed"). The window is not a
+    recorded option: another one re-analyses the same runs."""
+    set_dir = make_run_set(tmp_path / "set")
+    done = run_kappa(set_dir, fake, "--glassy-window", "0.2", "0.8")
+    assert done.returncode == 0, done.stderr
+    record = kappa_record(set_dir)
+    glassy = record["glassy"]
+    assert glassy["status"] == "measured" and glassy["window_tau"] == [0.2, 0.8]
+    np.testing.assert_allclose(glassy["pooled"]["kappa_t"], 1 / 20, rtol=1e-9)
+    assert np.shape(glassy["kappa_t_by_parent_and_age"]) == (4, 3)
+    assert record["relaxation_status"] == "no_relaxation_detected"
+    assert record["relaxation_test"] == conventions.KAPPA_T_RELAXATION_TEST
+    assert record["window_t"] == 0.0 and record["drift_t"] == 0.0
+    assert record["window_t_per_age"] == [0.0, 0.0, 0.0]
+    assert record["detectable_relative_difference"] == 0.0
+    assert record["glassy_minus_late"]["value"] == pytest.approx(0.0, abs=1e-12)
+    assert len(record["checks"][0]["pressure_glassy"]) == 5
+    assert np.shape(record["checks"][0]["pressure_halves"]) == (5, 2)
+    assert "no relaxation detected" in done.stdout and "WARNING" not in done.stdout
+    assert " relaxed" not in done.stdout
+    again = run_kappa(set_dir, fake, "--glassy-window", "0.1", "0.5")
+    assert again.returncode == 0 and "0 to run" in again.stdout, again.stderr
+
+
+def test_the_window_means_are_those_of_the_log_rows(tmp_path, fake):
+    """pressure_glassy is the mean over [T0, T1) and pressure_halves the means
+    of the first and the second half of the rows t >= discard, oldest first:
+    against a hand mean of one log whose pressure decays."""
+    set_dir = make_run_set(tmp_path / "set")
+    env = with_env(FAKE_GLASSY_EXCESS=20, FAKE_GLASSY_TIME=1)
+    done = run_kappa(set_dir, fake, "--glassy-window", "0.3", "0.7", env=env)
+    assert done.returncode == 0, done.stderr
+    record = kappa_record(set_dir)
+    log = read_log(
+        driver.run_directory(set_dir / "kappa_T", "rep001", 500, 0.02) / "log.lammps"
+    )
+    time, press = log["time"], log["press"]
+    check = next(
+        c for c in record["checks"] if (c["replica"], c["step"]) == ("rep001", 500)
+    )
+    window = (time >= 0.3 - 1e-9) & (time < 0.7 - 1e-9)
+    assert check["pressure_glassy"][4] == pytest.approx(press[window].mean(), rel=1e-12)
+    kept = press[time >= 1.0 - 1e-9]
+    half = kept.size // 2
+    assert check["pressure_halves"][4] == pytest.approx(
+        [kept[:half].mean(), kept[half:].mean()], rel=1e-12
+    )
+    assert check["pressure_drift"][4] < 0.0  # the modulus falls with time
+
+
+def test_a_modulus_still_relaxing_is_detected(tmp_path, fake):
+    """K = 20 + 20 exp(-t / 1 tau): the early window is stiffer, the late one
+    drifts, the same in every parent (t infinite, written as null with its
+    sign), and the command warns that the pooled value is a late-window one."""
+    set_dir = make_run_set(tmp_path / "set")
+    env = with_env(FAKE_GLASSY_EXCESS=20, FAKE_GLASSY_TIME=1)
+    done = run_kappa(set_dir, fake, "--glassy-window", "0.1", "0.5", env=env)
+    assert done.returncode == 0, done.stderr
+    record = kappa_record(set_dir)
+    assert record["glassy"]["pooled"]["kappa_t"] < record["pooled"]["kappa_t"]
+    assert record["relaxation_status"].startswith("relaxation_detected: ")
+    assert record["window_t"] is None
+    assert record["window_t_status"].startswith("+inf: ")
+    assert record["window_t_per_age_status"][0].startswith("+inf: ")
+    assert record["glassy_minus_late"]["value"] < 0.0
+    assert "WARNING: relaxation was detected between the windows" in done.stdout
+
+
+def test_regression_D231_windows_that_overlap_give_no_verdict(tmp_path, fake):
+    """D-231: --discard 0 --glassy-window 0.5 2.5 was accepted and reported
+    the late window as relaxed, comparing a window with itself in part.
+
+    An early window that ends after the discard gives not_tested (its value
+    is still reported); one that starts inside the late window is refused."""
+    set_dir = make_run_set(tmp_path / "set")
+    done = run_kappa(set_dir, fake, "--glassy-window", "0.5", "2.5")
+    assert done.returncode == 0, done.stderr
+    record = kappa_record(set_dir)
+    assert record["glassy"]["status"] == "measured"
+    assert record["relaxation_status"].startswith("not_tested: the windows overlap")
+    refused = run_kappa(set_dir, fake, "--glassy-window", "1", "2.5")
+    assert refused.returncode == 2 and "inside the late window" in refused.stderr
+
+
+@given(st.floats(0.0, 3.0), st.floats(0.05, 3.0))
+@example(0.5, 2.0)  # the repro (with --discard 1): an overlap
+def test_the_windows_are_disjoint_or_the_status_says_they_overlap(start, length):
+    """D-231: for any window, either the glassy window ends by the discard,
+    or the record says the windows overlap, or the window is refused."""
+    a = driver._parser().parse_args(
+        ["set", "--discard", "1", "--glassy-window", str(start), str(start + length)]
+    )
+    error = driver._window_error(a.glassy_window, a.discard)
+    if start >= a.discard:
+        assert error is not None and "inside the late window" in error
+    else:
+        assert error is None
+        overlap = driver._windows_overlap(a.glassy_window, a.discard)
+        assert overlap == (start + length > a.discard)
+
+
+@pytest.mark.parametrize(
+    "window", [["5", "1"], ["nan", "1"], ["-1", "2"], ["0", "inf"], ["0.5", "0.5"]]
+)
+def test_a_glassy_window_that_cannot_be_measured_is_a_usage_error(
+    tmp_path, fake, window
+):
+    set_dir = make_run_set(tmp_path / "set")
+    done = run_kappa(set_dir, fake, "--glassy-window", *window)
+    assert done.returncode == 2 and "--glassy-window" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "option",
+    [["--npt-time", "-1"], ["--npt-time", "nan"], ["--npt-damping", "0", *NPT[:2]]],
+)
+def test_npt_options_that_cannot_be_run_are_usage_errors(tmp_path, fake, option):
+    set_dir = make_run_set(tmp_path / "set")
+    done = run_kappa(set_dir, fake, *option)
+    assert done.returncode == 2 and option[0] in done.stderr
+
+
+def test_an_npt_time_too_short_for_the_blocks_is_refused_before_any_run(tmp_path, fake):
+    """D-229: --npt-time 0.2 made four runs whose analysis then failed (3
+    volumes for 10 blocks). It is refused before anything runs: at dt 0.01
+    and a row every 10 steps, 0.2 tau keeps 3 rows."""
+    set_dir = make_run_set(tmp_path / "set")
+    done = run_kappa(set_dir, fake, "--npt-time", "0.2", "--npt-damping", "0.1")
+    assert done.returncode == 2 and "--npt-time" in done.stderr
+    assert str(fluctuation.NPT_BLOCKS) in done.stderr
+    assert not (set_dir / "kappa_T").exists()
+
+
+def test_npt_damping_without_npt_time_is_named(tmp_path, fake):
+    set_dir = make_run_set(tmp_path / "set")
+    done = run_kappa(set_dir, fake, "--npt-damping", "3")
+    assert done.returncode == 0, done.stderr
+    assert "--npt-damping is ignored without --npt-time" in done.stderr
+
+
+def test_npt_runs_start_at_each_parents_own_unstrained_pressure(tmp_path, fake):
+    """One NPT run per parent at the last age, at the mean pressure of that
+    parent's eps = 0 run, with its own seed and the production's thermostat;
+    the check is reported beside kappa_T and changes none of it."""
+    set_dir = make_run_set(tmp_path / "set")
+    plain = run_kappa(set_dir, fake)
+    assert plain.returncode == 0, plain.stderr
+    out = set_dir / "kappa_T"
+    before = kappa_record(set_dir)
+    done = run_kappa(set_dir, fake, *NPT)
+    assert done.returncode == 0, done.stderr
+    record = kappa_record(set_dir)
+    for key in ("pooled", "per_age", "kappa_t_by_parent_and_age"):
+        assert record[key] == before[key]
+    passed = passed_variables(out)
+    npt = {name: v for name, v in passed.items() if name.endswith(NPT_DIR)}
+    assert sorted(npt) == [f"rep{r:03d}/age1000/{NPT_DIR}" for r in range(4)]
+    response_seeds = {v["lseed"] for name, v in passed.items() if name not in npt}
+    for name, v in npt.items():
+        replica = name.split("/")[0]
+        check = next(
+            c for c in record["checks"] if (c["replica"], c["step"]) == (replica, 1000)
+        )
+        assert float(v["press"]) == check["pressure"][2]  # eps = 0
+        assert "eps" not in v and v["pdamp"] == "0.1" and v["step"] == "1000"
+        assert (v["temp"], v["tdamp"]) == ("1.0", "2.0")  # the production's
+        assert v["lseed"] not in response_seeds
+        assert int(v["nsteps"]) == round((1.0 + 2.0) / 0.01)  # discard 1 tau
+    assert len({v["lseed"] for v in npt.values()}) == 4
+    result = record["npt"]
+    assert result["status"] == "measured" and result["pilot"] is True
+    assert (result["npt_time"], result["npt_damping"], result["step"]) == (
+        2.0,
+        0.1,
+        1000,
+    )
+    assert result["discard"] == 1.0 and len(result["per_parent"]) == 4
+    parent = result["per_parent"][0]
+    assert parent["target_pressure"] == pytest.approx(5.0)
+    assert abs(parent["pressure"] - 5.0) < 4.0 * parent["pressure_standard_error"]
+    assert parent["temperature"] == 1.0  # the first row (+5) is discarded
+    assert parent["kappa_t_standard_error"] > 0.0
+    # volumes about 1000 with standard deviation 5 at T = 1: 25 / 1000
+    assert result["pooled"]["kappa_t"] == pytest.approx(0.025, rel=0.2)
+    against = result["against_late"]
+    assert against["ratio"] == pytest.approx(0.5, rel=0.2)
+    assert against["verdict"] == "inconsistent"
+    assert against["ratio_standard_error"] > 0.0
+    assert against["detectable_relative_difference"] > against["ratio_standard_error"]
+    assert result["against_glassy"] == {"status": "not_measured"}
+    assert "WARNING: the NPT cross-check differs from the late-window" in done.stdout
+    again = run_kappa(set_dir, fake, *NPT)
+    assert again.returncode == 0 and "0 to run" in again.stdout, again.stderr
+    assert "4 NPT runs" in again.stdout and "0 to run" in again.stdout.split("NPT")[1]
+
+
+def test_the_npt_discard_is_five_barostat_times_when_longer(tmp_path, fake):
+    """--discard 1, --npt-damping 1: the NPT run drops 5 tau, not 1."""
+    set_dir = make_run_set(tmp_path / "set")
+    done = run_kappa(set_dir, fake, "--npt-time", "2", "--npt-damping", "1")
+    assert done.returncode == 0, done.stderr
+    npt = kappa_record(set_dir)["npt"]
+    assert npt["discard"] == 5.0
+    (v,) = {
+        name: v
+        for name, v in passed_variables(set_dir / "kappa_T").items()
+        if name.startswith("rep000/") and "npt_" in name
+    }.values()
+    assert int(v["nsteps"]) == round((5.0 + 2.0) / 0.01)
+    log = read_log(
+        set_dir / "kappa_T" / "rep000" / "age1000" / "npt_t2_p1" / "log.lammps"
+    )
+    kept = log["volume"][log["time"] >= 5.0 - 1e-9]
+    assert npt["per_parent"][0]["mean_volume"] == pytest.approx(
+        kept[kept.size % fluctuation.NPT_BLOCKS :].mean(), rel=1e-12
+    )
+
+
+def test_npt_is_compared_with_the_last_age(tmp_path, fake):
+    """K grows with the frame's step (FAKE_AGE_SLOPE), so only the last age's
+    kappa_T, the age of the NPT runs, gives the recorded difference."""
+    set_dir = make_run_set(tmp_path / "set")
+    done = run_kappa(set_dir, fake, *NPT, env=with_env(FAKE_AGE_SLOPE=0.01))
+    assert done.returncode == 0, done.stderr
+    record = kappa_record(set_dir)
+    late = np.array(record["kappa_t_by_parent_and_age"])[:, -1]
+    npt = [parent["kappa_t"] for parent in record["npt"]["per_parent"]]
+    assert record["npt"]["against_late"]["difference"] == pytest.approx(
+        float(np.mean(np.array(npt) - late)), rel=1e-12
+    )
+    assert late == pytest.approx([1 / 30] * 4)
+
+
+def test_npt_of_a_set_with_a_thermal_history(tmp_path, fake):
+    """A Grest set at T = 0.5: kappa_T = <dV^2> / (T <V>) with T = 0.5, and the
+    seed carries the production's stage."""
+    set_dir = make_run_set(tmp_path / "set", model="grest", temperatures=(0.5,))
+    done = run_kappa(set_dir, fake, *NPT)
+    assert done.returncode == 0, done.stderr
+    record = kappa_record(set_dir, "T0.5")
+    parent = record["npt"]["per_parent"][1]
+    expected = (parent["variance"] * (1.0 + parent["correction"])) / (
+        0.5 * parent["mean_volume"]
+    )
+    assert parent["kappa_t"] == pytest.approx(expected, rel=1e-12)
+    assert parent["temperature"] == 0.5
+    passed = passed_variables(set_dir / "kappa_T" / "T0.5")
+    v = passed[f"rep001/age1000/{NPT_DIR}"]
+    production = runset.productions(set_dir, 0.5)[1]
+    root = record["options"]["root_seed"]
+    assert int(v["lseed"]) == driver.langevin_seed(
+        root, 1, 1000, driver.NPT_SEED_INDEX, production.stage
+    )
+
+
+def test_npt_values_consistent_with_the_response_raise_no_warning(tmp_path, fake):
+    """Volume spread sqrt(0.05 * 1000) = 7.07: kappa_T = 0.05, the response's."""
+    set_dir = make_run_set(tmp_path / "set")
+    env = with_env(FAKE_NPT_SPREAD=math.sqrt(50.0))
+    long_npt = ["--npt-time", "30", "--npt-damping", "0.1"]  # 300 rows: a small bias
+    done = run_kappa(set_dir, fake, *long_npt, "--glassy-window", "0.2", "0.8", env=env)
+    assert done.returncode == 0, done.stderr
+    record = kappa_record(set_dir)
+    for against in ("against_late", "against_glassy"):
+        check = record["npt"][against]
+        assert check["ratio"] == pytest.approx(1.0, rel=0.15)
+        assert check["verdict"] == "consistent"
+    assert record["npt"]["all_bias_small"] is True
+    assert "WARNING" not in done.stdout
+
+
+def test_one_npt_run_with_a_large_bias_is_named(tmp_path, fake):
+    """The volume of rep002 jumps halfway: its bias is not small, the others'
+    is, and all_bias_small says not all are."""
+    set_dir = make_run_set(tmp_path / "set")
+    env = with_env(FAKE_NPT_DRIFT_IN="rep002")
+    done = run_kappa(set_dir, fake, "--npt-time", "30", "--npt-damping", "0.1", env=env)
+    assert done.returncode == 0, done.stderr
+    npt = kappa_record(set_dir)["npt"]
+    small = [parent["bias_small"] for parent in npt["per_parent"]]
+    assert small == [True, True, False, True]
+    assert npt["all_bias_small"] is False
+    assert "WARNING: the finite-run bias of an NPT variance" in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("variable", "reason"),
+    [
+        ("FAKE_NPT_NO_VOLUME", "no thermo column volume"),
+        ("FAKE_NPT_NAN_TEMP", "finite"),
+    ],
+)
+def test_an_npt_log_that_cannot_be_read_fails_the_check_not_kappa_t(
+    tmp_path, fake, variable, reason
+):
+    """The check never changes a reported kappa_T: an NPT log without the
+    volume, or with a temperature that is not finite (D-228), gives
+    npt.status "failed" with the reason, and kappa_T.json is written."""
+    set_dir = make_run_set(tmp_path / "set")
+    assert run_kappa(set_dir, fake).returncode == 0
+    before = kappa_record(set_dir)
+    done = run_kappa(set_dir, fake, *NPT, env=with_env(**{variable: 1}))
+    assert done.returncode == 0, done.stderr
+    record = kappa_record(set_dir)
+    assert record["npt"]["status"] == "failed" and reason in record["npt"]["reason"]
+    assert record["pooled"] == before["pooled"]
+    assert "WARNING: the NPT cross-check failed" in done.stdout
+
+
+def npt_parent_with_nan_temperature(row):
+    """Return _npt_parent's result for an NPT log of 31 rows (0.1 tau apart)
+    whose temperature is nan at one row."""
+    with tempfile.TemporaryDirectory() as tmp:
+        run = Path(tmp) / "rep000" / "age0" / "npt_t2_p0.1"
+        run.mkdir(parents=True)
+        rows = [f"{k} {k * 0.1} {'nan' if k == row else 1.0} 5.0 0.85 {1000 + k % 3}"
+                for k in range(31)]  # fmt: skip
+        text = "Step Time Temp Press Density Volume\n" + "\n".join(rows)
+        (run / "log.lammps").write_text(text + "\nLoop time of 1\n")
+        (run / driver.TARGET_PRESSURE).write_text("5.0\n")
+        plan = {"out": Path(tmp), "steps": [0], "temperature": 1.0}
+        plan["npt"] = {"npt_time": 2.0, "npt_damping": 0.1, "discard": 1.0}
+        return driver._npt_parent(plan, "rep000")
+
+
+def test_regression_D228_a_nan_temperature_in_an_npt_log_keeps_kappa_t():
+    """D-228: a nan Temp in a finished NPT log ended the set with "a number
+    is not finite" and no kappa_T.json: the temperature was averaged
+    unchecked, and the strict writer refused the record."""
+    with pytest.raises(ValidationError, match="finite"):
+        npt_parent_with_nan_temperature(30)
+
+
+@given(st.integers(0, 30))
+@example(30)  # the repro: the last row
+def test_a_nan_temperature_anywhere_in_an_npt_log_is_refused(row):
+    """D-228: whichever row is nan, kept or discarded, the parent is refused
+    with a ValidationError, which the record turns into status "failed"."""
+    with pytest.raises(ValidationError, match="finite"):
+        npt_parent_with_nan_temperature(row)
+
+
+def test_regression_D229_npt_options_may_change_without_redoing_the_response(
+    tmp_path, fake
+):
+    """D-229: other NPT options were refused for good ("use another --out"),
+    so a run found too short could only be redone with every response run.
+    NPT runs live in a folder named by their options: another --npt-time
+    runs new NPT runs beside the old ones, and no response run."""
+    set_dir = make_run_set(tmp_path / "set")
+    out = set_dir / "kappa_T"
+    assert run_kappa(set_dir, fake, *NPT).returncode == 0
+    longer = run_kappa(set_dir, fake, "--npt-time", "3", "--npt-damping", "0.1")
+    assert longer.returncode == 0, longer.stderr
+    assert "0 to run, 2 at a time" in longer.stdout.split("\n")[0]  # responses
+    assert "4 to run" in longer.stdout.split("NPT")[1]
+    assert sorted(p.name for p in (out / "rep000" / "age1000").glob("npt_*")) == [
+        "npt_t2_p0.1",
+        "npt_t3_p0.1",
+    ]
+    assert kappa_record(set_dir)["npt"]["npt_time"] == 3.0
+    assert "npt_time" not in strict_json((out / "options.json").read_text())
+
+
+@given(st.floats(0.5, 1e4), st.floats(0.01, 100.0))
+@example(2.0, 0.1)  # the repro's options
+def test_npt_folders_of_other_options_are_other_folders(time, damping):
+    """D-229: the folder is a function of the options alone, and two that
+    differ in either give two folders."""
+    a = driver.npt_directory(Path("out"), "rep000", 1000, time, damping)
+    assert a == driver.npt_directory(Path("out"), "rep000", 1000, time, damping)
+    assert a != driver.npt_directory(Path("out"), "rep000", 1000, time * 1.5, damping)
+    assert a != driver.npt_directory(Path("out"), "rep000", 1000, time, damping * 1.5)
+    assert a.parent == Path("out") / "rep000" / "age1000"
+
+
+def test_a_re_run_without_npt_time_names_the_npt_runs_it_leaves_out(tmp_path, fake):
+    set_dir = make_run_set(tmp_path / "set")
+    assert run_kappa(set_dir, fake, *NPT).returncode == 0
+    plain = run_kappa(set_dir, fake)
+    assert plain.returncode == 0, plain.stderr
+    assert kappa_record(set_dir)["npt"] == {"status": "not_requested"}
+    assert "NOTE: NPT runs" in plain.stdout and NPT_DIR in plain.stdout
+
+
+def test_the_target_pressure_is_the_one_the_npt_run_was_given(tmp_path, fake):
+    """A response log redone after the NPT run finished: the record keeps the
+    pressure the NPT run was started at, and names the present one."""
+    set_dir = make_run_set(tmp_path / "set")
+    out = set_dir / "kappa_T"
+    assert run_kappa(set_dir, fake, *NPT).returncode == 0
+    log = driver.run_directory(out, "rep000", 1000, 0.0) / "log.lammps"
+    log.write_text(log.read_text().replace(" 5.0 0.85", " 5.5 0.85"))
+    done = run_kappa(set_dir, fake, *NPT)
+    assert done.returncode == 0 and "0 to run" in done.stdout, done.stderr
+    parent = kappa_record(set_dir)["npt"]["per_parent"][0]
+    assert parent["target_pressure"] == pytest.approx(5.0)
+    assert parent["response_pressure"] == pytest.approx(5.5, rel=1e-3)
+
+
+def test_an_infinite_npt_t_is_null_with_its_sign():
+    check = fluctuation.compare_with_response([0.05, 0.06] * 2, [0.04, 0.05] * 2)
+    record = driver._check_record(check)
+    assert record["t"] is None and record["t_status"].startswith("+inf: ")
+    assert record["verdict"] == "inconsistent"
+
+
+def small_kg_set(tmp_path):
+    """Make two replicas of 40 flexible chains of 20 beads at T = 1 (800 beads,
+    200 tau of production); return the set's directory."""
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
     command = [
@@ -1405,6 +2305,17 @@ def test_protocol_runs_end_to_end_on_a_small_melt(tmp_path):
     command += ["--n-beads", "20", "--production-steps", "20000"]
     subprocess.run(command, check=True, capture_output=True)
     (set_dir,) = tmp_path.glob("N20_*")
+    return set_dir
+
+
+@pytest.mark.lammps
+def test_protocol_runs_end_to_end_on_a_small_melt(tmp_path):
+    """Two ages of two small flexible melts; kappa_T near the N = 50 pilot's
+    0.045. At T = 1 the melt relaxes within the glassy window, so the glassy
+    and the late-window values agree (with two parents the t has one degree
+    of freedom, so their ratio is checked; 10 % is about 3 standard errors of
+    the glassy value, 0.0015 of 0.046 in the validation run)."""
+    set_dir = small_kg_set(tmp_path)
     command = [sys.executable, "-m", "polyequil.isothermal_compressibility.driver"]
     command += [str(set_dir), "--ages", "first", "last", "--run-time", "300"]
     done = subprocess.run(command, check=True, capture_output=True, text=True)
@@ -1415,8 +2326,53 @@ def test_protocol_runs_end_to_end_on_a_small_melt(tmp_path):
     # 800 beads, 250 tau per density: each kappa_T is good to a few per cent
     assert 0.035 < record["pooled"]["kappa_t"] < 0.055
     assert "pooled" in done.stdout
+    glassy = record["glassy"]
+    assert glassy["status"] == "measured" and glassy["window_tau"] == [10.0, 50.0]
+    ratio = glassy["pooled"]["kappa_t"] / record["pooled"]["kappa_t"]
+    assert abs(ratio - 1.0) < 0.1, ratio
+    assert record["npt"] == {"status": "not_requested"}
     again = subprocess.run(command, check=True, capture_output=True, text=True)
     assert "0 to run" in again.stdout
+
+
+@pytest.mark.lammps
+@pytest.mark.slow
+def test_npt_cross_check_of_a_small_melt_agrees_with_the_response(tmp_path):
+    """The NPT runs of two small flexible melts, 1000 tau each at the parents'
+    own unstrained pressure: the volume-fluctuation kappa_T is within 25 % of
+    the response value (about 3 standard errors of the ratio, 1.00 +- 0.06 in
+    the validation run), each run held its target pressure (within 3 of its
+    standard errors), and each run's finite-run bias is small.
+
+    This checks that npt.in samples the NPT ensemble at the response's state
+    point and that the driver reads it, on a melt above T_g. It does not show
+    the response or the fluctuation value right to better than some 10 to
+    20 % (two parents of 800 beads), nor anything below T_g, where the two
+    need not agree.
+    """
+    set_dir = small_kg_set(tmp_path)
+    command = [*COMMAND, str(set_dir), "--ages", "last", "--run-time", "300"]
+    command += ["--npt-time", "1000"]
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    record = strict_json((set_dir / "kappa_T" / "kappa_T.json").read_text())
+    npt = record["npt"]
+    assert npt["status"] == "measured" and npt["step"] == 20000
+    for parent in npt["per_parent"]:
+        assert parent["correction"] < fluctuation.NPT_MAX_CORRECTION, parent
+        error = parent["pressure_standard_error"]
+        assert 0.0 < error < 0.1 and math.isfinite(error)
+        assert abs(parent["pressure"] - parent["target_pressure"]) < 3.0 * error
+        assert parent["temperature"] == pytest.approx(1.0, rel=0.02)
+    assert npt["all_bias_small"] is True
+    pooled = npt["pooled"]
+    assert pooled["standard_error"] > 0.0 and math.isfinite(pooled["standard_error"])
+    assert npt["against_late"]["ratio"] == pytest.approx(1.0, rel=0.25)
+    assert npt["against_late"]["verdict"].startswith("inconclusive")  # 2 parents
+    run = driver.npt_directory(set_dir / "kappa_T", "rep000", 20000, 1000.0, 10.0)
+    assert run.name == "npt_t1000_p10"
+    log = (run / "log.lammps").read_text()
+    assert "fix         barostat all nph iso" in log and "ERROR" not in log
 
 
 # ============================================================
