@@ -1,8 +1,11 @@
 """Keep noxfile.py, the CI workflow, AGENTS.md and the docs in step.
 
-`noxfile.py` promises to run exactly the commands CI runs. nox is not a
-dependency of the project (it runs through `uvx nox`), so the noxfile is
-read here with `ast`, never imported, and the workflow is read as text.
+`noxfile.py` promises to run the commands CI runs. nox is not a dependency
+of the project (it runs through `uvx nox`), so the noxfile is read here with
+`ast`, never imported, and the workflow is read as text. Each session body
+is compared as source, so a session that stops using its command, its sync
+or its Python fails here, as does a CI step, job or `env:` that the noxfile
+does not mirror.
 """
 
 import ast
@@ -16,7 +19,71 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 NOXFILE = ROOT / "noxfile.py"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
+TASKS = ROOT / "docs" / "dev" / "tasks.md"
 CI_ONLY_SUMMARY = "--cov-report=markdown-append:"
+
+# The jobs of ci.yml. A new job fails test_ci_jobs_are_the_known_ones until
+# a session mirrors it (or it is added here with the reason it has none).
+CI_JOBS = {
+    "check": "lint, mypy, tests",
+    "pre-commit": "prek",
+    "docs": "docs",
+    "deploy-docs": "none: publishes the docs job's site from main",
+}
+
+# Every session: its decorator and its body after the docstring, as source.
+SESSIONS = {
+    "lint": (
+        "nox.session(python=NEWEST)",
+        ["_sync(session)", "for command in LINT:\n    session.run(*command)"],
+    ),
+    "mypy": (
+        "nox.session(python=PYTHONS)",
+        ["_sync(session)", "session.run(*TYPECHECK, *session.posargs)"],
+    ),
+    "tests": (
+        "nox.session(python=PYTHONS)",
+        ["_sync(session)", "session.run(*TESTS, *session.posargs)"],
+    ),
+    "docs": (
+        "nox.session(python=NEWEST)",
+        ["_sync(session, 'docs')", "session.run(*DOCS)"],
+    ),
+    "prek": (
+        "nox.session(venv_backend='none')",
+        ["session.run('uvx', *PREK, external=True)"],
+    ),
+    "slow": (
+        "nox.session(python=NEWEST, default=False)",
+        ["_marked(session, 'slow')"],
+    ),
+    "gpu": (
+        "nox.session(python=NEWEST, default=False)",
+        ["_marked(session, 'gpu')"],
+    ),
+    "lammps": (
+        "nox.session(python=NEWEST, default=False)",
+        ["_marked(session, 'lammps')"],
+    ),
+    "extended": (
+        "nox.session(python=NEWEST, default=False)",
+        ["_marked(session, EXTENDED)"],
+    ),
+}
+
+HELPERS = {
+    "_sync": [
+        "flags = [arg for group in groups for arg in ('--group', group)]",
+        "session.run_install('uv', *SYNC, *flags, "
+        "f'--python={session.virtualenv.location}', "
+        "env={'UV_PROJECT_ENVIRONMENT': str(session.virtualenv.location)}, "
+        "external=True)",
+    ],
+    "_marked": [
+        "_sync(session)",
+        "session.run('pytest', '-m', expression, *session.posargs)",
+    ],
+}
 
 
 # ============================================================
@@ -42,37 +109,31 @@ def constants() -> dict[str, object]:
     return found
 
 
+def functions() -> dict[str, ast.FunctionDef]:
+    return {
+        node.name: node
+        for node in noxfile_tree().body
+        if isinstance(node, ast.FunctionDef)
+    }
+
+
 def sessions() -> dict[str, ast.FunctionDef]:
     """Functions decorated with `@nox.session(...)`, by name."""
     found: dict[str, ast.FunctionDef] = {}
-    for node in noxfile_tree().body:
-        if not isinstance(node, ast.FunctionDef):
-            continue
+    for name, node in functions().items():
         for deco in node.decorator_list:
             call = deco.func if isinstance(deco, ast.Call) else deco
             if ast.unparse(call) == "nox.session":
-                found[node.name] = node
+                found[name] = node
     return found
 
 
-def session_keyword(name: str, keyword: str) -> object:
-    """A keyword of a session's decorator: its literal value, else its source
-    text (a constant's name); None if absent."""
-    for deco in sessions()[name].decorator_list:
-        if isinstance(deco, ast.Call):
-            for kw in deco.keywords:
-                if kw.arg == keyword:
-                    try:
-                        return ast.literal_eval(kw.value)
-                    except ValueError:
-                        return ast.unparse(kw.value)
-    return None
-
-
-def names_used(name: str) -> set[str]:
-    return {
-        node.id for node in ast.walk(sessions()[name]) if isinstance(node, ast.Name)
-    }
+def body_source(node: ast.FunctionDef) -> list[str]:
+    """A function's statements as source, its docstring left out."""
+    body = node.body
+    if isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+        body = body[1:]
+    return [ast.unparse(statement) for statement in body]
 
 
 def ci_jobs() -> dict[str, str]:
@@ -94,22 +155,30 @@ def ci_jobs() -> dict[str, str]:
 
 
 def run_steps(job: str) -> list[list[str]]:
-    """The `run:` commands of a job, folded `>-` blocks joined, split as argv."""
+    """The `run:` commands of a job, named or not, split as argv.
+
+    A folded block (`>` or `>-`) is one command; every line of a literal
+    block (`|`) is its own command, as the shell runs it.
+    """
     lines = ci_jobs()[job].splitlines()
     steps: list[list[str]] = []
     for i, line in enumerate(lines):
-        match = re.fullmatch(r"(\s*)- run: (.*)", line)
+        match = re.fullmatch(r"(\s*)(?:- )?run: (.*)", line)
         if match is None:
             continue
         indent, command = len(match.group(1)), match.group(2)
-        if command == ">-":
-            parts = []
-            for nxt in lines[i + 1 :]:
-                if len(nxt) - len(nxt.lstrip()) <= indent + 2:
-                    break
-                parts.append(nxt.strip())
-            command = " ".join(parts)
-        steps.append(shlex.split(command))
+        if command[:1] not in (">", "|"):
+            steps.append(shlex.split(command))
+            continue
+        block = []
+        for nxt in lines[i + 1 :]:
+            if len(nxt) - len(nxt.lstrip()) <= indent + 2:
+                break
+            block.append(nxt.strip())
+        if command.startswith(">"):
+            steps.append(shlex.split(" ".join(block)))
+        else:
+            steps.extend(shlex.split(part) for part in block if part)
     return steps
 
 
@@ -118,10 +187,21 @@ def run_steps(job: str) -> list[list[str]]:
 # ============================================================
 
 
+def test_ci_jobs_are_the_known_ones():
+    assert set(ci_jobs()) == set(CI_JOBS)
+
+
+@pytest.mark.parametrize("job", ["check", "docs", "pre-commit"])
+def test_mirrored_jobs_set_no_environment(job):
+    # A job- or step-level env: changes what the commands do; nox would not.
+    assert "env:" not in ci_jobs()[job]
+
+
 def test_check_job_runs_the_noxfile_commands_in_order():
     c = constants()
     sync, lint, typecheck, tests = (c["SYNC"], c["LINT"], c["TYPECHECK"], c["TESTS"])
     steps = run_steps("check")
+    assert len(steps) == 5
     assert steps[0] == ["uv", *sync]
     assert steps[1:3] == [["uv", "run", *cmd] for cmd in lint]
     assert steps[3] == ["uv", "run", *typecheck]
@@ -130,7 +210,6 @@ def test_check_job_runs_the_noxfile_commands_in_order():
     *pytest_argv, summary = steps[4]
     assert pytest_argv == ["uv", "run", *tests]
     assert summary.startswith(CI_ONLY_SUMMARY)
-    assert len(steps) == 5
 
 
 def test_docs_job_runs_the_noxfile_commands():
@@ -143,32 +222,50 @@ def test_docs_job_runs_the_noxfile_commands():
 
 
 def test_python_versions_match_the_ci_matrix():
-    matrix = set(re.findall(r'python: "(\d\.\d+)"', ci_jobs()["check"]))
+    # The set over all rows: the macOS row repeats a Linux Python, and nox
+    # cannot run the macOS leg anyway (docs/dev/tasks.md).
+    matrix = set(re.findall(r"python: [\"'](\d\.\d+)[\"']", ci_jobs()["check"]))
     assert set(constants()["PYTHONS"]) == matrix
-    for name in ("tests", "mypy"):
-        assert session_keyword(name, "python") == "PYTHONS"
+    assert constants()["NEWEST"] == max(matrix, key=lambda v: int(v.split(".")[1]))
 
 
 def test_pre_commit_job_is_the_prek_session():
-    # prek-action runs `prek run --all-files` unless given extra_args.
+    # prek-action runs `prek run --all-files` when given no inputs.
     job = ci_jobs()["pre-commit"]
     assert "j178/prek-action" in job
-    assert "extra_args" not in job
+    assert "with:" not in job
+    assert run_steps("pre-commit") == []
     assert constants()["PREK"] == ("prek", "run", "--all-files")
 
 
-@pytest.mark.parametrize(
-    ("session", "constant"),
-    [
-        ("lint", "LINT"),
-        ("mypy", "TYPECHECK"),
-        ("tests", "TESTS"),
-        ("docs", "DOCS"),
-        ("prek", "PREK"),
-    ],
-)
-def test_each_ci_session_runs_its_constant(session, constant):
-    assert constant in names_used(session)
+# ============================================================
+# NOXFILE SESSIONS, EXACTLY
+# ============================================================
+
+
+def test_sessions_are_the_known_ones():
+    assert set(sessions()) == set(SESSIONS)
+
+
+@pytest.mark.parametrize("name", sorted(SESSIONS))
+def test_session_decorator_and_body(name):
+    decorator, body = SESSIONS[name]
+    node = sessions()[name]
+    assert [ast.unparse(d) for d in node.decorator_list] == [decorator]
+    assert body_source(node) == body
+
+
+@pytest.mark.parametrize("name", sorted(HELPERS))
+def test_helper_body(name):
+    assert body_source(functions()[name]) == HELPERS[name]
+
+
+def test_default_sessions_are_not_overridden():
+    # nox.options.sessions or .keywords would replace the default=... flags.
+    for node in noxfile_tree().body:
+        if isinstance(node, ast.Assign):
+            target = ast.unparse(node.targets[0])
+            assert target not in ("nox.options.sessions", "nox.options.keywords")
 
 
 # ============================================================
@@ -176,17 +273,13 @@ def test_each_ci_session_runs_its_constant(session, constant):
 # ============================================================
 
 
-def test_marker_sessions_are_the_registered_markers_and_opt_in():
+def test_marker_sessions_are_the_registered_markers():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     registered = {
         m.split(":")[0] for m in pyproject["tool"]["pytest"]["ini_options"]["markers"]
     }
     assert set(constants()["MARKERS"]) == registered
-    for name in (*registered, "extended"):
-        assert name in sessions()
-        assert session_keyword(name, "default") is False
-    for name in ("lint", "mypy", "tests", "docs", "prek"):
-        assert session_keyword(name, "default") is None
+    assert registered <= set(sessions())
 
 
 def test_extended_session_is_the_agents_md_command():
@@ -204,14 +297,20 @@ def test_extended_session_is_the_agents_md_command():
 @pytest.mark.parametrize("doc", ["README.md", "docs/dev/tasks.md"])
 def test_documented_sessions_exist(doc):
     text = (ROOT / doc).read_text(encoding="utf-8")
-    named = set(re.findall(r"uvx nox -s ([\w.-]+)", text))
+    named = {
+        name
+        for line in re.findall(r"uvx nox -s ([a-z][\w.-]*(?: [a-z][\w.-]*)*)", text)
+        for name in line.split()
+    }
     assert named, f"{doc} names no nox session"
-    known = set(sessions())
     for name in named:
-        assert re.sub(r"-\d\.\d+$", "", name) in known, name
+        assert re.sub(r"-\d\.\d+$", "", name) in SESSIONS, name
 
 
-def test_every_session_is_documented_in_the_dev_guide():
-    text = (ROOT / "docs" / "dev" / "tasks.md").read_text(encoding="utf-8")
-    for name in sessions():
+def test_every_session_and_command_is_documented_in_the_dev_guide():
+    text = TASKS.read_text(encoding="utf-8")
+    for name in SESSIONS:
         assert f"`{name}`" in text, name
+    c = constants()
+    for command in (*c["LINT"], c["TYPECHECK"], c["TESTS"], c["DOCS"], c["PREK"]):
+        assert f"`{' '.join(command)}" in text, command

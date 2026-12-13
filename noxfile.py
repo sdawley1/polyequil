@@ -2,16 +2,18 @@
 Task runner: the checks CI runs, as nox sessions.
 
 Run with `uvx nox` (nox is a tool, not a project dependency, so it is not in
-`uv.lock`). With no `-s`, nox runs the default sessions, which are the jobs
-of `.github/workflows/ci.yml`: `lint`, `mypy`, `tests` (each Python of the
-CI matrix), `docs` and `prek`. The marker sessions `slow`, `gpu`, `lammps`
+`uv.lock`). With no `-s`, nox runs the default sessions, which mirror the
+jobs of `.github/workflows/ci.yml` except its macOS leg and the Pages
+deploy: `lint`, `mypy`, `tests` (each Python of the CI matrix), `docs` and
+`prek`. The marker sessions `slow`, `gpu`, `lammps`
 and `extended` are opt-in, for a machine that has what they need.
 
 Each session gets its own environment under `.nox/`, filled by
 `uv sync --locked` from `uv.lock`, so it has the versions CI has. The
-commands are module constants: `tests/test_noxfile.py` checks them against
-the workflow, so the two cannot drift apart. `docs/dev/tasks.md` has the
-usage.
+commands are module constants. `tests/test_noxfile.py` compares them with the
+workflow's steps, jobs and matrix, and each session body with its expected
+source, so a change to either side fails the default suite until the other
+follows. `docs/dev/tasks.md` has the usage.
 
 Andrea Aude
 12/2026
@@ -36,7 +38,7 @@ nox.options.reuse_venv = "yes"  # `uv sync` brings a reused env up to date
 PYTHONS = ("3.11", "3.12", "3.13")
 NEWEST = "3.13"
 
-# ----- commands, exactly as CI runs them after `uv run` -----
+# ----- the arguments of CI's commands (CI adds `uv` or `uv run`) -----
 SYNC = ("sync", "--locked")
 LINT = (("ruff", "format", "--check", "."), ("ruff", "check", "."))
 TYPECHECK = ("mypy",)
@@ -129,6 +131,9 @@ def _sync(session: nox.Session, *groups: str) -> None:
         "uv",
         *SYNC,
         *flags,
+        # Without this, a .python-version or UV_PYTHON would make uv rebuild
+        # the env on another Python without a word.
+        f"--python={session.virtualenv.location}",
         env={"UV_PROJECT_ENVIRONMENT": str(session.virtualenv.location)},
         external=True,
     )
