@@ -274,7 +274,8 @@ class TrajectoryEnsemble:
         Parameters
         ----------
         observable : Callable[..., ObservableResult]
-            Called as ``observable(frame, *, threads=1, **parameters)`` on one
+            Called as ``observable(frame, *, threads=k, **parameters)``, with k
+            the policy's ``threads_per_worker`` (1 unless asked for), on one
             :class:`~polyequil.configuration.ChainConfiguration`, e.g.
             :func:`~polyequil.observables.chain.radius_of_gyration`.
         times : Sequence[float] or None, optional
@@ -377,7 +378,8 @@ class TrajectoryEnsemble:
         Parameters
         ----------
         observable : Callable[..., ObservableResult]
-            Called as ``observable(window, *, threads=1, **parameters)`` on one
+            Called as ``observable(window, *, threads=k, **parameters)``, with k
+            the policy's ``threads_per_worker`` (1 unless asked for), on one
             :class:`~polyequil.trajectory.WindowData`, e.g.
             :func:`~polyequil.observables.window.window_mean` or
             :func:`~polyequil.observables.extrapolation.small_k_limit`.
@@ -489,9 +491,9 @@ class TrajectoryEnsemble:
         if random_seed is not None and not accepts_rng:
             raise ValidationError("random_seed given but the observable takes no rng")
         root, randomness = root_stream(random_seed) if accepts_rng else (None, None)
-        m = len(self)
+        m, threads = len(self), policy.threads_per_worker
         payloads: list[Payload] = [
-            (handle, observable, parameters, 1, root, (r, t))
+            (handle, observable, parameters, threads, root, (r, t))
             for t, row in enumerate(grid)
             for r, handle in enumerate(row)
         ]

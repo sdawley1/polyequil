@@ -288,3 +288,21 @@ def test_replicas_in_different_units_are_refused(tmp_path):
     real = write_trajectory(tmp_path / "real.h5", seed=2, root_seed=2, units="real")
     with pytest.raises(ValidationError, match="units"):
         TrajectoryEnsemble([lj, real])
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "threads"),
+    [
+        ({"total_cpus": 4}, 1),
+        ({"mode": "inner", "total_cpus": 3}, 3),
+        ({"mode": "outer", "total_cpus": 4, "threads_per_worker": 2}, 2),
+    ],
+)
+def test_the_policy_threads_reach_every_observable_call(replicas, kwargs, threads):
+    policy = ExecutionPolicy(**kwargs)
+    ensemble = TrajectoryEnsemble(replicas)
+    frames = ensemble.evaluate(fx.thread_count, execution=policy)
+    windows = ensemble.evaluate_windows(
+        fx.window_threads, windows=[(0.0, 0.1)], execution=policy
+    )
+    assert set(frames.mean.tolist()) == set(windows.mean.tolist()) == {threads}

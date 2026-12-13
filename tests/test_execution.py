@@ -28,27 +28,70 @@ def test_scheduler_allocation_outranks_the_machine(monkeypatch):
     assert ExecutionPolicy("outer").total_cpus == 3
 
 
+def test_inner_mode_gives_the_budget_to_one_task_at_a_time():
+    inner = ExecutionPolicy("inner", total_cpus=4)
+    assert (inner.ensemble_workers, inner.threads_per_worker) == (1, 4)
+    assert ExecutionPolicy("inner", total_cpus=4, threads_per_worker=3).describe()[
+        "threads_per_worker"
+    ] == 3
+    assert inner.worker_count(task_count=10) == 1
+
+
+@settings(deadline=None)
+@given(st.integers(1, 64), st.integers(1, 64), st.integers(1, 64))
+@example(8, 3, 2)
+def test_hybrid_mode_splits_the_budget_into_workers_times_threads(total, workers, k):
+    """Two levels: w worker processes of k threads each, w * k <= total."""
+    if workers * k <= total:
+        policy = ExecutionPolicy(
+            "outer", total_cpus=total, ensemble_workers=workers, threads_per_worker=k
+        )
+        assert (policy.ensemble_workers, policy.threads_per_worker) == (workers, k)
+    else:
+        with pytest.raises(ValidationError, match="exceeds the CPU budget"):
+            ExecutionPolicy(
+                "outer",
+                total_cpus=total,
+                ensemble_workers=workers,
+                threads_per_worker=k,
+            )
+    if k <= total:
+        default = ExecutionPolicy("outer", total_cpus=total, threads_per_worker=k)
+        assert default.ensemble_workers == total // k
+        assert default.threads_per_worker == k
+
+
 @pytest.mark.parametrize(
-    "kwargs",
+    ("kwargs", "match"),
     [
-        {"mode": "inner"},
-        {"mode": "outer", "total_cpus": 2, "ensemble_workers": 3},
-        {"mode": "serial", "ensemble_workers": 2},
-        {"threads_per_worker": 2},
-        {"start_method": "fork"},
-        {"total_cpus": 0},
+        ({"mode": "hybrid"}, "mode must be one of"),
+        ({"mode": "outer", "total_cpus": 2, "ensemble_workers": 3}, "exceeds"),
+        ({"mode": "serial", "ensemble_workers": 2}, "serial mode uses one worker"),
+        ({"threads_per_worker": 2}, "serial mode runs one thread"),
+        ({"mode": "inner", "ensemble_workers": 2}, "inner mode uses one worker"),
+        ({"mode": "inner", "total_cpus": 2, "threads_per_worker": 3}, "exceeds"),
+        ({"mode": "outer", "total_cpus": 2, "threads_per_worker": 3}, "exceeds"),
+        ({"mode": "inner", "threads_per_worker": 0}, "threads_per_worker must be"),
+        ({"mode": "inner", "threads_per_worker": True}, "threads_per_worker must be"),
+        ({"mode": "outer", "threads_per_worker": 1.5}, "threads_per_worker must be"),
+        ({"start_method": "fork"}, "start_method"),
+        ({"total_cpus": 0}, "total_cpus"),
     ],
 )
-def test_invalid_policies_are_rejected(kwargs):
-    with pytest.raises(ValidationError):
+def test_invalid_policies_are_rejected(kwargs, match):
+    with pytest.raises(ValidationError, match=match):
         ExecutionPolicy(**kwargs)
 
 
-def test_serial_and_outer_agree_and_keep_index_order():
+def test_every_mode_agrees_and_keeps_index_order():
     payloads = [float(i) for i in range(50)]
     serial = _run(ExecutionPolicy(), fx.square, payloads)
+    inner = _run(ExecutionPolicy("inner", total_cpus=2), fx.square, payloads)
     outer = _run(ExecutionPolicy("outer", total_cpus=2), fx.square, payloads)
-    assert serial == outer == [(i, float(i) ** 2) for i in range(50)]
+    hybrid = _run(
+        ExecutionPolicy("outer", total_cpus=4, threads_per_worker=2), fx.square, payloads
+    )
+    assert serial == inner == outer == hybrid == [(i, float(i) ** 2) for i in range(50)]
 
 
 def test_failures_are_reported_identically_in_both_modes():
@@ -72,6 +115,17 @@ def test_regression_D001_serial_mode_limits_native_threads():
     for policy in (
         ExecutionPolicy(total_cpus=4),
         ExecutionPolicy("outer", total_cpus=2),
+    ):
+        assert {r for _, r in _run(policy, fx.blas_thread_count, [0, 1])} == {1}
+
+
+def test_threads_go_to_the_observable_and_native_pools_stay_single():
+    """Inner and hybrid threads are the observable's to use (``threads=``);
+    BLAS and OpenMP pools stay at one thread, so a BLAS reduction inside an
+    observable does not change with the split of the budget."""
+    for policy in (
+        ExecutionPolicy("inner", total_cpus=4),
+        ExecutionPolicy("outer", total_cpus=4, threads_per_worker=2),
     ):
         assert {r for _, r in _run(policy, fx.blas_thread_count, [0, 1])} == {1}
 

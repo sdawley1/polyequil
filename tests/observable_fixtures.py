@@ -20,6 +20,10 @@ def bead_count(config: ChainConfiguration, *, threads: int = 1) -> ObservableRes
     return ObservableResult(np.asarray(float(config.n_beads)))
 
 
+def thread_count(config: ChainConfiguration, *, threads: int = 1) -> ObservableResult:
+    return ObservableResult(np.asarray(float(threads)))
+
+
 def mean_unwrapped(config: ChainConfiguration, *, threads: int = 1) -> ObservableResult:
     return ObservableResult(
         config.unwrapped().mean(axis=0), axes(component=[0.0, 1.0, 2.0])
@@ -51,6 +55,10 @@ def gaussian(
     config: ChainConfiguration, *, rng: np.random.Generator, threads: int = 1
 ) -> ObservableResult:
     return ObservableResult(np.asarray(rng.normal()))
+
+
+def window_threads(window: WindowData, *, threads: int = 1) -> ObservableResult:
+    return ObservableResult(np.asarray(float(threads)))
 
 
 def window_span(window: WindowData, *, threads: int = 1) -> ObservableResult:
