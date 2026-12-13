@@ -21,6 +21,7 @@ from polyequil.indices import (
     detection_threshold,
     estimate_from,
     normalized_msid,
+    onset_amplitude,
     orientational_index,
     paired_estimate,
     wlc_normalized_msid,
@@ -1061,3 +1062,66 @@ def test_centred_fluctuation_refuses_bad_input(make, n_segments, match):
     order = make()
     with pytest.raises(ValidationError, match=match):
         centred_orientational_fluctuation(order, n_segments=n_segments)
+
+
+# ----- onset_amplitude: lambda* from the detections of ascending levels -----
+
+
+def _onset_by_loop(levels, detected):
+    """lambda* of one slice from scratch: the start of the detected tail."""
+    if detected[0]:
+        return math.nan
+    star = math.inf
+    for k in range(len(levels) - 1, 0, -1):
+        if not detected[k]:
+            break
+        star = levels[k]
+    return star
+
+
+def test_onset_amplitude_reads_the_start_of_the_detected_tail():
+    detected = [[False, False, True], [False, True, True], [True, False, True]]
+    star = onset_amplitude([0.0, 0.1, 0.2], detected)
+    assert star[0] == 0.2  # 0.2 alone detected
+    assert star[1] == math.inf  # 0.1 detected, the largest level not
+    assert math.isnan(star[2])  # the control fired
+
+
+@given(
+    st.integers(2, 6).flatmap(
+        lambda n: st.tuples(
+            st.just(n), hnp.arrays(np.bool_, st.tuples(st.just(n), st.integers(1, 5)))
+        )
+    )
+)
+@example((3, np.array([[True], [True], [True]])))
+def test_onset_amplitude_matches_a_loop_over_levels(case):
+    n, detected = case
+    levels = np.concatenate([[0.0], np.cumsum(np.full(n - 1, 0.25))])
+    star = onset_amplitude(levels, detected)
+    assert star.shape == detected.shape[1:]
+    for s in range(detected.shape[1]):
+        expected = _onset_by_loop(levels, detected[:, s])
+        assert star[s] == expected or (math.isnan(star[s]) and math.isnan(expected))
+    assert np.array_equal(np.isnan(star), detected[0])
+    tested = np.isin(star, levels[1:]) | np.isinf(star) | np.isnan(star)
+    assert np.all(tested)
+
+
+@pytest.mark.parametrize(
+    ("amplitudes", "detected", "match"),
+    [
+        ([0.1, 0.2], [[False], [True]], "start at 0"),
+        ([0.0, 0.2, 0.1], [[False], [True], [True]], "ascending"),
+        ([0.0, 0.0], [[False], [True]], "ascending"),
+        ([[0.0, 0.1]], [[False], [True]], "1-D"),
+        ([0.0, np.inf], [[False], [True]], "finite"),
+        ([0.0], [[False]], "a level above 0"),
+        ([0.0, 0.1], [[False], [True], [True]], "3 rows"),
+        ([0.0, 0.1], [[0], [1]], "booleans"),
+        (["0", "0.1"], [[False], [True]], "real numbers"),
+    ],
+)
+def test_onset_amplitude_refuses_bad_input(amplitudes, detected, match):
+    with pytest.raises(ValidationError, match=match):
+        onset_amplitude(amplitudes, detected)

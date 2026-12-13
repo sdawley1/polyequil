@@ -8,6 +8,7 @@ D-210–D-214 were reserved for the virial check of the dilute WCA fluid (WP7, t
 
 D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five are used.
 
+The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220–D-224 and used all five, for defects found in review.
 D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
@@ -1779,6 +1780,56 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a series of unknown stiffness, or read from a layout it does not know.
 - **Regression test:** `test_regression_D219_null_ktheta_future_schema_and_text_lengths_are_refused` and the property test `test_chain_lengths_are_numbers_or_refused` (pinned by `@example(lengths=["10", "20", "40"])`)
 - **Fix:** ktheta must be a finite number, a schema above `driver.CHI_SCHEMA` is refused, and chain lengths must be real numbers.
+
+## D-220 — sign-flip ties other than the identity are decided by rounding
+- **Found:** 2026-12-12, in review of the vector rule (P11-C, science S1, SWE S1 and S7)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/vector.py (`sign_flip_critical`)
+- **Symptom:** only the identity's null value was set to the observed score. A pattern that ties with it mathematically, such as the flip of a parent whose difference vector is zero, is computed by another formula and lands a few ulp above or below; when below, it is not counted as reaching the score and the test fires. The null values also move by ulp with the chunk size, so a tie could resolve differently across BLAS builds.
+- **Repro:** M = 10, B = 4, z = 3 (k = 1), one all-zero parent, the others shifted by 3: the exact rule never detects (two patterns reach T), but `max_abs_t(d)[0] > sign_flip_critical(d, alpha)` held in 153 of 300 sets.
+- **Impact:** a false positive above the stated level on data with exact ties (a parent copied between branches, quantised values); continuous data unaffected (200 random sets bit for bit). No result had been produced with the rule.
+- **Regression test:** tests/test_artifact_response_vector.py::test_regression_D220_a_parent_that_did_not_move_never_fires_at_k_1; property test tests/test_artifact_response_vector.py::test_sign_flip_counts_every_tie_with_the_observed_score (a zero parent pinned by `@example`); tests/test_artifact_response_vector.py::test_an_observed_score_at_rank_k_plus_1_is_not_detected (fails when the tie handling is removed)
+- **Fix:** every null value within `SIGN_FLIP_TIE_RTOL` = 1e-12 (relative) of the observed score, the identity's among them, is set to it before the partition, so ties count as reaching it (the conservative side).
+
+## D-221 — polyequil-artifacts-analyse truncates a fractional --g-r N_BINS and crashes on inf or nan
+- **Found:** 2026-12-12, in review of the vector rule (P11-C, standards S4, SWE S2)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`main_analyse`)
+- **Symptom:** `main_analyse` passed `(a.g_r[0], int(a.g_r[1]))`, so `int()` ran before `check_analysis_options` could refuse the value: 10.7 became 10 bins silently (hard rule 5), and inf or nan raised a bare OverflowError or ValueError. `polyequil-artifacts` passed the pair unchanged and refused the same input.
+- **Repro:** `polyequil-artifacts-analyse OUT --window 0.1 0.2 --k-fit 1.5 --g-r 2.5 10.7` exits 0 with `options.g_r.n_bins = 10`; `--g-r 2.5 inf` ends in a traceback.
+- **Impact:** a g(r) scored on other bins than asked, recorded as such; or a traceback instead of a message. No result had been produced with the option.
+- **Regression test:** tests/test_artifact_response_analysis.py::test_regression_D221_analyse_cli_refuses_a_fractional_n_bins; property test tests/test_artifact_response_analysis.py::test_analyse_cli_refuses_every_non_integral_n_bins (10.7 pinned by `@example`)
+- **Fix:** pass `tuple(a.g_r)` as given, as the driver does; `_check_g_r` refuses what is not an int.
+
+## D-222 — sign-flip memory grows with the number of bins without bound
+- **Found:** 2026-12-12, in review of the vector rule (P11-C, SWE S3)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/vector.py (`_null_scores`); src/polyequil/artifact_response/analysis.py (`_check_g_r`)
+- **Symptom:** the enumeration ran in chunks of 2^14 sign patterns whatever B, each chunk building about six (2^14, B) float64 temporaries, and `n_bins` had no upper bound: at M = 20 the peak was 258 MB at B = 30, 842 MB at B = 1000, and `--g-r 5 20000` asked for about 2.6 GB per temporary. The default Bonferroni rule pays it too, because sign-flip is reported beside it.
+- **Repro:** `sign_flip_critical(rng.standard_normal((1, 14, 2000)), 0.05)` under `tracemalloc`: about six temporaries of 8192 x 2000 floats (131 MB each).
+- **Impact:** memory use, not numbers: a large `n_bins` could exhaust a node's memory.
+- **Regression test:** tests/test_artifact_response_vector.py::test_regression_D222_sign_flip_memory_is_bounded_by_elements_not_rows; property test tests/test_artifact_response_vector.py::test_sign_flip_critical_does_not_depend_on_the_chunk_size (a partial last chunk pinned by `@example`); tests/test_artifact_response_analysis.py::test_analyse_refuses_bad_g_r_options_before_any_file (n_bins above the cap)
+- **Fix:** a chunk holds `SIGN_FLIP_CHUNK_ELEMENTS // B` patterns (2^21 floats, 16 MB, at least one pattern), computed in two reused buffers with `out=`; `n_bins` is refused above `G_R_MAX_BINS` = 10 000.
+
+## D-223 — a very large z overflows the sign-flip parent count after every run
+- **Found:** 2026-12-12, in review of the vector rule (P11-C, SWE N1)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/vector.py (`sign_flip_min_parents`); src/polyequil/artifact_response/analysis.py (`_check_g_r`, `paired_vector_detection`)
+- **Symptom:** `sign_flip_min_parents` computed `log2(1 / alpha)`, which overflows for alpha below about 5.6e-309: `--g-r 2.5 10 --z 38` ran the whole analysis, then raised OverflowError (with detection.json already deleted). `paired_vector_detection` also lacked the "no false-positive probability" check of `detection_threshold`.
+- **Repro:** `sign_flip_min_parents(1e-315)` raises OverflowError: cannot convert float infinity to integer.
+- **Impact:** a traceback after a long analysis for a z no study uses; no wrong number.
+- **Regression test:** tests/test_artifact_response_vector.py::test_regression_D223_a_tiny_alpha_has_a_minimum_parent_count, tests/test_artifact_response_analysis.py::test_regression_D223_a_z_too_large_for_g_r_is_refused_first; property test tests/test_artifact_response_vector.py::test_sign_flip_min_parents_is_the_least_m_reaching_alpha (1e-315, 5e-324, 2^-9 and the float below it pinned by `@example`, checked with exact fractions)
+- **Fix:** `-log2(alpha)` and `ldexp` instead of `1 / alpha` and `2.0 ** m`; with g(r), `check_analysis_options` refuses a z whose per-bin level `alpha / (2 n_bins)` is below the smallest normal float before anything is read; `paired_vector_detection` refuses alpha = 0.
+
+## D-224 — the g(r) options refuse NumPy numbers and raise TypeError for a non-number
+- **Found:** 2026-12-12, in review of the vector rule (P11-C, SWE N3 and N5)
+- **Status:** fixed
+- **Where:** src/polyequil/artifact_response/analysis.py (`_check_g_r`, `AnalysedSet`, `paired_vector_detection`)
+- **Symptom:** `g_r=(np.float64(2.5), np.int64(10))` was refused as "n_bins must be an int", and `np.float32` r_max or z as not a number, although `pair_correlation` accepts them; `AnalysedSet(..., align_stretch="x")` raised a bare TypeError from `math.isfinite`; `g_r="ab"` was reported as a bad r_max rather than as not a pair.
+- **Repro:** `check_analysis_options([(0.1, 0.2)], 1.5, 2, 3.0, g_r=(np.float64(2.5), np.int64(10)))` raises ValidationError.
+- **Impact:** a valid request refused from Python, and one error outside the package's types (hard rule 5); no wrong number.
+- **Regression test:** tests/test_artifact_response_analysis.py::test_regression_D224_numpy_numbers_and_non_numbers_are_validated; property test tests/test_artifact_response_analysis.py::test_g_r_options_are_judged_by_value_not_by_numeric_type (NumPy types pinned by `@example`)
+- **Fix:** one `_is_real` check (Python and NumPy reals, not bools) for r_max, z and align_stretch; n_bins may be a NumPy integer; g_r must be a tuple or list of two.
 
 ## D-250 — a parents' tau_int replaced a resolved one and was extrapolated below the parents' spacing
 - **Found:** 2026-12-13, science review of `--parents-from` (WP9, E3, B1 and S1); never released
