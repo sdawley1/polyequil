@@ -18,7 +18,7 @@ D-270–D-279 were reserved for the C++ orient kernel and its ctypes binding (WP
 
 D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
-D-341–D-349 were reserved for the Stage 2 science tests and fixes (WP15, `wp15-science-tests`); used: D-341–D-343.
+D-341–D-349 were reserved for the Stage 2 science tests and fixes (WP15, `wp15-science-tests`); used: D-341–D-344.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -2046,7 +2046,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Where:** src/polyequil/indices.py (`centred_orientational_fluctuation`)
 - **Symptom:** the M per-replica contributions share the slice mean <q>, so they are negatively correlated and their sample spread understates the error of their mean. The returned `standard_error` (spread / sqrt(M)), which `estimate_from` hands to `orientational_index`, was low by sqrt((M - 2) / (M - 1)): 29 % at M = 3, 18 % at M = 4, 3.5 % at M = 16. The docstring said "a few percent low for M near 16". At M = 2 both contributions are equal, so the error was about 1e-17 and an absolute X_Q got a zero error bar (hard rule 5). The paired path (`artifact_response/analysis.py`, `power_analysis/analysis.py`) already corrected its own error (D-085) from the contributions alone and was not affected.
 - **Repro:** Gaussian order tensors, 100 000 slices of M = 4 replicas: rms of `standard_error` / std of `mean` over slices = 0.816 (expected 1).
-- **Impact:** every absolute X_Q from `centred_orientational_fluctuation` -> `estimate_from` -> `orientational_index`: error bars too small, coverage of a nominal 95 % t interval 0.87–0.94; a zero error at M = 2. Paired detection unaffected.
+- **Impact:** every absolute X_Q from `centred_orientational_fluctuation` -> `estimate_from` -> `orientational_index`: error bars too small, coverage of a nominal 95 % t interval 0.87–0.93 at M = 3–16; a zero error at M = 2. Paired detection unaffected. The fix makes the squared error unbiased (exactly, for Gaussian q), not the interval nominal: with it the same interval covers 0.918, 0.913, 0.923, 0.933 at M = 3, 4, 8, 16, because the estimate is a scaled chi-squared (design §7.4).
 - **Regression test:** tests/test_indices.py::test_regression_D341_centred_sq_error_is_unbiased_at_small_m (M = 3, 4, 8, 16) and ::test_regression_D341_centred_fluctuation_refuses_two_replicas; property test ::test_centred_fluctuation_error_is_the_spread_of_its_mean (`@example(3, 3)`); the paired path's error against a Monte Carlo of its own spread, tests/test_artifact_response_analysis.py::test_the_paired_centred_s_q0_error_is_corrected_exactly_once
 - **Fix:** `standard_deviation` and `standard_error` are multiplied by sqrt((M - 1) / (M - 2)) (`conventions.S_Q_CENTRED_ERROR`), and M = 2 raises `ValidationError`. The contributions are computed by `indices._centred_contributions`, which the two paired paths now call directly, so the factor is applied once on each path (`indices._centred_error_factor`, shared by all three).
 
@@ -2069,3 +2069,14 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** documentation; a reader could take a null result at M = 3 as proof of equilibrium.
 - **Regression test:** none (wording); the README doctests still run.
 - **Fix:** the README says necessary-not-sufficient, states the resolution at a given M, and marks the example's M = 3 as a demonstration, not a test.
+
+## D-344 — design §7.4 stored a tab and two line breaks inside its formulas
+- **Found:** 2026-12-13, in review of WP15 (PR #71)
+- **Status:** fixed
+- **Where:** docs/design.md §7.4 (written by WP15); tests/test_docs.py (new guard)
+- **Symptom:** the section was written through a Python string in which the LaTeX escapes `\t` and `\r` were interpreted: `$k\to0$` became `$k<TAB>o0$`, and `$N_{\rm seg}|\langle\mathsf q\rangle|^2$` was split over three lines at the two carriage returns (which prek's line-ending hook then made newlines). Sphinx `-W` does not catch either.
+- **Repro:** `sed -n '249,252p' docs/design.md | cat -v` on 3bcaaf4.
+- **Impact:** documentation only: two formulas rendered wrong in the design document.
+- **Regression test:** tests/test_docs.py::test_regression_D344_docs_have_no_control_characters (every docs/**/*.md, read as bytes so a carriage return is seen; failed on the tab at design.md line 249 before the fix)
+- **Fix:** both formulas restored; the test refuses any C0 control character or DEL other than the newline in the Markdown docs.
+

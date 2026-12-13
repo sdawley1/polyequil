@@ -791,6 +791,9 @@ version and date.
 - D-343: the README says that zero indices are necessary, not sufficient,
   for equilibrium, that "zero" means within the error at a given M, and that
   the M = 3 example shows the calls, not a test (WP15, #71).
+- D-344: two formulas of design §7.4 held a tab and carriage returns where
+  `\to` and `\rm`, `\rangle` were meant; a test now refuses control
+  characters other than the newline in `docs/**/*.md` (WP15, #71).
 - D-270: `power_analysis.estimate.frame_window_variance` and
   `frame_paired_sd` sum their lagged terms with compensation; the plain
   running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7
