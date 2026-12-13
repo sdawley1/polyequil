@@ -5,6 +5,7 @@ import inspect
 import pkgutil
 import re
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -175,6 +176,22 @@ def test_regression_D004_core_docstrings_document_raises(name):
     raises = inspect.cleandoc(obj.__doc__ or "").split("Raises\n------", 1)[1]
     for error in D004_RAISES[name]:
         assert error in raises, f"{name} does not document {error}"
+
+
+# ----- D-008 -----
+
+
+def test_regression_D008_gamers_reference_gives_the_pages():
+    """D-008: the reference gave the issue (1) as the page; Crossref's record
+    of doi:10.1021/acs.jctc.5c01332 gives volume 22, issue 1, pages 441-455."""
+    design = Path(__file__).parents[1] / "docs" / "design.md"
+    (line,) = [
+        line
+        for line in design.read_text(encoding="utf-8").splitlines()
+        if line.startswith("- J. K. Metcalfe")
+    ]
+    assert "**22**, 441\u2013455 (2026)" in line
+    assert "10.1021/acs.jctc.5c01332" in line
 
 
 # ----- D-175, D-177 -----

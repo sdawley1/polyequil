@@ -652,6 +652,9 @@ version and date.
 
 ### Fixed
 
+- D-008: the GAMERS reference in `docs/design.md` gives pages 441–455 (it
+  gave the issue number, 1, as the page) and the DOI, checked against the
+  Crossref record (WP4, #PR).
 - D-004, D-235: `ChainTopology`, `ChainTopology.make_whole`,
   `TrajectoryEnsemble` and `AutocorrelationTime` document the errors they
   raise in a `Raises` section; `make_whole` raises `ValidationError` for a

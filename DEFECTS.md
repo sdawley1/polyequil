@@ -78,13 +78,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-008 — the GAMERS reference in the design doc gives the issue number as the page
 - **Found:** 2026-12-03, while working on WP4 (normalized MSID)
-- **Status:** open
+- **Status:** fixed
 - **Where:** docs/design.md:242 (References)
 - **Symptom:** "J. Chem. Theory Comput. **22**, 1 (2026)": 1 is the issue; the article is pages 441–455 (Metcalfe, Szukalo, and Webb, J. Chem. Theory Comput. 2026, 22, 441–455).
 - **Repro:** compare with the article's "Cite This" line.
 - **Impact:** documentation only.
-- **Regression test:** none (citation text).
-- **Fix:** —
+- **Regression test:** tests/test_docstrings.py::test_regression_D008_gamers_reference_gives_the_pages (seen failing on the old line); no property test: the citation is fixed text with no input domain to generalize over
+- **Fix:** verified against the publisher-deposited Crossref record of doi:10.1021/acs.jctc.5c01332 (api.crossref.org/works/10.1021/acs.jctc.5c01332: "General Equilibration of Macromolecular Systems by Kuhn-Scale Mapping and Dynamic Backmapping", Metcalfe, Szukalo, Webb, J. Chem. Theory Comput., volume 22, issue 1, pages 441-455, print 2026-01-13, online 2025-12-17). The reference now reads **22**, 441–455 (2026) with the DOI. No GAMERS code was read or copied.
 
 ## D-009 — msid labels its values `sigma^2` for frames in `real` units
 - **Found:** 2026-12-03, while working on WP4 (`pair_correlation`)
