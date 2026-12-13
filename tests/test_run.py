@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -478,6 +479,13 @@ CLOSED = "Loop time of 1 on 1 procs\nTotal wall time: 0:00:01\n"
 
 
 @example(prefix=b"", closed=True, output=True, status=3, required=False)  # D-240
+@example(  # D-242: the closing line drawn as the prefix
+    prefix=b"Total wall time",
+    closed=False,
+    output=True,
+    status="absent",
+    required=False,
+)
 @example(prefix=b"\xff" * 2000, closed=True, output=True, status=0, required=True)
 @given(
     prefix=st.binary(max_size=3000),
@@ -494,7 +502,9 @@ def test_a_run_is_finished_exactly_by_the_one_rule(
     command allows runs made before the status was kept, none recorded); a
     log that is not UTF-8 is judged, not raised on."""
     run = tmp_path_factory.mktemp("run")
-    (run / "log.lammps").write_bytes(prefix + (CLOSED.encode() if closed else b""))
+    data = prefix + (CLOSED.encode() if closed else b"")
+    (run / "log.lammps").write_bytes(data)
+    closed = _run.CLOSING_LINE in data[-_run.LOG_TAIL :]  # D-242: the bytes decide
     (run / "final.restart").write_text("restart" if output else "")
     if status != "absent":
         _run.write_json(run / STATUS, {"exit_status": status, "seed": 4})
@@ -681,13 +691,15 @@ def test_every_command_stops_its_lammps_runs_on_sigterm(tmp_path, module):
                 os.kill(pid, signal.SIGKILL)
 
 
-# What each command needs of a run besides the shared rule, and where its
-# runs record the exit status.
+# What each command needs of a run besides the shared rule, where its runs
+# record the exit status, and whether a run with no record (made before the
+# status was kept) is finished: not for power-analysis, whose runs always
+# recorded it (D-112).
 DRIVER_RUNS = {
-    "orientational_susceptibility": (STATUS, {}),
-    "isothermal_compressibility": (STATUS, {}),
-    "power_analysis": ("seeds.json", {"final.restart": "restart"}),
-    "artifact_response": ("seeds.json", {
+    "orientational_susceptibility": (STATUS, True, {}),
+    "isothermal_compressibility": (STATUS, True, {}),
+    "power_analysis": ("seeds.json", False, {"final.restart": "restart"}),
+    "artifact_response": ("seeds.json", True, {
         "final.restart": "restart", "final.data": "data",
         "log.lammps": "".join(f"polyequil-artifacts: {s}\n"
                               for s in ("capped stage", "free stage", "production")),
@@ -696,18 +708,119 @@ DRIVER_RUNS = {
 
 
 @example(command="isothermal_compressibility", status=3)  # D-106: "Loop time of"
-@given(st.sampled_from(sorted(DRIVER_RUNS)), st.sampled_from([0, 3, None]))
+@example(command="orientational_susceptibility", status="absent")
+@given(st.sampled_from(sorted(DRIVER_RUNS)), st.sampled_from([0, 3, None, "absent"]))
 def test_regression_D106_every_command_judges_a_run_by_the_one_rule(command, status):
     """D-106: the finished-run check was written four times with four rules
     (log tail; files and stage marks; exit status; "Loop time of"). Each
-    command's run, otherwise complete, is finished exactly with status 0."""
+    command's run, otherwise complete, is finished exactly with status 0, or
+    with no record where the command keeps runs made before it."""
     driver = importlib.import_module(f"polyequil.{command}.driver")
-    record, files = DRIVER_RUNS[command]
+    record, legacy_kept, files = DRIVER_RUNS[command]
     with tempfile.TemporaryDirectory() as folder:
         run = Path(folder)
         for name, text in files.items():
             (run / name).write_text(text)
         with (run / "log.lammps").open("a") as log:
             log.write("Loop time of 1 on 1 procs\nTotal wall time: 0:00:01\n")
-        _run.write_json(run / record, {"exit_status": status})
-        assert driver._finished(run) is (status == 0)
+        if status != "absent":
+            _run.write_json(run / record, {"exit_status": status})
+        expected = status == 0 or (status == "absent" and legacy_kept)
+        assert driver._finished(run) is expected
+
+
+# ----- the record and the command line (D-243, D-244, D-246) -----
+
+UNREADABLE = ['{"exit_sta', "", "[0]", '"0"', '{"exit_status": false}',
+              '{"exit_status": 0.0}', '{"exit_status": "0"}']  # fmt: skip
+
+
+@pytest.mark.parametrize("text", UNREADABLE)
+def test_regression_D243_a_record_that_cannot_be_read_is_not_finished(
+    tmp_path, caplog, text
+):
+    """D-243: a status.json that exists but holds no integer status was read
+    as a missing one, and the run, with a complete log, taken as finished.
+    Only a missing record is a run made before the status was kept; the
+    file is named in the log."""
+    (tmp_path / "log.lammps").write_text(CLOSED)
+    (tmp_path / STATUS).write_text(text)
+    assert not _run.finished_run(tmp_path, STATUS)
+    assert str(tmp_path / STATUS) in caplog.text
+    (tmp_path / STATUS).unlink()
+    assert _run.finished_run(tmp_path, STATUS)  # the nearby edge: missing
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file of mode 000")
+def test_regression_D243_a_record_that_cannot_be_opened_is_not_finished(tmp_path):
+    (tmp_path / "log.lammps").write_text(CLOSED)
+    _run.write_json(tmp_path / STATUS, {"exit_status": 3})
+    (tmp_path / STATUS).chmod(0)
+    try:
+        assert not _run.finished_run(tmp_path, STATUS)
+    finally:
+        (tmp_path / STATUS).chmod(0o644)
+
+
+@example(value=False)
+@example(value=0.0)
+@given(
+    st.one_of(
+        st.integers(-300, 300), st.booleans(), st.floats(allow_nan=False),
+        st.text(max_size=3), st.none(), st.lists(st.integers(), max_size=2),
+    )
+)  # fmt: skip
+def test_a_recorded_status_is_finished_exactly_when_it_is_the_integer_0(value):
+    """Generalizes D-243: a JSON false or 0.0 is not exit status 0."""
+    with tempfile.TemporaryDirectory() as folder:
+        run = Path(folder)
+        (run / "log.lammps").write_text(CLOSED)
+        _run.write_json(run / STATUS, {"exit_status": value})
+        expected = type(value) is int and value == 0
+        assert _run.finished_run(run, STATUS) is expected
+
+
+def test_regression_D244_a_symlinked_program_keeps_its_own_path(tmp_path):
+    """D-244: ./lmp, a link to ./real, became <dir>/real, another program
+    for one that reads its own path (a venv's python). The path is made
+    absolute without following the link."""
+    (tmp_path / "real").write_text("#!/bin/sh\n")
+    (tmp_path / "real").chmod(0o755)
+    (tmp_path / "lmp").symlink_to(tmp_path / "real")
+    before = Path.cwd()
+    os.chdir(tmp_path)
+    try:
+        command = _run.absolute_command("./lmp -sf opt")
+    finally:
+        os.chdir(before)
+    assert command.split() == [os.path.abspath(tmp_path / "lmp"), "-sf", "opt"]
+
+
+@example(launcher=["mpirun", "-np", "4"])
+@given(st.sampled_from([[], ["mpirun", "-np", "4"], ["env"], ["srun", "-n", "2"]]))
+def test_regression_D246_a_launched_program_is_made_absolute(launcher):
+    """D-246: in "mpirun -np 4 ./lmp" only mpirun was checked, and ./lmp
+    stayed relative to the caller's directory. Every word that names an
+    executable by a path is made absolute; the launcher and its options
+    are kept as they are."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        for name in ("lmp", "mpirun", "srun"):
+            (root / name).write_text("#!/bin/sh\n")
+            (root / name).chmod(0o755)
+        before, path = Path.cwd(), os.environ["PATH"]
+        os.environ["PATH"] = f"{root}{os.pathsep}{path}"
+        os.chdir(root)
+        try:
+            words = [*launcher, "./lmp", "-k", "on"]
+            command = _run.absolute_command(shlex.join(words))
+            program = os.path.join(os.getcwd(), "lmp")  # the caller's directory
+        finally:
+            os.chdir(before)
+            os.environ["PATH"] = path
+    assert shlex.split(command) == [*launcher, program, "-k", "on"]
+
+
+def test_regression_D246_a_bad_quote_is_a_validation_error():
+    with pytest.raises(ValidationError, match="--lammps"):
+        _run.absolute_command("lmp 'x")

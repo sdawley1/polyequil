@@ -141,6 +141,18 @@ when it starts, so a set that then fails has none. One invocation at a time
 works in OUT (OUT/.lock); a set whose OUT is in use is reported and the
 next set measured.
 
+A run is finished when its log.lammps ends with LAMMPS's closing line
+("Total wall time") and its status.json records exit status 0. status.json
+holds {"exit_status": null} from just before LAMMPS starts, so a run whose
+end was not seen (the command killed) is never finished and is run again; a
+non-zero status, or a status.json that cannot be read, is not finished
+either; a run with no status.json was made before the file existed and is
+judged by its log alone. On SIGTERM (what SLURM sends before a time limit)
+the command terminates the LAMMPS runs it started and exits with 143; a
+wrapper given as --lammps must exec LAMMPS for that to reach it
+(DEFECTS.md D-125, D-245). Even a re-run that only repeats the analysis
+needs --lammps to name a LAMMPS that is found.
+
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
 number, the frame's step and the strain (SEED_SCHEME), and for a production
 of a thermal history from the index of its stage: a replica that finishes
@@ -181,8 +193,8 @@ from numpy.typing import NDArray
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
-    absolute_command,
     add_verbose_argument,
+    checked_lammps,
     configure_logging,
     default_jobs,
     finished_run,
@@ -820,10 +832,7 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         ap.error(f"--jobs must be at least 1, got {a.jobs}")
     if a.out is not None and len(a.sets) > 1:
         ap.error("--out names one directory; give one set, or leave it out")
-    try:  # the runs start in their own directory (D-107)
-        a.lammps = absolute_command(a.lammps)
-    except ValidationError as exc:
-        ap.error(str(exc))
+    a.lammps = checked_lammps(ap, a.lammps)  # runs start in their own dirs (D-107)
     _check_window_and_npt(ap, a)
 
 

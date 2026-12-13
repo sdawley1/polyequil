@@ -107,6 +107,17 @@ the first run, with the model and the temperature; the timestep is its dt),
 and other options are refused. One invocation at a
 time works in OUT (OUT/.lock); a second one is refused.
 
+A run is finished when its log.lammps ends with LAMMPS's closing line
+("Total wall time") and its status.json records exit status 0. status.json
+holds {"exit_status": null} from just before LAMMPS starts, so a run whose
+end was not seen (the command killed) is never finished and is run again; a
+non-zero status, or a status.json that cannot be read, is not finished
+either; a run with no status.json was made before the file existed and is
+judged by its log alone. On SIGTERM (what SLURM sends before a time limit)
+the command terminates the LAMMPS runs it started and exits with 143; a
+wrapper given as --lammps must exec LAMMPS for that to reach it
+(DEFECTS.md D-125, D-245).
+
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
 number and the index of the field (SEED_SCHEME), and for a production of a
 thermal history from the index of its stage as well.
@@ -142,8 +153,8 @@ from numpy.typing import NDArray
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
-    absolute_command,
     add_verbose_argument,
+    checked_lammps,
     configure_logging,
     default_jobs,
     finished_run,
@@ -746,10 +757,7 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         )
     if a.plugin is not None and not a.plugin.is_file():
         ap.error(f"--plugin: no such file: {a.plugin}")
-    try:  # the runs start in their own directory (D-107)
-        a.lammps = absolute_command(a.lammps)
-    except ValidationError as exc:
-        ap.error(str(exc))
+    a.lammps = checked_lammps(ap, a.lammps)  # runs start in their own dirs (D-107)
     _, words = lammps_info(shlex.split(a.lammps))
     # No package list: not checked (a wrapper script, say); LAMMPS will report.
     missing = {"MOLECULE", "PLUGIN" if a.plugin else "PYTHON"} - words

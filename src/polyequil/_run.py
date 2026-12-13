@@ -105,7 +105,11 @@ _CHILDREN = _Children()
 
 
 def _on_sigterm(signum: int, _frame: object) -> None:
-    """Terminate the running LAMMPS processes, start none, and exit 128 + signum."""
+    """Terminate the running LAMMPS processes, start none, and exit 128 + signum.
+
+    The warning is logged from the handler: a write to stderr it interrupts
+    may be interleaved, and the exit still happens.
+    """
     with _CHILDREN.guard:
         _CHILDREN.stopping = True
         for child in _CHILDREN.running:
@@ -538,18 +542,21 @@ def lammps_command(
     if not words:
         raise ValidationError(f"the LAMMPS command is empty: {lammps!r}")
     command = [*words, "-in", str(script), "-nocite", "-screen", "none"]
-    command += ["-log", "log.lammps"]
+    command += ["-log", LOG]
     for name, value in variables.items():
         command += ["-var", name, str(value)]
     return command
 
 
 def absolute_command(lammps: str) -> str:
-    """Return a LAMMPS command whose program, if it has a directory part, is absolute.
+    """Return a LAMMPS command whose programs given by a path are absolute.
 
     Every run starts in its own directory, so a relative program such as
-    ``./lmp`` would not be found there (D-107). A bare name is left to PATH,
-    as a shell would.
+    ``./lmp`` would not be found there (D-107), nor would one a launcher
+    starts, as in ``mpirun -np 4 ./lmp`` (D-246). Each word with a
+    directory part that names an executable is made absolute, without
+    following symlinks, so that a link such as a venv's python keeps its
+    own path (D-244). A bare name is left to PATH, as a shell would.
 
     Parameters
     ----------
@@ -559,25 +566,41 @@ def absolute_command(lammps: str) -> str:
     Returns
     -------
     str
-        The same command, its first word resolved if it has a directory part.
+        The same command, with those words absolute.
 
     Raises
     ------
     ValidationError
-        If the command is empty or its program is not found.
+        If the command cannot be split (an unbalanced quote), is empty, or
+        its first program is not found.
 
     Examples
     --------
     >>> absolute_command("sh -c true")
     'sh -c true'
     """
-    words = shlex.split(lammps)
-    found = shutil.which(words[0]) if words else None
-    if found is None:
+    try:
+        words = shlex.split(lammps)
+    except ValueError as exc:
+        raise ValidationError(f"--lammps {lammps!r} cannot be split: {exc}") from None
+    if not words or shutil.which(words[0]) is None:
         raise ValidationError(f"LAMMPS not found: {lammps!r} (set --lammps)")
-    if os.sep in words[0]:
-        words[0] = str(Path(found).resolve())
+    for k, word in enumerate(words):
+        found = shutil.which(word) if os.sep in word else None
+        if found is not None:
+            words[k] = os.path.abspath(found)
     return shlex.join(words)
+
+
+def checked_lammps(ap: argparse.ArgumentParser, lammps: str) -> str:
+    """Return absolute_command(lammps), or exit with the parser's usage error.
+
+    What every command that runs LAMMPS does with its --lammps.
+    """
+    try:
+        return absolute_command(lammps)
+    except ValidationError as exc:
+        ap.error(str(exc))
 
 
 def finished_run(
@@ -594,8 +617,11 @@ def finished_run(
     raised on; D-241), every file of ``outputs`` is there and not empty, and
     its record holds exit status 0 (D-112, D-240). A record that says None
     (LAMMPS started and its end was not seen) or another status is not
-    finished. A record without the key belongs to a run made before the
-    status was kept; it counts as finished unless ``status_required``.
+    finished. A missing record, or a readable one without the key, belongs to
+    a run made before the status was kept; it counts as finished unless
+    ``status_required``. A record that exists but cannot be read as a JSON
+    object, or whose status is not an integer (``false``, ``0.0``), is not
+    finished, and is logged as a warning naming the file (D-243).
 
     Parameters
     ----------
@@ -629,12 +655,29 @@ def finished_run(
         path = run / name
         if not path.is_file() or path.stat().st_size == 0:
             return False
-    recorded = read_json(run / record) or {}
-    if recorded.get(EXIT_STATUS, None if status_required else 0) != 0:
+    if not _status_zero(run / record, status_required):
         return False
     with log.open("rb") as stream:
         stream.seek(max(0, log.stat().st_size - LOG_TAIL))
         return CLOSING_LINE in stream.read()
+
+
+def _status_zero(path: Path, required: bool) -> bool:
+    """Return whether a run's record says exit status 0 (see finished_run)."""
+    if not path.exists():
+        return not required
+    recorded = read_json(path)
+    if recorded is None:
+        _LOG.warning("%s cannot be read as a JSON object: the run is redone", path)
+        return False
+    if EXIT_STATUS not in recorded:
+        return not required
+    status = recorded[EXIT_STATUS]
+    if status is not None and type(status) is not int:
+        _LOG.warning("%s: exit status %r is not an integer: the run is redone",
+                     path, status)  # fmt: skip
+        return False
+    return status == 0
 
 
 def run_lammps(run: Path, command: list[str], record: str = STATUS) -> int | None:
@@ -670,19 +713,24 @@ def run_lammps(run: Path, command: list[str], record: str = STATUS) -> int | Non
     (0, {'exit_status': 0})
     """
     run.mkdir(parents=True, exist_ok=True)
+    child: subprocess.Popen[bytes] | OSError
     with _CHILDREN.guard:
         if _CHILDREN.stopping:
             return None
         write_json(run / record, (read_json(run / record) or {}) | {EXIT_STATUS: None})
         try:
             child = subprocess.Popen(command, cwd=run)
+            _CHILDREN.running.add(child)
         except OSError as exc:
-            _LOG.error("%s: cannot start LAMMPS: %s", run, exc)
-            return None
-        _CHILDREN.running.add(child)
-    status = child.wait()
-    with _CHILDREN.guard:
-        _CHILDREN.running.discard(child)
+            child = exc
+    if isinstance(child, OSError):  # logged outside the guard the handler takes
+        _LOG.error("%s: cannot start LAMMPS: %s", run, child)
+        return None
+    try:
+        status = child.wait()
+    finally:  # SystemExit from the handler, if this is the main thread
+        with _CHILDREN.guard:
+            _CHILDREN.running.discard(child)
     write_json(run / record, (read_json(run / record) or {}) | {EXIT_STATUS: status})
     if status != 0:
         _LOG.error("%s: LAMMPS exited with status %d", run, status)
@@ -701,6 +749,13 @@ def stop_on_sigterm() -> Iterator[None]:
     the next invocation runs them again. The handler before the block is
     restored after it. Outside the main thread, where Python cannot handle
     signals, the block runs with none.
+
+    Only the process :func:`run_lammps` started is signalled, not its own
+    children (D-245). ``mpirun`` and ``srun`` pass SIGTERM on to their
+    ranks; a wrapper script must ``exec`` LAMMPS (``exec lmp "$@"``), or
+    LAMMPS outlives the command while its run is recorded as stopped
+    (-15). A child that ignores SIGTERM keeps the command waiting until it
+    ends, or until SLURM's SIGKILL at the time limit.
 
     Examples
     --------

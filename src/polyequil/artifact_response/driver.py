@@ -149,8 +149,8 @@ import numpy as np
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
-    absolute_command,
     add_verbose_argument,
+    checked_lammps,
     configure_logging,
     default_jobs,
     finished_run,
@@ -939,10 +939,7 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
             ap.error(f"--{name.replace('_', '-')} must be >= {least}, got {value}")
     if a.out is not None and len(a.sets) > 1:
         ap.error("--out takes one set")
-    try:  # the runs start in their own directory (D-107)
-        a.lammps = absolute_command(a.lammps)
-    except ValidationError as exc:
-        ap.error(str(exc))
+    a.lammps = checked_lammps(ap, a.lammps)  # runs start in their own dirs (D-107)
     a.lammps_version, words = lammps_info(shlex.split(a.lammps))
     if words and "MOLECULE" not in words:  # no package list: not checked
         ap.error(f"{a.lammps!r} lacks the LAMMPS package MOLECULE")
