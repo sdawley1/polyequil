@@ -1515,3 +1515,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** documentation only; the two response measurements behind the two indices are invisible in the API reference.
 - **Regression test:** (none; the Sphinx build cannot tell a missing page)
 - **Fix:** a section "Isothermal compressibility" with the package, `estimate` and `virial`; the same for `orientational_susceptibility` is left to its owner.
+
+## D-212 — the WCA of make_protocol, and the Hsu-Kremer pair built on it, return NaN or raise as beads meet
+- **Found:** 2026-12-12, software-engineering review of the virial check of the dilute WCA fluid (WP7, test T9): the sibling copies of the formula D-210 fixed in Grest's model; never released in a form that a run reaches
+- **Status:** fixed
+- **Where:** src/polyequil/melts/cell/make_protocol.py (`wca`, `dwca`); through them src/polyequil/melts/models/hsu_kremer/potentials.py (`pair_energy`, `pair_force`)
+- **Symptom:** the Hsu-Kremer docstrings accept any positive, finite distance, but `4 (1 / r^12 - 1 / r^6 + 1 / 4)` divides by an underflowed power below about 1e-26 sigma: for a float `wca` raises `ZeroDivisionError`, for an array it returns `inf - inf = NaN` with divide and invalid warnings. The limit is +inf (and -inf for the derivative).
+- **Repro:** `hsu_kremer.potentials.pair_energy(1e-60)` and `pair_force(1e-60)` return `nan` with RuntimeWarnings; `make_protocol.wca(1e-60)` raises `ZeroDivisionError` (expected `inf`, `inf`, `inf`).
+- **Impact:** none on the simulations (the Hsu-Kremer pair table starts at r_cut / 2 and the capped tables at 1e-4 sigma); a silent NaN, or a crash, for any other caller near r = 0.
+- **Regression test:** `test_regression_D212_tiny_distances_give_infinite_repulsion_not_nan` and the property test `test_the_core_repulsion_grows_without_nan_as_beads_approach` (pinned by `@example(1e-60)` and `@example(1e-30)`), tests/test_melts_hsu_kremer.py
+- **Fix:** `wca` and `dwca` are written in `r^-6` alone, as Grest's pair is since D-210, with overflow to +inf expected; values at physical distances change by at most a few ulp.
