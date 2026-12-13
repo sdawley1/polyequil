@@ -17,7 +17,7 @@ version and date.
   header, which the fix calls and Python compiles on demand and calls through
   `ctypes`. CI now checks the C++ against `field.py` without LAMMPS. The
   fix's forces are unchanged to the bit; its energy and order sums can differ
-  in the last bits where the compiler fuses multiply-adds (WP7, #PR).
+  in the last bits where the compiler fuses multiply-adds (WP7, #66).
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
   from the same fit over an early window [T0, T1) of the same logs
   (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
