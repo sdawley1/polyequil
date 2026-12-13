@@ -491,29 +491,87 @@ def complex_ar1_tau(r: float, theta: float) -> float:
     return float(0.5 + (c / (1.0 - c)).real)
 
 
-def time_resolved(samples: np.ndarray, times: np.ndarray) -> Any:
-    """A frame ``TimeResolvedResult`` that retained ``samples`` (T, M, ...)."""
+def time_resolved(
+    samples: np.ndarray,
+    times: np.ndarray,
+    *,
+    kind: str = "frame",
+    coordinates: Any = None,
+    metadata: dict[str, Any] | None = None,
+) -> Any:
+    """A ``TimeResolvedResult`` that retained ``samples`` (T, M, ...).
+
+    By default a frame result on axes ``axis0, axis1, ...`` with synthetic
+    metadata; ``kind="window"`` needs ``times`` of shape (T, 2).
+    """
     from polyequil.ensemble import TimeResolvedResult
     from polyequil.results import SeparableAxes
 
     samples = np.asarray(samples, dtype=np.float64)
-    axes = SeparableAxes(
-        tuple(
-            (f"axis{i}", np.arange(float(m))) for i, m in enumerate(samples.shape[2:])
+    if coordinates is None:
+        coordinates = SeparableAxes(
+            tuple(
+                (f"axis{i}", np.arange(float(m)))
+                for i, m in enumerate(samples.shape[2:])
+            )
         )
-    )
     count = samples.shape[1]
     sd = samples.std(axis=1, ddof=1) if count > 1 else None
     return TimeResolvedResult(
-        kind="frame",
+        kind=kind,
         times=times,
         mean=samples.mean(axis=1),
         standard_deviation=sd,
         standard_error=None if sd is None else sd / np.sqrt(count),
         replica_count=count,
-        coordinates=axes,
-        metadata={"observable": "synthetic"},
+        coordinates=coordinates,
+        metadata={"observable": "synthetic"} if metadata is None else metadata,
         samples=samples,
+    )
+
+
+@dataclass(frozen=True)
+class DiscreteRouse:
+    """The exact dynamics of a free discrete Rouse chain (b = zeta = k_B T = 1)."""
+
+    tau_rouse: float
+    rg2: float
+    n_beads: int
+    variances: np.ndarray
+    rates: np.ndarray
+    end_weights: np.ndarray
+
+    def g3(self, t: Any) -> np.ndarray:
+        """Centre-of-mass mean-squared displacement, 6 D t with D = 1 / N."""
+        return 6.0 * np.asarray(t, dtype=np.float64) / self.n_beads
+
+    def c_ee(self, t: Any) -> np.ndarray:
+        """End-to-end vector autocorrelation, summed over the normal modes."""
+        decay = np.exp(-np.multiply.outer(np.asarray(t, dtype=np.float64), self.rates))
+        weights = self.end_weights * self.variances
+        return np.asarray(decay @ weights / weights.sum())
+
+
+def discrete_rouse(n_beads: int) -> DiscreteRouse:
+    """The Rouse oracle by eigen-decomposition of the connectivity matrix.
+
+    No closed form is used: A is N x N with 2 on the diagonal (1 at both
+    ends) and -1 beside it; with b^2 = 1 the spring constant is k = 3, each
+    mode has variance 1 / (k w) per component and relaxes at rate k w.
+    """
+    a = 2.0 * np.eye(n_beads) - np.eye(n_beads, k=1) - np.eye(n_beads, k=-1)
+    a[0, 0] = a[-1, -1] = 1.0
+    w, v = np.linalg.eigh(a)
+    w, v = w[1:], v[:, 1:]  # drop the zero (translation) mode
+    k = 3.0
+    variances = 1.0 / (k * w)
+    return DiscreteRouse(
+        tau_rouse=float(1.0 / (k * w[0])),
+        rg2=float(3.0 * variances.sum() / n_beads),
+        n_beads=n_beads,
+        variances=variances,
+        rates=k * w,
+        end_weights=(v[-1] - v[0]) ** 2,
     )
 
 
