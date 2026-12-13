@@ -11,12 +11,13 @@ version and date.
 ### Added
 
 - `.github/workflows/cd.yml`: on pull requests, by hand and on a pushed tag
-  `v*`, builds the sdist and wheel, runs `twine check --strict`, installs the
-  wheel in a clean venv and runs `import polyequil` and every console
-  script's `--help`, and keeps both files as a run artifact; on a tag it
-  checks that the tag matches the version. It publishes nothing; how to
-  turn on TestPyPI and how to tag a release are in `docs/dev/style.md` §6
-  (WP11, #63).
+  `v*`, builds the sdist and wheel, runs `twine check --strict`, compares
+  both with the tracked files they should hold, installs the wheel in a
+  clean Python 3.11 venv and runs `import polyequil` and every console
+  script's `--help`, runs the reference-set tests from the unpacked sdist,
+  and keeps both files as a run artifact; on a tag it first checks that the
+  tag matches the version. It publishes nothing; how to turn on TestPyPI and
+  how to tag a release are in `docs/dev/style.md` §6 (WP11, #63).
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
   from the same fit over an early window [T0, T1) of the same logs
   (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
@@ -524,7 +525,12 @@ version and date.
 - The sdist ships only `src/polyequil`, `tests`, `docs`, `examples`,
   `README.md`, `CHANGELOG.md`, `LICENSE` and `pyproject.toml`: 1.2 MB instead
   of 20.7 MB, without `trajectories/ex`, `uv.lock`, `DEFECTS.md` or the agent
-  and CI files. The wheel is unchanged (WP11, #63).
+  and CI files. The wheel is unchanged. From an unpacked sdist the tests
+  find the reference set through `POLYEQUIL_REFERENCE` (or the cache) and
+  skip with that reason without it; in a checkout they still require
+  `trajectories/ex`. The README quick start, `docs/index.md` and
+  `examples/check_equilibration.py` load the set with `polyequil.reference`
+  instead of a relative `trajectories/ex` (WP11, #63).
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
   `until=`, the exclusive end of its window, and `driver.analyse` takes
   `glassy_window=` (WP7, #59).

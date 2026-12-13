@@ -1,8 +1,9 @@
 # Examples
 
-Scripts that run right after installing the project. Run them from the
-repository root: they read the reference trajectories in `trajectories/ex/`,
-which come with the repository (they are not part of the installed package).
+Scripts that run right after installing the project. They read the
+reference set `kg_N20_k0` through `polyequil.reference`: `trajectories/ex/`
+of a clone, else a copy named by `POLYEQUIL_REFERENCE` (it is not part of the
+installed package or the sdist).
 
 ```bash
 git clone https://github.com/sdawley1/polyequil.git

@@ -39,14 +39,16 @@ Optional extras: `plot` (matplotlib) and `atomistic` (RDKit), e.g.
 
 ## Quick start
 
-Three reference replicas ship in `trajectories/ex/`. $R_g^2$ at every time,
-averaged across replicas:
+Three reference replicas, the set `kg_N20_k0`, come with a clone in
+`trajectories/ex/`; elsewhere, point `POLYEQUIL_REFERENCE` at a copy or call
+`reference_paths(download=True)` (`polyequil.reference`). $R_g^2$ at every
+time, averaged across replicas:
 
 ```python
->>> from pathlib import Path
->>> from polyequil import ExecutionPolicy, TrajectoryEnsemble
+>>> from polyequil import ExecutionPolicy
 >>> from polyequil.observables.chain import radius_of_gyration
->>> ensemble = TrajectoryEnsemble(sorted(Path("trajectories/ex").glob("*.h5")))
+>>> from polyequil.reference import reference_ensemble
+>>> ensemble = reference_ensemble("kg_N20_k0")
 >>> result = ensemble.evaluate(radius_of_gyration, execution=ExecutionPolicy("outer"))
 >>> result.mean.shape == result.standard_error.shape == result.times.shape  # one row per time slice
 True

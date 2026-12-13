@@ -12,7 +12,7 @@ The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220�
 
 The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; its review needed D-230 to D-232. D-227 to D-232 were all used.
 
-D-310–D-319 were reserved for the release workflow and the sdist contents (WP11, D6); used: D-310.
+D-310–D-319 were reserved for the release workflow and the sdist contents (WP11, D6); used: D-310 and D-311.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1914,12 +1914,22 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** `test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs` and the property test `test_the_kappa_t_estimate_is_its_response_and_npt_step_counts` (pinned by `@example(npt_time=1000.0, damping=None, discard=50.0)`), tests/test_study_matrix.py
 - **Fix:** `_steps` adds (max(discard, NPT_DISCARD_DAMPINGS x damping) + npt_time) / dt per parent when `--npt-time` is given, as the driver's plan does.
 
-## D-310 — tests that read trajectories/ex fail in an unpacked sdist
-- **Found:** 2026-12-13, while working on WP11 (release workflow, sdist contents)
+## D-310 — tests, doctests and examples that read trajectories/ex fail in an unpacked sdist
+- **Found:** 2026-12-13, while working on WP11 (release workflow, sdist contents); never released
+- **Status:** fixed
+- **Where:** tests/conftest.py (`EX_FILES`, `ex_files`), tests/test_reference.py, tests/test_tutorial.py, README.md (quick start), docs/index.md, src/polyequil/reference.py (doctests of `reference_paths`, `reference_ensemble`), examples/check_equilibration.py (`DATA`)
+- **Symptom:** the sdist ships `tests/`, `examples/` and the README but not `trajectories/ex` (19 MB of HDF5). From the unpacked sdist the files that read the set gave 9 failures and 24 errors, 457 passed (measured in review): every user of the `ex_files` fixture or `EX_FILES` (AssertionError, `len(EX_FILES) == 3`), `test_tutorial.py::test_notebook_runs_and_prints_the_documented_numbers`, the README doctest (it globbed `trajectories/ex`), the doctests of `reference_paths` and `reference_ensemble`, and the checkout-only tests of test_reference.py. `examples/check_equilibration.py` hard-coded `trajectories/ex`, and the README said the replicas "ship in `trajectories/ex/`".
+- **Repro:** `uv build`, unpack `polyequil-0.1.0.tar.gz`, install it with pytest and hypothesis, run `pytest tests/test_reference.py README.md src/polyequil/reference.py` in it: `test_registry_checksums_equal_the_committed_files`, the README doctest and the two doctests fail (expected: the set is found through `POLYEQUIL_REFERENCE`, or the tests skip with a reason that names it).
+- **Impact:** a packager who runs the tests from the sdist; no package result. A checkout and CI were not affected. Created by this PR's include list; never in a released sdist.
+- **Regression test:** tests/test_packaging.py::test_regression_D310_an_sdist_finds_the_set_through_the_reference_search; property test tests/test_packaging.py::test_only_an_sdist_may_skip_and_a_checkout_must_hold_the_set (the sdist-without-set case pinned by `@example`); `cd.yml` runs the reference-set tests from the unpacked sdist.
+- **Fix:** conftest detects an unpacked sdist by its `PKG-INFO` and resolves the set through `reference_paths` (`POLYEQUIL_REFERENCE`, then the cache; never a download); only an sdist without the set skips, with a reason naming `POLYEQUIL_REFERENCE`, and every tree without `PKG-INFO` still asserts three files. A collection hook skips the three doctests that load the set in that case; the checkout-only tests are marked `checkout_only`; the tutorial test passes the found folder as `POLYEQUIL_REFERENCE`. The README, `docs/index.md` and the example load the set with `polyequil.reference`.
+
+## D-311 — a test file named after a root-level file on the pytest command line loses the shared fixtures
+- **Found:** 2026-12-13, while working on WP11 (running the D-310 tests); also on main
 - **Status:** open
-- **Where:** tests/conftest.py (`EX_FILES`, `ex_files`)
-- **Symptom:** the sdist ships `tests/` but not `trajectories/ex` (19 MB of HDF5), so every test that uses the `ex_files` fixture or `EX_FILES` fails with an AssertionError (`len(EX_FILES) == 3`) when the suite is run from the unpacked sdist, although `polyequil.reference` can download the same verified files into its cache.
-- **Repro:** `uv build`, unpack `polyequil-0.1.0.tar.gz`, run `pytest tests/test_reference.py -x` in it: `test_registry_checksums_equal_the_committed_files` fails (expected: the files are found through `polyequil.reference` or the tests are skipped with a reason that names the missing set).
-- **Impact:** a downstream packager who runs the tests from the sdist sees failures in test_ensemble, test_extrapolation, test_hdf5, test_reference, test_structure, test_trajectory, test_window and test_examples; no package result is affected, and a checkout and CI are not.
+- **Where:** tests/conftest.py and the doctest paths in `[tool.pytest.ini_options] testpaths` (README.md); how pytest attaches conftest fixtures when the arguments mix them
+- **Symptom:** `pytest tests/test_box.py README.md tests/test_trajectory.py` reports 6 passed and 4 errors, "fixture 'ex_files' not found" (also 'synthetic' for other files): a tests/ file given after README.md does not see tests/conftest.py. With README.md last, or alone with tests/ files after it, every test passes.
+- **Repro:** the command above on origin/main (6 passed, 4 errors; expected 10 passed).
+- **Impact:** hand-written pytest command lines only; the default run (`uv run pytest`, testpaths) and CI are not affected. No result is wrong.
 - **Regression test:** none yet
-- **Fix:** none yet. Suggested: resolve the files in conftest through `polyequil.reference.reference_paths` (checkout, then `POLYEQUIL_REFERENCE`, then the download cache), so a missing set downloads once or fails with the package's own message; the maintainer could instead ship `trajectories/ex` in the sdist.
+- **Fix:** none yet. Workaround: put README.md and src/ paths after the tests/ files.
