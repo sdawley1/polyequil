@@ -24,6 +24,7 @@ from hypothesis import HealthCheck, settings
 from polyequil._run import file_sha256
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
+from polyequil.errors import ValidationError
 from polyequil.io.atomistic import AtomisticTopology
 from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.melts import driver as melt_driver
@@ -31,6 +32,7 @@ from polyequil.melts import runset
 from polyequil.melts.cell.build_melt import write_data
 from polyequil.melts.history import temperature_label
 from polyequil.orientational_susceptibility import native
+from polyequil.reference import DEFAULT_SET, reference_paths
 from polyequil.topology import ChainTopology, linear_chains
 from polyequil.trajectory import WindowData
 
@@ -65,7 +67,56 @@ def _restore_package_logger():
 
 
 REPO = Path(__file__).resolve().parents[1]
-EX_FILES = tuple(sorted((REPO / "trajectories" / "ex").glob("*.h5")))
+# Only an unpacked sdist has PKG-INFO at its root; it ships no trajectories/ex.
+SDIST = (REPO / "PKG-INFO").is_file()
+SDIST_WITHOUT_SET = (
+    "unpacked sdist without trajectories/ex: set POLYEQUIL_REFERENCE to a copy "
+    "of the reference set kg_N20_k0"
+)
+
+
+def find_ex_files(root: Path) -> tuple[Path, ...]:
+    """The reference set kg_N20_k0: trajectories/ex of ``root``, or, in an
+    unpacked sdist, $POLYEQUIL_REFERENCE or the cache (never a download)."""
+    found = tuple(sorted((root / "trajectories" / "ex").glob("*.h5")))
+    if found or not (root / "PKG-INFO").is_file():
+        return found
+    try:
+        return reference_paths(DEFAULT_SET)
+    except ValidationError:  # not found anywhere; a corrupt copy still raises
+        return ()
+
+
+def require_ex_files(root: Path, files: tuple[Path, ...]) -> tuple[Path, ...]:
+    """Return the three files; an sdist without them skips, any other tree fails."""
+    if not files and (root / "PKG-INFO").is_file():
+        pytest.skip(SDIST_WITHOUT_SET)
+    assert len(files) == 3
+    return files
+
+
+EX_FILES = find_ex_files(REPO)
+# Tests that need the files at trajectories/ex of a source checkout.
+checkout_only = pytest.mark.skipif(SDIST, reason="needs a source checkout")
+# Doctests that load the reference set (the README quick start, polyequil.reference).
+SET_DOCTESTS = frozenset(
+    {
+        "README.md",
+        "polyequil.reference.reference_paths",
+        "polyequil.reference.reference_ensemble",
+    }
+)
+
+
+def _skip_set_doctests(items: list[pytest.Item]) -> None:
+    """In an unpacked sdist without the reference set, skip the doctests that
+    load it (D-310); in a checkout they run and fail if it is missing."""
+    if not SDIST or EX_FILES:
+        return
+    for item in items:
+        if isinstance(item, pytest.DoctestItem) and item.name in SET_DOCTESTS:
+            item.add_marker(pytest.mark.skip(reason=SDIST_WITHOUT_SET))
+
 
 # ----- the C++ compiler of the orient kernel (polyequil...native) -----
 NO_CXX = "no C++ compiler: set CXX or put c++, clang++ or g++ on PATH"
@@ -81,7 +132,7 @@ def need_cxx() -> None:
     pytest.skip(NO_CXX)
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def _skip_native_doctests(items: list[pytest.Item]) -> None:
     """Skip the doctests of native.py as need_cxx skips the tests (D-273).
 
     Under ``REQUIRE_CXX=1`` they are left to run, and fail, without a compiler.
@@ -94,11 +145,16 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.skip(reason=NO_CXX))
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Apply both doctest skips (the reference set, D-310; the C++ kernel, D-273)."""
+    _skip_set_doctests(items)
+    _skip_native_doctests(items)
+
+
 @pytest.fixture
 def ex_files() -> tuple[Path, ...]:
-    """The read-only reference trajectories in trajectories/ex/."""
-    assert len(EX_FILES) == 3
-    return EX_FILES
+    """The read-only reference trajectories (trajectories/ex/; D-310 in an sdist)."""
+    return require_ex_files(REPO, EX_FILES)
 
 
 def random_walk_frame(

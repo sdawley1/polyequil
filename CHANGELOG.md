@@ -10,6 +10,14 @@ version and date.
 
 ### Added
 
+- `.github/workflows/cd.yml`: on pull requests, by hand and on a pushed tag
+  `v*`, builds the sdist and wheel, runs `twine check --strict`, compares
+  both with the tracked files they should hold, installs the wheel in a
+  clean Python 3.11 venv and runs `import polyequil` and every console
+  script's `--help`, runs the reference-set tests from the unpacked sdist,
+  and keeps both files as a run artifact; on a tag it first checks that the
+  tag matches the version. It publishes nothing; how to turn on TestPyPI and
+  how to tag a release are in `docs/dev/style.md` §6 (WP11, #63).
 - `polyequil.orientational_susceptibility.native` (`build_kernel`,
   `load_kernel`, `OrientKernel.segment_forces`, `default_compiler`): the
   per-segment arithmetic of `fix orient/field` moves into
@@ -574,6 +582,15 @@ version and date.
   the pooled kappa_T is documented in `kappa_T_from_response`, and
   `docs/design.md` section 7.4 lists the known limitations the review left
   open (WP15, #71).
+- The sdist ships only `src/polyequil`, `tests`, `docs`, `examples`,
+  `README.md`, `CHANGELOG.md`, `LICENSE` and `pyproject.toml`: 1.2 MB instead
+  of 20.7 MB, without `trajectories/ex`, `uv.lock`, `DEFECTS.md` or the agent
+  and CI files. The wheel is unchanged. From an unpacked sdist the tests
+  find the reference set through `POLYEQUIL_REFERENCE` (or the cache) and
+  skip with that reason without it; in a checkout they still require
+  `trajectories/ex`. The README quick start, `docs/index.md` and
+  `examples/check_equilibration.py` load the set with `polyequil.reference`
+  instead of a relative `trajectories/ex` (WP11, #63).
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
   `until=`, the exclusive end of its window, and `driver.analyse` takes
   `glassy_window=` (WP7, #59).

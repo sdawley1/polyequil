@@ -18,6 +18,8 @@ D-270–D-279 were reserved for the C++ orient kernel and its ctypes binding (WP
 
 D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
+D-310–D-319 were reserved for the release workflow and the sdist contents (WP11, D6); used: D-310 and D-311.
+
 D-341–D-349 were reserved for the Stage 2 science tests and fixes (WP15, `wp15-science-tests`); used: D-341–D-344.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
@@ -2040,6 +2042,25 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** tests/test_logging.py::test_regression_D292_a_command_does_not_hide_later_tests_records (runs the two halves of the repro, in order, in a fresh pytest session with `--log-cli-level=DEBUG`)
 - **Fix:** an autouse fixture in tests/conftest.py saves the level, handlers and propagate flag of the `polyequil` logger before every test and restores them after; the manual restores in the logging tests are gone.
 
+## D-310 — tests, doctests and examples that read trajectories/ex fail in an unpacked sdist
+- **Found:** 2026-12-13, while working on WP11 (release workflow, sdist contents); never released
+- **Status:** fixed
+- **Where:** tests/conftest.py (`EX_FILES`, `ex_files`), tests/test_reference.py, tests/test_tutorial.py, README.md (quick start), docs/index.md, src/polyequil/reference.py (doctests of `reference_paths`, `reference_ensemble`), examples/check_equilibration.py (`DATA`)
+- **Symptom:** the sdist ships `tests/`, `examples/` and the README but not `trajectories/ex` (19 MB of HDF5). From the unpacked sdist the files that read the set gave 9 failures and 24 errors, 457 passed (measured in review): every user of the `ex_files` fixture or `EX_FILES` (AssertionError, `len(EX_FILES) == 3`), `test_tutorial.py::test_notebook_runs_and_prints_the_documented_numbers`, the README doctest (it globbed `trajectories/ex`), the doctests of `reference_paths` and `reference_ensemble`, and the checkout-only tests of test_reference.py. `examples/check_equilibration.py` hard-coded `trajectories/ex`, and the README said the replicas "ship in `trajectories/ex/`".
+- **Repro:** `uv build`, unpack `polyequil-0.1.0.tar.gz`, install it with pytest and hypothesis, run `pytest tests/test_reference.py README.md src/polyequil/reference.py` in it: `test_registry_checksums_equal_the_committed_files`, the README doctest and the two doctests fail (expected: the set is found through `POLYEQUIL_REFERENCE`, or the tests skip with a reason that names it).
+- **Impact:** a packager who runs the tests from the sdist; no package result. A checkout and CI were not affected. Created by this PR's include list; never in a released sdist.
+- **Regression test:** tests/test_packaging.py::test_regression_D310_an_sdist_finds_the_set_through_the_reference_search; property test tests/test_packaging.py::test_only_an_sdist_may_skip_and_a_checkout_must_hold_the_set (the sdist-without-set case pinned by `@example`); `cd.yml` runs the reference-set tests from the unpacked sdist.
+- **Fix:** conftest detects an unpacked sdist by its `PKG-INFO` and resolves the set through `reference_paths` (`POLYEQUIL_REFERENCE`, then the cache; never a download); only an sdist without the set skips, with a reason naming `POLYEQUIL_REFERENCE`, and every tree without `PKG-INFO` still asserts three files. A collection hook skips the three doctests that load the set in that case; the checkout-only tests are marked `checkout_only`; the tutorial test passes the found folder as `POLYEQUIL_REFERENCE`. The README, `docs/index.md` and the example load the set with `polyequil.reference`.
+
+## D-311 — a tests/ file given after README.md on the pytest command line loses the shared fixtures
+- **Found:** 2026-12-13, while working on WP11 (running the D-310 tests); also on main
+- **Status:** open
+- **Where:** tests/conftest.py and the doctest paths in `[tool.pytest.ini_options] testpaths` (README.md); how pytest attaches conftest fixtures when the arguments mix them
+- **Symptom:** `pytest tests/test_box.py README.md tests/test_trajectory.py` reports 6 passed and 4 errors, "fixture 'ex_files' not found" (also 'synthetic' for other files): a tests/ file given after README.md does not see tests/conftest.py. With README.md last, or alone with tests/ files after it, every test passes.
+- **Repro:** the command above on origin/main (6 passed, 4 errors; expected 10 passed).
+- **Impact:** hand-written pytest command lines only; the default run (`uv run pytest`, testpaths) and CI are not affected. No result is wrong.
+- **Regression test:** none yet
+- **Fix:** none yet. Workaround: put README.md and src/ paths after the tests/ files.
 ## D-341 — the standard error of the centred S_Q(0) is low by sqrt((M - 2) / (M - 1)), and zero at M = 2
 - **Found:** 2026-12-13, Stage 2 science review (C1), confirmed while working on WP15
 - **Status:** fixed
@@ -2079,4 +2100,3 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** documentation only: two formulas rendered wrong in the design document.
 - **Regression test:** tests/test_docs.py::test_regression_D344_docs_have_no_control_characters (every docs/**/*.md, read as bytes so a carriage return is seen; failed on the tab at design.md line 249 before the fix)
 - **Fix:** both formulas restored; the test refuses any C0 control character or DEL other than the newline in the Markdown docs.
-
