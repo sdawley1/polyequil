@@ -35,36 +35,46 @@ mean kinetic temperature of the runs is compared with the production's: a
 difference of more than 2 % (conventions.RESPONSE_TEMPERATURE_TOLERANCE) is
 printed and recorded, and no number is changed for it.
 
-Glassy and relaxed kappa_T (docs/design.md section 3, item 3; prototype). The
-same fit is made over two windows of the same logs: an early one,
---glassy-window (default 10 to 50 tau after the density step, a provisional
-pilot default), where the branches of one frame still share its structure,
-gives the glassy kappa_T; the late one (t >= --discard) gives the value
-reported as before, under the same keys. The late value is called relaxed
-(relaxed_status "relaxed") only if it agrees with the glassy one and its two
-halves agree, each by a paired t over parents at the level of the age test;
-otherwise relaxed_status says "not_relaxed: " and which test failed, and the
-command warns that the pooled value is a late-window value, not the relaxed
-response. Above T_g the two agree, which also checks that the runs are long
-enough; a relaxation slower than the whole run is not detected. A run that
-ends before the early window gives a glassy record "not_measured" with the
-reason. Both values are reported, each labelled; which one enters X_rho
-below T_g is the user's choice and must be named. --glassy-window is an
-analysis option: it changes no run and is not recorded in options.json.
+Glassy and late-window kappa_T (docs/design.md section 3, item 3;
+prototype). The same fit is made over two windows of the same logs: an early
+one, --glassy-window T0 T1 (rows with T0 <= t < T1 after the density step;
+default 10 to 50 tau, a [PILOT] default), where the branches of one frame
+still share its structure, gives the glassy kappa_T; the late one
+(t >= --discard) gives the value reported as before, under the same keys. A
+relaxation between them is detected (relaxation_status "relaxation_detected:
+...", with a WARNING that the pooled value is a late-window value) if the
+two windows, or the late window's two halves, differ by a paired t over
+parents at the level of the age test. Otherwise the status is
+"no_relaxation_detected", which is not evidence that the melt relaxed: a
+glass whose relaxation is much slower than the run sits on its plateau in
+both windows and reads the same, and detectable_relative_difference says
+how large a glassy/late difference the test could have seen. With fewer than
+4 parents, or windows that overlap (T1 > --discard), the status is
+"not_tested: ..."; an early window that starts inside the late one is
+refused. A run that ends before the early window gives a glassy record
+"not_measured" with the reason. Both values are reported, each labelled;
+which one enters X_rho below T_g is the user's choice and must be named.
+--glassy-window is an analysis option: it changes no run, is not recorded in
+options.json, and the window used is in kappa_T.json (glassy.window_tau).
 
 NPT cross-check (prototype, opt-in). With --npt-time TAU, each parent's frame
 at the last age also runs npt.in: constant pressure (fix nph, Nose-Hoover/MTK
 with damping time --npt-damping, default 10 tau as stage.in, and the
 production's Langevin thermostat), at the mean pressure of that parent's own
-eps = 0 response run, for max(--discard, 5 x --npt-damping) + TAU. kappa_T =
-<dV^2> / (T <V>) of each run, with the finite-run bias of the variance
-corrected (fluctuation.kappa_T_from_volume), is compared with the response
-values of the same parents by a paired t. It is a cross-check only: it never
-changes a reported kappa_T; a disagreement, or a run too short for its
-volume's correlation time, is printed as a WARNING. The NPT runs are in
-OUT/rep<NNN>/age<step>/npt/; --npt-time and --npt-damping are recorded once
-NPT runs are asked for, and NPT runs may be added to a folder made without
-them.
+eps = 0 response run, for max(--discard, 5 x --npt-damping) + TAU; a TAU that
+keeps fewer than 10 log rows is refused. kappa_T = <dV^2> / (T <V>) of each
+run, with the finite-run bias of the variance corrected and its own standard
+error (fluctuation.kappa_T_from_volume), is compared with the response
+values of the same parents by a paired t: the verdict is "consistent",
+"inconsistent" or, below 4 parents, "inconclusive", with the ratio, its
+error and the smallest difference the test could see. It is a cross-check
+only: it never changes a reported kappa_T; a disagreement, a large
+finite-run bias or an unreadable NPT log is printed as a WARNING. The NPT
+runs of one --npt-time and --npt-damping are in
+OUT/rep<NNN>/age<step>/npt_t<TAU>_p<damping>/, with the pressure each was
+started at (target_pressure.txt), so other NPT options make other runs and
+leave the response runs alone. A re-run without --npt-time names the NPT
+runs it does not report.
 
 Ages. A melt that is still relaxing is measured in the state S(k) is taken
 from, as Hopkins, Stillinger and Torquato (Phys. Rev. E 86, 021505, 2012)
@@ -107,17 +117,19 @@ runs' mean kinetic temperature with the production's (temperature_check),
 and per parent and age the checks: densities, mean pressures and kinetic
 temperatures with their offsets from the
 production's temperature, the pressure drift (second half minus first half
-of the kept rows) and the two-point kappa_T at each strain, which must agree
-with the fit; and glassy, relaxed_status, window_t, drift_t,
-glassy_minus_relaxed and npt (see above). kappa_T.json is strict JSON, schema
-3 (KAPPA_T_SCHEMA; 3 only adds keys to 2): a t
-of an age against the last that is infinite (a nonzero difference that is
-the same in every parent to rounding) is written as null, with
+of the kept rows, and the means of the two halves, pressure_halves), the
+mean pressure over the glassy window (pressure_glassy) and the two-point
+kappa_T at each strain, which must agree with the fit; and glassy,
+relaxation_status, relaxation_test, window_t, window_t_per_age, drift_t,
+detectable_relative_difference, glassy_minus_late and npt (see above).
+kappa_T.json is strict JSON, schema 3 (KAPPA_T_SCHEMA; 3 only adds keys to
+2): a t of an age against the last that is infinite (a nonzero difference
+that is the same in every parent to rounding) is written as null, with
 t_against_last_age_status saying "+inf: ..." or "-inf: ..." beside it; a
 null t is never agreement of the ages (ages_consistent is then false), so
-read its status; window_t, drift_t and the t of the NPT check are written the
-same way. A kappa_T.json of before (no schema) wrote the token Infinity
-there.
+read its status; window_t, window_t_per_age, drift_t and the t of the NPT
+check are written the same way. A kappa_T.json of before (no schema) wrote
+the token Infinity there.
 Re-running skips finished runs and repeats the analysis. A set keeps the
 options of its first invocation: OUT/options.json, written before the first
 run with the model and the temperature, and other options, another model or
@@ -184,11 +196,13 @@ from polyequil._run import (
 )
 from polyequil.conventions import (
     KAPPA_T_FLUCTUATION,
+    KAPPA_T_FLUCTUATION_CHECK,
+    KAPPA_T_GLASSY,
     KAPPA_T_GLASSY_START,
     KAPPA_T_GLASSY_STOP,
     KAPPA_T_POOLING,
+    KAPPA_T_RELAXATION_TEST,
     KAPPA_T_RESPONSE,
-    KAPPA_T_WINDOWS,
 )
 from polyequil.errors import FormatError, ValidationError
 from polyequil.io.lammps import read_data, read_log
@@ -255,18 +269,17 @@ NPT_VARIABLES: tuple[str, ...] = (
 # The thermo columns of an NPT run's log it reads: read_log lower-cases the
 # header LAMMPS writes, and the keyword vol is headed "Volume" (D-226).
 NPT_THERMO_COLUMNS: tuple[str, ...] = ("time", "temp", "press", "volume")
-NPT_DAMPING: float = 10.0  # tau, stage.in's pdamp (provisional)
-NPT_DISCARD_DAMPINGS: float = 5.0  # an NPT run drops max(discard, this x pdamp)
+NPT_DAMPING: float = 10.0  # tau, stage.in's pdamp [PILOT]
+NPT_DISCARD_DAMPINGS: float = 5.0  # NPT drops max(discard, this x pdamp) [PILOT]
 # The strain index in an NPT run's seed key: no strain index reaches it.
 NPT_SEED_INDEX: int = 2**31
-# Options of the NPT runs, recorded in options.json once runs are asked for,
-# and what an options.json without them stands for: no NPT runs. They are not
-# among RECORDED_OPTIONS, so that NPT runs may be added to a set's folder
-# later (the response runs do not depend on them).
-NPT_OPTIONS_ADDED_LATER: dict[str, float] = {
-    "npt_time": 0.0,
-    "npt_damping": NPT_DAMPING,
-}
+# In an NPT run's folder: the pressure it was started at, so that the record
+# states that and not a value recomputed from a response log redone since.
+TARGET_PRESSURE = "target_pressure.txt"
+# The checks' keys kappa_T_windows takes, in its order after the strains.
+WINDOW_KEYS: tuple[str, ...] = (
+    "density", "pressure_glassy", "pressure", "pressure_halves",
+)  # fmt: skip
 SEED_SCHEME = (
     "numpy SeedSequence(root_seed, spawn_key=(replica number, step, strain "
     f"index)); an NPT run's strain index is NPT_SEED_INDEX = {NPT_SEED_INDEX}, "
@@ -481,9 +494,29 @@ def run_directory(out: Path, replica: str, step: int, strain: float) -> Path:
     return out / replica / f"age{step}" / f"eps{strain:+g}"
 
 
-def npt_directory(out: Path, replica: str, step: int) -> Path:
-    """Return the directory of one parent's NPT run under the output directory."""
-    return out / replica / f"age{step}" / "npt"
+def npt_directory(
+    out: Path, replica: str, step: int, npt_time: float, npt_damping: float
+) -> Path:
+    """Return the directory of one parent's NPT run under the output directory.
+
+    Named by the run's options (D-229), so that NPT runs of other options are
+    other runs and are never taken for these: ``npt_t<time>_p<damping>``,
+    each written with ``repr``, which tells every two floats apart.
+
+    Examples
+    --------
+    >>> from polyequil.isothermal_compressibility.driver import npt_directory
+    >>> npt_directory(Path("out"), "rep000", 1000, 2000.0, 10.0).as_posix()
+    'out/rep000/age1000/npt_t2000_p10'
+    """
+    name = f"npt_t{_number(npt_time)}_p{_number(npt_damping)}"
+    return out / replica / f"age{step}" / name
+
+
+def _number(value: float) -> str:
+    """Return a float as a folder name takes it: repr, without a trailing .0."""
+    text = repr(float(value))
+    return text[:-2] if text.endswith(".0") else text
 
 
 def analyse(
@@ -619,22 +652,18 @@ def _fit_runs(
                     "density), so kappa_T is not defined"
                 )
             two_point.append(1.0 / modulus)
+    halves = [mean["halves"] for mean in means]
     record = {
         "density": density,
         "pressure": pressure,
         "temperature": [mean["temperature"] for mean in means],
-        "pressure_drift": [second - first for first, second in _halves(means)],
+        "pressure_drift": [second - first for first, second in halves],
         "two_point_kappa_t": two_point,
-        "pressure_halves": _halves(means),
+        "pressure_halves": halves,
     }
     if glassy_window is not None:
         record["pressure_glassy"] = [mean["glassy"] for mean in means]
     return record
-
-
-def _halves(means: list[dict[str, Any]]) -> list[list[float]]:
-    """Return the mean pressure of each half of every run's kept rows."""
-    return [mean["halves"] for mean in means]
 
 
 def _thermo(run: Path, columns: Sequence[str]) -> dict[str, Any]:
@@ -669,7 +698,7 @@ def _run_means(
     means["halves"] = [float(kept[:half].mean()), float(kept[half:].mean())]
     if glassy_window is not None:
         start, stop = glassy_window
-        rows = np.count_nonzero((time >= start) & (time <= stop))
+        rows = np.count_nonzero((time >= start) & (time < stop))
         means["glassy"] = (
             run_average(time, press, discard=start, until=stop) if rows >= 2 else None
         )
@@ -744,10 +773,11 @@ def _add_check_options(ap: argparse.ArgumentParser) -> None:
     """Add the options of the glassy window and the NPT cross-check."""
     ap.add_argument(
         "--glassy-window", nargs=2, type=float, metavar=("T0", "T1"),
-        default=[KAPPA_T_GLASSY_START, KAPPA_T_GLASSY_STOP],
-        help="early window of the logs, tau after the density step, whose fit "
-        "is the glassy kappa_T; an analysis option, not recorded (default: "
-        f"{KAPPA_T_GLASSY_START:g} {KAPPA_T_GLASSY_STOP:g}, provisional)",
+        help="early window [T0, T1) of the logs, tau after the density step, "
+        "whose fit is the glassy kappa_T; T0 must be below --discard. Not in "
+        "options.json, so another window re-analyses the same runs; recorded "
+        "in kappa_T.json as glassy.window_tau (default: "
+        f"{KAPPA_T_GLASSY_START:g} {KAPPA_T_GLASSY_STOP:g}, a pilot default)",
     )  # fmt: skip
     ap.add_argument(
         "--npt-time", type=float, default=0.0,
@@ -756,8 +786,9 @@ def _add_check_options(ap: argparse.ArgumentParser) -> None:
         "0, none)",
     )  # fmt: skip
     ap.add_argument(
-        "--npt-damping", type=float, default=NPT_DAMPING,
-        help=f"damping time of the barostat, tau (default: {NPT_DAMPING:g})",
+        "--npt-damping", type=float,
+        help="damping time of the barostat, tau; used only with --npt-time "
+        f"(default: {NPT_DAMPING:g}, a pilot default)",
     )  # fmt: skip
 
 
@@ -779,15 +810,45 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         ap.error(f"--jobs must be at least 1, got {a.jobs}")
     if a.out is not None and len(a.sets) > 1:
         ap.error("--out names one directory; give one set, or leave it out")
-    start, stop = a.glassy_window
-    if not (math.isfinite(stop) and 0.0 <= start < stop):  # also refuses NaN
-        ap.error(
-            f"--glassy-window needs 0 <= T0 < T1, both finite, got {a.glassy_window}"
-        )
+    _check_window_and_npt(ap, a)
+
+
+def _check_window_and_npt(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    """Stop with a usage error for a glassy window or NPT options that cannot be run.
+
+    The default window is not refused for starting inside a short late
+    window: it is then reported as overlapping, or as not measured (D-231).
+    """
+    if a.glassy_window is not None:
+        error = _window_error(a.glassy_window, a.discard)
+        if error is not None:
+            ap.error(error)
     if not (math.isfinite(a.npt_time) and a.npt_time >= 0.0):
         ap.error(f"--npt-time must be finite and at least 0, got {a.npt_time}")
+    if a.npt_damping is None:
+        return
+    if not a.npt_time:
+        print("--npt-damping is ignored without --npt-time", file=sys.stderr)
     if not (math.isfinite(a.npt_damping) and a.npt_damping > 0.0):
         ap.error(f"--npt-damping must be positive and finite, got {a.npt_damping}")
+
+
+def _window_error(window: Sequence[float], discard: float) -> str | None:
+    """Return why a glassy window cannot be used with this discard, or None (D-231)."""
+    start, stop = window
+    if not (math.isfinite(stop) and 0.0 <= start < stop):  # also refuses NaN
+        return f"--glassy-window needs 0 <= T0 < T1, both finite, got {list(window)}"
+    if start >= discard:
+        return (
+            f"--glassy-window starts at {start:g} tau, inside the late window "
+            f"(t >= --discard = {discard:g}): it would test a window against itself"
+        )
+    return None
+
+
+def _windows_overlap(window: Sequence[float], discard: float) -> bool:
+    """Return whether the glassy window [T0, T1) reaches into t >= discard (D-231)."""
+    return bool(window[1] > discard)
 
 
 def _productions(a: argparse.Namespace, set_dir: Path) -> list[runset.Production]:
@@ -843,14 +904,18 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
         "root_seed": a.root_seed,
     }  # fmt: skip
     out = runset.output_directory(set_dir / "kappa_T", first)
-    npt_discard = max(a.discard, NPT_DISCARD_DAMPINGS * a.npt_damping)
+    damping = NPT_DAMPING if a.npt_damping is None else a.npt_damping
+    npt_discard = max(a.discard, NPT_DISCARD_DAMPINGS * damping)
+    _check_npt_rows(a.npt_time, timestep)
     return {
         "out": (a.out or out).resolve(),
         "lammps": a.lammps,
-        "glassy_window": list(a.glassy_window),
+        "glassy_window": list(
+            a.glassy_window or (KAPPA_T_GLASSY_START, KAPPA_T_GLASSY_STOP)
+        ),
         "npt": {
             "npt_time": a.npt_time,
-            "npt_damping": a.npt_damping,
+            "npt_damping": damping,
             "discard": npt_discard,
             "nsteps": round((npt_discard + a.npt_time) / timestep),
         },
@@ -869,6 +934,19 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
         "nsteps": round((a.discard + run_time) / timestep),
         "options": options,
     }
+
+
+def _check_npt_rows(npt_time: float, timestep: float) -> None:
+    """Refuse an --npt-time whose kept rows are fewer than the blocks (D-229)."""
+    if not npt_time:
+        return
+    rows = math.floor(npt_time / (THERMO_EVERY * timestep) + 1e-9) + 1
+    if rows < NPT_BLOCKS:
+        raise ValidationError(
+            f"--npt-time {npt_time:g} keeps {rows} logged volumes (one every "
+            f"{THERMO_EVERY} steps of {timestep:g} tau); the variance's error "
+            f"needs {NPT_BLOCKS} blocks: give a longer --npt-time"
+        )
 
 
 def _record_options(plan: dict[str, Any]) -> None:
@@ -902,37 +980,6 @@ def _record_options(plan: dict[str, Any]) -> None:
                 "use another --out"
             )
     record_options(path, options)
-    _record_npt_options(path, plan["npt"])
-
-
-def _record_npt_options(path: Path, npt: dict[str, float]) -> None:
-    """Record the NPT options in options.json, or refuse other ones.
-
-    Compared only when this invocation asks for NPT runs and the record has
-    them (``NPT_OPTIONS_ADDED_LATER``: a record without them, or with
-    npt_time 0, made none), so that NPT runs may be added to a folder made
-    without them; an invocation without --npt-time records nothing.
-    """
-    if not npt["npt_time"]:
-        return
-    recorded = read_json(path)
-    if recorded is None:
-        raise ValidationError(
-            f"{path} is not a readable JSON object; use another --out"
-        )
-    present = {name: npt[name] for name in NPT_OPTIONS_ADDED_LATER}
-    old = NPT_OPTIONS_ADDED_LATER | {
-        name: recorded[name] for name in NPT_OPTIONS_ADDED_LATER if name in recorded
-    }
-    if not old["npt_time"]:
-        write_json(path, recorded | present)
-        return
-    changed = {k: (v, present[k]) for k, v in old.items() if v != present[k]}
-    if changed:
-        raise ValidationError(
-            f"{path} was made with other NPT options (recorded, now): {changed}; "
-            "use another --out"
-        )
 
 
 def _legacy_options(path: Path) -> dict[str, Any] | None:
@@ -999,8 +1046,9 @@ def _npt_commands(plan: dict[str, Any]) -> list[tuple[Path, list[str]]]:
     """Return (directory, LAMMPS command) of every NPT run that is not finished.
 
     One run per parent, from its frame at the last age, at the mean pressure
-    of its eps = 0 response run there (:func:`_target_pressure`); none
-    unless --npt-time is positive.
+    of its eps = 0 response run there (:func:`_response_pressure`), written
+    to ``TARGET_PRESSURE`` in the run's folder; none unless --npt-time is
+    positive.
     """
     npt, options = plan["npt"], plan["options"]
     if not npt["npt_time"]:
@@ -1009,10 +1057,13 @@ def _npt_commands(plan: dict[str, Any]) -> list[tuple[Path, list[str]]]:
     todo = []
     pairs = zip(plan["productions"], plan["forcefield"], strict=True)
     for production, forcefield in pairs:
-        run = npt_directory(plan["out"], production.replica.name, step)
+        run = _npt_run(plan, production.replica.name)
         if _finished(run):
             continue
         datafile, dumpfile = _start_files(production)
+        target = _response_pressure(plan, production.replica.name)
+        run.mkdir(parents=True, exist_ok=True)
+        (run / TARGET_PRESSURE).write_text(f"{target!r}\n")
         values = {
             "datafile": datafile, "dumpfile": dumpfile, "step": step,
             "lseed": langevin_seed(
@@ -1023,7 +1074,7 @@ def _npt_commands(plan: dict[str, Any]) -> list[tuple[Path, list[str]]]:
             "thermoevery": THERMO_EVERY,
             "temp": repr(production.temperature),
             "tdamp": repr(production.damping),
-            "press": repr(_target_pressure(plan, production.replica.name)),
+            "press": repr(target),
             "pdamp": repr(npt["npt_damping"]),
         }  # fmt: skip
         assert tuple(values) == NPT_VARIABLES, "one value per variable"
@@ -1033,7 +1084,15 @@ def _npt_commands(plan: dict[str, Any]) -> list[tuple[Path, list[str]]]:
     return todo
 
 
-def _target_pressure(plan: dict[str, Any], replica: str) -> float:
+def _npt_run(plan: dict[str, Any], replica: str) -> Path:
+    """Return the folder of a parent's NPT run under this plan's options."""
+    npt = plan["npt"]
+    return npt_directory(
+        plan["out"], replica, plan["steps"][-1], npt["npt_time"], npt["npt_damping"]
+    )
+
+
+def _response_pressure(plan: dict[str, Any], replica: str) -> float:
     """Return the mean pressure of a parent's eps = 0 response run at the last age.
 
     The same mean as the check's ``pressure`` (``options.discard``).
@@ -1083,6 +1142,7 @@ def _run_set(
     )
     if not _run_all(set_dir, todo, jobs):
         return False
+    _note_npt_left_out(plan)
     try:
         if plan["npt"]["npt_time"] and not _run_npt(
             set_dir, plan, _npt_commands(plan), jobs
@@ -1093,6 +1153,21 @@ def _run_set(
         print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
         return False
     return True
+
+
+def _note_npt_left_out(plan: dict[str, Any]) -> None:
+    """Print a note if finished NPT runs are left out of this analysis."""
+    if plan["npt"]["npt_time"]:
+        return
+    found = sorted(
+        {p.name for p in plan["out"].glob("rep*/age*/npt_*") if _finished(p)}
+    )
+    if found:
+        print(
+            f"NOTE: NPT runs ({', '.join(found)}) are not analysed without "
+            "--npt-time: the record holds no cross-check",
+            flush=True,
+        )
 
 
 def _run_all(set_dir: Path, todo: list[tuple[Path, list[str]]], jobs: int) -> bool:
@@ -1147,14 +1222,11 @@ def _report(plan: dict[str, Any]) -> None:
         "steps": plan["steps"],
         "kappa_t_by_parent_and_age": result.per_parent.tolist(),
         "per_age": _per_age(result),
-        "pooled": {
-            "kappa_t": float(result.pooled.value),
-            "standard_error": float(result.pooled.error),
-        },
+        "pooled": _pooled(result),
         "ages_consistent": result.consistent,
         "age_significance": AGE_SIGNIFICANCE,
         "temperature_check": _check_temperatures(checks, plan["temperature"]),
-        **_glassy_record(windows, plan["glassy_window"]),
+        **_glassy_record(windows, plan["glassy_window"], options["discard"]),
         "npt": _npt_record(plan, result, windows),
         "checks": checks,
     }
@@ -1172,73 +1244,88 @@ def _windows(
     short = [c for c in checks if None in c["pressure_glassy"]]
     if short:
         return (
-            f"fewer than two log rows in [{window[0]:g}, {window[1]:g}] tau after the "
+            f"fewer than two log rows in [{window[0]:g}, {window[1]:g}) tau after the "
             f"density step in {len(short)} of {len(checks)} parents and ages (e.g. "
             f"{short[0]['replica']} at step {short[0]['step']}); the runs are "
             "shorter, or the window is narrower than the logging interval"
         )
-    parents = len({check["replica"] for check in checks})
-    shape = (parents, len(checks) // parents, len(strains))
-
-    def stacked(key: str) -> NDArray[np.float64]:
-        values = np.array([check[key] for check in checks], dtype=np.float64)
-        return values.reshape(shape + values.shape[2:])
-
     try:
         return kappa_T_windows(
             strains,
-            stacked("density"),
-            stacked("pressure_glassy"),
-            stacked("pressure"),
-            stacked("pressure_halves"),
+            *(_stacked(checks, strains, key) for key in WINDOW_KEYS),
         )
     except ValidationError as exc:
         return f"the fit over the glassy window failed: {exc}"
 
 
+def _stacked(
+    checks: list[dict[str, Any]], strains: Sequence[float], key: str
+) -> NDArray[np.float64]:
+    """Return one key of the checks as an array (parents, ages, strains, ...)."""
+    parents = len({check["replica"] for check in checks})
+    values = np.array([check[key] for check in checks], dtype=np.float64)
+    shape = (parents, len(checks) // parents, len(strains))
+    return values.reshape(shape + values.shape[2:])
+
+
 def _glassy_record(
-    windows: WindowedCompressibility | str, window: Sequence[float]
+    windows: WindowedCompressibility | str, window: Sequence[float], discard: float
 ) -> dict[str, Any]:
     """Return the glassy window's keys of kappa_T.json (schema 3).
 
     An infinite t is null with its sign and reason in its ``_status`` key
-    (D-084), as ``t_against_last_age``.
+    (D-084), as ``t_against_last_age``. Windows that overlap are not tested
+    (D-231), though the glassy value is reported.
     """
-    base = {
-        "window_tau": list(window),
-        "definition": KAPPA_T_WINDOWS,
-        "provisional": True,
-    }
+    base = {"window_tau": list(window), "definition": KAPPA_T_GLASSY, "pilot": True}
     if isinstance(windows, str):
         return {
             "glassy": {"status": "not_measured", "reason": windows, **base},
-            "relaxed_status": "not_tested: the glassy window was not measured",
+            "relaxation_status": "not_tested: the glassy window was not measured",
+            "relaxation_test": KAPPA_T_RELAXATION_TEST,
             "window_t": None, "window_t_status": "not_tested",
+            "window_t_per_age": None, "window_t_per_age_status": "not_tested",
             "drift_t": None, "drift_t_status": "not_tested",
-            "glassy_minus_relaxed": None,
+            "detectable_relative_difference": None, "glassy_minus_late": None,
         }  # fmt: skip
     glassy = windows.glassy
+    status = windows.relaxation_status
+    if _windows_overlap(window, discard):
+        status = (
+            f"not_tested: the windows overlap (the glassy window ends at "
+            f"{window[1]:g} tau, after the discard, {discard:g} tau)"
+        )
     window_t, window_status = finite_or_null(windows.window_t, WINDOW_T_INFINITE)
     drift_t, drift_status = finite_or_null(windows.drift_t, DRIFT_T_INFINITE)
+    per_age = [finite_or_null(t, WINDOW_T_INFINITE) for t in windows.window_t_per_age]
     return {
         "glassy": {
             "status": "measured", **base,
             "kappa_t_by_parent_and_age": glassy.per_parent.tolist(),
             "per_age": _per_age(glassy),
-            "pooled": {
-                "kappa_t": float(glassy.pooled.value),
-                "standard_error": float(glassy.pooled.error),
-            },
+            "pooled": _pooled(glassy),
             "ages_consistent": glassy.consistent,
         },
-        "relaxed_status": windows.relaxed_status,
+        "relaxation_status": status,
+        "relaxation_test": KAPPA_T_RELAXATION_TEST,
         "window_t": window_t, "window_t_status": window_status,
+        "window_t_per_age": [value for value, _ in per_age],
+        "window_t_per_age_status": [why for _, why in per_age],
         "drift_t": drift_t, "drift_t_status": drift_status,
-        "glassy_minus_relaxed": {
+        "detectable_relative_difference": windows.detectable,
+        "glassy_minus_late": {
             "value": float(windows.difference.value),
             "standard_error": float(windows.difference.error),
         },
     }  # fmt: skip
+
+
+def _pooled(result: PooledCompressibility) -> dict[str, float]:
+    """Return a pooled kappa_T and its standard error as JSON."""
+    return {
+        "kappa_t": float(result.pooled.value),
+        "standard_error": float(result.pooled.error),
+    }
 
 
 def _npt_record(
@@ -1258,8 +1345,8 @@ def _npt_record(
         return {"status": "not_requested"}
     names = [production.replica.name for production in plan["productions"]]
     head = {
-        "definition": KAPPA_T_FLUCTUATION, "provisional": True,
-        "npt_time": npt["npt_time"], "npt_damping": npt["npt_damping"],
+        "definition": KAPPA_T_FLUCTUATION, "check": KAPPA_T_FLUCTUATION_CHECK,
+        "pilot": True, "npt_time": npt["npt_time"], "npt_damping": npt["npt_damping"],
         "discard": npt["discard"], "step": plan["steps"][-1],
         "age_tau": plan["steps"][-1] * plan["options"]["dt"],
         "blocks": NPT_BLOCKS, "max_correction": NPT_MAX_CORRECTION,
@@ -1269,7 +1356,7 @@ def _npt_record(
     except (ValidationError, FormatError) as exc:
         return {"status": "failed", "reason": str(exc), **head}
     kappa = [parent["kappa_t"] for parent in parents]
-    relaxed = compare_with_response(kappa, result.per_parent[:, -1])
+    late = compare_with_response(kappa, result.per_parent[:, -1])
     glassy = (
         {"status": "not_measured"}
         if isinstance(windows, str)
@@ -1281,34 +1368,53 @@ def _npt_record(
         "status": "measured", **head,
         "per_parent": parents,
         "pooled": {
-            "kappa_t": float(relaxed.fluctuation.value),
-            "standard_error": float(relaxed.fluctuation.error),
+            "kappa_t": float(late.fluctuation.value),
+            "standard_error": float(late.fluctuation.error),
         },
-        "all_resolved": all(parent["resolved"] for parent in parents),
-        "against_relaxed": _check_record(relaxed),
+        "all_bias_small": all(parent["bias_small"] for parent in parents),
+        "against_late": _check_record(late),
         "against_glassy": glassy,
     }  # fmt: skip
 
 
 def _npt_parent(plan: dict[str, Any], replica: str) -> dict[str, Any]:
-    """Return one parent's NPT kappa_T and the checks of its run."""
-    run = npt_directory(plan["out"], replica, plan["steps"][-1])
+    """Return one parent's NPT kappa_T and the checks of its run.
+
+    The means are over t >= the NPT discard; the temperature's through
+    run_average, which refuses a value that is not finite (D-228).
+    ``target_pressure`` is the pressure the run was given, and
+    ``response_pressure`` that of the eps = 0 response log now.
+    """
+    run = _npt_run(plan, replica)
     thermo = _thermo(run, NPT_THERMO_COLUMNS)
-    kept = thermo["time"] >= plan["npt"]["discard"]
+    discard = plan["npt"]["discard"]
+    temperature = run_average(thermo["time"], thermo["temp"], discard=discard)
+    kept = thermo["time"] >= discard
     fluctuation = kappa_T_from_volume(thermo["volume"][kept], plan["temperature"])
     pressure = block_standard_error(thermo["press"][kept], NPT_BLOCKS)
     return {
         "replica": replica,
         "kappa_t": fluctuation.kappa_t,
+        "kappa_t_standard_error": fluctuation.kappa_t_standard_error,
         "mean_volume": fluctuation.mean_volume,
         "variance": fluctuation.variance,
         "correction": fluctuation.correction,
-        "resolved": fluctuation.resolved,
-        "target_pressure": _target_pressure(plan, replica),
+        "bias_small": fluctuation.bias_small,
+        "target_pressure": _read_target(run),
+        "response_pressure": _response_pressure(plan, replica),
         "pressure": float(pressure.value),
         "pressure_standard_error": float(pressure.error),
-        "temperature": float(np.mean(thermo["temp"][kept])),
+        "temperature": temperature,
     }
+
+
+def _read_target(run: Path) -> float:
+    """Return the pressure an NPT run was started at, from its TARGET_PRESSURE."""
+    path = run / TARGET_PRESSURE
+    try:
+        return float(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise FormatError(f"{path}: no target pressure ({exc})") from exc
 
 
 def _check_record(check: FluctuationCheck) -> dict[str, Any]:
@@ -1319,8 +1425,10 @@ def _check_record(check: FluctuationCheck) -> dict[str, Any]:
         "difference_standard_error": float(check.difference.error),
         "t": t,
         "t_status": status,
-        "consistent": check.consistent,
+        "verdict": check.verdict,
         "ratio": check.ratio,
+        "ratio_standard_error": check.ratio_error,
+        "detectable_relative_difference": check.detectable,
     }
 
 
@@ -1394,16 +1502,24 @@ def _window_lines(record: dict[str, Any]) -> list[str]:
     if glassy["status"] != "measured":
         return [f"glassy: no value ({glassy['reason']})"]
     pooled = glassy["pooled"]
+    status = record["relaxation_status"]
+    verdict, _, why = status.partition(": ")
     lines = [
-        f"glassy ({start:g} to {stop:g} tau after the step, provisional): kappa_T "
-        f"= {pooled['kappa_t']:.5f} +/- {pooled['standard_error']:.5f}; late "
-        f"window: {record['relaxed_status'].split(':')[0]}"
+        f"glassy ({start:g} to {stop:g} tau after the step, pilot window): kappa_T "
+        f"= {pooled['kappa_t']:.5f} +/- {pooled['standard_error']:.5f}; "
+        f"{verdict.replace('_', ' ')}"
+        + (f" ({why})" if verdict == "not_tested" else "")
     ]
-    if record["relaxed_status"] != "relaxed":
+    if verdict == "no_relaxation_detected":
+        lines[0] += (
+            " (a difference of "
+            f"{record['detectable_relative_difference']:.0%} would have been; a "
+            "glass on its plateau also detects none)"
+        )
+    if verdict == "relaxation_detected":
         lines.append(
-            "WARNING: the late window is not shown to be relaxed "
-            f"({record['relaxed_status'].split(': ', 1)[1]}): the pooled kappa_T "
-            "is a late-window value, not the relaxed response"
+            f"WARNING: relaxation was detected between the windows ({why}): the "
+            "pooled kappa_T is a late-window value, not the relaxed response"
         )
     return lines
 
@@ -1415,23 +1531,25 @@ def _npt_lines(record: dict[str, Any]) -> list[str]:
         return []
     if npt["status"] == "failed":
         return [f"WARNING: the NPT cross-check failed: {npt['reason']}"]
-    check = npt["against_relaxed"]
+    check = npt["against_late"]
     lines = [
         f"NPT cross-check: kappa_T = {npt['pooled']['kappa_t']:.5f} +/- "
-        f"{npt['pooled']['standard_error']:.5f}, {check['ratio']:.3f} times the "
-        "late window's (kappa_T unchanged)"
+        f"{npt['pooled']['standard_error']:.5f}, {check['ratio']:.2f} +/- "
+        f"{check['ratio_standard_error']:.2f} times the late window's, "
+        f"{check['verdict']} (kappa_T unchanged)"
     ]
     against = {"late-window": check, "glassy": npt["against_glassy"]}
-    differ = [name for name, c in against.items() if c.get("consistent") is False]
+    differ = [n for n, c in against.items() if c.get("verdict") == "inconsistent"]
     if differ:
         lines.append(
             f"WARNING: the NPT cross-check differs from the {' and the '.join(differ)} "
             f"kappa_T (paired t test at level {AGE_SIGNIFICANCE})"
         )
-    if not npt["all_resolved"]:
+    if not npt["all_bias_small"]:
         lines.append(
-            "WARNING: an NPT run is too short for its volume's correlation time "
-            f"(correction above {NPT_MAX_CORRECTION}); see npt.per_parent"
+            "WARNING: the finite-run bias of an NPT variance is not small "
+            f"(correction above {NPT_MAX_CORRECTION}): the run is too short for "
+            "its volume's correlation time; see npt.per_parent"
         )
     return lines
 

@@ -4,7 +4,7 @@ Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-
 
 On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs). D-200–D-209 were reserved for the relaxation times and the S0 sensitivity (WP5); unused: D-208–D-209.
 
-The glassy and relaxed kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; D-227–D-229 are unused.
+The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance and used all of them; its review needed four more, D-230 to D-233 (D-233 a defect of main found while testing it), taken as the next IDs after the highest reserved one (D-229), since the highest on main was D-207.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1676,15 +1676,15 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** tests/test_relaxation.py::test_regression_D207_rouse_curve_is_exactly_one_at_zero_lag, with the property test `test_rouse_curve_is_a_decreasing_fraction` pinned by `@example(69, 0.0, 0.0)` and `@example(132, 1.086972351315089e-67, 0.0)`.
 - **Fix:** a zero lag returns exactly 1 and the curve is capped at 1. The property test now allows a relative 1e-12 between consecutive lags, the same slack it already allowed at t = 0, because a sum of decaying exponentials rounded in its last bit need not be monotone at that level.
 
-## D-225 — the NPT cross-check's resolution flag can almost never fire
+## D-225 — the NPT cross-check's finite-run-bias flag can almost never fire
 - **Found:** 2026-12-12, while building the NPT volume-fluctuation cross-check (WP7, P11-D); never released
 - **Status:** fixed
 - **Where:** src/polyequil/isothermal_compressibility/fluctuation.py (`NPT_MAX_CORRECTION`, `kappa_T_from_volume`)
 - **Symptom:** the planned rule flags a run as unresolved when the finite-run correction se^2 / s2 exceeds 0.1, se the standard error of the mean volume from 10 blocks. But se^2 = var(block means, ddof=1) / B and s2 is at least the variance of the block means, so se^2 / s2 <= 1 / (B - 1) = 0.111 whatever the correlation, and the block estimate is low as it nears that ceiling: the flag fired for 1 of 20 AR(1) series whose tau_int is a third of the run (true Var(mean) / s2 about 0.8).
 - **Repro:** `kappa_T_from_volume(x, 1.0)` over `ar1_series(0.995, 600, 20, seed=12) + 100` (tests/conftest.py): with the threshold at 0.1, 19 of 20 are reported resolved.
 - **Impact:** a run far too short for the volume's correlation time would have been reported as resolved, its kappa_T biased low by up to some 80 %.
-- **Regression test:** `test_regression_D225_a_run_shorter_than_its_correlation_is_not_resolved` and the property test `test_the_correction_is_at_most_one_over_blocks_minus_one` (pinned by `@example([0.0] * 10 + [1.0] * 10, 10)`, where the bound is reached), tests/test_kappa_t_fluctuation.py
-- **Fix:** the threshold is 0.05, well below the ceiling (reached at tau_int about n / 30, where some 3 % of the variance is still missing; provisional), and s2, the mean and se are taken over the same samples, so the bound holds exactly.
+- **Regression test:** `test_regression_D225_a_run_shorter_than_its_correlation_is_flagged` and the property test `test_the_correction_is_at_most_one_over_blocks_minus_one` (pinned by `@example([0.0] * 10 + [1.0] * 10, 10)`, where the bound is reached), tests/test_isothermal_compressibility_fluctuation.py
+- **Fix:** the threshold is 0.05, well below the ceiling (reached at tau_int about n / 30, where some 3 % of the variance is still missing; [PILOT]), and s2, the mean and se are taken over the same samples, so the bound holds exactly. In review the flag was renamed from `resolved` to `bias_small`: it measures the bias of the variance, not the precision of kappa_T, which is now reported separately (`kappa_t_standard_error`, from block means of (V - <V>)^2): under MTK the volume oscillates, so a small correction does not mean a precise value.
 
 ## D-226 — the NPT analysis read a volume column that LAMMPS does not write
 - **Found:** 2026-12-12, in the first LAMMPS validation run of the NPT cross-check (WP7, P11-D); never released
@@ -1693,5 +1693,75 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Symptom:** the NPT analysis read the column `vol`, the thermo keyword; LAMMPS heads it `Volume`, which `read_log` reads as `volume`. The stand-in for LAMMPS wrote a column `Vol`, so every test without LAMMPS passed, and a real run gave `npt.status = "failed"` with "no thermo column vol".
 - **Repro:** `polyequil-kappa-t <small Kremer-Grest set> --ages first last --run-time 300 --npt-time 1000`: the NPT runs finish and the record says the check failed.
 - **Impact:** the cross-check could never be measured on real runs (kappa_T itself was unaffected: the check never changes it).
-- **Regression test:** `test_regression_D226_the_columns_read_are_the_ones_lammps_writes` (both input files; seen failing for npt.in before the fix) and the property test `test_every_logged_keyword_has_a_known_header` (pinned by `@example("vol")`), tests/test_isothermal_compressibility.py; the `lammps` test `test_npt_cross_check_of_a_small_melt_agrees_with_the_response` runs it on real logs
+- **Regression test:** `test_regression_D226_the_columns_read_are_the_ones_lammps_writes` (both input files; seen failing for npt.in before the fix) and the property test `test_the_driver_reads_an_npt_log_only_under_the_headers_lammps_writes` (pinned by `@example("vol")`; it reads a log through `driver._thermo`, and was seen failing with the column read set back to `vol`), tests/test_isothermal_compressibility.py; the `lammps` test `test_npt_cross_check_of_a_small_melt_agrees_with_the_response` runs it on real logs
 - **Fix:** the column read is `volume`, and the stand-in writes the headers LAMMPS writes; the test compares the columns the driver reads with LAMMPS' headers of the keywords the inputs log.
+
+## D-227 — `kappa_T_from_volume` took True as a temperature and refused NumPy integer blocks
+- **Found:** 2026-12-12, in the standards review of WP7, P11-D (S6); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/fluctuation.py (`kappa_T_from_volume`, `_check_arguments`)
+- **Symptom:** `temperature=True` was taken as 1; `temperature="1"` raised a bare `TypeError`; `n_blocks=np.int64(10)` was refused as not an integer, and `n_blocks=True` accepted as 1.
+- **Repro:** `kappa_T_from_volume(1000 + np.tile([-5.0, 5.0], 50), True)` returns a value.
+- **Impact:** a wrong call gave a number or an exception of the wrong type (AGENTS.md §3 rule 5), and a block count read from NumPy was refused.
+- **Regression test:** `test_regression_D227_kappa_t_from_volume_checks_its_arguments` and the property test `test_any_integer_type_of_n_blocks_is_its_value` (pinned by `@example(np.int64, 10)`), tests/test_isothermal_compressibility_fluctuation.py
+- **Fix:** booleans and non-numbers raise `ValidationError` naming the argument; any `int` or `np.integer` of at least 2 is a block count.
+
+## D-228 — a nan temperature in an NPT log lost the whole set's kappa_T.json
+- **Found:** 2026-12-12, in the software review of WP7, P11-D (S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_npt_parent`)
+- **Symptom:** the NPT run's temperature was `np.mean` of the logged values, unchecked; a nan reached the record, the strict JSON writer refused it ("a number is not finite"), and the set ended with no kappa_T.json, although the cross-check must never change a reported kappa_T.
+- **Repro:** a finished NPT log whose last `Temp` is nan.
+- **Impact:** a broken cross-check run removed the set's kappa_T.
+- **Regression test:** `test_regression_D228_a_nan_temperature_in_an_npt_log_keeps_kappa_t` and the property test `test_a_nan_temperature_anywhere_in_an_npt_log_is_refused` (pinned by `@example(30)`), tests/test_isothermal_compressibility.py; `test_an_npt_log_that_cannot_be_read_fails_the_check_not_kappa_t[FAKE_NPT_NAN_TEMP-finite]` runs the command
+- **Fix:** the temperature is averaged by `run_average`, which refuses a value that is not finite with a `ValidationError`; the record then holds `npt.status = "failed"` with the reason, and kappa_T.json is written.
+
+## D-229 — other NPT options could only be run by redoing every response run
+- **Found:** 2026-12-12, in the software review of WP7, P11-D (S3); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`npt_directory`, `_plan`, `_record_options`)
+- **Symptom:** the first `--npt-time` and `--npt-damping` were recorded in options.json and other values refused ("use another --out"), so an NPT run found too short could only be redone in a new folder with every response run. `--npt-time 0.2` was accepted and made four runs whose analysis then failed (3 volumes for 10 blocks).
+- **Repro:** `polyequil-kappa-t SET --npt-time 2`, then `--npt-time 3`: refused.
+- **Impact:** hours of response runs repeated to change a cross-check option; NPT runs wasted on a time too short to analyse.
+- **Regression test:** `test_regression_D229_npt_options_may_change_without_redoing_the_response` and `test_an_npt_time_too_short_for_the_blocks_is_refused_before_any_run`, with the property test `test_npt_folders_of_other_options_are_other_folders` (pinned by `@example(2.0, 0.1)`), tests/test_isothermal_compressibility.py
+- **Fix:** the NPT options are no longer in options.json; each parent's NPT run lives in `age<step>/npt_t<time>_p<damping>`, named by its options, so other values run new NPT runs beside the old ones and no response run. An `--npt-time` that keeps fewer logged rows than `NPT_BLOCKS` is a usage error before anything runs. The pressure a run was started at is written beside it (`target_pressure.txt`) and recorded as `target_pressure`, with the present response pressure as `response_pressure`.
+
+## D-230 — two parents could call a 20 % glassy/late gap "relaxed"
+- **Found:** 2026-12-12, in the science review of WP7, P11-D (1, 4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/estimate.py (`kappa_T_windows`, `_relaxation_status`, `MIN_VERDICT_PARENTS`); src/polyequil/isothermal_compressibility/fluctuation.py (`compare_with_response`)
+- **Symptom:** the late window was called `relaxed` whenever the paired t tests did not reject; with M = 2 the 0.01 quantile of t with one degree of freedom is 63.7, so a 20 % glassy/late gap was called relaxed three times in four, and an NPT value 50 % off was `consistent` nine times in ten. The validation run itself (M = 2) printed "late window: relaxed".
+- **Repro:** `kappa_T_windows` on two parents whose glassy modulus is 20 % above the late one, with parent scatter as in the pilot.
+- **Impact:** a failure to detect was reported as a positive finding; below T_g a glass on its plateau would read as relaxed.
+- **Regression test:** `test_regression_D230_few_parents_give_no_verdict` (tests/test_isothermal_compressibility.py) and `test_regression_D230_two_parents_are_inconclusive` (tests/test_isothermal_compressibility_fluctuation.py), with the property tests `test_a_status_never_claims_relaxation_and_names_its_resolution` (pinned by `@example(2, 0.2, 0)`) and `test_identical_values_are_consistent_with_t_zero` (pinned by `@example([0.05, 0.05])`)
+- **Fix:** the accepting status is `no_relaxation_detected`, recorded with `detectable_relative_difference` (critical t times the paired standard error over the mean late kappa_T), and the other `relaxation_detected: ...`; below `MIN_VERDICT_PARENTS` = 4 ([PILOT]) the status is `not_tested: too few parents` and the NPT verdict `inconclusive: too few parents`. The NPT check reports its ratio with a standard error and the detectable difference.
+
+## D-231 — overlapping glassy and late windows were tested against each other
+- **Found:** 2026-12-12, in the science (2) and software (S5) reviews of WP7, P11-D; never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/driver.py (`_check_window_and_npt`, `_window_error`, `_windows_overlap`, `_glassy_record`)
+- **Symptom:** `--discard 0 --glassy-window 0.5 2.5` was accepted and reported the late window as relaxed: the early window was then part of the late one, so `window_t` compared a window with itself in part.
+- **Repro:** `polyequil-kappa-t SET --discard 0 --glassy-window 0.5 2.5`.
+- **Impact:** a nearly vacuous test reported as a positive finding.
+- **Regression test:** `test_regression_D231_windows_that_overlap_give_no_verdict` and the property test `test_the_windows_are_disjoint_or_the_status_says_they_overlap` (pinned by `@example(0.5, 2.0)`), tests/test_isothermal_compressibility.py
+- **Fix:** the glassy window is [T0, T1) (`run_average(until=)` is exclusive, so the defaults [10, 50) and t >= 50 are disjoint); a window that ends after the discard gives `not_tested: the windows overlap` (its value is still reported), and a given window that starts at or after the discard is a usage error. The default window is not refused, so that a short --discard still runs; it then overlaps or is not measured.
+
+## D-232 — `polyequil-study` left the NPT runs out of the kappa-t wall time
+- **Found:** 2026-12-12, in the software review of WP7, P11-D (S4); never released
+- **Status:** fixed
+- **Where:** src/polyequil/study/matrix.py (`_steps`, `_npt_steps`)
+- **Symptom:** a kappa-t stage with `--npt-time` was estimated from the response runs alone.
+- **Repro:** a study cell with `kappa-t = ["--npt-time", "1000"]` on 10000 beads: estimate 2677.5 s, expected 2856 s.
+- **Impact:** the SLURM wall time of the kappa-t job was too short by the NPT runs, which could be killed before the analysis.
+- **Regression test:** `test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs` and the property test `test_the_kappa_t_estimate_is_its_response_and_npt_step_counts` (pinned by `@example(npt_time=1000.0, damping=None, discard=50.0)`), tests/test_study_matrix.py
+- **Fix:** `_steps` adds (max(discard, NPT_DISCARD_DAMPINGS x damping) + npt_time) / dt per parent when `--npt-time` is given, as the driver's plan does.
+
+## D-233 — `msd` lag matching fails at large start times with dt = 0.005 or 0.01
+- **Found:** 2026-12-12, in the full test run of WP7, P11-D (the code is main's; this branch does not touch it)
+- **Status:** open
+- **Where:** src/polyequil/observables/dynamics.py (`msd`, `_checked_window_and_pairs`); tests/test_dynamics.py
+- **Symptom:** Hypothesis found two failures of `test_lags_match_exactly_the_pairs_of_frames_that_far_apart`: at `start=9999999.0, dt=0.01, steps={11, 5}` the origin counts are `[3, 2, 1, 1]`, expected `[3, 1, 1, 1]`; at `start=5000000.0, dt=0.005, steps={11, 5}` `msd` raises "lags 0.025 and 0.03 select the same pairs of frames".
+- **Repro:** `uv run pytest tests/test_dynamics.py -k test_lags_match_exactly` (replayed from the Hypothesis database after one failing run).
+- **Impact:** at absolute times near 1e7 tau, rounding of the frame times makes the lag tolerance match a frame pair to the wrong lag, or two lags to one set of pairs; an MSD at such times may count a pair at the wrong lag.
+- **Regression test:** none yet
+- **Fix:** none yet; not in the scope of WP7.

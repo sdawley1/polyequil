@@ -14,8 +14,9 @@ sample variance, and :func:`compare_with_response` compares the values of M
 parents with their response values, paired over parents (the two come from
 the same parent frame).
 
-The block count and the largest correction that counts as resolved are
-provisional defaults of the prototype, not settled choices.
+The block count and the largest correction that counts as a small bias are
+[PILOT] defaults of the prototype, not settled choices. Each run's precision
+is reported separately (``kappa_t_standard_error``).
 
 Andrea Aude
 12/2026
@@ -37,8 +38,9 @@ from scipy.stats import t as student_t
 # ----- local -----
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
-from polyequil.isothermal_compressibility.estimate import (
+from polyequil.isothermal_compressibility.estimate import (  # _paired_t: one rule
     AGE_SIGNIFICANCE,
+    MIN_VERDICT_PARENTS,
     ROUNDING_FLOOR,
     _paired_t,
 )
@@ -49,12 +51,15 @@ from polyequil.observables import block_standard_error
 # ============================================================
 
 # Blocks of the standard error of the mean volume, whose square corrects the
-# sample variance (provisional).
+# sample variance, and of the standard error of <dV^2> [PILOT].
 NPT_BLOCKS: int = 10
-# Above this ratio of the correction to the sample variance the run is too
-# short for the volume's correlation time: reported as not resolved, not
-# refused (provisional). The ratio cannot exceed 1 / (NPT_BLOCKS - 1) = 0.111
-# (the block means vary less than the samples), and it is underestimated as
+# Above this ratio of the correction to the sample variance the finite-run
+# bias is too large to trust the correction: reported (bias_small False),
+# not refused [PILOT]. It says nothing about the precision of <dV^2>, which
+# kappa_t_standard_error gives: under the MTK barostat the volume oscillates,
+# so the mean volume decorrelates fast (a tiny correction) while <dV^2> may
+# still be uncertain by 10 %. The ratio cannot exceed 1 / (NPT_BLOCKS - 1) =
+# 0.111 (the block means vary less than the samples), and it is underestimated as
 # it nears that ceiling, so the threshold lies well below it (D-225). On
 # AR(1) series, 0.05 is reached when tau_int is about n / 30, where the
 # correction leaves about 3 % of the variance out.
@@ -82,15 +87,19 @@ class VolumeFluctuation:
     correction : float
         se^2 / s2, se the block standard error of the mean volume: the
         fraction the finite-run bias adds to the variance.
-    resolved : bool
-        Whether ``correction`` is at most ``NPT_MAX_CORRECTION``.
+    bias_small : bool
+        Whether ``correction`` is at most ``NPT_MAX_CORRECTION``: the
+        finite-run bias is small. Not a statement on the precision.
+    kappa_t_standard_error : float
+        Standard error of ``kappa_t`` within the run: the block standard
+        error of (V - <V>)^2 (``NPT_BLOCKS`` blocks) over T <V>.
 
     Examples
     --------
     >>> from polyequil.isothermal_compressibility.fluctuation import (
     ...     VolumeFluctuation,
     ... )
-    >>> VolumeFluctuation(0.05, 1000.0, 50.0, 0.0, True).kappa_t
+    >>> VolumeFluctuation(0.05, 1000.0, 50.0, 0.0, True, 0.004).kappa_t
     0.05
     """
 
@@ -98,7 +107,8 @@ class VolumeFluctuation:
     mean_volume: float
     variance: float
     correction: float
-    resolved: bool
+    bias_small: bool
+    kappa_t_standard_error: float
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -114,27 +124,38 @@ class FluctuationCheck:
     t : float
         ``difference.value / difference.error``; 0 for a difference zero in
         every parent, infinite for a nonzero one equal in every parent.
-    consistent : bool
-        Whether ``|t|`` lies inside the two-sided Student t quantile at level
-        ``AGE_SIGNIFICANCE`` with M - 1 degrees of freedom.
+    verdict : str
+        ``"inconclusive: too few parents ..."`` below
+        ``estimate.MIN_VERDICT_PARENTS``; otherwise ``"consistent"`` if
+        ``|t|`` lies inside the two-sided Student t quantile at level
+        ``AGE_SIGNIFICANCE`` with M - 1 degrees of freedom, else
+        ``"inconsistent"``. Consistent means no difference larger than
+        ``detectable`` was seen.
     ratio : float
         Mean NPT value over mean response value.
+    ratio_error : float
+        Its standard error: ``difference.error`` over the mean response.
+    detectable : float
+        The smallest relative difference the test could reject: the critical
+        t times ``ratio_error``.
 
     Examples
     --------
     >>> from polyequil.isothermal_compressibility.fluctuation import (
     ...     compare_with_response,
     ... )
-    >>> check = compare_with_response([0.046, 0.044], [0.045, 0.045])
-    >>> check.consistent, round(check.ratio, 6)
-    (True, 1.0)
+    >>> check = compare_with_response([0.046, 0.044, 0.045, 0.045], [0.045] * 4)
+    >>> check.verdict, round(check.ratio, 6), round(check.ratio_error, 4)
+    ('consistent', 1.0, 0.0091)
     """
 
     fluctuation: Estimate
     difference: Estimate
     t: float
-    consistent: bool
+    verdict: str
     ratio: float
+    ratio_error: float
+    detectable: float
 
 
 # ============================================================
@@ -154,8 +175,11 @@ def kappa_T_from_volume(  # noqa: N802 (kappa_T is the quantity's name)
     blocks). All three are over the samples of the blocks: the
     ``len(volume) % n_blocks`` first ones are dropped, so the correction is
     at most 1 / (n_blocks - 1). The correction se^2 / s2 is returned; above
-    ``NPT_MAX_CORRECTION`` the run is too short for the volume's correlation
-    time, and the result says so (``resolved`` is False) without refusing.
+    ``NPT_MAX_CORRECTION`` the bias is too large to trust its correction,
+    and the result says so (``bias_small`` is False) without refusing. The
+    precision of kappa_T is another matter: its standard error is the block
+    standard error of (V - <V>)^2 over T <V>, which an oscillating volume
+    can make much larger than a small correction suggests.
 
     Parameters
     ----------
@@ -191,10 +215,7 @@ def kappa_T_from_volume(  # noqa: N802 (kappa_T is the quantity's name)
     >>> result.variance, result.correction, round(result.kappa_t, 6)
     (25.0, 0.0, 0.05)
     """
-    if not (math.isfinite(temperature) and temperature > 0.0):
-        raise ValidationError(
-            f"temperature must be positive and finite, got {temperature}"
-        )
+    _check_arguments(temperature, n_blocks)
     v = np.asarray(volume, dtype=np.float64)
     if v.ndim != 1:
         raise ValidationError(f"volume must be 1-D, got shape {v.shape}")
@@ -202,8 +223,7 @@ def kappa_T_from_volume(  # noqa: N802 (kappa_T is the quantity's name)
         raise ValidationError("every volume must be finite")
     if np.any(v <= 0.0):
         raise ValidationError("every volume must be positive")
-    if isinstance(n_blocks, bool) or not isinstance(n_blocks, int) or n_blocks < 2:
-        raise ValidationError(f"n_blocks must be an integer >= 2, got {n_blocks!r}")
+    n_blocks = int(n_blocks)
     if v.size < n_blocks:
         raise ValidationError(
             f"{v.size} volumes are fewer than n_blocks = {n_blocks}; run longer"
@@ -217,13 +237,15 @@ def kappa_T_from_volume(  # noqa: N802 (kappa_T is the quantity's name)
             "run at constant pressure?"
         )
     se = float(block_standard_error(v, n_blocks).error)
+    spread = float(block_standard_error((v - mean) ** 2, n_blocks).error)
     correction = se**2 / variance
     return VolumeFluctuation(
         kappa_t=(variance + se**2) / (temperature * mean),
         mean_volume=mean,
         variance=variance,
         correction=correction,
-        resolved=correction <= NPT_MAX_CORRECTION,
+        bias_small=correction <= NPT_MAX_CORRECTION,
+        kappa_t_standard_error=spread / (temperature * mean),
     )
 
 
@@ -289,20 +311,51 @@ def compare_with_response(
         )[0]
     )
     critical = float(student_t.ppf(1.0 - AGE_SIGNIFICANCE / 2.0, npt.size - 1))
+    ratio_error = float(paired.error) / float(response.mean())
+    if npt.size < MIN_VERDICT_PARENTS:
+        verdict = (
+            f"inconclusive: too few parents ({npt.size}; a verdict needs "
+            f"{MIN_VERDICT_PARENTS})"
+        )
+    else:
+        verdict = "consistent" if abs(t) < critical else "inconsistent"
     return FluctuationCheck(
         fluctuation=Estimate(
             np.asarray(npt.mean()), np.asarray(npt.std(ddof=1) / root)
         ),
         difference=paired,
         t=t,
-        consistent=abs(t) < critical,
+        verdict=verdict,
         ratio=float(npt.mean() / response.mean()),
+        ratio_error=ratio_error,
+        detectable=critical * ratio_error,
     )
 
 
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
+
+
+def _check_arguments(temperature: object, n_blocks: object) -> None:
+    """Raise unless temperature is a positive finite number and n_blocks an int >= 2.
+
+    NumPy numbers are accepted, booleans are not (D-227).
+    """
+    if isinstance(temperature, (bool, np.bool_)) or not isinstance(
+        temperature, (int, float, np.integer, np.floating)
+    ):
+        raise ValidationError(f"temperature must be a number, got {temperature!r}")
+    if not (math.isfinite(float(temperature)) and float(temperature) > 0.0):
+        raise ValidationError(
+            f"temperature must be positive and finite, got {temperature}"
+        )
+    if (
+        isinstance(n_blocks, (bool, np.bool_))
+        or not isinstance(n_blocks, (int, np.integer))
+        or int(n_blocks) < 2
+    ):
+        raise ValidationError(f"n_blocks must be an integer >= 2, got {n_blocks!r}")
 
 
 def _positive(values: ArrayLike, name: str) -> FloatArray:
