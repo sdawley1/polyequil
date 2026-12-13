@@ -106,7 +106,8 @@ convert_dcd("sys.pdb", "npt.dcd", "ps_backbone.h5", backbone)
 ## Running your own simulations (LAMMPS)
 
 These commands run LAMMPS (`--lammps`, default `lmp`), except
-`polyequil-artifacts-analyse`, which only reads their output. Each
+`polyequil-artifacts-analyse` and `polyequil-chi-extrapolate`, which only
+read their output. Each
 command's `--help` is its full guide.
 
 | Command | Does |
@@ -117,6 +118,7 @@ command's `--help` is its full guide.
 | `polyequil-study` | The study matrix as SLURM jobs (Princeton clusters as placeholders): `example`, `plan`, `write`, `submit` (idempotent, dependencies by job id), `status` |
 | `polyequil-kappa-t` | $\kappa_T$ of finished run sets → `kappa_T.json` |
 | `polyequil-chi` | $\chi$ of finished run sets → `chi.json` |
+| `polyequil-chi-extrapolate` | $\chi(N)$ extrapolated from the `chi.json` of run sets of several chain lengths (prototype) → the `--out` record |
 | `polyequil-power-analysis` | Continue finished run sets densely (frames every 0.5 τ, no velocities) for the power analysis → `rep*/power_analysis/*_power_analysis.h5`, `power_analysis.json` |
 | `polyequil-artifacts` | Branch finished run sets with artifacts (WP8), relax and produce → `artifacts.json` (and `detection.json` with `--window` and `--k-fit`) |
 | `polyequil-artifacts-analyse` | Score a branched artifact set: paired scores and $\lambda^*$ per diagnostic → `detection.json` |
