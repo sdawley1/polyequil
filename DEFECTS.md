@@ -16,6 +16,8 @@ D-230–D-239 were reserved for the open-defect fixes in core, io, docs and exec
 
 D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
+D-340–D-349 are reserved for fixes the coordinator assigns while PRs are in final review.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -2035,3 +2037,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a resolved tau_int can be low beyond its stated error, so sigma_d and the required parents of the model are too small; the E3 science review finds the same low selection at the margin of the length rule (S4). The planted test uses fixed seeds and 4 s.e. until this is resolved.
 - **Regression test:** none yet
 - **Fix:** —
+
+## D-340 — the D-102 image-flag property test draws -2^31, a valid int32, as a bad flag
+- **Found:** 2026-12-13, by CI on PR #61 (all four test jobs), reported by the coordinator
+- **Status:** fixed
+- **Where:** tests/test_lammps.py (`test_any_image_flag_that_is_no_int32_is_a_format_error`, its out-of-range strategy)
+- **Symptom:** the strategy built out-of-range flags as `sign * v` with `v >= 2^31`; on the negative side `v = 2^31` gives -2^31, the int32 minimum, which `iter_dump` rightly accepts, so the test failed with "DID NOT RAISE FormatError". The int32 range is asymmetric and the strategy treated it as symmetric.
+- **Repro:** Hypothesis counterexample `row=0, column=3, value=-2147483648.0`.
+- **Impact:** test only: a flaky red CI on PR #61; the reader was correct.
+- **Regression test:** tests/test_lammps.py::test_regression_D340_the_int32_minimum_is_a_valid_image_flag (property over every int32 flag, with -2^31 and 2^31 - 1 pinned by `@example`; it also checks the strategy's helper never returns an int32), seen failing against the old `sign * (2^31 + excess)`
+- **Fix:** the out-of-range values come from `_beyond_int32`: at least 2^31 above, at most -2^31 - 1 below; the non-finite and fractional cases are unchanged.

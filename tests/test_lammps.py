@@ -466,14 +466,23 @@ def test_regression_D102_malformed_dump_rows_are_format_errors(
         list(iter_dump(path, TOPOLOGY, dt=0.01))
 
 
+INT32_MIN, INT32_MAX = -(2**31), 2**31 - 1
+
+
+def _beyond_int32(excess, sign):
+    """Return a value ``excess`` beyond the int32 range, on the side of ``sign``."""
+    # The range is asymmetric: -2^31 is an int32, 2^31 is not (D-340).
+    return 2.0**31 + excess if sign > 0 else -(2.0**31) - 1.0 - excess
+
+
 @given(
     st.integers(0, TOPOLOGY.n_beads - 1),
     st.integers(3, 5),
     st.one_of(
         st.sampled_from([np.nan, np.inf, -np.inf]),
         st.builds(
-            lambda v, sign: sign * v,
-            st.floats(min_value=2.0**31, max_value=1e300),
+            _beyond_int32,
+            st.floats(min_value=0.0, max_value=1e300),
             st.sampled_from([1.0, -1.0]),
         ),
         st.builds(
@@ -490,6 +499,23 @@ def test_any_image_flag_that_is_no_int32_is_a_format_error(
     path = _edit_dump(tmp_path_factory.mktemp("dump"), row, column, repr(value))
     with pytest.raises(FormatError, match=r"frame 0: .*image flag"):
         list(iter_dump(path, TOPOLOGY, dt=0.01))
+
+
+@given(
+    st.integers(INT32_MIN, INT32_MAX),
+    st.floats(min_value=0.0, max_value=1e300),
+    st.sampled_from([1.0, -1.0]),
+)
+@example(flag=INT32_MIN, excess=0.0, sign=-1.0)  # D-340 repro: -2^31 drawn as bad
+@example(flag=INT32_MAX, excess=0.0, sign=1.0)
+def test_regression_D340_the_int32_minimum_is_a_valid_image_flag(
+    tmp_path_factory, flag, excess, sign
+):
+    """D-340: the bad-flag strategy drew -2^31, a valid int32 the reader accepts."""
+    path = _edit_dump(tmp_path_factory.mktemp("dump"), 0, 3, repr(float(flag)))
+    (frame,) = list(iter_dump(path, TOPOLOGY, dt=0.01))
+    assert flag in frame.images[:, 0]
+    assert not INT32_MIN <= _beyond_int32(excess, sign) <= INT32_MAX
 
 
 @given(
