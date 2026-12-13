@@ -109,7 +109,6 @@ Andrea Aude
 
 # ----- standard library -----
 import argparse
-import hashlib
 import math
 import os
 import re
@@ -133,6 +132,7 @@ from polyequil._run import (
     add_verbose_argument,
     configure_logging,
     default_jobs,
+    file_sha256,
     lammps_command,
     lammps_info,
     output_lock,
@@ -653,7 +653,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
             runset.forcefield_variables(p, ktheta, LAMMPS_VARIABLES) for p in found
         ],
         "restarts": restarts,
-        "sha256": [hashlib.sha256(path.read_bytes()).hexdigest() for path in restarts],
+        "sha256": [file_sha256(path) for path in restarts],
         "root_seeds": [_root_seed(p) for p in found],
         "steps": steps,
         "options": options,
