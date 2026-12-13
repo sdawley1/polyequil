@@ -14,7 +14,7 @@ The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were giv
 
 D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
-D-280–D-289 were reserved for the threaded cell-list g(r) and the inner and hybrid execution modes (WP14, D3).
+D-280–D-289 were reserved for the threaded cell-list g(r) and the inner and hybrid execution modes (WP14, D3); D-280–D-282 are used, D-283–D-289 unused.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1975,3 +1975,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** only pairs within rounding of a bin edge, so g(r) itself is unaffected beyond one pair in a bin; the exact-equality oracle of the threaded kernel could not be stated against the old code.
 - **Regression test:** tests/test_pair.py::test_regression_D280_edge_pairs_are_binned_as_a_double_loop_bins_them; property tests tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count (both frames pinned by `@example`) and test_counts_equal_a_brute_force_double_loop_in_any_box, both with exact equality.
 - **Fix:** the cell-list kernel sums the three squares in the fixed order of the double loop, compiled without `fastmath` (no fused multiply-add in the generated code, checked on arm64); the docstring of `pair_correlation` states the order.
+
+## D-281 — numba's OpenMP runtime escapes the one-thread native-pool limit in inner and hybrid modes
+- **Found:** 2026-12-13, in review of WP14 (PR #68, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`execute`, the pool initializer `_limit_worker_threads`)
+- **Symptom:** `ExecutionPolicy` documents native pools at one thread in every mode, and `execute` applies `threadpool_limits(limits=1)` in the parent and in each worker. numba's omp threading layer loads its OpenMP runtime at the first parallel launch, after that limit, and that runtime comes up with every core: `threadpool_info()` read inside the task after `pair_histogram(..., threads=2)` gave `openmp` with 12 threads (this Mac), in a fresh `inner` process and in every hybrid worker, spawn and forkserver alike.
+- **Repro:** in a fresh interpreter, `execute(ExecutionPolicy("inner", total_cpus=2), fx.pools_after_threaded_g_r, [2, 2])` gives `[12, 12]` (expected `[1, 1]`).
+- **Impact:** a native library sharing that OpenMP runtime (an OpenMP build of OpenBLAS, common on conda-forge and clusters) would run on every core in each worker after the first g(r): oversubscription, and D-001's bit-identity could break. Not seen with Accelerate or pthreads OpenBLAS. The kernel itself still gets its threads.
+- **Regression test:** tests/test_execution.py::test_regression_D281_native_pools_stay_single_after_a_threaded_g_r (inner in a subprocess, hybrid through the pool)
+- **Fix:** `_pair_kernels.start_threads()` launches a trivial parallel kernel; `execute` calls it before the limit in `inner` mode, and the initializer before its limit when tasks are threaded.
+
+## D-282 — `import polyequil.observables` fails where no numba cache directory is writable
+- **Found:** 2026-12-13, in review of WP14 (PR #68, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/_pair_kernels.py (`_jit`, `_jit_parallel`)
+- **Symptom:** `njit(cache=True)` looks for a cache location when the function is decorated; with the package in a read-only directory, a read-only home and no writable `NUMBA_CACHE_DIR`, it raises `RuntimeError: cannot cache function '_tally': no locator available for file ...`, so every import of `polyequil.observables` fails, not only g(r).
+- **Repro:** a module in a read-only directory decorating a function with `_jit`, run with `HOME` and `NUMBA_CACHE_DIR` read-only: RuntimeError at import (expected: it runs).
+- **Impact:** read-only containers and batch nodes without a writable home could not import the observables.
+- **Regression test:** tests/test_pair.py::test_regression_D282_kernels_compile_where_no_cache_is_writable
+- **Fix:** `_compiled` falls back to `njit` without a cache when caching raises RuntimeError; the `pair_correlation` notes name `NUMBA_CACHE_DIR`.

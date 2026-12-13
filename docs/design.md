@@ -123,7 +123,7 @@ Audited at `heteromorph` v0.9.0 (commit `3abe3ca`).
 | `box` | `cell`, `domain` | orthorhombic only; closed-form minimum image with the same `+L/2 -> -L/2` tie rule |
 | `ensemble` | `ensemble` | `TrajectoryEnsemble` / `TimeResolvedResult` replace `Ensemble` / `EnsembleResult` |
 
-`pair_correlation` is written fresh for orthorhombic boxes (`observables/pair.py`), not ported: a blocked minimum-image pair histogram needs nothing beyond `Box`, and a fresh version could be checked against independent references (a brute-force loop, SciPy, MDAnalysis).
+`pair_correlation` is written fresh for orthorhombic boxes (`observables/pair.py`), not ported: a minimum-image pair histogram (since WP14 over a numba cell list, `observables/_pair_kernels.py`) needs nothing beyond `Box` and numba, and a fresh version could be checked against independent references (a brute-force loop, SciPy, MDAnalysis).
 
 ### 5.2 Types (object-oriented layer, as implemented)
 

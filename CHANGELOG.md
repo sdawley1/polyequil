@@ -30,8 +30,10 @@ version and date.
   threads_per_worker=k)`: `threads_per_worker` threads per task within
   `ensemble_workers * threads_per_worker <= total_cpus`, passed to every
   observable as `threads` by `TrajectoryEnsemble` (which passed 1 before).
-  Native BLAS and OpenMP pools stay at one thread in every mode, so results
-  stay bit-identical across modes (WP14, #68).
+  Native BLAS and OpenMP pools, numba's OpenMP runtime included (D-281),
+  stay at one thread in every mode, so results stay bit-identical across
+  modes. `execute` refuses more threads per task than numba can start
+  before any task runs (WP14, #68).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values
@@ -755,10 +757,16 @@ version and date.
 
 ### Fixed
 
-
 - `pair_correlation` bins a pair on a bin edge as a brute-force double loop
   does: the squared distance is summed as dx dx + dy dy + dz dz, not by
   `einsum`, whose order differed in the last bit (D-280) (WP14, #68).
+- D-281: in `inner` mode and in hybrid workers, numba's OpenMP runtime,
+  loaded by the first threaded `pair_correlation` after the native-pool
+  limit, came up with every core; numba's pool is now started before the
+  limit, so it holds at one thread (WP14, #68).
+- D-282: `import polyequil.observables` failed with "cannot cache function"
+  where no numba cache directory was writable; the g(r) kernels then compile
+  in memory (WP14, #68).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).
