@@ -6,6 +6,7 @@ PATH.
 
 import argparse
 import hashlib
+import importlib
 import importlib.metadata
 import json
 import math
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -29,6 +31,7 @@ from polyequil.errors import FormatError, ValidationError
 from polyequil.melts import driver
 from polyequil.melts.cell import _data, build_melt, make_protocol, prepack
 from polyequil.melts.models import grest, kg
+from tests import conftest
 from tests.conftest import PROTOCOLS, STAGES, fake_lammps, signal_at_lammps_call
 from tests.strategies import (
     calls_among_replicas,
@@ -2203,3 +2206,30 @@ def test_the_dump_grid_is_written_with_the_clamped_end(name, length, fastuntil, 
     assert grid == f"stride2(0,{b},${{slowevery}},0,${{fastend}},${{dumpevery}})"
     clamp = fastuntil * (fastuntil < steps) + steps * (fastuntil >= steps)
     assert clamp == min(fastuntil, steps)
+
+
+@example(module="kg")
+@given(st.sampled_from(["kg", "grest", "hsu_kremer"]))
+def test_regression_D105_make_set_passes_options_the_model_takes(module):
+    """D-105: tests.conftest.make_set passed SMALL_MELT's --switch-time to
+    polyequil-kg, which takes no switch-on and stopped with a usage error.
+    The command line it builds (LAMMPS not run) parses for every model."""
+    models = importlib.import_module("polyequil.melts.models")
+    model = importlib.import_module(f"{models.__name__}.{module}").MODEL
+    seen = []
+
+    def record(command, **_):
+        seen.append(command)
+        (runs / "set").mkdir()
+
+    with tempfile.TemporaryDirectory() as folder:
+        runs = Path(folder)
+        with (
+            mock.patch.object(conftest.shutil, "which", return_value="/bin/lmp"),
+            mock.patch.object(conftest.subprocess, "run", side_effect=record),
+        ):
+            assert conftest.make_set(module, runs, "--kappa", "1.5") == runs / "set"
+    (command,) = seen
+    at = command.index("--runs")
+    assert command[at - 1] == f"polyequil.melts.models.{module}"
+    driver._parser(model).parse_args(command[at:])  # a usage error exits
