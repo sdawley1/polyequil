@@ -652,6 +652,10 @@ version and date.
 
 ### Fixed
 
+- D-176: the docstrings of `polyequil.melts.cell` (build_melt, prepack,
+  affine, make_protocol), which are also their `--help` texts, are valid
+  reStructuredText, and the package and its modules are in the API
+  reference; `sphinx-build -W` stays clean (WP4, #PR).
 - D-008: the GAMERS reference in `docs/design.md` gives pages 441–455 (it
   gave the issue number, 1, as the page) and the DOI, checked against the
   Crossref record (WP4, #PR).

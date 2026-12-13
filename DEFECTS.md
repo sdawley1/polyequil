@@ -1546,13 +1546,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-176 — the docstrings of polyequil.melts.cell are not valid reStructuredText
 - **Found:** 2026-12-12, while checking that every public module is in the API reference (WP11, docs sync)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/cell/build_melt.py, prepack.py, affine.py, make_protocol.py (module docstrings, which are the `--help` texts, and the docstrings of `kuhn_length`, `bare_kuhn_ratio`, `random_walks`, `sample_bond_cosines`, `shell_structure_factor`, `stretch_factors`, `isotropic_bond_order`)
 - **Symptom:** with the package `polyequil.melts.cell` and its four modules in `docs/api.md`, `sphinx-build -W --keep-going` reports 36 errors and warnings: absolute values written `|q|`, `|n|^2`, `|kappa|`, `|stretch|` are read as undefined substitutions; continued lines indented deeper than their paragraph give "Unexpected indentation"; `msid_matching_` is read as a link target. The modules are therefore not in the API reference, although the README runs `python -m polyequil.melts.cell.build_melt --dry-run`.
 - **Repro:** add `.. automodule:: polyequil.melts.cell.build_melt` (and `.prepack`, `.affine`, `.make_protocol`) to docs/api.md on main e7036b6 and run `uv run --group docs sphinx-build -W --keep-going docs <out>`.
 - **Impact:** documentation only: the preparation steps' functions and guides are missing from the docs site; their `--help` is unaffected.
-- **Regression test:** none yet
-- **Fix:** none yet. Proposed: write absolute values as inline literals (``|q|``) and make continued lines paragraphs or literal blocks, then add the modules after `polyequil.melts.runset` in docs/api.md; this changes the `--help` texts, so it was left out of the docs sync.
+- **Regression test:** tests/test_docstrings.py::test_regression_D176_melts_cell_modules_are_in_the_api_reference and the property test `test_melts_cell_docstrings_hold_no_bare_absolute_value` over every module and public function docstring of polyequil.melts.cell (the repros `bare_kuhn_ratio` and `prepack` pinned by `@example`; it finds bare absolute values in 8 docstrings of the old modules). The full check is `sphinx-build -W` in the docs CI job (Sphinx is not in the dev group), clean with the modules in docs/api.md. The NOT_RST_YET exclusion of the D-175 usage test is gone.
+- **Fix:** absolute values are inline literals (``|q|``, ``|n|^2``, ``|kappa|``, ``|stretch|``, ...); bullet lists and indented blocks get the blank lines around them that reStructuredText needs; the formula blocks of `kuhn_length` and the affine module, and the Usage blocks of build_melt and make_protocol, are literal blocks (`::`, the `Usage::` form of the study and power-analysis drivers), which keeps their backslash continuations; `"msid_matching_..."` reads `"msid_matching_<...>"` (no link target). The package and its four modules are in docs/api.md after `polyequil.melts.runset`. The --help texts change only by these markers and blank lines.
 
 ## D-177 — the module docstring of polyequil.orientational_susceptibility.driver breaks the Sphinx build
 - **Found:** 2026-12-12, in the standards review of the docs sync (WP11, P9): the D-175 defect again; present since the example was added to the docstring

@@ -52,7 +52,7 @@ d -> F d. With <.> the average over chains:
 Bond order. For bonds that start isotropic, the bond order about the axis,
 S = <P2(cos theta')>, P2(c) = (3 c^2 - 1) / 2, follows from averaging
 cos^2 theta' = A c^2 / (1 + (A - 1) c^2), A = Lambda^3, over c = cos theta
-uniform on [0, 1] (isotropic_bond_order):
+uniform on [0, 1] (isotropic_bond_order)::
 
     <cos^2 theta'> = A / (A - 1) (1 - arctan(k) / k),    k = sqrt(A - 1),  A > 1
                    = A / (1 - A) (artanh(k) / k - 1),    k = sqrt(1 - A),  A < 1
@@ -79,7 +79,7 @@ What the deformation does not preserve
   (fast_pushoff.in, harmonic) tolerate them better than those that do not.
 - Distances between chains. Beads move closer across the compressed
   directions, which is why a relaxation must follow.
-- The box, in frame cell: the shortest edge is L exp(-|lambda| / 2) or
+- The box, in frame cell: the shortest edge is L exp(-``|lambda|`` / 2) or
   L exp(-lambda). The rule "box >= 3 R_g" (docs/design.md, section 4) is
   meant for the relaxed melt, so it needs lambda <= 2 ln(L / (3 R_g)) for
   lambda > 0; the command line warns if the deformed box breaks it. Chains
@@ -202,7 +202,7 @@ def stretch_factors(stretch: float, axis: int = 2) -> FloatArray:
     Raises
     ------
     ValidationError
-        If stretch is not a finite real number with |stretch| <= MAX_STRETCH,
+        If stretch is not a finite real number with ``|stretch|`` <= MAX_STRETCH,
         or axis is not 0, 1 or 2.
 
     Examples
@@ -306,7 +306,7 @@ def isotropic_bond_order(stretch: float) -> float:
 
     The directions of isotropic bonds after a uniaxial affine stretch at
     fixed volume have S = <P2(cos theta')> = (3 <cos^2 theta'> - 1) / 2 with,
-    for A = exp(3 stretch) and k = sqrt(|A - 1|),
+    for A = exp(3 stretch) and k = sqrt(``|A - 1|``),
     <cos^2 theta'> = A / (A - 1) (1 - arctan(k) / k) for A > 1 and
     A / (1 - A) (artanh(k) / k - 1) for A < 1 (module docstring). Near
     A = 1 the series A sum_j (1 - A)^j / (2 j + 3) is used instead.
@@ -324,7 +324,7 @@ def isotropic_bond_order(stretch: float) -> float:
     Raises
     ------
     ValidationError
-        If stretch is not a finite real number with |stretch| <= MAX_STRETCH.
+        If stretch is not a finite real number with ``|stretch|`` <= MAX_STRETCH.
 
     Examples
     --------

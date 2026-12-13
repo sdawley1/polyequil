@@ -8,6 +8,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 import polyequil
 from polyequil.indices import density_index
@@ -196,17 +198,6 @@ def test_regression_D008_gamers_reference_gives_the_pages():
 
 # ----- D-175, D-177 -----
 
-# The melts.cell steps have Usage blocks of `python -m ...` lines and
-# docstrings that are not valid reStructuredText yet (DEFECTS.md D-176).
-NOT_RST_YET: frozenset[str] = frozenset(
-    {
-        "polyequil.melts.cell.affine",
-        "polyequil.melts.cell.build_melt",
-        "polyequil.melts.cell.make_protocol",
-        "polyequil.melts.cell.prepack",
-    }
-)
-
 
 def usage_lines(module: str) -> list[str]:
     """Return the lines of the module docstring's ``Usage:`` block, if any."""
@@ -222,7 +213,7 @@ def modules_with_usage() -> list[str]:
         for info in pkgutil.walk_packages(polyequil.__path__, "polyequil.")
         if not any(part.startswith("_") for part in info.name.split("."))
     )
-    return sorted(n for n in names if n not in NOT_RST_YET and usage_lines(n))
+    return sorted(n for n in names if usage_lines(n))
 
 
 def test_regression_D175_artifacts_usage_is_one_command_per_line():
@@ -257,3 +248,53 @@ def test_usage_blocks_hold_one_command_per_line(module):
     once the module is in docs/api.md), so every line starts a command."""
     for line in usage_lines(module):
         assert re.match(r"^    polyequil-[a-z-]+( |$)", line), f"{module}: {line!r}"
+
+
+# ----- D-176 -----
+
+CELL_MODULES: tuple[str, ...] = (
+    "polyequil.melts.cell",
+    "polyequil.melts.cell.build_melt",
+    "polyequil.melts.cell.prepack",
+    "polyequil.melts.cell.affine",
+    "polyequil.melts.cell.make_protocol",
+)
+
+
+def cell_docstrings() -> list[str]:
+    """Return the dotted names of the melts.cell modules and their functions."""
+    names = list(CELL_MODULES)
+    for module_name in CELL_MODULES:
+        module = importlib.import_module(module_name)
+        names += sorted(
+            f"{module_name}.{name}"
+            for name, obj in vars(module).items()
+            if not name.startswith("_")
+            and inspect.isfunction(obj)
+            and obj.__module__ == module_name
+        )
+    return names
+
+
+# A substitution reference: "|" after a space, bracket or line start and
+# before a character that is not a space, outside ``inline literals``.
+SUBSTITUTION = re.compile(r"(?:^|(?<=[\s(\[{\-]))\|(?=[^\s|])", re.MULTILINE)
+
+
+def test_regression_D176_melts_cell_modules_are_in_the_api_reference():
+    """D-176: the melts.cell modules were left out of docs/api.md because
+    their docstrings broke sphinx-build -W (absolute values read as
+    substitutions, continued lines, a link target)."""
+    api = (Path(__file__).parents[1] / "docs" / "api.md").read_text(encoding="utf-8")
+    for module in CELL_MODULES:
+        assert f".. automodule:: {module}\n" in api, module
+
+
+@given(st.sampled_from(cell_docstrings()))
+@example("polyequil.melts.cell.build_melt.bare_kuhn_ratio")  # D-176: |kappa|
+@example("polyequil.melts.cell.prepack")  # D-176: |q|, |n|^2
+def test_melts_cell_docstrings_hold_no_bare_absolute_value(name):
+    """Generalizes D-176 without Sphinx (the docs CI job runs it with -W):
+    an absolute value outside an inline literal is an undefined substitution."""
+    doc = re.sub(r"``.*?``", "", inspect.cleandoc(resolve(name).__doc__ or ""))
+    assert not SUBSTITUTION.search(doc), f"{name}: {SUBSTITUTION.search(doc)}"
