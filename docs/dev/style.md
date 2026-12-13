@@ -207,6 +207,25 @@ def msid(
   version in `uv.lock`. `uvx prek install` runs it on every `git commit`;
   CI runs it on all files. `.github/dependabot.yml` opens a monthly pull
   request that updates the GitHub Actions the workflows use.
+- CD (`.github/workflows/cd.yml`, on pull requests, by hand and on a pushed
+  tag `v*`): on a tag, first a check that the tag is `v` plus
+  `project.version`; then `uv build`, `twine check --strict`, a comparison
+  of the wheel and the sdist with the tracked files they should hold (the
+  sdist holds only the paths in `[tool.hatch.build.targets.sdist]
+  only-include`, so no `trajectories/`), the wheel installed in a clean
+  Python 3.11 venv, where `import polyequil` and every console script's
+  `--help` must run, and the reference-set tests run from the unpacked
+  sdist with `POLYEQUIL_REFERENCE` set. The sdist and wheel are kept as the
+  run's artifact `polyequil-dist`. It publishes nothing. From an sdist the
+  tests need `POLYEQUIL_REFERENCE` (or the cache) for the reference set;
+  without it the tests that read the set are skipped with that reason.
+- Releases and tags (the maintainer's): set the version in `pyproject.toml`,
+  rename **Unreleased** in `CHANGELOG.md` to it, merge, then tag the merge
+  commit on `main` with an annotated tag (`git tag -a v0.1.0 -m "polyequil
+  0.1.0"`, `git push origin v0.1.0`) and make a GitHub release from it. To
+  publish to TestPyPI, follow the steps in the comment at the top of
+  `cd.yml` (a trusted publisher on test.pypi.org and an environment
+  `testpypi`; no token).
 
 ## 7. Scripts and `__main__`
 

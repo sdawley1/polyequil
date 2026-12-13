@@ -69,7 +69,12 @@ from functools import partial
 from pathlib import Path
 
 # ----- local -----
-from polyequil._run import read_json, write_json
+from polyequil._run import (
+    add_verbose_argument,
+    configure_logging,
+    read_json,
+    write_json,
+)
 from polyequil.errors import FormatError, ValidationError
 from polyequil.study import matrix, slurm
 from polyequil.study.matrix import Job, Study
@@ -112,6 +117,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     if a.command == "example":
         print(EXAMPLE.read_text(), end="", flush=True)
         return
@@ -203,6 +209,9 @@ def _parser() -> argparse.ArgumentParser:
         "--force", action="store_true",
         help="submit even if squeue fails (jobs still queued are submitted again)",
     )  # fmt: skip
+    add_verbose_argument(ap)
+    for sub in commands.choices.values():  # -v after the subcommand too
+        add_verbose_argument(sub, default=argparse.SUPPRESS)
     return ap
 
 

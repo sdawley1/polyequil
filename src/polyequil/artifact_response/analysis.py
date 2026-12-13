@@ -51,7 +51,14 @@ from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
 from polyequil._arrays import frozen_array
-from polyequil._run import check_finite, non_finite, read_json, write_json
+from polyequil._run import (
+    add_verbose_argument,
+    check_finite,
+    configure_logging,
+    non_finite,
+    read_json,
+    write_json,
+)
 from polyequil.artifact_response._manifest import (
     CONTROL,
     LEVEL,
@@ -682,6 +689,7 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
     """
     ap = _analyse_parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     if a.jobs < 1:
         ap.error(f"--jobs must be at least 1, got {a.jobs}")
     execution = (
@@ -873,6 +881,7 @@ def _analyse_parser() -> argparse.ArgumentParser:
         help="worker processes of the ensemble evaluations; 1 (the default) "
         "runs serially, and every count gives the same result",
     )
+    add_verbose_argument(ap)
     return ap
 
 

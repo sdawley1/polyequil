@@ -16,6 +16,12 @@ The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were giv
 
 D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
+D-270–D-279 were reserved for the C++ orient kernel and its ctypes binding (WP7, gap build D2); D-274–D-279 are unused.
+
+D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
+
+D-310–D-319 were reserved for the release workflow and the sdist contents (WP11, D6); used: D-310 and D-311.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1965,6 +1971,96 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a resolved tau_int can be low beyond its stated error, so sigma_d and the required parents of the model are too small; the E3 science review finds the same low selection at the margin of the length rule (S4). The planted test uses fixed seeds and 4 s.e. until this is resolved.
 - **Regression test:** none yet
 - **Fix:** —
+
+## D-270 — `frame_window_variance` and `frame_paired_sd` drift on long windows (plain running sum)
+- **Found:** 2026-12-13, while working on the C++ orient kernel (WP7, gap build D2): the full suite drew a failing case of `test_required_window_on_a_grid_is_the_shortest_that_detects` at random (dev profile); the cause was located in PR #66's review
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/estimate.py (`frame_window_variance`, `frame_paired_sd`: the O(n) recursion over the lagged terms)
+- **Symptom:** `total += 2.0 * lagged` over millions of nearly equal non-negative terms rounds with a systematic bias: `frame_window_variance` is off by -1.4e-11 relative at 1e6 frames, -2.1e-11 at 2e6 and +7.3e-10 at 4.6e7 (tau = 40.65, spacing 0.5), against the closed form. `required_window(0.3, 1.0, 40.6545840413311, 2, spacing=0.5)` is right: 45 707 066 frames (45 707 065 intervals), where the exact sum gives a detectable effect of 0.2999999999845; the drifting sum gave 0.3000000000942, so the grid property, which checks the window with `frame_window_variance`, failed.
+- **Repro:** `frame_window_variance(1.0, 40.6545840413311, 0.5 * np.arange(2_000_000))` is 2.1e-11 relative below the closed form; `detectable_effect(math.sqrt(2 * frame_window_variance(1.0, 40.6545840413311, 0.5 * np.arange(45707066))), 2)` -> 0.3000000000942 (expected 0.2999999999845 <= 0.3).
+- **Impact:** frame sums of the power analysis over windows of about 1e6 frames or more, at the 1e-11 to 1e-9 level; no reported result changes in practice. `required_window` itself sums by the closed form above `DIRECT_FRAMES` and was right.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D270_frame_sums_do_not_drift_on_long_windows (1e6 and 2e6 frames against the closed form, rel 1e-13); the property test `test_frame_sums_on_an_even_grid_equal_the_closed_form`, pinned by `@example(40.6545840413311, 0.5, 2_000_000)`; the reported repro itself (4.6e7 frames, about 8 s and 1 GB) as `test_regression_D270_the_reported_window_detects_and_one_frame_less_does_not`, marked `slow`. No tolerance was widened.
+- **Fix:** both functions sum the lagged terms with one compensated (Neumaier) helper, `_lagged_sum`, which converts the frames to Python floats in bounded chunks (as fast as the old loop); the error against the closed form is 1.0e-14 at 1e6, 2e6 and 4.6e7 frames.
+
+## D-271 — a rebuilt orient kernel at the same path was not reloaded in the same process
+- **Found:** 2026-12-13, in the review of PR #66 (WP7, gap build D2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/native.py (`build_kernel`, `load_kernel`)
+- **Symptom:** `build_kernel` always wrote `liborient_kernel.{so,dylib}`. After the source changed, a second `build_kernel` into the same directory and `load_kernel` returned the old code: `dlopen` hands back the image it already loaded for that path. A changed source flipping the force sign gave `[-0.15, 0, 0.15]` both times.
+- **Repro:** build and load; change `3.0` to `-3.0` in the force prefactor of a copy of the source; build into the same directory and load again: the forces are unchanged (expected the opposite sign).
+- **Impact:** a stale kernel tested in place of the current source, silently, in any process that rebuilds (an interactive session, a test run that edits the source); no released result.
+- **Regression test:** tests/test_orient_kernel.py::test_regression_D271_a_changed_source_loads_new_code_in_the_same_process; property test `test_the_loaded_kernel_always_runs_the_current_source` (pinned by `@example(-3.0)`); `test_a_built_kernel_is_reused_without_compiling`
+- **Fix:** the library is named `liborient_kernel-<hash>`, by SHA-256 over the source, the header, the compiler (resolved on PATH) and the flags; a library of that name is reused without compiling, and a new one is compiled to a temporary file and moved into place with `os.replace`, so concurrent builds never see a partial file.
+
+## D-272 — a span too long to square gave a silent wrong result
+- **Found:** 2026-12-13, in the review of PR #66 (WP7, gap build D2); never released
+- **Status:** fixed (Python side); the C kernel and the LAMMPS fix are unchanged
+- **Where:** src/polyequil/orientational_susceptibility/native.py (`OrientKernel.segment_forces`); the same arithmetic in `orient_kernel.cpp`, `fix_orient_field.cpp` and `field.py`
+- **Symptom:** a finite span whose squared length overflows (|span| above about 1.3e154) makes r infinite: zero force, energy h/2 and all `u u` products 0 (trace 0, not 1), with no error (hard rule 5).
+- **Repro:** `kernel.segment_forces([[1e200, 0, 1e200]], [0, 0, 1], 1.0)` -> `([[0, 0, 0]], [0.5], [[0, 0, 0, 0, 0, 0]])`; expected a ValidationError.
+- **Impact:** only inputs far outside any simulation box; LAMMPS cannot produce such a span, so the fix was left as it is (this package does not change its behaviour). `field.field_forces` has the same blind spot and is also left as it is.
+- **Regression test:** tests/test_orient_kernel.py::test_regression_D272_an_overflowing_span_is_refused; property test `test_spans_too_long_to_square_are_refused_and_named` (pinned by `@example(np.array([[1.0, 0.0, 1.0]]), 1e200, 0)`)
+- **Fix:** `segment_forces` forms the kernel's sum of squares and raises ValidationError naming the first segment whose squared length is not finite, before calling C.
+
+## D-273 — without a C++ compiler the kernel doctests failed, and CI could have skipped the kernel silently
+- **Found:** 2026-12-13, in the review of PR #66 (WP7, gap build D2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/orientational_susceptibility/native.py (doctests); tests/test_orient_kernel.py (fixture); tests/conftest.py; .github/workflows/ci.yml
+- **Symptom:** with no compiler, `uv run pytest` failed the four doctests of `native.py` (PolyequilError: no C++ compiler) while the 21 kernel tests skipped; and on a CI runner that lost its compiler, only those doctests would have shown that the C++ check no longer ran.
+- **Repro:** `env -u CXX PATH=/nonexistent python -m pytest --noconftest src/polyequil/orientational_susceptibility/native.py` -> 4 failed.
+- **Impact:** a red default suite on a machine without a compiler; a possible silent loss of the C++ check in CI.
+- **Regression test:** tests/test_orient_kernel.py::test_regression_D273_no_compiler_skips_and_ci_fails; `test_the_kernel_doctests_follow_the_same_policy`
+- **Fix:** one policy, `need_cxx` in tests/conftest.py: skip without a compiler, fail instead under `POLYEQUIL_REQUIRE_CXX=1`, which ci.yml sets on the test step; a `pytest_collection_modifyitems` hook gives the `native.py` doctests the same skip (and leaves them to fail under the variable). Running the `native.py` doctests without `tests/` collected bypasses the hook.
+
+## D-290 — `analyse` is 70 lines by one count of the 60-line rule and 59 by another: which does style.md mean?
+- **Found:** 2026-12-13, while working on WP11 (logging), by the function-length check of the stage-1 review run on the new main
+- **Status:** open (a question for the maintainer)
+- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`); docs/dev/style.md §5.4
+- **Symptom:** counted from `def` to the end, without the docstring, blank and comment-only lines, `analyse` is 70 lines; the 11-line signature is in that count. Its body alone is 59 such lines (60 with its one comment line). `docs/dev/style.md` §5.4 ("at most 60 lines per function, excluding the docstring and blank lines") does not say whether the signature or comments count. The stage-1 review found no function over 60 by body lines. By the whole-function count, `analyse` was 70 already on e927efc.
+- **Repro:** with `ast`, count the non-blank, non-comment lines of `analyse` outside its docstring, once from `node.lineno` and once from the first statement of the body: 70 and 59.
+- **Impact:** style only; no behaviour or number is affected. The answer also decides other functions at the edge: `isothermal_compressibility/driver.py:_parser` is 59 by body lines and 60 by the whole-function count (with this package's `-v` line).
+- **Regression test:** none (no repository-wide length test exists).
+- **Fix:** none until the maintainer says which measure the rule means. If body lines are meant, close as not a defect; if the whole function, split the g(r) part of `analyse` into a helper.
+
+## D-291 — the brute-force reference of `frame_paired_sd` cancels at times much shorter than tau
+- **Found:** 2026-12-13, while working on WP11 (logging): the full suite failed on a Hypothesis example in a module this package does not touch
+- **Status:** fixed
+- **Where:** tests/test_power_analysis_estimate.py (`brute_force_grid`, used by `test_frame_sums_match_the_double_loop_on_any_grid`)
+- **Symptom:** the reference computed sigma_d as `sqrt(2 (var - cov))`, with `var` and `cov` both near sd^2. When every frame time is much shorter than tau, the difference loses about seven digits, so the reference missed the `rel=1e-7` tolerance while the library is right. Under the default `dev` profile it failed for about 15 % of seeds; the derandomized `ci` profile did not reach it.
+- **Repro:** `t = np.array([2.0**-23])` (the Hypothesis draw): `frame_paired_sd(1.0, 552.0, t)` and the exact value (60-digit `decimal`) are both 2.939107741034e-05, equal to rounding; the old `brute_force_grid(1.0, 552.0, t)` gave 2.939107390983e-05, relative error 1.2e-7.
+- **Impact:** a local test flake only; `frame_paired_sd` itself is accurate (its O(n) sum avoids the cancellation, D-170). No number in the package was affected.
+- **Regression test:** tests/test_power_analysis_estimate.py::test_regression_D291_the_reference_does_not_cancel_far_below_tau; property test tests/test_power_analysis_estimate.py::test_frame_sums_match_the_double_loop_on_any_grid (repro pinned by `@example`, tolerance tightened from 1e-7 to 1e-12, and grids of at most 6 frames checked against the 60-digit reference)
+- **Fix:** the reference sums the non-negative terms `exp(-|ti - tj| / tau) (1 - exp(-2 min(ti, tj) / tau))` with `expm1` and `math.fsum`, still an O(n^2) double loop independent of the library's recursion; `exact_paired_sd` keeps the original subtraction but does it in 60-digit `decimal`.
+
+## D-292 — a command run in a test hid the library's log records from every later test
+- **Found:** 2026-12-13, in review of WP11 (logging), PR #65
+- **Status:** fixed
+- **Where:** tests/conftest.py; src/polyequil/_run.py (`configure_logging`, which is global by design)
+- **Symptom:** every command's `main` calls `configure_logging`, which sets the `polyequil` logger to an explicit level (WARNING without -v) and gives it a stderr handler. Tests run commands in-process, and nothing restored the logger, so in the rest of the session a DEBUG or INFO record of the library was dropped: `pytest --log-cli-level=DEBUG` and the captured-log report of a failure showed none, and tests became order-dependent (see 3277c9d).
+- **Repro:** in one pytest session, a test that calls `_run.configure_logging(0)`, then a test that sets only the root level (`caplog.set_level(logging.DEBUG)`, as `--log-cli-level` does) and evaluates an ensemble: no `polyequil.ensemble` record is captured.
+- **Impact:** tests and debugging only; no number is affected, and a real command runs in its own process.
+- **Regression test:** tests/test_logging.py::test_regression_D292_a_command_does_not_hide_later_tests_records (runs the two halves of the repro, in order, in a fresh pytest session with `--log-cli-level=DEBUG`)
+- **Fix:** an autouse fixture in tests/conftest.py saves the level, handlers and propagate flag of the `polyequil` logger before every test and restores them after; the manual restores in the logging tests are gone.
+
+## D-310 — tests, doctests and examples that read trajectories/ex fail in an unpacked sdist
+- **Found:** 2026-12-13, while working on WP11 (release workflow, sdist contents); never released
+- **Status:** fixed
+- **Where:** tests/conftest.py (`EX_FILES`, `ex_files`), tests/test_reference.py, tests/test_tutorial.py, README.md (quick start), docs/index.md, src/polyequil/reference.py (doctests of `reference_paths`, `reference_ensemble`), examples/check_equilibration.py (`DATA`)
+- **Symptom:** the sdist ships `tests/`, `examples/` and the README but not `trajectories/ex` (19 MB of HDF5). From the unpacked sdist the files that read the set gave 9 failures and 24 errors, 457 passed (measured in review): every user of the `ex_files` fixture or `EX_FILES` (AssertionError, `len(EX_FILES) == 3`), `test_tutorial.py::test_notebook_runs_and_prints_the_documented_numbers`, the README doctest (it globbed `trajectories/ex`), the doctests of `reference_paths` and `reference_ensemble`, and the checkout-only tests of test_reference.py. `examples/check_equilibration.py` hard-coded `trajectories/ex`, and the README said the replicas "ship in `trajectories/ex/`".
+- **Repro:** `uv build`, unpack `polyequil-0.1.0.tar.gz`, install it with pytest and hypothesis, run `pytest tests/test_reference.py README.md src/polyequil/reference.py` in it: `test_registry_checksums_equal_the_committed_files`, the README doctest and the two doctests fail (expected: the set is found through `POLYEQUIL_REFERENCE`, or the tests skip with a reason that names it).
+- **Impact:** a packager who runs the tests from the sdist; no package result. A checkout and CI were not affected. Created by this PR's include list; never in a released sdist.
+- **Regression test:** tests/test_packaging.py::test_regression_D310_an_sdist_finds_the_set_through_the_reference_search; property test tests/test_packaging.py::test_only_an_sdist_may_skip_and_a_checkout_must_hold_the_set (the sdist-without-set case pinned by `@example`); `cd.yml` runs the reference-set tests from the unpacked sdist.
+- **Fix:** conftest detects an unpacked sdist by its `PKG-INFO` and resolves the set through `reference_paths` (`POLYEQUIL_REFERENCE`, then the cache; never a download); only an sdist without the set skips, with a reason naming `POLYEQUIL_REFERENCE`, and every tree without `PKG-INFO` still asserts three files. A collection hook skips the three doctests that load the set in that case; the checkout-only tests are marked `checkout_only`; the tutorial test passes the found folder as `POLYEQUIL_REFERENCE`. The README, `docs/index.md` and the example load the set with `polyequil.reference`.
+
+## D-311 — a tests/ file given after README.md on the pytest command line loses the shared fixtures
+- **Found:** 2026-12-13, while working on WP11 (running the D-310 tests); also on main
+- **Status:** open
+- **Where:** tests/conftest.py and the doctest paths in `[tool.pytest.ini_options] testpaths` (README.md); how pytest attaches conftest fixtures when the arguments mix them
+- **Symptom:** `pytest tests/test_box.py README.md tests/test_trajectory.py` reports 6 passed and 4 errors, "fixture 'ex_files' not found" (also 'synthetic' for other files): a tests/ file given after README.md does not see tests/conftest.py. With README.md last, or alone with tests/ files after it, every test passes.
+- **Repro:** the command above on origin/main (6 passed, 4 errors; expected 10 passed).
+- **Impact:** hand-written pytest command lines only; the default run (`uv run pytest`, testpaths) and CI are not affected. No result is wrong.
+- **Regression test:** none yet
+- **Fix:** none yet. Workaround: put README.md and src/ paths after the tests/ files.
 
 ## D-320 — `chain_form_factor` raised TypeError for an int wavenumber beyond float range
 - **Found:** 2026-12-13, in review of PR #62 (WP4, `chain_form_factor`)

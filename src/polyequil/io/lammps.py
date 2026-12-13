@@ -18,6 +18,7 @@ Sam Dawley
 # ============================================================
 
 # ----- standard library -----
+import logging
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,8 @@ from polyequil.topology import ChainTopology
 # ============================================================
 # CONSTANTS
 # ============================================================
+
+_LOG = logging.getLogger(__name__)
 
 POSITION_COLUMNS: dict[str, tuple[tuple[str, ...], bool, bool]] = {
     # name set -> (columns, scaled, unwrapped)
@@ -378,10 +381,15 @@ def convert_lammps(
         images_source=source,
         overwrite=overwrite,
     ) as writer:
+        count = 0
         for frame in iter_dump(dump, topology, dt=dt):
             writer.append(frame)
+            count += 1
         if thermo is not None:
             writer.write_thermo(thermo)
+    _LOG.info(
+        "converted %d frames of %s into %s (image flags: %s)", count, dump, out, source
+    )
     return Path(out)
 
 
