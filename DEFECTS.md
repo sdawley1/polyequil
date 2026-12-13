@@ -993,13 +993,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-097 — Box.wrap can return a coordinate equal to the upper face
 - **Found:** 2026-12-12, while fixing D-067 (WP4 open defects, P1); not fixed there (public behaviour, outside the package's scope)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/box.py (`Box.wrap`: `lo + (f - floor(f)) L`)
 - **Symptom:** the docstring promises every finite coordinate in [lo, lo + L). The guard sets a fractional part of exactly 1.0 to 0, but a fractional part just below 1 can still round to hi in `lo + f L`.
 - **Repro:** `Box(lo=[3.0] * 3, lengths=[6.5] * 3).wrap([[2.9999999999999996, 3.0, 3.0]])` returns x = 9.5 = hi; expected a value < 9.5. A random search over boxes with integer lo and half-integer L finds such cases readily.
 - **Impact:** a stored or wrapped position on hi; a cell list or file writer that assumes [lo, hi) can misplace one bead. `io.lammps` uses `Box.wrap` when it stores frames read from a dump; `observables.number_density` already guards against it (it clamps the slab index).
-- **Regression test:** none yet
-- **Fix:** pending (clip to [lo, nextafter(hi, lo)] as D-065 does, or compute the image and subtract it, then clip)
+- **Regression test:** tests/test_box.py::test_regression_D097_wrap_stays_below_the_upper_face, the property test `test_wrap_of_a_coordinate_just_below_lo_is_inside_the_half_open_box` (the repro pinned by `@example(lo=3, half_lengths=13, ulps_below=1)`) and the strict `test_wrap_lands_in_the_half_open_box`
+- **Fix:** `Box.wrap` takes the minimum of `lo + f L` and the largest float below hi, the rule of D-065: a coordinate that rounds onto hi is returned one ulp below it. NaN passes through; the docstring says so.
 
 ## D-098 — chain_statistics returns a NaN bond cosine for a zero-length bond
 - **Found:** 2026-12-12, while fixing D-071 (WP4 open defects, P1); not fixed there

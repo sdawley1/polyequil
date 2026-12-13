@@ -118,8 +118,10 @@ class Box:
 
         Each coordinate is shifted by a whole number of box lengths, so
         wrapping is idempotent and leaves positions already inside the box
-        unchanged. A non-finite coordinate stays NaN (or becomes NaN) rather
-        than raising.
+        unchanged. Where rounding in ``lo + f L`` would land a coordinate on
+        ``lo + L`` itself, it is returned as the largest float below
+        ``lo + L``, an error of one ulp. A non-finite coordinate stays NaN
+        (or becomes NaN) rather than raising.
 
         Parameters
         ----------
@@ -150,7 +152,9 @@ class Box:
         fractional -= np.floor(fractional)
         # floor() can leave exactly 1.0 when x is a hair below lo.
         fractional[fractional >= 1.0] = 0.0
-        return self.to_cartesian(fractional)
+        # A fraction just below 1 can still round onto hi in lo + f L; such a
+        # coordinate is stored one ulp below hi (D-097). NaN passes through.
+        return np.minimum(self.to_cartesian(fractional), np.nextafter(self.hi, self.lo))
 
     def minimum_image(self, separations: ArrayLike) -> FloatArray:
         """Return the nearest periodic image of each separation vector.

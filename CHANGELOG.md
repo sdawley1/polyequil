@@ -652,6 +652,9 @@ version and date.
 
 ### Fixed
 
+- D-097: `Box.wrap` no longer returns a coordinate equal to the upper face
+  `lo + L` when a point a hair below `lo` rounds onto it; such a coordinate
+  is returned one ulp below `lo + L` (WP4, #PR).
 - D-200: `small_k_limit` and `fit_small_k` accept a `k_fit` of a NumPy
   integer or float32 type, which they refused as not positive and finite
   (WP5, #52).
