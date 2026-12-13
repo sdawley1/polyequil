@@ -10,6 +10,43 @@ version and date.
 
 ### Added
 
+- `polyequil.observables.chain_form_factor`: the orientationally averaged
+  single-chain form factor P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
+  unwrapped chains, normalised to P(0) = 1 and averaged with equal weight
+  over chains (`conventions.FORM_FACTOR_NORMALIZATION`); chains of unequal
+  length are refused. Test T3 now covers the Debye form factor: Gaussian and
+  freely jointed chains against their exact discrete sums at finite N, a
+  rigid rod, the continuous Debye limit of both, and the Guinier slope
+  -R_g^2 / 3 against `radius_of_gyration` (WP4, #62).
+- `.github/workflows/cd.yml`: on pull requests, by hand and on a pushed tag
+  `v*`, builds the sdist and wheel, runs `twine check --strict`, compares
+  both with the tracked files they should hold, installs the wheel in a
+  clean Python 3.11 venv and runs `import polyequil` and every console
+  script's `--help`, runs the reference-set tests from the unpacked sdist,
+  and keeps both files as a run artifact; on a tag it first checks that the
+  tag matches the version. It publishes nothing; how to turn on TestPyPI and
+  how to tag a release are in `docs/dev/style.md` §6 (WP11, #63).
+- `polyequil.orientational_susceptibility.native` (`build_kernel`,
+  `load_kernel`, `OrientKernel.segment_forces`, `default_compiler`): the
+  per-segment arithmetic of `fix orient/field` moves into
+  `fix_orient_field/orient_kernel.cpp`, C++ with a C ABI and no LAMMPS
+  header, which the fix calls and Python compiles on demand and calls through
+  `ctypes`; its C functions carry a `polyequil_` prefix. A built library is
+  named by a hash of its source, header, compiler and flags and reused
+  (D-271). CI now checks the C++ against `field.py` without LAMMPS, and with
+  `POLYEQUIL_REQUIRE_CXX=1` cannot skip it (D-273). The fix's forces are
+  unchanged to the bit; its energy and order sums can differ in the last bits
+  where the compiler fuses multiply-adds (WP7, #66).
+- Logging: three library modules log through `logging.getLogger(__name__)`
+  (`polyequil.ensemble` at DEBUG: the tasks of an evaluation and each
+  reduced slice; `polyequil.reference` and `polyequil.io.lammps` at INFO:
+  the set found or downloaded, the frames converted). The package logger
+  has a `NullHandler`, and the library never configures logging or prints.
+  Every console command takes `-v`/`--verbose` (repeatable: INFO, then
+  DEBUG, to stderr; in `polyequil-study` before or after the subcommand).
+  `docs/dev/debugging.md` lists the loggers and the
+  debugging workflow (`pytest --pdb`, `--log-cli-level`, `caplog`)
+  (WP11, #65).
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
   from the same fit over an early window [T0, T1) of the same logs
   (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
@@ -541,6 +578,15 @@ version and date.
 
 ### Changed
 
+- The sdist ships only `src/polyequil`, `tests`, `docs`, `examples`,
+  `README.md`, `CHANGELOG.md`, `LICENSE` and `pyproject.toml`: 1.2 MB instead
+  of 20.7 MB, without `trajectories/ex`, `uv.lock`, `DEFECTS.md` or the agent
+  and CI files. The wheel is unchanged. From an unpacked sdist the tests
+  find the reference set through `POLYEQUIL_REFERENCE` (or the cache) and
+  skip with that reason without it; in a checkout they still require
+  `trajectories/ex`. The README quick start, `docs/index.md` and
+  `examples/check_equilibration.py` load the set with `polyequil.reference`
+  instead of a relative `trajectories/ex` (WP11, #63).
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
   `until=`, the exclusive end of its window, and `driver.analyse` takes
   `glassy_window=` (WP7, #59).
@@ -794,6 +840,10 @@ version and date.
   `lo + L` when a point a hair below `lo` rounds onto it; such a coordinate
   is returned one ulp below `lo + L`. A NaN coordinate stays NaN, and the
   docstring no longer claims bit-exact idempotency (D-238) (WP4, #61).
+- D-270: `power_analysis.estimate.frame_window_variance` and
+  `frame_paired_sd` sum their lagged terms with compensation; the plain
+  running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7
+  (WP7, #66).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).

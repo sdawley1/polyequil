@@ -3,6 +3,7 @@
 import hashlib
 import http.client
 import io
+import logging
 import shutil
 import tempfile
 import threading
@@ -28,7 +29,7 @@ from polyequil.reference import (
     reference_paths,
 )
 from polyequil.trajectory import Trajectory
-from tests.conftest import EX_FILES, REPO, write_trajectory
+from tests.conftest import REPO, checkout_only, write_trajectory
 
 FAKE = "fake_set"
 N20 = REFERENCE_SETS["kg_N20_k0"]
@@ -114,14 +115,15 @@ def forbid_network(monkeypatch):
 # ============================================================
 
 
-def test_registry_checksums_equal_the_committed_files():
+def test_registry_checksums_equal_the_committed_files(ex_files):
     """Also guards the read-only rule: any edit to trajectories/ex changes a hash."""
-    assert [f.name for f in N20.files] == [p.name for p in EX_FILES]
-    for entry, path in zip(N20.files, EX_FILES, strict=True):
+    assert [f.name for f in N20.files] == [p.name for p in ex_files]
+    for entry, path in zip(N20.files, ex_files, strict=True):
         assert entry.sha256 == sha256(path)
         assert entry.size == path.stat().st_size
 
 
+@checkout_only
 def test_default_paths_are_the_checkout_files(isolated, ex_files):
     assert reference_paths() == ex_files
 
@@ -142,6 +144,7 @@ def test_metadata_agrees_with_every_file_header(ex_files):
             np.testing.assert_allclose(box, N20.box_length, rtol=1e-12)
 
 
+@checkout_only
 def test_reference_ensemble_has_the_readme_replicas(isolated):
     ensemble = reference_ensemble()
     assert isinstance(ensemble, TrajectoryEnsemble)
@@ -210,6 +213,7 @@ def test_cache_path_follows_xdg_then_home(monkeypatch, tmp_path):
     assert reference_cache("kg_N50_k1.5") == expected
 
 
+@checkout_only
 def test_checkout_is_found_before_the_cache(isolated, ex_files):
     """With a full (wrong) copy in the cache, the checkout still wins."""
     cached = reference_cache("kg_N20_k0")
@@ -568,3 +572,35 @@ def test_the_one_place_holding_the_set_is_found(n, which):
             mp.setenv(reference.REFERENCE_ENV, str(base_path / "env"))
         root = folder if which == "root" else None
         assert reference_paths(FAKE, root=root) == files
+
+
+# ============================================================
+# LOGGING
+# ============================================================
+
+
+def test_a_found_set_logs_its_folder_at_info(registered, isolated, caplog):
+    caplog.set_level(logging.DEBUG, logger="polyequil")
+    reference_paths(FAKE, root=isolated / "data")
+    (record,) = [r for r in caplog.records if r.name == "polyequil.reference"]
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        f"reference set {FAKE}: {len(registered)} files verified in {isolated / 'data'}"
+    )
+
+
+def test_a_download_logs_each_file_then_the_cache_hit(served, caplog):
+    caplog.set_level(logging.DEBUG, logger="polyequil")
+    reference_paths(FAKE, download=True)
+    reference_paths(FAKE, download=True)  # the second call reads the cache
+    messages = [
+        r.getMessage() for r in caplog.records if r.name == "polyequil.reference"
+    ]
+    entry = reference.REFERENCE_SETS[FAKE]
+    cache = reference_cache(FAKE)
+    assert messages == [
+        *(f"downloading {entry.url}{p.name} into {cache}" for p in served),
+        f"reference set {FAKE}: {len(served)} files verified in {cache}",
+        f"reference set {FAKE}: {len(served)} files verified in {cache}",
+    ]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

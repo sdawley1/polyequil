@@ -1,3 +1,4 @@
+import logging
 import re
 
 import numpy as np
@@ -564,3 +565,24 @@ def test_regression_D102_non_utf8_bytes_are_format_errors(tmp_path, which):
     if which == "dump":
         with pytest.raises(FormatError, match=r"d\.dump.*UTF-8"):
             dump_images_source(path)
+
+
+# ============================================================
+# LOGGING
+# ============================================================
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_conversion_logs_the_frames_it_wrote_at_info(tmp_path, caplog, count):
+    frames = _frames(count)
+    data = _write_data(tmp_path / "d.data", frames[0])
+    dump = _write_dump(tmp_path / "t.dump", frames)
+    caplog.set_level(logging.DEBUG, logger="polyequil")
+    out = convert_lammps(data, dump, tmp_path / "t.h5", dt=0.01)
+    (record,) = [r for r in caplog.records if r.name == "polyequil.io.lammps"]
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        f"converted {count} frames of {dump} into {out} "
+        f"(image flags: {IMAGES_FROM_DUMP})"
+    )
+    assert read_header(out).n_frames == count

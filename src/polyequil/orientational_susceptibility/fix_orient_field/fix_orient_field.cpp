@@ -3,6 +3,7 @@
 // Andrea Aude, 12/2026. Part of polyequil (MIT license).
 
 #include "fix_orient_field.h"
+#include "orient_kernel.h"
 
 #include "atom.h"
 #include "comm.h"
@@ -241,15 +242,10 @@ void FixOrientField::add_long_segments()
 
 void FixOrientField::add_segment(int i, int j, const double *del, bool take_i, bool take_j)
 {
-  const double r = sqrt(del[0] * del[0] + del[1] * del[1] + del[2] * del[2]);
-  if (r == 0.0) error->one(FLERR, "Fix orient/field: a segment has zero length");
-  const double u[3] = {del[0] / r, del[1] / r, del[2] / r};
-  const double c = u[0] * axis[0] + u[1] * axis[1] + u[2] * axis[2];
-
-  // force on atom j: 3 h c (n - c u) / r; the opposite on atom i
-  const double pre = 3.0 * strength * c / r;
-  const double fj[3] = {pre * (axis[0] - c * u[0]), pre * (axis[1] - c * u[1]),
-                        pre * (axis[2] - c * u[2])};
+  // force on atom j (the opposite on atom i), energy, and the products u u
+  double fj[3], energy, uu[6];
+  if (polyequil_orient_segment(del, axis, strength, fj, &energy, uu) != 0)
+    error->one(FLERR, "Fix orient/field: a segment has zero length");
   if (take_i)
     for (int k = 0; k < 3; k++) ffield[i][k] -= fj[k];
   if (take_j)
@@ -257,13 +253,8 @@ void FixOrientField::add_segment(int i, int j, const double *del, bool take_i, b
 
   const int owned = (take_i ? 1 : 0) + (take_j ? 1 : 0);
   const double share = 0.5 * owned;
-  local[0] -= share * strength * (1.5 * c * c - 0.5);
-  local[1] += share * u[0] * u[0];
-  local[2] += share * u[1] * u[1];
-  local[3] += share * u[2] * u[2];
-  local[4] += share * u[0] * u[1];
-  local[5] += share * u[0] * u[2];
-  local[6] += share * u[1] * u[2];
+  local[0] += share * energy;
+  for (int k = 0; k < 6; k++) local[1 + k] += share * uu[k];
   local[7] += share;
 
   if (evflag) {

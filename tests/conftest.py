@@ -2,7 +2,9 @@
 
 import ast
 import json
+import logging
 import math
+import os
 import re
 import shutil
 import signal
@@ -21,12 +23,15 @@ from hypothesis import HealthCheck, settings
 from polyequil._run import file_sha256
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
+from polyequil.errors import ValidationError
 from polyequil.io.atomistic import AtomisticTopology
 from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.melts import driver as melt_driver
 from polyequil.melts import runset
 from polyequil.melts.cell.build_melt import write_data
 from polyequil.melts.history import temperature_label
+from polyequil.orientational_susceptibility import native
+from polyequil.reference import DEFAULT_SET, reference_paths
 from polyequil.topology import ChainTopology, linear_chains
 from polyequil.trajectory import WindowData
 
@@ -43,15 +48,112 @@ settings.register_profile(
 )
 settings.load_profile("dev")
 
+
+@pytest.fixture(autouse=True)
+def _restore_package_logger():
+    """Restore the polyequil logger after every test (D-292).
+
+    A command run in-process configures it (level, handler); left so, it
+    would hide the library's records from every later test, --log-cli-level
+    and the captured-log report included.
+    """
+    logger = logging.getLogger("polyequil")
+    state = (logger.level, list(logger.handlers), logger.propagate)
+    yield
+    logger.setLevel(state[0])
+    logger.handlers[:] = state[1]
+    logger.propagate = state[2]
+
+
 REPO = Path(__file__).resolve().parents[1]
-EX_FILES = tuple(sorted((REPO / "trajectories" / "ex").glob("*.h5")))
+# Only an unpacked sdist has PKG-INFO at its root; it ships no trajectories/ex.
+SDIST = (REPO / "PKG-INFO").is_file()
+SDIST_WITHOUT_SET = (
+    "unpacked sdist without trajectories/ex: set POLYEQUIL_REFERENCE to a copy "
+    "of the reference set kg_N20_k0"
+)
+
+
+def find_ex_files(root: Path) -> tuple[Path, ...]:
+    """The reference set kg_N20_k0: trajectories/ex of ``root``, or, in an
+    unpacked sdist, $POLYEQUIL_REFERENCE or the cache (never a download)."""
+    found = tuple(sorted((root / "trajectories" / "ex").glob("*.h5")))
+    if found or not (root / "PKG-INFO").is_file():
+        return found
+    try:
+        return reference_paths(DEFAULT_SET)
+    except ValidationError:  # not found anywhere; a corrupt copy still raises
+        return ()
+
+
+def require_ex_files(root: Path, files: tuple[Path, ...]) -> tuple[Path, ...]:
+    """Return the three files; an sdist without them skips, any other tree fails."""
+    if not files and (root / "PKG-INFO").is_file():
+        pytest.skip(SDIST_WITHOUT_SET)
+    assert len(files) == 3
+    return files
+
+
+EX_FILES = find_ex_files(REPO)
+# Tests that need the files at trajectories/ex of a source checkout.
+checkout_only = pytest.mark.skipif(SDIST, reason="needs a source checkout")
+# Doctests that load the reference set (the README quick start, polyequil.reference).
+SET_DOCTESTS = frozenset(
+    {
+        "README.md",
+        "polyequil.reference.reference_paths",
+        "polyequil.reference.reference_ensemble",
+    }
+)
+
+
+def _skip_set_doctests(items: list[pytest.Item]) -> None:
+    """In an unpacked sdist without the reference set, skip the doctests that
+    load it (D-310); in a checkout they run and fail if it is missing."""
+    if not SDIST or EX_FILES:
+        return
+    for item in items:
+        if isinstance(item, pytest.DoctestItem) and item.name in SET_DOCTESTS:
+            item.add_marker(pytest.mark.skip(reason=SDIST_WITHOUT_SET))
+
+
+# ----- the C++ compiler of the orient kernel (polyequil...native) -----
+NO_CXX = "no C++ compiler: set CXX or put c++, clang++ or g++ on PATH"
+REQUIRE_CXX = "POLYEQUIL_REQUIRE_CXX"  # "1" in CI: a missing compiler fails
+
+
+def need_cxx() -> None:
+    """Skip without a C++ compiler; fail instead when ``REQUIRE_CXX`` is 1."""
+    if native.default_compiler() is not None:
+        return
+    if os.environ.get(REQUIRE_CXX) == "1":
+        pytest.fail(f"{NO_CXX}, and {REQUIRE_CXX}=1 forbids skipping the C++ kernel")
+    pytest.skip(NO_CXX)
+
+
+def _skip_native_doctests(items: list[pytest.Item]) -> None:
+    """Skip the doctests of native.py as need_cxx skips the tests (D-273).
+
+    Under ``REQUIRE_CXX=1`` they are left to run, and fail, without a compiler.
+    """
+    if native.default_compiler() is not None or os.environ.get(REQUIRE_CXX) == "1":
+        return
+    source = Path(native.__file__).resolve()
+    for item in items:
+        if type(item).__name__ == "DoctestItem" and item.path.resolve() == source:
+            item.add_marker(pytest.mark.skip(reason=NO_CXX))
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Apply both doctest skips (the reference set, D-310; the C++ kernel, D-273)."""
+    _skip_set_doctests(items)
+    _skip_native_doctests(items)
 
 
 @pytest.fixture
 def ex_files() -> tuple[Path, ...]:
-    """The read-only reference trajectories in trajectories/ex/."""
-    assert len(EX_FILES) == 3
-    return EX_FILES
+    """The read-only reference trajectories (trajectories/ex/; D-310 in an sdist)."""
+    return require_ex_files(REPO, EX_FILES)
 
 
 def random_walk_frame(
@@ -64,11 +166,19 @@ def random_walk_frame(
     bond: float = 0.97,
     velocities: bool = True,
     units: str = "lj",
+    gaussian: bool = False,
 ) -> ChainConfiguration:
-    """Return a frame of random-walk chains, stored wrapped with exact image flags."""
+    """Return a frame of random-walk chains, stored wrapped with exact image flags.
+
+    Bonds have length ``bond``, or with ``gaussian`` are independent Gaussian
+    vectors with <b^2> = bond^2 (T3).
+    """
     n = topology.n_beads
     steps = rng.normal(size=(n, 3))
-    steps *= bond / np.linalg.norm(steps, axis=1, keepdims=True)
+    if gaussian:
+        steps *= bond / np.sqrt(3.0)
+    else:
+        steps *= bond / np.linalg.norm(steps, axis=1, keepdims=True)
     starts = topology.chain_starts[topology.chain_id] == np.arange(n)
     steps[starts] = rng.uniform(0.0, 1.0, size=(int(starts.sum()), 3)) * box.lengths
     walked = np.cumsum(steps, axis=0)
@@ -598,6 +708,45 @@ def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
             for s, length in zip(top.chain_starts, top.chain_lengths, strict=True)
         ]
     )
+
+
+# ----- T3: the single-chain form factor of ideal chains -----
+
+
+def ideal_chain_form_factor(bond_factor: np.ndarray, n_beads: int) -> np.ndarray:
+    """Exact discrete P(q) of an ideal chain of N beads (T3).
+
+    ``bond_factor`` is <exp(i q.b)> of one bond at each q, so a pair n bonds
+    apart contributes its n-th power: exp(-q^2 b^2 / 6) for Gaussian bonds,
+    sin(q b) / (q b) for freely jointed bonds of fixed length b. The N - k
+    pairs at separation k are counted twice, the N self terms once.
+    """
+    k = np.arange(1, n_beads)
+    powers = np.power.outer(np.asarray(bond_factor, dtype=float), k)
+    form_factor: np.ndarray = (n_beads + 2.0 * powers @ (n_beads - k)) / n_beads**2
+    return form_factor
+
+
+def debye_function(x: np.ndarray) -> np.ndarray:
+    """Continuous Debye function 2 (exp(-x) + x - 1) / x^2, x = q^2 R_g^2 > 0."""
+    x = np.asarray(x, dtype=float)
+    debye: np.ndarray = 2.0 * (np.expm1(-x) + x) / x**2
+    return debye
+
+
+def per_chain_form_factor(frame: ChainConfiguration, q: Sequence[float]) -> np.ndarray:
+    """P(q) of each chain (n_chains, n_q) by an explicit double loop over beads."""
+    x, top = frame.unwrapped(), frame.topology
+    out = np.empty((top.n_chains, len(q)))
+    for c, (s, n) in enumerate(zip(top.chain_starts, top.chain_lengths, strict=True)):
+        for m, qm in enumerate(q):
+            total = 0.0
+            for i in range(s, s + n):
+                for j in range(s, s + n):
+                    qr = qm * math.dist(x[i], x[j])
+                    total += 1.0 if qr == 0.0 else math.sin(qr) / qr
+            out[c, m] = total / n**2
+    return out
 
 
 def rod_order(a: float) -> tuple[float, float]:
