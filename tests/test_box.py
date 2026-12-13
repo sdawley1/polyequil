@@ -47,6 +47,14 @@ def test_wrap_of_a_coordinate_just_below_lo_is_inside_the_half_open_box(
     assert np.all(wrapped >= box.lo) and np.all(wrapped < box.hi)
 
 
+def test_wrap_passes_non_finite_coordinates_on_as_nan():
+    """D-097's clamp must not turn NaN into a valid-looking position."""
+    box = Box(lo=[3.0] * 3, lengths=[6.5] * 3)
+    with np.errstate(invalid="ignore"):
+        wrapped = box.wrap([[np.nan, np.inf, -np.inf]])
+    assert np.all(np.isnan(wrapped))
+
+
 @given(boxes(), points(8))
 def test_wrap_lands_in_the_half_open_box(box, x):
     wrapped = box.wrap(x)

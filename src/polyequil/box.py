@@ -118,9 +118,11 @@ class Box:
 
         Each coordinate is shifted by a whole number of box lengths, so
         wrapping is idempotent and leaves positions already inside the box
-        unchanged. Where rounding in ``lo + f L`` would land a coordinate on
-        ``lo + L`` itself, it is returned as the largest float below
-        ``lo + L``, an error of one ulp. A non-finite coordinate stays NaN
+        unchanged, to within an ulp of the box: the round trip through
+        fractional coordinates can move a point by one ulp (D-238). Where
+        rounding in ``lo + f L`` would land a coordinate on ``lo + L``
+        itself, it is returned as the largest float below ``lo + L``, an
+        error of one ulp. A non-finite coordinate stays NaN
         (or becomes NaN) rather than raising.
 
         Parameters
