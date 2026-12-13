@@ -89,7 +89,8 @@ def msd(
         Distinct lags t >= 0 in the window's time unit (tau), each the time
         difference of at least one pair of frames of the window (to
         ``conventions.LAG_RELATIVE_TOLERANCE`` of the largest absolute time,
-        which must be below half the smallest frame spacing). The output
+        which must be below half the smallest spacing between the time
+        differences of pairs of frames, the frame spacing among them). The output
         follows their order.
     kind : {"g1", "g2", "g3"}
         ``"g1"`` monomers (default), ``"g2"`` monomers relative to their
@@ -125,7 +126,8 @@ def msd(
         If ``window`` is not a ``WindowData`` or has no frames, its image
         flags were rebuilt from bonds, its box lengths change between frames,
         a time or position is not finite, its times do not strictly increase
-        or are spaced by no more than twice the lag tolerance, ``lags`` is not
+        or two time differences of pairs of frames (the frame spacing among
+        them) lie no more than twice the lag tolerance apart, ``lags`` is not
         a one-dimensional sequence of distinct finite numbers >= 0 each found
         on the frame grid, two lags select the same pairs of frames, ``kind``
         is not one of ``conventions.MSD_KINDS``, ``subtract_drift`` is not a
@@ -311,6 +313,7 @@ def _checked_window_and_pairs(window: WindowData, lags: Sequence[float]) -> list
     apart = times[ends] - times[origins]
     order = np.argsort(apart, kind="stable")
     sorted_apart = apart[order]
+    _check_lag_resolution(sorted_apart, times, tolerance)
     pairs: list[Pairs] = []
     ranges: dict[tuple[int, int], float] = {}
     for lag in checked:
@@ -336,19 +339,35 @@ def _checked_times(window: WindowData) -> FloatArray:
     times = window.times
     if not np.all(np.isfinite(times)):
         raise ValidationError(f"window times must be finite, got {times.tolist()}")
-    spacings = np.diff(times)
-    if np.any(spacings <= 0.0):
+    if np.any(np.diff(times) <= 0.0):
         raise ValidationError(f"window times must be strictly increasing, got {times}")
-    tolerance = LAG_RELATIVE_TOLERANCE * float(np.max(np.abs(times)))
-    # within half the smallest spacing a lag can match one grid difference only
-    if spacings.size and not tolerance < 0.5 * float(np.min(spacings)):
+    return times
+
+
+def _check_lag_resolution(
+    sorted_apart: FloatArray, times: FloatArray, tolerance: float
+) -> None:
+    """Refuse a grid on which a lag could match pairs of two different lags.
+
+    Two time differences of pairs of frames within a thousandth of the
+    tolerance of each other (1e-12 of the largest |t|, thousands of ulp) are
+    the same lag: they differ by rounding of the times only;
+    different lags must lie more than twice the tolerance apart, so that each
+    lag's window of +- tolerance holds one of them. The self pairs (0) make
+    this the frame-spacing rule of D-156; differences of differences can be
+    closer than any spacing on a non-uniform grid (D-233).
+    """
+    largest = float(np.max(np.abs(times)))
+    gaps = np.diff(sorted_apart)
+    distinct = gaps[gaps > 1e-3 * tolerance]
+    if distinct.size and not 2.0 * tolerance < float(np.min(distinct)):
         raise ValidationError(
             f"the lag tolerance {tolerance:g} (LAG_RELATIVE_TOLERANCE x the largest "
-            f"|t|, {float(np.max(np.abs(times))):g}) is not below half the smallest "
-            f"frame spacing {float(np.min(spacings)):g}: shift the window's time "
+            f"|t|, {largest:g}) is not below half the smallest spacing "
+            f"{float(np.min(distinct)):g} between the time differences of pairs "
+            "of frames (the frame spacing among them): shift the window's time "
             "origin closer to its frames"
         )
-    return times
 
 
 def _check_finite_positions(window: WindowData) -> None:

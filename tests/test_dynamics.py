@@ -676,12 +676,30 @@ def test_regression_D156_lag_tolerance_wider_than_half_the_spacing():
     assert result.auxiliary["origin_counts"].tolist() == [3, 2, 1]
 
 
+@pytest.mark.parametrize(("start", "dt"), [(9999999.0, 0.01), (5e6, 0.005)])
+def test_regression_D233_lags_closer_than_the_tolerance_are_refused(start, dt):
+    """D-233: frames 0, 5 and 11 dt apart have time differences 1 dt apart, which
+    the tolerance (1e-9 |t| = dt) could not tell apart: a pair was counted at
+    the wrong lag, or two lags were said to select the same pairs."""
+    times = start + np.array([0.0, 5.0, 11.0]) * dt
+    x = np.cumsum(np.random.default_rng(12).normal(size=(3, 2, 3)), axis=0)
+    window = window_from_unwrapped(x, linear_chains([2]), BOX, times)
+    with pytest.raises(ValidationError, match="spacing"):
+        msd(window, lags=[0.0, 5 * dt, 6 * dt, 11 * dt])
+    # nearby edge: 1000 times earlier the tolerance is far below dt
+    window = window_from_unwrapped(x, linear_chains([2]), BOX, times - start + 1e4)
+    result = msd(window, lags=[0.0, 5 * dt, 6 * dt, 11 * dt])
+    assert result.auxiliary["origin_counts"].tolist() == [3, 1, 1, 1]
+
+
 @given(
     st.floats(0.0, 1e9),
     st.sampled_from([0.005, 0.01, 1.0, 100.0]),
     st.sets(st.integers(1, 30), min_size=1, max_size=5),
 )
 @example(1e7, 0.005, {1, 2})
+@example(9999999.0, 0.01, {11, 5})  # D-233
+@example(5e6, 0.005, {11, 5})  # D-233
 def test_lags_match_exactly_the_pairs_of_frames_that_far_apart(start, dt, steps):
     """Either the grid is refused, or every lag counts exactly its step pairs."""
     grid = [0, *sorted(steps)]
@@ -690,8 +708,14 @@ def test_lags_match_exactly_the_pairs_of_frames_that_far_apart(start, dt, steps)
     window = window_from_unwrapped(x, linear_chains([2]), BOX, times)
     differences = sorted({b - a for a in grid for b in grid if b >= a})
     lags = [k * dt for k in differences]
-    # the documented refusal: a tolerance not below half the smallest spacing
-    if LAG_RELATIVE_TOLERANCE * times[-1] >= 0.5 * np.min(np.diff(times)):
+    # the documented refusal (D-156, D-233): two time differences of pairs of
+    # frames that differ by more than rounding (a thousandth of the tolerance)
+    # but by no more than twice the tolerance; the frame spacing is the gap
+    # between 0 and the shortest one
+    tolerance = LAG_RELATIVE_TOLERANCE * times[-1]
+    apart = sorted(float(b - a) for a in times for b in times if b >= a)
+    gaps = [g for g in np.diff(apart) if g > 1e-3 * tolerance]
+    if gaps and 2 * tolerance >= min(gaps):
         with pytest.raises(ValidationError, match="spacing"):
             msd(window, lags=lags)
         return

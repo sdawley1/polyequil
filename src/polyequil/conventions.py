@@ -95,7 +95,8 @@ WLC_NORMALIZED_MSID: str = (
 # A lag matches a pair of frames when their time difference is within this
 # fraction of the window's largest |t| (times are step * dt in floating point).
 # Not trajectory.TIME_TOLERANCE_IN_STEPS: a window carries no timestep. A grid
-# whose spacing is not more than twice the tolerance is refused (D-156).
+# whose spacing, or the spacing between two time differences of pairs of its
+# frames, is not more than twice the tolerance is refused (D-156, D-233).
 LAG_RELATIVE_TOLERANCE: float = 1e-9
 MSD_KINDS: dict[str, str] = {
     "g1": "<|r_i(t0 + t) - r_i(t0)|^2>, equal-weight mean over beads",

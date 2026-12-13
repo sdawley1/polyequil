@@ -652,6 +652,10 @@ version and date.
 
 ### Fixed
 
+- D-233: `msd` and `end_to_end_autocorrelation` refuse a window whose pair
+  time differences (not only its frame spacings) lie within twice the lag
+  tolerance of each other, instead of counting a pair of one lag at its
+  neighbour (frames 0, 5 and 11 dt apart near t = 1e7) (WP4, #PR).
 - D-102: the LAMMPS readers (`read_data`, `iter_dump`, `dump_images_source`,
   `read_log`, and `io.atomistic`, which shares them) raise `FormatError`
   naming the file for a position that is not finite, an image flag, atom
