@@ -293,11 +293,44 @@ turn the response into the inputs of the two global indices:
 (orientational index). `--help` of each command is its user's guide; the text
 is the docstring of its `driver` module below.
 
+**Glassy and late-window $\kappa_T$, and the NPT cross-check (prototype).**
+`kappa_T.json` (schema 3) also holds `glassy`, the same fit over an early
+window [T0, T1) of the same runs (`--glassy-window T0 T1`, default 10 to 50 τ
+after the density step, a pilot default; T0 must be below `--discard`). The
+window is not recorded in `options.json`, so another window re-analyses the
+same runs; `kappa_T.json` records it as `glassy.window_tau`. Read
+`relaxation_status` before using `pooled`. `"no_relaxation_detected"` means
+neither the late window against the glassy one nor the late window's halves
+differ (paired $t$ over parents, `window_t` and `drift_t`); it is not
+evidence that the melt relaxed: a glass on its plateau reads the same, and
+`detectable_relative_difference` is the smallest relative difference the
+test would have caught. `"relaxation_detected: ..."` says which test fired,
+and `pooled` is then a late-window value, not the relaxed response.
+`"not_tested: ..."` means no test was made: fewer than four parents, windows
+that overlap, or no glassy value (see `glassy.reason`). A relaxation slower
+than the whole run leaves both windows at the glassy value. Below $T_g$
+both values are legitimate inputs of
+{func}`~polyequil.indices.density_index`, and $X_\rho$ differs between them:
+pass `glassy.pooled` or `pooled` as an `Estimate` and name which one you
+used. `--npt-time TAU` adds one constant-pressure run per parent at the last
+age (`npt.in`; `--npt-damping`, default 10 τ) and reports `npt`: the
+volume-fluctuation $\kappa_T$ of each parent, pooled, and compared with the
+late-window and glassy values (`against_late`, `against_glassy`: a
+`verdict`, the `ratio` with its standard error, and the detectable relative
+difference; `inconclusive` below four parents). It is a cross-check only and
+changes no reported $\kappa_T$. Each parent's precision is
+`kappa_t_standard_error`; `bias_small` (and `all_bias_small`) says only that
+the finite-run bias of the variance is small, not that the value is precise.
+The NPT runs live in a folder named by `--npt-time` and `--npt-damping`, so
+other values run new NPT runs and redo no response run.
+
 ```{eval-rst}
 .. automodule:: polyequil.isothermal_compressibility
    :no-members:
 
 .. automodule:: polyequil.isothermal_compressibility.estimate
+
+.. automodule:: polyequil.isothermal_compressibility.fluctuation
 
 .. automodule:: polyequil.isothermal_compressibility.driver
 
