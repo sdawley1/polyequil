@@ -490,7 +490,9 @@ minutes before, and the melt commands stop cleanly and remove their
 those replicas: `status` and `submit` name them, to be deleted when no job
 runs there. The other commands lock with `flock`, which leaves nothing
 behind, and on SIGTERM terminate their LAMMPS runs and exit with 143; the
-next invocation runs those again (D-125).
+next invocation runs those again (D-125). Only the process a command
+started is signalled: `mpirun` and `srun` pass the signal on, and a wrapper
+script given as `--lammps` must `exec` LAMMPS (D-245).
 
 ```{eval-rst}
 .. automodule:: polyequil.study

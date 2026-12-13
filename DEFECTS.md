@@ -12,7 +12,7 @@ The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220�
 
 The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; its review needed D-230 to D-232. D-227 to D-232 were all used.
 
-D-240–D-249 were reserved for the open driver defects (WP4, E2, `wp4-driver-defects`: D-105, D-106, D-107, D-125 and the finished-run rule); used: D-240, D-241.
+D-240–D-249 were reserved for the open driver defects (WP4, E2, `wp4-driver-defects`: D-105, D-106, D-107, D-125 and the finished-run rule); used: D-240 to D-246.
 
 D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
@@ -1089,7 +1089,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Repro:** compare the bodies of `_reuse_mismatch` in the power-analysis and artifact drivers: the same.
 - **Impact:** a fix to one copy (D-015, D-077, D-109, D-112) does not reach the others; no wrong number today.
 - **Regression test:** tests/test_run.py::test_regression_D106_every_command_judges_a_run_by_the_one_rule (a property test over the four commands and three statuses, the kappa-t "Loop time of" case pinned by `@example`); the shared pieces are tested in tests/test_run.py
-- **Fix:** (WP4, E2) one copy each in `polyequil._run`: `finished_run` (one rule, D-240; each command adds only what is its own: final.restart, final.data and the stage marks, the plugin message), `run_lammps` (start, exit status recorded, failures reported), `reuse_mismatch`, `absolute_command` (D-107) and `replace_atomically` (the .tmp-then-replace of both converters; the artifacts' copy no longer leaves a .tmp behind on a failed conversion). The stand-ins' dump text is `FAKE_DUMP_FRAME` in tests/conftest.py. The clear loops (two `unlink` lines over different file lists) are left as they are: not logic worth a function.
+- **Fix:** (WP4, E2) one copy each in `polyequil._run`: `finished_run` (one rule, D-240; each command adds only what is its own: final.restart, final.data and the stage marks, the plugin message), `run_lammps` (start, exit status recorded, failures reported), `reuse_mismatch`, `absolute_command` (D-107) and `replace_atomically` (the .tmp-then-replace of both converters; the artifacts' copy no longer leaves a .tmp behind on a failed conversion). The stand-ins' dump text is `FAKE_DUMP_FRAME` in tests/conftest.py. The clear loops (two `unlink` lines over different file lists) are left as they are: not logic worth a function. `melts.driver._Session` (`call`, `on_signal`) still tracks its children and terminates them on a signal by itself: it also handles SIGINT, removes lock files and stops between stages, so it is left as is, a candidate for the D12 follow-up rather than this change.
 
 ## D-107 — a relative --lammps with a directory part passes the check, then every run fails
 - **Found:** 2026-12-12, SWE review of polyequil-power-analysis (WP7, P2, #4)
@@ -1259,7 +1259,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Repro:** `polyequil-kappa-t <set> --lammps <lmp> &`, then `kill -TERM %1` while a run is going: the `lmp` processes are still in `ps`.
 - **Impact:** wasted core time between the signal and the job's end (at most the 120 s of the template), and LAMMPS still writing files of a run the next invocation starts again; no wrong number found. Outside SLURM, Ctrl-C reaches the whole process group and stops the runs.
 - **Regression test:** tests/test_run.py::test_regression_D125_sigterm_stops_the_running_lammps_and_exits_143 (in-process: the running LAMMPS is terminated, the queued one never starts, its status is recorded) and `test_every_command_stops_its_lammps_runs_on_sigterm`, over the four commands as subprocesses (exit 143, no LAMMPS left)
-- **Fix:** `polyequil._run.stop_on_sigterm` around each command's loop over sets: SIGTERM terminates every LAMMPS process `run_lammps` started, keeps any other from starting, and raises SystemExit(128 + 15) in the main thread; the worker threads record each run's exit status (-15), so the next invocation runs them again. As in `melts.driver._Session`, but SIGINT is left to its default (Ctrl-C reaches the whole process group).
+- **Fix:** `polyequil._run.stop_on_sigterm` around each command's loop over sets: SIGTERM terminates every LAMMPS process `run_lammps` started, keeps any other from starting, and raises SystemExit(128 + 15) in the main thread; the worker threads record each run's exit status (-15), so the next invocation runs them again. As in `melts.driver._Session`, but SIGINT is left to its default (Ctrl-C reaches the whole process group). Only the started process is signalled: `mpirun` and `srun` pass SIGTERM on, and a wrapper script must `exec` LAMMPS (D-245, open, for a process-group stop).
 
 ## D-126 — polyequil-kappa-t's main takes no argument list
 - **Found:** 2026-12-12, while checking the commands' parsers for the study driver (WP10); not a regression
@@ -1939,6 +1939,56 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a failed invocation; no wrong number.
 - **Regression test:** tests/test_isothermal_compressibility.py::test_regression_D241_a_log_that_is_not_utf8_is_judged_not_raised, and the property test tests/test_run.py::test_a_run_is_finished_exactly_by_the_one_rule over arbitrary bytes before the closing line (2000 bytes of 0xff pinned by `@example`)
 - **Fix:** the shared rule reads the last 500 bytes of the log as bytes (D-240). A log that is not UTF-8 may still stop the analysis that reads it (D-102).
+
+## D-242 — the finished-run property test judged a log by its flag, not its bytes
+- **Found:** 2026-12-13, review of PR #70 (S1); a test defect, never released
+- **Status:** fixed
+- **Where:** tests/test_run.py (`test_a_run_is_finished_exactly_by_the_one_rule`)
+- **Symptom:** the oracle expected "not finished" whenever the closing line was not appended (`closed=False`), but Hypothesis can draw the closing line itself as the arbitrary prefix (it feeds constants of the package source into `st.binary`); `finished_run` then rightly says finished and the test fails, in about 1 of 25 local runs under the `dev` profile (the derandomized `ci` profile passes).
+- **Repro:** `prefix=b"Total wall time", closed=False, output=True, status="absent", required=False`.
+- **Impact:** a flaky local test; no package code affected.
+- **Regression test:** the repro pinned by `@example` in tests/test_run.py::test_a_run_is_finished_exactly_by_the_one_rule (it failed with the old oracle)
+- **Fix:** the expectation reads the bytes written: the closing line in the last `LOG_TAIL` bytes of the log.
+
+## D-243 — a run record that cannot be read was taken for a run made before the status was kept
+- **Found:** 2026-12-13, review of PR #70 (S2)
+- **Status:** fixed
+- **Where:** src/polyequil/_run.py (`finished_run`: `read_json(run / record) or {}`)
+- **Symptom:** with a complete log, a status.json that is truncated, empty, not a JSON object, or unreadable (mode 000, EIO on a network filesystem) is read as None, the same as a missing file, so the run counts as a legacy run and is finished; a status of `false` or `0.0` counts as 0.
+- **Repro:** `finished_run(run)` with a complete log and status.json `{"exit_sta`: True (expected False); likewise for a mode-000 `{"exit_status": 3}`.
+- **Impact:** a run LAMMPS reported as failed analysed by polyequil-chi or polyequil-kappa-t whenever its record cannot be read; power-analysis requires the status and is safe.
+- **Regression test:** `test_regression_D243_a_record_that_cannot_be_read_is_not_finished` (truncated, empty, not an object, a status of false, 0.0 or "0"; the nearby edge: the file missing) and `test_regression_D243_a_record_that_cannot_be_opened_is_not_finished` (mode 000); the property test `test_a_recorded_status_is_finished_exactly_when_it_is_the_integer_0` (`@example(value=False)`, `@example(value=0.0)`), tests/test_run.py
+- **Fix:** a run made before the status was kept is one whose record is missing, or is a readable JSON object without `exit_status` (the artifacts' and power-analysis' seeds.json always exists); a record that exists but cannot be read as an object, or whose status is not an integer, is not finished, and a warning names the file.
+
+## D-244 — absolute_command followed symlinks, so another program ran
+- **Found:** 2026-12-13, review of PR #70 (S3)
+- **Status:** fixed
+- **Where:** src/polyequil/_run.py (`absolute_command`: `Path(found).resolve()`)
+- **Symptom:** a program given with a directory part is replaced by its resolved target: `<venv>/bin/python` becomes `/opt/anaconda3/bin/python3.13`, which runs outside the venv; `./lmp -> lmp_real` runs `lmp_real` under another name. A program that depends on its own path (a venv interpreter, a multi-call binary) silently runs as something else.
+- **Repro:** `absolute_command("./lmp")` where ./lmp is a symlink to ./real: `<dir>/real` (expected `<dir>/lmp`).
+- **Impact:** chi, kappa-t, power-analysis and artifacts with such a --lammps.
+- **Regression test:** tests/test_run.py::test_regression_D244_a_symlinked_program_keeps_its_own_path; the property test `test_a_lammps_command_with_a_directory_becomes_absolute`
+- **Fix:** `os.path.abspath` in place of `Path.resolve`: absolute, links not followed.
+
+## D-245 — SIGTERM terminates only the process a command started, not a wrapper's LAMMPS
+- **Found:** 2026-12-13, review of PR #70 (S4)
+- **Status:** open
+- **Where:** src/polyequil/_run.py (`_on_sigterm`, `run_lammps`)
+- **Symptom:** `stop_on_sigterm` sends SIGTERM to the direct child only. With `--lammps "sh wrap.sh"` whose script starts LAMMPS without `exec` (`module load ...; lmp`), the command exits 143 and records -15, but LAMMPS keeps running. `mpirun` and `srun` forward SIGTERM, so they are not affected.
+- **Repro:** a wrapper script that runs `sleep 60` without `exec`: after SIGTERM to the command, the sleep is still in `ps`.
+- **Impact:** D-125's symptom for wrapped commands; outside SLURM a next invocation can start a second LAMMPS in a run directory an orphan still writes.
+- **Regression test:** none yet (open)
+- **Fix:** none yet; documented in `stop_on_sigterm`, docs/api.md and D-125 (a wrapper must `exec` LAMMPS). Proposed follow-up: start each run in its own process group and `killpg` it, with SIGINT handled the same way (Ctrl-C reaches the whole group today).
+
+## D-246 — absolute_command made only the first word absolute and let a bad quote escape as ValueError
+- **Found:** 2026-12-13, review of PR #70 (N6, N7)
+- **Status:** fixed
+- **Where:** src/polyequil/_run.py (`absolute_command`)
+- **Symptom:** `--lammps "mpirun -np 4 ./lmp"` (or `env ./lmp`) passed the check, as mpirun is on PATH, and every run, started in its own directory, could not find ./lmp (D-107 for a launcher). An unbalanced quote (`--lammps "lmp 'x"`) raised ValueError from `shlex.split`: a traceback, not a usage error.
+- **Repro:** `absolute_command("mpirun -np 4 ./lmp")` keeps `./lmp`; `absolute_command("lmp 'x")`: ValueError.
+- **Impact:** a failed invocation; no wrong number.
+- **Regression test:** `test_regression_D246_a_launched_program_is_made_absolute` (a property test over no launcher, `mpirun -np 4`, `env` and `srun -n 2`, `@example` the mpirun repro) and `test_regression_D246_a_bad_quote_is_a_validation_error`, tests/test_run.py
+- **Fix:** every word with a directory part that names an executable is made absolute (options and bare names are kept); a command that cannot be split raises ValidationError, which the commands turn into a usage error (`checked_lammps`, now the one copy of that step in the four commands).
 
 ## D-250 — a parents' tau_int replaced a resolved one and was extrapolated below the parents' spacing
 - **Found:** 2026-12-13, science review of `--parents-from` (WP9, E3, B1 and S1); never released
