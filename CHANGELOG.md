@@ -26,10 +26,23 @@ version and date.
   `VIRIAL_EOS`, `WCA_FLUID` and `VIRIAL_CHECK_PRESSURE`. Every default of
   the check is provisional; `virial` joins the API section of #39 (D-211)
   (WP7, #57).
+- `polyequil.orientational_susceptibility.chain_length` and the command
+  `polyequil-chi-extrapolate` (prototype): chi(N) extrapolated from run sets
+  of several chain lengths, chi_inf + a/M by default in M = N - n_s segments
+  per chain, a weighted fit (1/se^2 or `--weights pooled`) whose errors are
+  multiplied by max(1, sqrt(chi2/dof)); the forms 1/N + 1/N^2, 1/sqrt(N) and
+  constant are always fitted. The status is `inconsistent`, `unchecked`,
+  `form-limited` (a form the data do not reject differs by more than two
+  errors) or `consistent`; the spread over the forms not rejected is reported
+  beside the error, or added with `chi(systematic=True)`. Each set's parents,
+  density, run options and own checks are recorded and warned on;
+  Kremer-Grest sets must share their density; `--out` is never inside a set
+  and replaces a file only with `--force`. The defaults are provisional
+  (`conventions.CHI_CHAIN_LENGTH`) (WP7, #56).
 - `.pre-commit-config.yaml`: file-hygiene hooks and `ruff check`/`ruff format`
   (pinned to the ruff in `uv.lock`), run with `prek` on every commit after
   `uvx prek install`, and on all files by a new CI job; `.github/dependabot.yml`
-  opens a weekly grouped pull request that updates the GitHub Actions (WP11).
+  opens a monthly grouped pull request that updates the GitHub Actions (WP11).
 - `polyequil.reference`: the registry of reference trajectory sets
   (`REFERENCE_SETS`: files with SHA-256 and size, and the system's metadata,
   including from when it is equilibrated), `reference_paths` and
