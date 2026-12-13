@@ -17,7 +17,23 @@ version and date.
   length are refused. Test T3 now covers the Debye form factor: Gaussian and
   freely jointed chains against their exact discrete sums at finite N, a
   rigid rod, the continuous Debye limit of both, and the Guinier slope
-  -R_g^2 / 3 against `radius_of_gyration` (WP4, #PR).
+  -R_g^2 / 3 against `radius_of_gyration` (WP4, #62).
+- `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
+  from the same fit over an early window [T0, T1) of the same logs
+  (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a
+  relaxation between them: a paired $t$ over parents of the two windows and of
+  the late window's halves (`relaxation_status`: `no_relaxation_detected`,
+  which is not evidence of relaxation, with the difference the test could
+  detect; `relaxation_detected: ...`; `not_tested` below 4 parents or when the
+  windows overlap); `estimate.kappa_T_windows`. Opt-in NPT volume-fluctuation
+  cross-check: `--npt-time`/`--npt-damping` run `npt.in` (`fix nph` with the
+  production's Langevin thermostat) per parent at its own unstrained pressure,
+  in a folder named by those options, and `fluctuation.kappa_T_from_volume`
+  (finite-run bias of the variance corrected, with a block standard error)
+  and `compare_with_response` (ratio with its error, `inconclusive` below 4
+  parents) report it beside $\kappa_T$, which it never changes;
+  `polyequil-study` counts the NPT runs in its wall time (D-232). Prototype
+  with pilot defaults (WP7, #59).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values
@@ -506,6 +522,9 @@ version and date.
 
 ### Changed
 
+- `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
+  `until=`, the exclusive end of its window, and `driver.analyse` takes
+  `glassy_window=` (WP7, #59).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the

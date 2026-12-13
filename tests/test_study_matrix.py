@@ -552,6 +552,51 @@ def test_the_branch_estimates_are_the_commands_step_counts(
     )
 
 
+def test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs():
+    """D-232: --npt-time 1000 adds one NPT run per parent of 1000 tau after
+    its discard, max(50, 5 x 10) tau, which the wall-time estimate left out."""
+    cell = kg_cell(
+        kappa=[0.0], n_chains=200, options={"kappa-t": ["--npt-time", "1000"]}
+    )
+    jobs = matrix.jobs(study(cell=[cell]))
+    beads = 50 * 200
+    run = max(200.0, 1e7 / beads)
+    steps = 3 * 5 * (50 + run) / 0.01 + (50 + 1000) / 0.01
+    assert branch(jobs, "kappa-t").estimate == pytest.approx(
+        matrix.estimate_seconds(beads, steps)
+    )
+
+
+@given(
+    npt_time=st.sampled_from([0.0, 10.0, 1000.0]),
+    damping=st.sampled_from([None, 1.0, 30.0]),
+    discard=st.sampled_from([20.0, 50.0]),
+)
+@example(npt_time=1000.0, damping=None, discard=50.0)  # the repro
+def test_the_kappa_t_estimate_is_its_response_and_npt_step_counts(
+    npt_time, damping, discard
+):
+    """The NPT runs' steps are those the driver passes (nsteps of _plan):
+    (max(discard, 5 x damping) + npt_time) / dt, none without --npt-time."""
+    arguments = ["--discard", str(discard), "--npt-time", str(npt_time)]
+    if damping is not None:
+        arguments += ["--npt-damping", str(damping)]
+    cell = kg_cell(kappa=[0.0], n_chains=200, options={"kappa-t": arguments})
+    jobs = matrix.jobs(study(cell=[cell]))
+    beads = 50 * 200
+    run = max(200.0, 1e7 / beads)
+    npt_discard = max(
+        discard,
+        kappa_t_driver.NPT_DISCARD_DAMPINGS
+        * (kappa_t_driver.NPT_DAMPING if damping is None else damping),
+    )
+    npt = (npt_discard + npt_time) / 0.01 if npt_time else 0.0
+    steps = 3 * 5 * (discard + run) / 0.01 + npt
+    assert branch(jobs, "kappa-t").estimate == pytest.approx(
+        matrix.estimate_seconds(beads, steps)
+    )
+
+
 def test_notes_warn_of_few_replicas_and_of_other_models():
     table = edited(("study", "replicas"), 4)
     notes = matrix.notes(matrix.study_from_table(table))

@@ -609,6 +609,44 @@ KAPPA_T_POOLING: str = (
     "mean and standard error across independent parents; a parent's values at "
     "several ages are averaged before pooling"
 )
+# Glassy and late-window kappa_T below T_g (docs/design.md section 3, item 3).
+# [PILOT] marks a default chosen on one pilot and still to be re-piloted.
+# The early window, tau after the density step [PILOT]: from the Kremer-Grest
+# pilot at T = 1 (the overshoot after the affine step was gone within 10 tau;
+# 50 tau is the default discard); to be re-piloted near and below T_g for
+# each model.
+KAPPA_T_GLASSY_START: float = 10.0
+KAPPA_T_GLASSY_STOP: float = 50.0
+KAPPA_T_GLASSY: str = (
+    "glassy kappa_T: KAPPA_T_RESPONSE over the mean pressures in the early "
+    "window [T0, T1) tau after the density step (glassy.window_tau; default "
+    "KAPPA_T_GLASSY_START to KAPPA_T_GLASSY_STOP, a [PILOT] default), the "
+    "response at fixed structure; late-window kappa_T: the same over t >= discard"
+)
+KAPPA_T_RELAXATION_TEST: str = (
+    "relaxation between the windows: a paired t over parents (M - 1 degrees of "
+    "freedom, at the level of the age test) of the late minus the glassy "
+    "modulus, and one of the second minus the first half of the late window; "
+    "no_relaxation_detected if neither is significant, which is not evidence "
+    "of relaxation (a glass on its plateau reads the same), with the relative "
+    "difference the test could detect; not_tested below MIN_VERDICT_PARENTS "
+    "parents [PILOT] or when the windows overlap; a relaxation slower than the "
+    "run is not detected"
+)
+KAPPA_T_FLUCTUATION: str = (
+    "cross-check only: kappa_T = <dV^2> / (T <V>) from a constant-pressure run "
+    "(fix nph, Nose-Hoover/MTK, with the production's Langevin thermostat) at "
+    "the mean pressure of the same parent's unstrained response run at the "
+    "last age; <dV^2> = mean squared deviation plus the squared block standard "
+    "error of the mean volume (the finite-run bias), with a block standard "
+    "error of kappa_T from block means of (V - <V>)^2; NPT defaults are [PILOT]"
+)
+KAPPA_T_FLUCTUATION_CHECK: str = (
+    "the NPT kappa_T against the response at the same age: mean and standard "
+    "error over parents, a paired t over parents, the ratio with its standard "
+    "error and the relative difference the test could detect; inconclusive "
+    "below MIN_VERDICT_PARENTS parents; never changes a reported kappa_T"
+)
 
 # ----- virial equation of state of the dilute WCA fluid (test T9) -----
 # Prototype (WP7, T9): the definitions are exact; the state point, run
