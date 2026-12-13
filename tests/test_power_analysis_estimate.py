@@ -531,6 +531,53 @@ def test_required_window_on_a_grid_is_the_shortest_that_detects(tau, spacing, m)
     assert not detects(frames - 1)
 
 
+def even_grid_variance(tau, spacing, n):
+    """sigma_W^2 / sigma^2 of n frames ``spacing`` apart, in closed form.
+
+    ``sum_ij phi^|i - j| = n (1 + phi) / (1 - phi) - 2 phi (1 - phi^n) / (1 -
+    phi)^2``: two terms of one sign, so no cancellation at any n.
+    """
+    phi, gap = math.exp(-spacing / tau), -math.expm1(-spacing / tau)
+    total = n * (1.0 + phi) / gap - 2.0 * phi * -math.expm1(n * math.log(phi)) / gap**2
+    return total / n / n
+
+
+D270_TAU = 40.6545840413311  # the D-270 repro: m = 2, spacing 0.5
+
+
+@settings(max_examples=30, deadline=None)
+@given(st.floats(0.1, 50.0), st.sampled_from([0.5, 1.0, 10.0]), st.integers(2, 5000))
+@example(D270_TAU, 0.5, 2_000_000)
+def test_frame_sums_on_an_even_grid_equal_the_closed_form(tau, spacing, n):
+    """At any length: the running sum of D-270 drifted by 2e-11 at n = 2e6."""
+    times = 1e7 + spacing * np.arange(n)  # long after the branch: h = 1 exactly
+    expected = even_grid_variance(tau, spacing, n)
+    assert frame_window_variance(1.0, tau, times) == pytest.approx(
+        expected, rel=1e-12, abs=0.0
+    )
+    paired_half = frame_paired_sd(1.0, tau, times) ** 2 / 2.0
+    assert paired_half == pytest.approx(expected, rel=1e-12, abs=0.0)
+
+
+def test_regression_D270_frame_sums_do_not_drift_on_long_windows():
+    """D-270: a plain running sum of ~1e6 near-equal terms was off by 1e-11."""
+    for n in (1_000_000, 2_000_000):
+        times = 1e7 + 0.5 * np.arange(n)
+        expected = even_grid_variance(D270_TAU, 0.5, n)
+        got = frame_window_variance(1.0, D270_TAU, times)
+        assert got == pytest.approx(expected, rel=1e-13, abs=0.0)
+        paired_half = frame_paired_sd(1.0, D270_TAU, times) ** 2 / 2.0
+        assert paired_half == pytest.approx(expected, rel=1e-13, abs=0.0)
+
+
+@pytest.mark.slow
+def test_regression_D270_the_reported_window_detects_and_one_frame_less_does_not():
+    """D-270 as found (4.6e7 frames, about 8 s and 1 GB): the grid property's repro."""
+    test_required_window_on_a_grid_is_the_shortest_that_detects.hypothesis.inner_test(
+        D270_TAU, 0.5, 2
+    )
+
+
 def test_independent_frames_need_the_sigma_over_n_window():
     """tau << spacing: the window mean of n frames has sigma^2 / n."""
     m, effect = 16, 0.2
