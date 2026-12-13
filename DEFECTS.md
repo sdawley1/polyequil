@@ -1841,3 +1841,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** only pairs within rounding of a bin edge, so g(r) itself is unaffected beyond one pair in a bin; the exact-equality oracle of the threaded kernel could not be stated against the old code.
 - **Regression test:** tests/test_pair.py::test_regression_D280_edge_pairs_are_binned_as_a_double_loop_bins_them; property tests tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count (both frames pinned by `@example`) and test_counts_equal_a_brute_force_double_loop_in_any_box, both with exact equality.
 - **Fix:** the cell-list kernel sums the three squares in the fixed order of the double loop, compiled without `fastmath` (no fused multiply-add in the generated code, checked on arm64); the docstring of `pair_correlation` states the order.
+
+## D-281 — the double-loop reference of frame_paired_sd cancels catastrophically on a grid of one tiny time
+- **Found:** 2026-12-13, while working on WP14 (D3), in the full-suite run; unrelated to it
+- **Status:** open
+- **Where:** tests/test_power_analysis_estimate.py (`brute_force_grid`, used by `test_frame_sums_match_the_double_loop_on_any_grid`)
+- **Symptom:** the reference forms `sqrt(2 (var - cov))` with `var = 1` and `cov = exp(-t / tau)^2`; for `times = [2.468e-15]` and `tau = 1` the difference, about 5e-15, keeps only a couple of significant digits. `frame_paired_sd` returns 9.9357e-08, the exact `sqrt(2 (1 - exp(-2 t)))`, and the reference 9.8843e-08, so the `rel=1e-7, abs=1e-12` comparison fails. The package value is the right one.
+- **Repro:** Hypothesis (dev profile) drew `sd=1.0, tau=1.0, times=array([2.46796498e-15])`; `frame_paired_sd(1.0, 1.0, np.array([2.46796498e-15]))` = 9.935723379188899e-08 against the reference's 9.8843121241194e-08.
+- **Impact:** a test that fails intermittently on draws of very short single-time grids; no wrong number in the package.
+- **Regression test:** none yet (not fixed here).
+- **Fix:** none yet; the reference could use `-expm1(-2 t / tau)` for the one-time case, or the strategy could keep times well above rounding.
