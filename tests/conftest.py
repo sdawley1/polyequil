@@ -685,23 +685,25 @@ def write_artifact_set(
     parents: int = 4,
     levels: Sequence[tuple[str, float]] = (("align", 0.05), ("align", 0.1)),
     logs: bool = True,
+    chains: int = 3,
 ) -> dict[str, Any]:
     """Write a branched artifact set (no LAMMPS) and its artifacts.json.
 
-    The parents are :func:`write_trajectory` files (three chains of six
-    beads, one ``root_seed`` each). Every branch of a parent keeps its root
-    seed and frame grid; the lambda = 0 branches are the parent's frames and
-    a level is its operator (``align`` along z, or ``stiffen``) of them, each
-    with its own Gaussian jitter (sd 0.03) so that no two branches are
-    identical. With ``logs``, each run also has a log.lammps of random
-    pressures every ARTIFACT_THERMO_EVERY steps. Returns the manifest, plus
-    ``pressure[branch]`` of shape (parents, rows) and ``log_times`` (not part
-    of the manifest).
+    The parents are :func:`write_trajectory` files (``chains`` chains of six
+    beads, three by default, one ``root_seed`` each). Every branch of a
+    parent keeps its root seed and frame grid; the lambda = 0 branches are
+    the parent's frames and a level is its operator (``align`` along z, or
+    ``stiffen``) of them, each with its own Gaussian jitter (sd 0.03) so
+    that no two branches are identical. With ``logs``, each run also has a
+    log.lammps of random pressures every ARTIFACT_THERMO_EVERY steps.
+    Returns the manifest, plus ``pressure[branch]`` of shape (parents, rows)
+    and ``log_times`` (not part of the manifest).
     """
     rng = np.random.default_rng(80)
     names = [f"rep{i:03d}" for i in range(parents)]
-    sources = _artifact_parents(out, names)
+    sources = _artifact_parents(out, names, chains)
     manifest = _artifact_manifest(out, names, levels)
+    manifest["n_chains"] = chains
     steps = np.arange(0, 10 * (ARTIFACT_FRAMES - 1) + 1, ARTIFACT_THERMO_EVERY)
     pressure: dict[str, np.ndarray] = {}
     for branch in manifest["branches"]:
@@ -723,7 +725,19 @@ def write_artifact_set(
     return manifest | {"pressure": pressure, "log_times": 0.01 * steps}
 
 
-def _artifact_parents(out: Path, names: Sequence[str]) -> list[Any]:
+def correlated_noise(
+    rng: np.random.Generator, shape: tuple[int, ...], rho: float
+) -> np.ndarray:
+    """Gaussian (..., M, B) noise of unit variance, bins correlated at rho."""
+    bins = shape[-1]
+    cholesky = np.linalg.cholesky(
+        rho * np.ones((bins, bins)) + (1 - rho) * np.eye(bins)
+    )
+    out: np.ndarray = rng.standard_normal(shape) @ cholesky.T
+    return out
+
+
+def _artifact_parents(out: Path, names: Sequence[str], chains: int) -> list[Any]:
     """Write and open the parent trajectories of an artifact set."""
     from polyequil.trajectory import Trajectory
 
@@ -732,7 +746,7 @@ def _artifact_parents(out: Path, names: Sequence[str]) -> list[Any]:
         Trajectory(
             write_trajectory(
                 out / "parents" / f"{name}.h5",
-                chain_lengths=(6, 6, 6),
+                chain_lengths=(6,) * chains,
                 n_frames=ARTIFACT_FRAMES,
                 seed=i,
                 root_seed=1000 + i,
@@ -792,7 +806,7 @@ def _write_branch_run(
             frame = source.frame(index)
             if branch["amplitude"] > 0.0:
                 frame = operators[branch["operator"]](frame, branch["amplitude"])
-            moved = frame.unwrapped() + rng.normal(0.0, 0.03, (18, 3))
+            moved = frame.unwrapped() + rng.normal(0.0, 0.03, (frame.n_beads, 3))
             writer.append(
                 frame_from_unwrapped(moved, frame.topology, frame.box, step=frame.step)
             )
@@ -1082,15 +1096,24 @@ def dump_text(steps: Sequence[int]) -> str:
     return "".join(f"ITEM: TIMESTEP\n{s}\nITEM: ATOMS id\n1\n" for s in steps)
 
 
-def _chain_data() -> str:
-    """Return a LAMMPS data file of one straight chain of SET_BEADS beads."""
-    lines = ["chain", "", f"{SET_BEADS} atoms", f"{SET_BEADS - 1} bonds"]
+def _chain_data(chain_lengths: Sequence[int] = (SET_BEADS,)) -> str:
+    """Return a LAMMPS data file of straight chains along x, one per y row
+    (one chain of SET_BEADS beads by default), wrapped into the box."""
+    beads, bonds = sum(chain_lengths), sum(chain_lengths) - len(chain_lengths)
+    lines = ["chain", "", f"{beads} atoms", f"{bonds} bonds"]
     lines += ["1 atom types", "1 bond types", ""]
     lines += [f"0 20.0 {a}lo {a}hi" for a in "xyz"]
-    lines += ["", "Masses", "", "1 1.0", "", "Atoms # angle", ""]
-    lines += [f"{k + 1} 1 1 {k + 0.5} 1.0 1.0" for k in range(SET_BEADS)]
+    atoms, links, first = [], [], 1
+    for chain, n in enumerate(chain_lengths):
+        atoms += [
+            f"{first + k} {chain + 1} 1 {(k + 0.5) % 20.0} {chain + 1.0} 1.0"
+            for k in range(n)
+        ]
+        links += [f"{first + k} {first + k + 1}" for k in range(n - 1)]
+        first += n
+    lines += ["", "Masses", "", "1 1.0", "", "Atoms # angle", "", *atoms]
     lines += ["", "Bonds", ""]
-    lines += [f"{k + 1} 1 {k + 1} {k + 2}" for k in range(SET_BEADS - 1)]
+    lines += [f"{k + 1} 1 {pair}" for k, pair in enumerate(links)]
     return "\n".join(lines) + "\n"
 
 
@@ -1114,6 +1137,7 @@ def make_run_set(
     damping: float | None = 2.0,
     kappa: float = 1.5,
     frames: Sequence[int] = (0, 500, 1000),
+    chain_lengths: Sequence[int] = (SET_BEADS,),
 ) -> Path:
     """Write the files of a run set that the response commands read.
 
@@ -1125,7 +1149,8 @@ def make_run_set(
     ``finished`` lists the (replica number, temperature) pairs whose
     production is finished (default: all; T = 1 for Kremer-Grest). Every
     production directory gets traj.lammpstrj with ``frames``, every replica
-    initial.data (one chain of SET_BEADS beads) and a seeds.json with its
+    initial.data (one chain per entry of ``chain_lengths``, by default one
+    of SET_BEADS beads) and a seeds.json with its
     own root_seed. A finished production also gets the final.data a
     production writes (``runset.FINAL_DATA``): SET_CHAINS random walks of
     SET_BEADS beads in a cubic box of SET_BOX from 0, the same for the set
@@ -1136,7 +1161,7 @@ def make_run_set(
     for number in replicas:
         replica = set_dir / f"rep{number:03d}"
         replica.mkdir(parents=True)
-        (replica / "initial.data").write_text(_chain_data())
+        (replica / "initial.data").write_text(_chain_data(chain_lengths))
         seeds: dict[str, Any] = {"kappa": kappa, "root_seed": 1000 + number}
         if switch_on:
             (replica / "tables").mkdir()

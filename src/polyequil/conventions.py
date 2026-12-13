@@ -532,6 +532,53 @@ MEAN_ORDER_SQUARED: str = (
     "unbiased; standard error by the jackknife over parents (leave one out, "
     "variance (M - 1) / M sum_i (D_(i) - D_mean)^2), from M = 3; conservative"
 )
+# [PILOT] The vector rule and g(r) in the branched-run analysis are a
+# prototype (P11-C): the max-|t| score, a family-wise level equal to the
+# scalar alpha, Bonferroni as the default (sign-flip reported beside it from
+# M = sign_flip_min_parents(alpha) to SIGN_FLIP_MAX_PARENTS), "any bin
+# detected" for lambda*, every monomer pair in g(r), and the bin mask below
+# are defaults awaiting a science decision, not settled choices. On synthetic
+# data sign-flip gains power over Bonferroni only when many bins move
+# together (0.71 against 0.47 at M = 16, B = 30, every bin shifted by one sd
+# with bins correlated at 0.9); for a change in one bin the two agree. Below
+# about M = 10 the Bonferroni critical |t| of g(r) is large (25.7 on the
+# M = 4 pilot set at B = 21, against 9.2 for a scalar), so an "undetected"
+# g(r) there cannot test H1; detection.json reports the smallest detectable
+# per-bin difference to show it.
+# [PILOT] Mean pairs per frame of zero0 below which a bin of g(r) is not
+# scored: the excluded-volume core holds none (a t is undefined), and bins
+# of a handful of pairs are far from Gaussian. The mask is taken from zero0,
+# so it cannot depend on a level's effect; zero0's own noise enters every
+# difference, which biases the t of a bin right at the threshold but left the
+# family-wise rate unchanged in simulation. The count uses the first parent's
+# box: the sets share one box, which the operators keep.
+ARTIFACT_G_R_MIN_PAIRS: float = 100.0
+VECTOR_RULES: tuple[str, ...] = ("bonferroni", "sign_flip")
+VECTOR_RULE: str = "bonferroni"
+# Exact sign-flip enumeration costs 2^(M - 1) patterns; above this many
+# parents a Monte Carlo sample of flips would be needed, which this prototype
+# does not build.
+SIGN_FLIP_MAX_PARENTS: int = 20
+DETECTION_VECTOR_SCORE: str = (
+    "a vector diagnostic of B bins is scored by T = max_b |t_b|, t_b the paired t "
+    "of PAIRED_ESTIMATE in bin b, and detected at the family-wise level alpha = "
+    "erfc(z / sqrt 2): bonferroni compares T with the two-sided Student t "
+    "quantile at alpha / B with M - 1 degrees of freedom (valid for any "
+    "dependence between bins, conservative when they are correlated); sign_flip "
+    "compares T with its distribution over the n = 2^(M - 1) sign patterns of "
+    "whole parents, ties with T counted as reaching it (exact for any "
+    "dependence; it attains the level floor(alpha n) / n <= alpha, reported; "
+    f"needs n >= 1 / alpha and M <= {SIGN_FLIP_MAX_PARENTS}); lambda* as "
+    "DETECTION_THRESHOLD, a level counting as detected when any bin is; "
+    "provisional"
+)
+ARTIFACT_G_R: str = (
+    "g(r) of PAIR_CORRELATION_NORMALIZATION (every pair of distinct monomers, "
+    "bonded pairs included), averaged over a window's frames within each parent; "
+    "scored by DETECTION_VECTOR_SCORE over the bins whose mean pair count per "
+    f"frame in zero0 is at least {ARTIFACT_G_R_MIN_PAIRS:g}; below about M = 10 "
+    "parents too insensitive to test H1; provisional"
+)
 
 # ----- responses measured on finished productions -----
 # A response run has the thermostat of the production it branches from. The
@@ -593,6 +640,35 @@ KAPPA_T_FLUCTUATION_CHECK: str = (
     "below MIN_VERDICT_PARENTS parents; never changes a reported kappa_T"
 )
 
+# ----- virial equation of state of the dilute WCA fluid (test T9) -----
+# Prototype (WP7, T9): the definitions are exact; the state point, run
+# lengths and acceptance of T9 are provisional defaults (tests/test_virial.py,
+# docs/design.md section 7.1).
+VIRIAL_EOS: str = (
+    "P = rho T Z, Z = 1 + B2 rho + B3 rho^2 + B4 rho^3, k_B = 1; "
+    "B2 = -2 pi int f r^2 dr, "
+    "B3 = -(8 pi^2 / 3) int int int f(r) f(s) f(t) r s t dr ds dt over triangles "
+    "|r - s| <= t <= r + s, f = exp(-u / T) - 1 the Mayer function, B4 of the "
+    "WCA fluid a Monte Carlo constant at T = 1; hence rho T kappa_T = S(0) = "
+    "1 / (1 + 2 B2 rho + 3 B3 rho^2 + 4 B4 rho^3); truncated after B4"
+)
+WCA_FLUID: str = (
+    "u(r) = 4 (r^-12 - r^-6) + 1 for r < 2^(1/6), 0 beyond (epsilon = sigma = 1): "
+    "the non-bonded interaction of the Kremer-Grest model"
+)
+# LAMMPS's thermo pressure counts the kinetic energy of 3N - 3 degrees of
+# freedom (the centre of mass is fixed by velocity ... mom yes and fix
+# langevin ... zero yes), so its ideal part is rho T (1 - 1 / N): 0.09 % of
+# P for N = 1000, five standard errors of T9's pooled pressure residual.
+# Every run's pressure is compared through it (virial.lammps_pressure), so
+# the bulk modulus of the residuals carries it too (rho T / N, 0.08 % of K);
+# S(0) is measured at k > 0 and is left alone.
+VIRIAL_CHECK_PRESSURE: str = (
+    "the logged pressure of N atoms is compared with the virial P minus "
+    "rho T / N, the kinetic term of the 3 of 3N degrees of freedom that "
+    "LAMMPS leaves out (3N - 3 counted), at the run's logged mean temperature"
+)
+
 # ----- orientational susceptibility as a response (k_B = 1, LJ units) -----
 ALIGNING_FIELD: str = (
     "U = -h sum_s P2(u_s.n) over the segments of SEGMENT_DEFINITION, of n_s bonds "
@@ -636,6 +712,56 @@ CHI_WEIGHTS: dict[str, float] = {"axis": 2.0 / 5.0, "diagonal": 3.0 / 5.0}
 CHI_COMBINATION: str = (
     "chi = (2 chi_axis + 3 chi_diagonal) / 5, the response that S_Q(0) = T chi "
     "holds for in a cubic periodic box; errors of the two added in quadrature"
+)
+
+# ----- chi(N) extrapolated from the chain lengths (prototype; WP7) -----
+# For entangled melts chi cannot be measured by response (docs/design.md
+# section 3, item 8), so it is extrapolated from the brute-force chain
+# lengths (polyequil.orientational_susceptibility.chain_length). Provisional
+# defaults, not settled. chi is static, so smooth in N through N_e; it is
+# normalised per segment, and for intra-chain correlations shorter than the
+# chain the end correction is exactly of order 1/M, M = N - n_s segments per
+# chain (n_s bonds per segment), so the forms are written in M. Each form is
+# chi_inf plus one term a_p M^(-p) per power p; 1/sqrt(N) is the melt's
+# long-range bond correlation (Wittmer et al.), kept as an alternative, not a
+# claim. The level is that of the replica and age checks, and is nominal only
+# for exact input errors: with errors from two parents per direction it is
+# reached 6 to 10 times as often (hence the parent floor and pooled weights).
+CHI_EXTRAPOLATION_FORMS: dict[str, tuple[float, ...]] = {
+    "1/N": (1.0,),
+    "1/N + 1/N^2": (1.0, 2.0),
+    "1/sqrt(N)": (0.5,),
+    "constant": (),
+}
+CHI_EXTRAPOLATION_DEFAULT_FORM: str = "1/N"
+CHI_EXTRAPOLATION_SIGNIFICANCE: float = 0.01
+# An alternative form that the data do not reject (dof > 0, p at least the
+# level) and that differs from the chosen one by more than this many of its
+# errors makes the result form-limited: the data cannot tell the forms apart.
+CHI_EXTRAPOLATION_FORM_ERRORS: float = 2.0
+# Weights: "inverse-variance" (1 / se^2 of each set) or "pooled" (one
+# relative error for the series, the rms of the sets', sigma_k = r chi_k).
+CHI_EXTRAPOLATION_WEIGHTS: tuple[str, ...] = ("inverse-variance", "pooled")
+CHI_EXTRAPOLATION_DEFAULT_WEIGHTS: str = "inverse-variance"
+# Fewer parents than this per field direction in a set: its error is itself
+# too noisy for the weights and the level (about where the level is met).
+CHI_EXTRAPOLATION_MIN_PARENTS: int = 8
+# A set's own check (plateau, isotropy, nonlinearity) beyond this z warns.
+CHI_EXTRAPOLATION_CHECK_Z: float = 3.0
+CHI_CHAIN_LENGTH: str = (
+    "provisional: chi(N) = chi_inf + a / M by default, M = N - n_s segments per "
+    "chain (N beads, n_s bonds per segment), fitted by weighted least squares "
+    "over run sets of one model, temperature, stiffness, segment length and "
+    "(Kremer-Grest) density; weights 1 / se^2 (or one pooled relative error); "
+    "errors from the input errors, multiplied by max(1, sqrt(chi2 / dof)); "
+    "chi2 probability below "
+    f"{CHI_EXTRAPOLATION_SIGNIFICANCE:g} (nominal for exact input errors) is "
+    "inconsistent, dof = 0 unchecked, an alternative form (1/N + 1/N^2, "
+    "1/sqrt(N), constant) that is not rejected and differs by more than "
+    f"{CHI_EXTRAPOLATION_FORM_ERRORS:g} errors form-limited, else consistent; "
+    "the spread over the alternatives not rejected is reported beside the "
+    "error, not added to it; the constant form's probability tests whether "
+    "any N dependence is resolved"
 )
 
 # ----- power analysis: the dense continuation (WP7) -----

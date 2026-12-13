@@ -203,6 +203,30 @@ def estimate_arrays(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray]:
 
 
 @st.composite
+def chain_length_series(draw: st.DrawFn, min_size: int = 3) -> dict[str, Any]:
+    """A chi(N) series: distinct chain lengths, a geometric-like ladder from
+    2 to about 10^4 as a study runs them, with chi_inf, a slope a and errors.
+
+    Keys ``chain_lengths`` (K,), ``chi_inf``, ``a`` and ``errors`` (K,).
+    """
+    count = draw(st.integers(min_size, 8))
+    first = draw(st.integers(2, 50))
+    factors = draw(
+        st.lists(st.floats(1.2, 3.0), min_size=count - 1, max_size=count - 1)
+    )
+    lengths = [first]
+    for factor in factors:
+        lengths.append(int(np.ceil(lengths[-1] * factor)))
+    error = st.floats(1e-3, 1.0, allow_subnormal=False)
+    return {
+        "chain_lengths": np.asarray(lengths, dtype=np.float64),
+        "chi_inf": draw(st.floats(0.01, 10.0, allow_subnormal=False)),
+        "a": draw(st.floats(-50.0, 50.0, allow_subnormal=False)),
+        "errors": draw(hnp.arrays(np.float64, count, elements=error)),
+    }
+
+
+@st.composite
 def paired_samples(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray]:
     """Two same-shape ``(T, M, *S)`` replica sample arrays with M >= 2."""
     shape = (
@@ -272,6 +296,27 @@ def paired_branch_sets(draw: st.DrawFn) -> dict[str, Any]:
         "control": parent + rng.normal(size=shape),
         "amplitudes": np.array(amplitudes),
     }
+
+
+@st.composite
+def paired_difference_arrays(
+    draw: st.DrawFn, min_parents: int = 2, max_parents: int = 8
+) -> np.ndarray:
+    """Seeded per-parent differences of a vector diagnostic, shape (T, M, B).
+
+    One to three slices, ``min_parents`` to ``max_parents`` parents and one
+    to six bins, Gaussian with a drawn mean and scale, so that every bin has
+    some spread.
+    """
+    shape = (
+        draw(st.integers(1, 3)),
+        draw(st.integers(min_parents, max_parents)),
+        draw(st.integers(1, 6)),
+    )
+    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    shift = draw(st.floats(-3.0, 3.0))
+    out: np.ndarray = rng.normal(shift, draw(st.floats(0.01, 100.0)), shape)
+    return out
 
 
 def d060_branch_set() -> dict[str, Any]:

@@ -22,8 +22,10 @@ pressure, into ``detection.json``. X_rho and X_Q
 are not scored separately: the paired score is unchanged when every branch
 is divided by one positive response, so they are aliases of S0 and the
 centred S_Q(0). The density is constant by construction in NVT (the
-operators keep the volume), and g(r) waits for a rule for vector
-diagnostics.
+operators keep the volume). g(r) is scored on request (``g_r``) by the
+``max-|t|`` rule for vector diagnostics (:func:`paired_vector_detection`,
+:mod:`polyequil.artifact_response.vector`; a prototype with provisional
+defaults).
 
 Andrea Aude
 12/2026
@@ -48,6 +50,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
+from polyequil._arrays import frozen_array
 from polyequil._run import check_finite, non_finite, read_json, write_json
 from polyequil.artifact_response._manifest import (
     CONTROL,
@@ -58,19 +61,32 @@ from polyequil.artifact_response._manifest import (
     ROLES,
     branch_name,
 )
+from polyequil.artifact_response.vector import (
+    bonferroni_critical,
+    max_abs_t,
+    sign_flip_critical,
+    sign_flip_level,
+    sign_flip_min_parents,
+)
 from polyequil.box import Box
 from polyequil.conventions import (
     ARTIFACT_CONTROL,
+    ARTIFACT_G_R,
+    ARTIFACT_G_R_MIN_PAIRS,
     ARTIFACT_SHORT_SEPARATION,
     AXIAL_ORDER,
     DETECTION_PAIRED_SCORE,
     DETECTION_THRESHOLD,
+    DETECTION_VECTOR_SCORE,
     DETECTION_Z,
     MEAN_ORDER_SQUARED,
     PAIRED_ESTIMATE,
     S_Q_CENTRED,
     S_Q_CENTRED_MIN_PARENTS,
     S_Q_CENTRED_PAIRED,
+    SIGN_FLIP_MAX_PARENTS,
+    VECTOR_RULE,
+    VECTOR_RULES,
 )
 from polyequil.ensemble import TimeResolvedResult, TrajectoryEnsemble
 from polyequil.errors import FormatError, PolyequilError, ValidationError
@@ -80,12 +96,14 @@ from polyequil.indices import (
     Estimate,
     centred_orientational_fluctuation,
     detection_threshold,
+    onset_amplitude,
     paired_estimate,
 )
 from polyequil.io.lammps import read_log
 from polyequil.observables import (
     msid,
     order_tensor,
+    pair_correlation,
     radius_of_gyration,
     small_k_limit,
     structure_factor,
@@ -103,9 +121,13 @@ DETECTION_SCHEMA = 1  # of DETECTION
 ALIASES = {"X_rho": "s0", "X_Q": "centred_s_q0"}
 NOT_SCORED = {
     "density": "not scored: constant by construction",
-    "g(r)": "deferred: a vector diagnostic needs a rule for combining its bins",
+    "g(r)": "not requested: pass g_r (--g-r R_MAX N_BINS) to score it by the "
+    "max-|t| rule",
 }
 NO_PRESSURE = "not available: the manifest lists no logs"
+# Bins of g(r) a request may ask for: far above any useful resolution, and it
+# bounds the (W, M, B) samples and the enumeration's rows (D-222)
+G_R_MAX_BINS = 10_000
 NOT_SCORED_FOR = {
     "stiffen": {
         "axial_order": "not scored: stiffen has no axis, so the order along the "
@@ -125,6 +147,9 @@ COPIED = ("relaxation", "parent_check")
 # ============================================================
 
 FloatArray = NDArray[np.float64]
+IntArray = NDArray[np.intp]
+# g(r)'s kept bins (a mask over every bin) and every bin's centre, sigma
+GrBins = tuple[NDArray[np.bool_], FloatArray]
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,9 +160,12 @@ class AnalysedSet:
     relaxation) to the end of the production, in the time unit of
     ``timestep``; ``box_lengths`` the parents' box, sigma. polyequil-artifacts
     builds it from the planned grid before any run, :func:`analyse` from the
-    files. Raises ValidationError unless the grid is increasing from t = 0,
-    the timestep and box positive, and the chain length and segment ints of
-    at least 1.
+    files. ``align_stretch`` is the largest ``align`` amplitude of the set (0
+    without one) and ``axis`` its axis, which give the most deformed cell
+    that g(r)'s ``r_max`` must fit. Raises ValidationError unless the grid is
+    increasing from t = 0, the timestep and box positive, the chain length
+    and segment ints of at least 1, the stretch finite and non-negative, and
+    the axis 0, 1 or 2.
     """
 
     times: tuple[float, ...]
@@ -145,6 +173,8 @@ class AnalysedSet:
     chain_length: int
     segment_bonds: int
     box_lengths: tuple[float, ...]
+    align_stretch: float = 0.0
+    axis: int = 2
 
     def __post_init__(self) -> None:
         grid = np.asarray(self.times, dtype=np.float64)
@@ -162,6 +192,79 @@ class AnalysedSet:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValidationError(f"{name} must be an int >= 1, got {value!r}")
+        stretch = self.align_stretch
+        if not (_is_real(stretch) and math.isfinite(stretch) and stretch >= 0.0):
+            raise ValidationError(
+                f"align_stretch must be finite and >= 0, got {self.align_stretch!r}"
+            )
+        if self.axis not in AXES or isinstance(self.axis, bool):
+            raise ValidationError(f"axis must be 0, 1 or 2, got {self.axis!r}")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class VectorDetection:
+    """The detection of a vector diagnostic by :func:`paired_vector_detection`.
+
+    ``detection`` has the shapes of a scalar diagnostic's (score, critical
+    value and detections ``(L + 1, T)``, lambda* ``(T,)``), with ``alpha``
+    the family-wise level; ``peak_bin`` is the bin of the largest ``|t|`` of
+    each branch and slice, ``(L + 1, T)``, stored read-only; ``family`` the
+    bins scored, B; ``rule`` the critical value used
+    (``conventions.VECTOR_RULES``). Results compare equal field by field.
+    Raises ValidationError unless ``detection`` is a
+    :class:`~polyequil.indices.Detection`, ``peak_bin`` holds ints in
+    ``[0, family)`` of its score's shape, ``family`` is an int of at least 1,
+    and ``rule`` is known.
+    """
+
+    detection: Detection
+    peak_bin: IntArray
+    family: int
+    rule: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.detection, Detection):
+            raise ValidationError(
+                f"detection must be a Detection, got {self.detection!r}"
+            )
+        if isinstance(self.family, bool) or not isinstance(
+            self.family, int | np.integer
+        ):
+            raise ValidationError(f"family must be an int >= 1, got {self.family!r}")
+        if self.family < 1:
+            raise ValidationError(f"family must be an int >= 1, got {self.family!r}")
+        if self.rule not in VECTOR_RULES:
+            raise ValidationError(
+                f"rule must be one of {VECTOR_RULES}, got {self.rule!r}"
+            )
+        peak = frozen_array(
+            self.peak_bin,
+            name="peak_bin",
+            dtype=np.intp,
+            shape=self.detection.score.shape,
+        )
+        if np.any(peak < 0) or np.any(peak >= self.family):
+            raise ValidationError(
+                f"peak_bin must lie in [0, {self.family}), got {peak.tolist()}"
+            )
+        object.__setattr__(self, "peak_bin", peak)
+        object.__setattr__(self, "family", int(self.family))
+
+    def __eq__(self, other: object) -> bool:
+        """Return whether every field is equal."""
+        if not isinstance(other, VectorDetection):
+            return NotImplemented
+        return bool(
+            self.detection == other.detection
+            and np.array_equal(self.peak_bin, other.peak_bin)
+            and (self.family, self.rule) == (other.family, other.rule)
+        )
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Rebuild through the constructor so the array comes back read-only."""
+        return (type(self), (self.detection, self.peak_bin, self.family, self.rule))
 
 
 # ============================================================
@@ -243,6 +346,116 @@ def paired_detection(
     )
 
 
+def paired_vector_detection(
+    levels: ArrayLike,
+    base: ArrayLike,
+    control: ArrayLike,
+    amplitudes: ArrayLike,
+    *,
+    z: float = DETECTION_Z,
+    rule: str = VECTOR_RULE,
+) -> VectorDetection:
+    """Return lambda* of a vector diagnostic, such as g(r), by its largest ``|t|``.
+
+    The control and each level are differenced from ``base`` parent by
+    parent; each bin has the paired t of :func:`paired_detection`, and the
+    branch is scored by ``T = max_b |t_b|`` against a critical value that
+    holds the false-positive probability of the whole vector at
+    ``alpha = erfc(z / sqrt 2)``, the alpha of a scalar diagnostic
+    (``conventions.DETECTION_VECTOR_SCORE``, a prototype): ``bonferroni``
+    (:func:`~polyequil.artifact_response.vector.bonferroni_critical`, any M)
+    or ``sign_flip``
+    (:func:`~polyequil.artifact_response.vector.sign_flip_critical`, exact,
+    from ``sign_flip_min_parents(alpha)`` to ``SIGN_FLIP_MAX_PARENTS``
+    parents). lambda* follows :func:`~polyequil.indices.onset_amplitude`
+    ("any bin detected"). With one bin and ``bonferroni`` this is
+    :func:`paired_detection`.
+
+    Parameters
+    ----------
+    levels : ArrayLike
+        The artifact levels, shape ``(L, T, M, B)``.
+    base, control : ArrayLike
+        ``zero0`` and ``zero1``, shape ``(T, M, B)``.
+    amplitudes : ArrayLike
+        As in :func:`paired_detection`.
+    z : float, optional
+        As in :func:`~polyequil.indices.detection_threshold`.
+    rule : str, optional
+        ``"bonferroni"`` (default, ``conventions.VECTOR_RULE``) or
+        ``"sign_flip"``.
+
+    Returns
+    -------
+    VectorDetection
+        With amplitudes ``[0, *sorted(amplitudes)]``; row 0 is the control.
+
+    Raises
+    ------
+    ValidationError
+        As :func:`paired_detection`; also if the branches are not 4-D and
+        3-D as above, the rule is unknown, ``sign_flip`` has too few or too
+        many parents, or a bin's paired differences have no spread in some
+        branch (the message names the amplitude and the bin).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from polyequil.artifact_response.analysis import paired_vector_detection
+    >>> rng = np.random.default_rng(0)
+    >>> base = rng.normal(size=(1, 8, 5))
+    >>> control = base + 0.1 * rng.normal(size=base.shape)
+    >>> level = base + 0.1 * rng.normal(size=base.shape)
+    >>> level[..., 3] += 1.0
+    >>> result = paired_vector_detection(level[None], base, control, [0.1])
+    >>> result.detection.lambda_star.tolist(), result.peak_bin[1].tolist()
+    ([0.1], [3])
+    """
+    stack, reference, spare, amplitude = _branches(levels, base, control, amplitudes)
+    if reference.ndim != 3:
+        raise ValidationError(
+            "a vector diagnostic has branches of shape (T, M, B), got "
+            f"{reference.shape}"
+        )
+    if rule not in VECTOR_RULES:
+        raise ValidationError(f"rule must be one of {VECTOR_RULES}, got {rule!r}")
+    if not (_is_real(z) and 0 < z < math.inf):
+        raise ValidationError(f"z must be positive and finite, got {z!r}")
+    alpha = math.erfc(float(z) / math.sqrt(2.0))
+    if alpha == 0.0:
+        raise ValidationError(f"z = {z!r} leaves no false-positive probability")
+    tested = np.concatenate([[0.0], amplitude])
+    if np.unique(tested).size != tested.size:
+        raise ValidationError(f"amplitudes must be distinct, got {amplitude.tolist()}")
+    order = np.argsort(tested)
+    branches = [spare, *stack]
+    shape = (tested.size, reference.shape[0])
+    score, critical = np.empty(shape), np.empty(shape)
+    where = np.empty(shape, dtype=np.intp)
+    for row, index in enumerate(order):
+        difference = branches[index] - reference
+        try:
+            score[row], where[row], _ = max_abs_t(difference)
+        except ValidationError as exc:
+            raise ValidationError(f"at lambda = {tested[index]:g}: {exc}") from None
+        critical[row] = (
+            bonferroni_critical(alpha, reference.shape[1], reference.shape[2])
+            if rule == "bonferroni"
+            else sign_flip_critical(difference, alpha)
+        )
+    detected = score > critical
+    detection = Detection(
+        amplitudes=tested[order],
+        score=score,
+        critical=critical,
+        detected=detected,
+        lambda_star=onset_amplitude(tested[order], detected),
+        false_positive=detected[0],
+        alpha=alpha,
+    )
+    return VectorDetection(detection, where, int(reference.shape[2]), rule)
+
+
 def analyse(
     out: str | Path,
     *,
@@ -251,6 +464,8 @@ def analyse(
     short_separation: int = ARTIFACT_SHORT_SEPARATION,
     z: float = DETECTION_Z,
     execution: ExecutionPolicy | None = None,
+    g_r: tuple[float, int] | None = None,
+    vector_rule: str = VECTOR_RULE,
 ) -> dict[str, Any]:
     """Score every diagnostic of a branched artifact set and write detection.json.
 
@@ -294,6 +509,23 @@ def analyse(
         As in :func:`~polyequil.indices.detection_threshold`.
     execution : ExecutionPolicy or None, optional
         Passed to the ensemble evaluations.
+    g_r : tuple[float, int] or None, optional
+        ``(r_max, n_bins)`` to score g(r) (``conventions.ARTIFACT_G_R``), or
+        None (the default) to skip it: a pair histogram per frame is costly.
+        ``r_max`` must fit half the shortest edge of the most aligned cell.
+        g(r) is the spherical average of each frame normalized by its own
+        volume, which the operators keep, so an aligned (orthorhombic) cell
+        needs no other handling. Bins whose mean pair count per frame in
+        ``zero0`` is below ``ARTIFACT_G_R_MIN_PAIRS`` (the excluded-volume
+        core) are excluded from every branch; the rest are scored by
+        :func:`paired_vector_detection`.
+    vector_rule : str, optional
+        The critical value of g(r): ``"bonferroni"`` (default,
+        ``conventions.VECTOR_RULE``) or ``"sign_flip"``, which needs
+        ``sign_flip_min_parents(alpha)`` parents (else g(r) is not scored).
+        With ``bonferroni`` and enough parents (at most
+        ``SIGN_FLIP_MAX_PARENTS``) the sign-flip detections are reported
+        beside it.
 
     Returns
     -------
@@ -311,7 +543,18 @@ def analyse(
         error over parents (reported, not scored; null below three parents;
         ``conventions.MEAN_ORDER_SQUARED``), and
         ``retained`` copied from the manifest, with ``relaxation`` and
-        ``parent_check`` where the manifest has them.
+        ``parent_check`` where the manifest has them. g(r), when scored,
+        has the fields of a scalar diagnostic (per bin for the differences)
+        plus ``vector``: the rule and the ``level`` it attains (alpha, or
+        ``floor(alpha n) / n`` for sign-flip), the family B, the kept bin
+        centres ``r``, ``excluded_bins``, ``peak_r`` (the r of the largest
+        ``|t|`` per branch and window), ``scalar_critical`` (a scalar's
+        critical value at the same M) and ``smallest_detectable_difference``
+        (critical value times each bin's paired standard error, per branch,
+        window and bin: below about M = 10 it shows what "undetected" could
+        not have seen) and, as above, ``sign_flip`` with its own ``level``.
+        The diagnostic is keyed ``g_r``; the key ``g(r)`` of ``not_scored``,
+        present when g(r) is not requested, predates it.
 
     Raises
     ------
@@ -322,7 +565,8 @@ def analyse(
         without ``root_seed``), a window is invalid as above, ``k_fit``,
         ``short_separation`` or ``z`` is out of range, a log has no thermo
         row in a window, or no diagnostic of any operator can be scored (each
-        alone is reported as not scored). Once the manifest is read, a
+        alone is reported as not scored), or ``g_r`` or ``vector_rule`` is
+        out of range as above. Once the manifest is read, a
         ``detection.json`` already in ``out`` is deleted, so a failure leaves
         none.
     FormatError
@@ -347,14 +591,24 @@ def analyse(
     polyequil.errors.ValidationError: ...artifacts.json is missing or not a JSON object
     """
     root = Path(out)
-    axis = check_analysis_options(windows, k_fit, short_separation, z)
+    axis = check_analysis_options(
+        windows, k_fit, short_separation, z, g_r=g_r, vector_rule=vector_rule
+    )
     manifest = _read_manifest(root)
     # an earlier result must not outlive a failure to replace it (D-088)
     (root / DETECTION).unlink(missing_ok=True)
     reference, control, levels = _roles(manifest["branches"])
     ensembles = _ensembles(root, manifest)
     analysed = _analysed_set(ensembles[reference].trajectories[0], manifest)
-    check_analysis_options(windows, k_fit, short_separation, z, analysed=analysed)
+    check_analysis_options(
+        windows,
+        k_fit,
+        short_separation,
+        z,
+        analysed=analysed,
+        g_r=g_r,
+        vector_rule=vector_rule,
+    )
     frames = _window_frames(analysed, axis)
     options = {
         "k_fit": float(k_fit),
@@ -363,6 +617,8 @@ def analyse(
         "segment_bonds": int(manifest["segment_bonds"]),
         "axis": int(manifest["axis"]),
         "z": float(z),
+        "g_r": _g_r_option(g_r),
+        "vector_rule": vector_rule,
     }
     samples, order = {}, {}
     for name, ensemble in ensembles.items():
@@ -373,11 +629,21 @@ def analyse(
             samples[name]["pressure"] = _pressure(
                 root, manifest["logs"][name], axis, float(manifest["timestep"])
             )
+        if g_r is not None:
+            samples[name]["g_r"] = _pair_samples(ensemble, axis, g_r, execution)
     report = _report(manifest, root, axis, options)
+    bins = None
+    if g_r is not None:
+        n_beads = ensembles[reference].topology.n_beads
+        bins = _g_r_bins(samples[reference]["g_r"], g_r, analysed, n_beads)
     report["operators"] = {
-        operator: _operator_report(operator, entries, samples, reference, control, z)
+        operator: _operator_report(
+            operator, entries, samples, (reference, control), z, (bins, vector_rule)
+        )
         for operator, entries in levels.items()
     }
+    if g_r is not None:
+        del report["not_scored"]["g(r)"]
     _check_scored(report["operators"])
     report["reported"] = {"mean_order_squared": order}
     if "logs" not in manifest:
@@ -393,7 +659,8 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
     ----------
     argv : Sequence[str] or None, optional
         ``OUT --window T0 T1 [--window ...] --k-fit K [--short-separation N]
-        [--z Z] [--jobs J]``; None reads ``sys.argv``. ``--jobs`` above 1
+        [--z Z] [--g-r R_MAX N_BINS] [--vector-rule RULE] [--jobs J]``; None
+        reads ``sys.argv``. ``--jobs`` above 1
         evaluates in that many worker processes
         (:class:`~polyequil.execution.ExecutionPolicy` ``"outer"``), with a
         result bit-identical to the serial one.
@@ -430,6 +697,8 @@ def main_analyse(argv: Sequence[str] | None = None) -> None:
             short_separation=a.short_separation,
             z=a.z,
             execution=execution,
+            g_r=None if a.g_r is None else tuple(a.g_r),  # checked as given (D-221)
+            vector_rule=a.vector_rule,
         )
     except (PolyequilError, OSError) as exc:
         print(f"{a.out}: {exc}", file=sys.stderr, flush=True)
@@ -444,6 +713,8 @@ def check_analysis_options(
     z: float,
     *,
     analysed: AnalysedSet | None = None,
+    g_r: tuple[float, int] | None = None,
+    vector_rule: str = VECTOR_RULE,
 ) -> FloatArray:
     """Return the windows as a (W, 2) array once every analysis option is valid.
 
@@ -457,8 +728,9 @@ def check_analysis_options(
     ``k_fit`` reaches the two shells of the box that the S0 fit needs (so at
     least its smallest wavevector, 2 pi / L with L its longest side; an
     aligned cell, longer along its axis, has smaller ones, and is checked
-    again when fitted). A frame within TIME_TOLERANCE_IN_STEPS timesteps of a
-    window end is inside it, as in
+    again when fitted), and g(r)'s ``r_max`` fits half the shortest edge of
+    the most aligned cell (``AnalysedSet.align_stretch``). A frame within
+    TIME_TOLERANCE_IN_STEPS timesteps of a window end is inside it, as in
     :meth:`~polyequil.trajectory.Trajectory.window`.
 
     Parameters
@@ -474,6 +746,11 @@ def check_analysis_options(
         The detection threshold, positive and finite.
     analysed : AnalysedSet or None, optional
         The set the options are for.
+    g_r : tuple[float, int] or None, optional
+        ``(r_max, n_bins)`` of g(r): r_max positive and finite, n_bins an
+        int of at least 1; or None.
+    vector_rule : str, optional
+        One of ``vector.VECTOR_RULES``.
 
     Returns
     -------
@@ -524,10 +801,32 @@ def check_analysis_options(
         raise ValidationError(f"window ends must be finite, got {axis.tolist()}")
     if np.any(axis[:, 1] < axis[:, 0]):
         raise ValidationError(f"every window needs t_start <= t_stop: {axis.tolist()}")
+    _check_g_r(g_r, vector_rule, float(z))
     if analysed is not None:
         _window_frames(analysed, axis)
         _check_against_set(analysed, k_fit, short_separation)
+        if g_r is not None:
+            _check_r_max(analysed, float(g_r[0]))
     return axis
+
+
+def add_vector_arguments(
+    ap: argparse.ArgumentParser, rule_default: str | None = VECTOR_RULE
+) -> None:
+    """Add ``--g-r R_MAX N_BINS`` and ``--vector-rule`` to a parser.
+
+    Shared by polyequil-artifacts-analyse and polyequil-artifacts, which
+    passes them through; both are checked by :func:`check_analysis_options`.
+    """
+    ap.add_argument(
+        "--g-r", nargs=2, type=_int_or_float, metavar=("R_MAX", "N_BINS"),
+        help="also score g(r) up to R_MAX in N_BINS bins by the max-|t| rule "
+        "(opt-in: a pair histogram per frame; prototype)",
+    )  # fmt: skip
+    ap.add_argument(
+        "--vector-rule", choices=VECTOR_RULES, default=rule_default,
+        help=f"critical value of g(r) (default {VECTOR_RULE}; prototype)",
+    )  # fmt: skip
 
 
 def print_lambda_star(report: Mapping[str, Any]) -> None:
@@ -566,6 +865,7 @@ def _analyse_parser() -> argparse.ArgumentParser:
     ap.add_argument("--k-fit", type=float, required=True, help="largest k of S0")
     ap.add_argument("--short-separation", type=int, default=ARTIFACT_SHORT_SEPARATION)
     ap.add_argument("--z", type=float, default=DETECTION_Z)
+    add_vector_arguments(ap)
     ap.add_argument(
         "--jobs",
         type=int,
@@ -788,6 +1088,15 @@ def _analysed_set(trajectory: Trajectory, manifest: Mapping[str, Any]) -> Analys
         chain_length=int(manifest["chain_length"]),
         segment_bonds=int(manifest["segment_bonds"]),
         box_lengths=tuple(float(x) for x in trajectory.frame(0).box.lengths),
+        align_stretch=max(
+            [
+                float(b["amplitude"])
+                for b in manifest["branches"]
+                if b.get("operator") == "align"
+            ],
+            default=0.0,
+        ),
+        axis=int(manifest["axis"]),
     )
 
 
@@ -1033,6 +1342,8 @@ def _report(
             "centred_s_q0_paired": S_Q_CENTRED_PAIRED,
             "axial_order": AXIAL_ORDER,
             "mean_order_squared": MEAN_ORDER_SQUARED,
+            "vector_score": DETECTION_VECTOR_SCORE,
+            "g_r": ARTIFACT_G_R,
         },
         "aliases": dict(ALIASES),
         "not_scored": dict(NOT_SCORED),
@@ -1045,11 +1356,16 @@ def _operator_report(
     operator: str,
     entries: Sequence[tuple[float, str]],
     samples: Mapping[str, Mapping[str, FloatArray]],
-    reference: str,
-    control: str,
+    roles: tuple[str, str],
     z: float,
+    vector: tuple[GrBins | None, str],
 ) -> dict[str, Any]:
-    """Return one operator's levels and the detection of every diagnostic."""
+    """Return one operator's levels and the detection of every diagnostic.
+
+    ``roles`` names the reference and the control; ``vector`` holds g(r)'s
+    bins (None without g(r)) and its rule.
+    """
+    reference, control = roles
     amplitudes = [amplitude for amplitude, _ in entries]
     names = [name for _, name in entries]
     diagnostics = {}
@@ -1059,9 +1375,14 @@ def _operator_report(
             diagnostics[key] = {"status": "not_scored", "reason": skipped[key]}
             continue
         levels = np.stack([samples[name][key] for name in names])
-        diagnostics[key] = _score_diagnostic(
-            key, levels, base, samples[control][key], amplitudes, z
-        )
+        if key == "g_r":
+            diagnostics[key] = _score_vector(
+                levels, base, samples[control][key], amplitudes, z, vector
+            )
+        else:
+            diagnostics[key] = _score_diagnostic(
+                key, levels, base, samples[control][key], amplitudes, z
+            )
     return {"branches": [control, *names], "diagnostics": diagnostics}
 
 
@@ -1109,6 +1430,233 @@ def _score_diagnostic(
     return {"status": "scored", **_diagnostic_report(detection, estimates, base)}
 
 
+def _int_or_float(text: str) -> int | float:
+    """Return a command-line number as an int when it is one, else a float."""
+    try:
+        return int(text)
+    except ValueError:
+        try:
+            return float(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+
+
+def _check_g_r(g_r: Any, vector_rule: str, z: float) -> None:
+    """Raise unless ``g_r`` is None or ``(r_max, n_bins)`` and the rule is known.
+
+    NumPy numbers count as numbers (D-224). With g(r), z must leave a
+    per-bin level ``alpha / (2 n_bins)`` of at least the smallest normal
+    float, or the critical value would overflow after every run (D-223).
+    """
+    if vector_rule not in VECTOR_RULES:
+        raise ValidationError(
+            f"vector_rule must be one of {list(VECTOR_RULES)}, got {vector_rule!r}"
+        )
+    if g_r is None:
+        return
+    if not isinstance(g_r, tuple | list) or len(g_r) != 2:
+        raise ValidationError(f"g_r must be (r_max, n_bins), got {g_r!r}")
+    r_max, n_bins = g_r
+    if not _is_real(r_max) or not math.isfinite(r_max) or r_max <= 0.0:
+        raise ValidationError(f"g_r r_max must be positive and finite, got {r_max!r}")
+    whole = isinstance(n_bins, int | np.integer) and not isinstance(n_bins, bool)
+    if not whole or not 1 <= n_bins <= G_R_MAX_BINS:
+        raise ValidationError(
+            f"g_r n_bins must be an int from 1 to {G_R_MAX_BINS}, got {n_bins!r}"
+        )
+    per_bin = math.erfc(z / math.sqrt(2.0)) / (2.0 * int(n_bins))
+    if per_bin < sys.float_info.min:
+        raise ValidationError(
+            f"z = {z:g} with {int(n_bins)} bins of g(r) leaves a per-bin level "
+            f"alpha / (2 n_bins) = {per_bin:g}, below the smallest normal float; "
+            "lower z"
+        )
+
+
+def _is_real(value: Any) -> bool:
+    """Return whether ``value`` is a real number (NumPy included), not a bool."""
+    return isinstance(value, int | float | np.integer | np.floating) and not (
+        isinstance(value, bool | np.bool_)
+    )
+
+
+def _check_r_max(analysed: AnalysedSet, r_max: float) -> None:
+    """Raise unless r_max fits half the shortest edge of the most aligned cell."""
+    stretch = analysed.align_stretch
+    edges = [
+        length * math.exp(stretch if a == analysed.axis else -stretch / 2.0)
+        for a, length in enumerate(analysed.box_lengths)
+    ]
+    if r_max > 0.5 * min(edges):
+        raise ValidationError(
+            f"g_r r_max {r_max:g} exceeds half the shortest edge of the most "
+            f"aligned cell, {0.5 * min(edges):g} (box {list(analysed.box_lengths)}, "
+            f"align {stretch:g} along axis {analysed.axis})"
+        )
+
+
+def _g_r_option(g_r: tuple[float, int] | None) -> dict[str, Any] | None:
+    """Return the g(r) options as recorded in detection.json."""
+    if g_r is None:
+        return None
+    return {
+        "r_max": float(g_r[0]),
+        "n_bins": int(g_r[1]),
+        "min_pairs": float(ARTIFACT_G_R_MIN_PAIRS),
+    }
+
+
+def _pair_samples(
+    ensemble: TrajectoryEnsemble,
+    axis: FloatArray,
+    g_r: tuple[float, int],
+    execution: ExecutionPolicy | None,
+) -> FloatArray:
+    """Return g(r) per window and parent, (W, M, B), each window's frames averaged."""
+    result = ensemble.evaluate_windows(
+        window_mean,
+        frame_observable=pair_correlation,
+        r_max=float(g_r[0]),
+        n_bins=int(g_r[1]),
+        windows=axis.tolist(),
+        execution=execution,
+        retain_samples=True,
+    )
+    return _samples(result)
+
+
+def _g_r_bins(
+    g: FloatArray, g_r: tuple[float, int], analysed: AnalysedSet, n_beads: int
+) -> GrBins:
+    """Return the bins of g(r) to score and every bin's centre.
+
+    A bin is kept when zero0's mean pair count per frame, ``mean(g_b) N (N -
+    1) / 2 v_b / V`` over its windows and parents, is at least
+    ``ARTIFACT_G_R_MIN_PAIRS`` (``pair_correlation``'s normalization
+    inverted, V the parents' volume, which the operators keep).
+    """
+    edges = np.linspace(0.0, float(g_r[0]), int(g_r[1]) + 1)
+    pairs = _g_r_pair_counts(g, g_r, analysed.box_lengths, n_beads)
+    centres: FloatArray = 0.5 * (edges[:-1] + edges[1:])
+    return pairs >= ARTIFACT_G_R_MIN_PAIRS, centres
+
+
+def _g_r_pair_counts(
+    g: FloatArray,
+    g_r: tuple[float, int],
+    box_lengths: Sequence[float],
+    n_beads: int,
+) -> FloatArray:
+    """Return the mean pairs per frame in each bin, ``g`` of shape (..., B).
+
+    ``pair_correlation``'s normalization inverted, ``g_b N (N - 1) / 2 v_b /
+    V``, averaged over every leading axis (windows and parents). V is the
+    volume of ``box_lengths``, the first parent's box: the sets this reads
+    share one box, which the operators keep.
+    """
+    edges = np.linspace(0.0, float(g_r[0]), int(g_r[1]) + 1)
+    shells = (4.0 * np.pi / 3.0) * np.diff(edges**3)
+    volume = math.prod(box_lengths)
+    mean = g.reshape(-1, g.shape[-1]).mean(axis=0)
+    pairs: FloatArray = mean * (0.5 * n_beads * (n_beads - 1)) * shells / volume
+    return pairs
+
+
+def _score_vector(
+    levels: FloatArray,
+    base: FloatArray,
+    control: FloatArray,
+    amplitudes: Sequence[float],
+    z: float,
+    vector: tuple[GrBins | None, str],
+) -> dict[str, Any]:
+    """Return g(r)'s detection, (L, W, M, B) levels, as JSON values.
+
+    Not scored, with a reason, when no bin has enough pairs, when the rule
+    is ``sign_flip`` and M is outside its range, or when a kept bin's paired
+    differences have no spread in some branch and window.
+    """
+    bins, rule = vector
+    assert bins is not None, "g(r) is sampled only with its bins"
+    keep = bins[0]
+    if not keep.any():
+        return {
+            "status": "not_scored",
+            "reason": "not scored: no bin of g(r) has "
+            f"{ARTIFACT_G_R_MIN_PAIRS:g} pairs per frame in zero0 "
+            "(ARTIFACT_G_R_MIN_PAIRS); a larger r_max or wider bins hold more",
+        }
+    parents = base.shape[1]
+    least = sign_flip_min_parents(math.erfc(z / math.sqrt(2.0)))
+    flips = least <= parents <= SIGN_FLIP_MAX_PARENTS
+    if rule == "sign_flip" and not flips:
+        return {
+            "status": "not_scored",
+            "reason": f"not scored: sign_flip needs M = {least} to "
+            f"{SIGN_FLIP_MAX_PARENTS} parents at z = {z:g}, got M = {parents}",
+        }
+    levels, base, control = levels[..., keep], base[..., keep], control[..., keep]
+    estimates = _paired_estimates(levels, base, control)
+    for amplitude, estimate in zip([0.0, *amplitudes], estimates, strict=True):
+        flat = np.argwhere(estimate.error == 0.0)
+        if flat.size:
+            return {
+                "status": "not_scored",
+                "reason": f"no spread: the paired differences at lambda = "
+                f"{amplitude:g} have a zero standard error in (window, kept bin) "
+                f"{flat.tolist()}",
+            }
+    result = paired_vector_detection(levels, base, control, amplitudes, z=z, rule=rule)
+    report = _diagnostic_report(result.detection, estimates, base)
+    report["vector"] = _vector_fields(result, estimates, bins, parents)
+    if result.rule == "bonferroni" and flips:
+        flip = paired_vector_detection(
+            levels, base, control, amplitudes, z=z, rule="sign_flip"
+        ).detection
+        report["vector"]["sign_flip"] = {
+            "level": sign_flip_level(flip.alpha, parents),
+            "critical": flip.critical.tolist(),
+            "detected": flip.detected.tolist(),
+            "lambda_star": _stars(flip.lambda_star),
+        }
+    return {"status": "scored", **report}
+
+
+def _vector_fields(
+    result: VectorDetection,
+    estimates: Sequence[Estimate],
+    bins: GrBins,
+    parents: int,
+) -> dict[str, Any]:
+    """Return the ``vector`` fields of g(r)'s report.
+
+    The rule and the level it attains (alpha for Bonferroni, ``k / n`` for
+    sign-flip), the family, the kept bin centres and the count excluded, the
+    r of the largest ``|t|`` per branch and window, the critical value of a
+    scalar at the same M, and the smallest per-bin paired difference each
+    branch could have detected, ``critical x standard error`` (L + 1, W, B):
+    at small M it shows that "undetected" means "could not have been".
+    """
+    keep, centres = bins
+    r = centres[keep]
+    detection = result.detection
+    errors = np.stack([e.error for e in estimates])
+    return {
+        "rule": result.rule,
+        "level": detection.alpha
+        if result.rule == "bonferroni"
+        else sign_flip_level(detection.alpha, parents),
+        "family": result.family,
+        "r": r.tolist(),
+        "excluded_bins": int((~keep).sum()),
+        "peak_r": r[result.peak_bin].tolist(),
+        "scalar_critical": bonferroni_critical(detection.alpha, parents, 1),
+        "smallest_detectable_difference": (
+            detection.critical[..., None] * errors
+        ).tolist(),
+    }
+
+
 def _check_scored(operators: Mapping[str, Mapping[str, Any]]) -> None:
     """Raise if no diagnostic of any operator could be scored (a broken set)."""
     entries = [
@@ -1142,14 +1690,6 @@ def _diagnostic_report(
     detection: Detection, estimates: Sequence[Estimate], base: FloatArray
 ) -> dict[str, Any]:
     """Return one diagnostic's detection as JSON values, every number finite."""
-    stars = []
-    for star in detection.lambda_star.tolist():
-        if math.isnan(star):
-            stars.append({"value": None, "status": "control_fired"})
-        elif math.isinf(star):
-            stars.append({"value": None, "status": "undetected"})
-        else:
-            stars.append({"value": star, "status": "detected"})
     return {
         "amplitudes": detection.amplitudes.tolist(),
         "difference": {
@@ -1160,13 +1700,26 @@ def _diagnostic_report(
         "critical": detection.critical.tolist(),
         "detected": detection.detected.tolist(),
         "alpha": detection.alpha,
-        "lambda_star": stars,
+        "lambda_star": _stars(detection.lambda_star),
         "control": {
             "fired": int(detection.false_positive.sum()),
             "windows": int(detection.false_positive.size),
         },
         "zero_spread": base.std(axis=1, ddof=1).tolist(),
     }
+
+
+def _stars(lambda_star: FloatArray) -> list[dict[str, Any]]:
+    """Return lambda* per window as a number, or null with its status."""
+    stars: list[dict[str, Any]] = []
+    for star in lambda_star.tolist():
+        if math.isnan(star):
+            stars.append({"value": None, "status": "control_fired"})
+        elif math.isinf(star):
+            stars.append({"value": None, "status": "undetected"})
+        else:
+            stars.append({"value": star, "status": "detected"})
+    return stars
 
 
 def _write_report(path: Path, report: Mapping[str, Any]) -> None:
