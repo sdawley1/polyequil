@@ -36,6 +36,7 @@ Andrea Aude
 # ----- standard library -----
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import math
@@ -304,6 +305,26 @@ def read_json(path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def file_sha256(path: Path) -> str:
+    """Return the SHA-256 of a file's bytes, as lower-case hex.
+
+    The one place a run's input file (a parent's final.restart) is hashed,
+    so the stage that records it and the analysis that checks it agree.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> from polyequil._run import file_sha256
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     path = Path(tmp) / "a"
+    ...     _ = path.write_bytes(b"abc")
+    ...     file_sha256(path)[:16]
+    'ba7816bf8f01cfea'
+    """
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def write_json(path: Path, data: dict[str, Any], *, strict: bool = False) -> None:
