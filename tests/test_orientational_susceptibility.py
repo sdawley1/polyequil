@@ -1648,3 +1648,14 @@ def test_regression_D107_a_relative_lammps_path_is_made_absolute(tmp_path):
     command += ["--run-time", "2"]
     done = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path)
     assert done.returncode == 0, done.stderr
+
+
+def test_a_run_whose_end_was_not_seen_is_not_finished(tmp_path):
+    """status.json says None from just before LAMMPS starts: a run whose
+    driver was killed is never analysed, even with a complete log (D-240);
+    the nearby edges: status 0, and no record (a run made before it)."""
+    (tmp_path / "log.lammps").write_text("Total wall time: 0:00:01\n")
+    assert driver._finished(tmp_path)
+    for status, finished in ((None, False), (0, True)):
+        (tmp_path / "status.json").write_text(json.dumps({"exit_status": status}))
+        assert driver._finished(tmp_path) is finished

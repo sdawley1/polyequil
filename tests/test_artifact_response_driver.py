@@ -1424,3 +1424,18 @@ def test_command_passes_g_r_and_the_vector_rule_to_the_analysis(tmp_path):
     assert written["options"]["vector_rule"] == "bonferroni"
     assert "g_r" in written["operators"]["align"]["diagnostics"]
     assert "g(r)" not in written["not_scored"]
+
+
+def test_a_run_whose_end_was_not_seen_is_not_finished(tmp_path):
+    """seeds.json says None from just before LAMMPS starts: a run whose
+    driver was killed is never reused, even with every file (D-240); the
+    nearby edges: status 0, and no status (a run made before it)."""
+    for name in (runset.RESTART, runset.FINAL_DATA):
+        (tmp_path / name).write_text("x")
+    stages = "".join(f"polyequil-artifacts: {s}\n" for s in driver.STAGES)
+    (tmp_path / "log.lammps").write_text(stages + "Total wall time: 0:00:01\n")
+    (tmp_path / "seeds.json").write_text(json.dumps({"seed": 1}))
+    assert driver._finished(tmp_path)
+    for status, finished in ((None, False), (0, True)):
+        (tmp_path / "seeds.json").write_text(json.dumps({"exit_status": status}))
+        assert driver._finished(tmp_path) is finished

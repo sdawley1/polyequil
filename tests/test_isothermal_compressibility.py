@@ -2538,3 +2538,14 @@ def test_a_lammps_that_is_not_found_is_a_usage_error(tmp_path):
     done = subprocess.run(command, capture_output=True, text=True)
     assert done.returncode == 2 and "LAMMPS not found" in done.stderr
     assert not (set_dir / "kappa_T").exists()
+
+
+def test_a_run_whose_end_was_not_seen_is_not_finished(tmp_path):
+    """status.json says None from just before LAMMPS starts: a run whose
+    driver was killed is never analysed, even with a complete log (D-240);
+    the nearby edges: status 0, and no record (a run made before it)."""
+    (tmp_path / "log.lammps").write_text(CLOSED)
+    assert driver._finished(tmp_path)
+    for status, finished in ((None, False), (0, True)):
+        (tmp_path / "status.json").write_text(json.dumps({"exit_status": status}))
+        assert driver._finished(tmp_path) is finished

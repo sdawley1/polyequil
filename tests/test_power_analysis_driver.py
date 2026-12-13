@@ -956,3 +956,19 @@ def test_polyequil_power_analysis_continues_a_small_kremer_grest_set(tmp_path):
         assert {"pxy", "poteng", "density"} <= set(thermo)
         assert thermo["step"][-1] == 500
     assert TrajectoryEnsemble([set_dir / n for n in record["trajectories"]])
+
+
+@example(closed=False)
+@given(st.booleans())
+def test_a_run_is_finished_only_with_lammps_closing_line(closed):
+    """D-240's rule here: status 0 and final.restart are not enough; the log
+    must end with LAMMPS's closing line."""
+    with tempfile.TemporaryDirectory() as folder:
+        run_dir = Path(folder)
+        (run_dir / runset.RESTART).write_text("restart")
+        text = "Loop time of 1 on 1 procs\n"
+        (run_dir / "log.lammps").write_text(
+            text + "Total wall time: 0:00:01\n" * closed
+        )
+        (run_dir / "seeds.json").write_text(json.dumps({"exit_status": 0}))
+        assert driver._finished(run_dir) is closed
