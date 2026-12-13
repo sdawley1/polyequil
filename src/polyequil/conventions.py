@@ -337,6 +337,15 @@ POWER_ANALYSIS_WINDOW: str = (
     "whose paired test of M parents detects the effect; reported as (n - 1) "
     "spacing"
 )
+POWER_ANALYSIS_PARENTS: str = (
+    "chain-scale diagnostics (R_g^2, the MSID at N - 1, q_aa, the centred "
+    "S_Q(0)) from the parent productions of the set (D-165): the frames of each "
+    "production in the window [t_eq, t1] the user records, which must be "
+    "uniformly spaced (the slow part of the two-rate grid; a window holding "
+    "frames of both rates is refused, never subsampled); tau_int, sigma and "
+    "the model then come from that series, the continuation's own tau_int "
+    "being kept for comparison"
+)
 
 # ----- pair correlation -----
 PAIR_CORRELATION_NORMALIZATION: str = (
