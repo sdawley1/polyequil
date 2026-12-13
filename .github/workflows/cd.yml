@@ -1,0 +1,101 @@
+name: CD
+
+# Builds the distributions the package would be released as and checks them;
+# it publishes nothing. Pull requests catch a broken build before a release;
+# a pushed tag v* builds the release candidate and checks that the tag names
+# the version in pyproject.toml. Tags and releases are made by the maintainer.
+#
+# To publish to TestPyPI later (a maintainer action, not done here):
+#   1. on test.pypi.org, add a trusted publisher for this repository with the
+#      workflow cd.yml and the environment testpypi;
+#   2. in the repository settings, create the environment testpypi;
+#   3. add a job here, needs: dist, run only on tags
+#      (if: startsWith(github.ref, 'refs/tags/v')), environment: testpypi,
+#      permissions: id-token: write, that downloads the polyequil-dist
+#      artifact into dist/ and runs pypa/gh-action-pypi-publish with
+#      repository-url: https://test.pypi.org/legacy/.
+#   In the same change, pin every action of this file to a commit SHA.
+# No token or secret is needed with trusted publishing.
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dist:
+    name: build, twine check, wheel smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - name: tag names the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          test "${GITHUB_REF_NAME}" = "v${version}" || {
+            echo "tag ${GITHUB_REF_NAME} does not match version ${version}"; exit 1; }
+      # The wheel is built from the sdist, so it can only hold what the sdist
+      # holds; the next step checks what each one holds.
+      - run: uv build
+      - run: uvx twine@7.0.0 check --strict dist/*
+      # Each file holds exactly the tracked files it should: the wheel the
+      # package, the sdist the paths of only-include (pyproject.toml) plus
+      # what hatchling adds. A dropped data file or a shipped trajectory fails.
+      - name: compare the built files with git
+        run: |
+          git ls-files src/polyequil | sed 's|^src/||' | sort > want_wheel.txt
+          unzip -Z1 dist/polyequil-*.whl > wheel.txt
+          grep -v '\.dist-info/' wheel.txt | sort > have_wheel.txt
+          diff want_wheel.txt have_wheel.txt
+          git ls-files src/polyequil tests docs examples README.md CHANGELOG.md LICENSE pyproject.toml | sort > want_sdist.txt
+          tar tzf dist/polyequil-*.tar.gz > sdist.txt
+          sed 's|^[^/]*/||' sdist.txt | grep -vE '^(PKG-INFO|\.gitignore)?$' | sort > have_sdist.txt
+          diff want_sdist.txt have_sdist.txt
+          if grep -E '^[^/]+/trajectories/' sdist.txt; then
+            echo "the sdist ships trajectories/"; exit 1
+          fi
+          ls -l dist
+      # A clean environment on the oldest supported Python, outside the
+      # checkout, so the import must come from the installed wheel; every
+      # console script must start. This proves the modules import, not that
+      # the data files are there (the step above checks those).
+      - name: install the wheel in a clean venv and run it
+        working-directory: ${{ runner.temp }}
+        run: |
+          uv venv --python 3.11 smoke
+          uv pip install --python smoke/bin/python "$GITHUB_WORKSPACE"/dist/*.whl
+          smoke/bin/python -I -c "import polyequil; print(polyequil.__version__)"
+          scripts=$(smoke/bin/python -I -c "from importlib.metadata import entry_points as e; print(*sorted(x.name for x in e(group='console_scripts') if x.value.startswith('polyequil.')))")
+          test -n "$scripts"
+          for s in $scripts; do smoke/bin/$s --help > /dev/null; echo "$s --help ok"; done
+      # The unpacked sdist has no trajectories/ex: its tests find the
+      # reference set through POLYEQUIL_REFERENCE (D-310).
+      - name: run the reference-set tests from the unpacked sdist
+        working-directory: ${{ runner.temp }}
+        env:
+          POLYEQUIL_REFERENCE: ${{ github.workspace }}/trajectories/ex
+        run: |
+          mkdir sdist && tar xzf "$GITHUB_WORKSPACE"/dist/polyequil-*.tar.gz -C sdist
+          cd sdist/polyequil-*
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e . pytest hypothesis
+          .venv/bin/python -m pytest -p no:cacheprovider -q tests/test_reference.py tests/test_packaging.py README.md src/polyequil/reference.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: polyequil-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
