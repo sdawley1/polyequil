@@ -79,6 +79,15 @@ package are documented in the module that defines them.
 .. automodule:: polyequil.cli
 ```
 
+## Logging
+
+The library logs through the standard `logging` module and never configures
+it. The loggers are `polyequil.ensemble` (DEBUG: the tasks of an evaluation
+and each reduced slice), `polyequil.reference` (INFO: the folder a set was
+verified in, each download) and `polyequil.io.lammps` (INFO: the frames
+converted). Every `polyequil-*` command takes `-v`/`--verbose` (INFO, then
+DEBUG, on stderr). Details are in {doc}`dev/debugging`.
+
 ## Melts: `polyequil.melts`
 
 One driver builds and runs ensembles of bead-spring melts with LAMMPS, for

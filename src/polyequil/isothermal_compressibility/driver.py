@@ -182,6 +182,8 @@ from numpy.typing import NDArray
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
+    add_verbose_argument,
+    configure_logging,
     default_jobs,
     finite_or_null,
     lammps_command,
@@ -766,6 +768,7 @@ def _parser() -> argparse.ArgumentParser:
         "--jobs", type=int,
         help="simultaneous LAMMPS runs (default: one per core)",
     )  # fmt: skip
+    add_verbose_argument(ap)
     return ap
 
 
@@ -1563,6 +1566,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Run the unfinished response runs of every set, then analyse each set."""
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     _check_values(ap, a)
     jobs = a.jobs or default_jobs()
     failed = False
