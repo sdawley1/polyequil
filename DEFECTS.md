@@ -10,6 +10,8 @@ D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five a
 
 The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220–D-224 and used all five, for defects found in review.
 
+D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1829,3 +1831,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a valid request refused from Python, and one error outside the package's types (hard rule 5); no wrong number.
 - **Regression test:** tests/test_artifact_response_analysis.py::test_regression_D224_numpy_numbers_and_non_numbers_are_validated; property test tests/test_artifact_response_analysis.py::test_g_r_options_are_judged_by_value_not_by_numeric_type (NumPy types pinned by `@example`)
 - **Fix:** one `_is_real` check (Python and NumPy reals, not bools) for r_max, z and align_stretch; n_bins may be a NumPy integer; g_r must be a tuple or list of two.
+
+## D-290 — `analyse` is 70 lines, over the 60-line limit
+- **Found:** 2026-12-13, while working on WP11 (logging), by the function-length check of the stage-1 review run on the new main
+- **Status:** open
+- **Where:** src/polyequil/artifact_response/analysis.py (`analyse`)
+- **Symptom:** the function body is 70 lines, excluding the docstring, blank lines and comment-only lines; `docs/dev/style.md` §5.4 allows 60. It grew past the limit with the g(r) scoring (#58); the stage-1 review on 2b6086d found no function over 60.
+- **Repro:** count the non-blank, non-comment lines of `analyse` outside its docstring with `ast` (the count is 70 on e927efc).
+- **Impact:** style only; no behaviour or number is affected.
+- **Regression test:** none yet (a repository-wide function-length test would catch it).
+- **Fix:** not attempted here (outside this package's scope): split the g(r) part of `analyse` into a helper.

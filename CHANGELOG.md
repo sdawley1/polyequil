@@ -10,6 +10,14 @@ version and date.
 
 ### Added
 
+- Logging: three library modules log through `logging.getLogger(__name__)`
+  (`polyequil.ensemble` at DEBUG: the tasks of an evaluation and each
+  reduced slice; `polyequil.reference` and `polyequil.io.lammps` at INFO: the set found or downloaded, the frames
+  converted). The package logger has a `NullHandler`, and the library never
+  configures logging or prints. Every console command takes `-v`/`--verbose`
+  (repeatable: INFO, then DEBUG, to stderr). `docs/dev/debugging.md` lists the
+  loggers and the debugging workflow (`pytest --pdb`, `--log-cli-level`,
+  `caplog`) (WP11, #PR).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values
