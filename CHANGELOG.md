@@ -505,7 +505,7 @@ version and date.
   `_run.file_sha256`. D-165 is partially fixed: on the current 20000 tau
   N = 50 sets the parents' R_g^2 and MSID are still too short to resolve.
   D-254 (the jackknife error of `autocorrelation_time` undercovers) is
-  logged, open (WP9, #PR).
+  logged, open (WP9, #60).
 
 ### Changed
 
