@@ -210,6 +210,8 @@ def _parser() -> argparse.ArgumentParser:
         help="submit even if squeue fails (jobs still queued are submitted again)",
     )  # fmt: skip
     add_verbose_argument(ap)
+    for sub in commands.choices.values():  # -v after the subcommand too
+        add_verbose_argument(sub, default=argparse.SUPPRESS)
     return ap
 
 

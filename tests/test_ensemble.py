@@ -331,13 +331,9 @@ def test_results_do_not_depend_on_the_log_level(tmp_path_factory, seed, count):
         write_trajectory(folder / f"r{k}.h5", seed=seed + k, root_seed=k)
         for k in range(count)
     ]
-    logger = logging.getLogger("polyequil")
-    level = logger.level
-    try:
-        results = []
-        for threshold in (logging.DEBUG, logging.CRITICAL):
-            logger.setLevel(threshold)
-            results.append(TrajectoryEnsemble(paths).evaluate(msid, separations=[1]))
-    finally:
-        logger.setLevel(level)
+    logger = logging.getLogger("polyequil")  # restored by tests/conftest.py
+    results = []
+    for threshold in (logging.DEBUG, logging.CRITICAL):
+        logger.setLevel(threshold)
+        results.append(TrajectoryEnsemble(paths).evaluate(msid, separations=[1]))
     assert results[0] == results[1]

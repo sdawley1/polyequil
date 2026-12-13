@@ -2,6 +2,7 @@
 
 import ast
 import json
+import logging
 import math
 import re
 import shutil
@@ -41,6 +42,23 @@ settings.register_profile(
     suppress_health_check=[HealthCheck.too_slow],
 )
 settings.load_profile("dev")
+
+
+@pytest.fixture(autouse=True)
+def _restore_package_logger():
+    """Restore the polyequil logger after every test (D-292).
+
+    A command run in-process configures it (level, handler); left so, it
+    would hide the library's records from every later test, --log-cli-level
+    and the captured-log report included.
+    """
+    logger = logging.getLogger("polyequil")
+    state = (logger.level, list(logger.handlers), logger.propagate)
+    yield
+    logger.setLevel(state[0])
+    logger.handlers[:] = state[1]
+    logger.propagate = state[2]
+
 
 REPO = Path(__file__).resolve().parents[1]
 EX_FILES = tuple(sorted((REPO / "trajectories" / "ex").glob("*.h5")))

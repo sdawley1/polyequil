@@ -65,8 +65,8 @@ SEED_STAGE = (
 LOCK = ".lock"  # in an output directory: the file output_lock holds
 # The package logger level at each -v count: none, -v, -vv (and more).
 VERBOSITY_LEVELS = (logging.WARNING, logging.INFO, logging.DEBUG)
-LOG_HANDLER = "polyequil-command"  # name of the handler configure_logging installs
-LOG_FORMAT = "%(levelname)s %(name)s: %(message)s"
+LOGGING_HANDLER = "polyequil-command"  # the handler configure_logging installs
+LOGGING_FORMAT = "%(levelname)s %(name)s: %(message)s"
 
 # ============================================================
 # PUBLIC API
@@ -540,10 +540,17 @@ def record_options(
         )
 
 
-def add_verbose_argument(ap: argparse.ArgumentParser) -> None:
-    """Give a command's parser -v/--verbose, counted into ``verbose``."""
+def add_verbose_argument(
+    ap: argparse.ArgumentParser, *, default: int | str = 0
+) -> None:
+    """Give a command's parser -v/--verbose, counted into ``verbose``.
+
+    A subcommand's parser takes ``default=argparse.SUPPRESS``, so that a -v
+    given before the subcommand is kept when none follows it (the counts on
+    the two sides are not added).
+    """
     ap.add_argument(
-        "-v", "--verbose", action="count", default=0,
+        "-v", "--verbose", action="count", default=default,
         help="log progress to stderr: -v for INFO, -vv for DEBUG",
     )  # fmt: skip
 
@@ -554,7 +561,9 @@ def configure_logging(verbosity: int) -> None:
     Only console commands call this; library code never configures logging.
     It sets the level of the ``polyequil`` logger and gives it one stderr
     handler, replacing the one an earlier call installed; the root logger is
-    left alone.
+    left alone. Records still propagate to the root (pytest's ``caplog``
+    needs that), so an application that embeds a command and has configured
+    the root logger itself sees each record twice.
 
     Parameters
     ----------
@@ -577,11 +586,11 @@ def configure_logging(verbosity: int) -> None:
     if verbosity < 0:
         raise ValidationError(f"verbosity {verbosity} is negative")
     logger = logging.getLogger("polyequil")
-    for old in [h for h in logger.handlers if h.get_name() == LOG_HANDLER]:
+    for old in [h for h in logger.handlers if h.get_name() == LOGGING_HANDLER]:
         logger.removeHandler(old)
     handler = _StderrHandler()
-    handler.set_name(LOG_HANDLER)
-    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    handler.set_name(LOGGING_HANDLER)
+    handler.setFormatter(logging.Formatter(LOGGING_FORMAT))
     logger.addHandler(handler)
     logger.setLevel(VERBOSITY_LEVELS[min(verbosity, len(VERBOSITY_LEVELS) - 1)])
 

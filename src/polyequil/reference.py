@@ -59,7 +59,6 @@ from polyequil.errors import FormatError, ValidationError
 # ============================================================
 
 REFERENCE_ENV: str = "POLYEQUIL_REFERENCE"
-_LOG = logging.getLogger(__name__)
 DEFAULT_SET: str = "kg_N20_k0"
 CACHE_ENV: str = "XDG_CACHE_HOME"
 HASH_CHUNK_BYTES: int = 1 << 20
@@ -77,6 +76,7 @@ _POSITIVE_FIELDS = (
     "box_length",
     "n_frames",
 )
+_LOG = logging.getLogger(__name__)
 
 # ============================================================
 # TYPES
