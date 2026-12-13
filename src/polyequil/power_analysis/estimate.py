@@ -75,6 +75,8 @@ NU_SATURATION: float = 1e6
 DIRECT_FRAMES: int = 1 << 20
 # The most frames a required window may hold (1e18 tau at a spacing of 1).
 MAX_FRAMES: int = 1 << 60
+# Frames converted to Python floats at a time by the compensated frame sums.
+_CHUNK: int = 1 << 16
 
 # ============================================================
 # TYPES
@@ -526,10 +528,7 @@ def frame_window_variance(sd: float, tau: float, times: ArrayLike) -> float:
     scale = _number(tau, "tau")
     t = _frame_times(times)
     decay = np.exp(-np.diff(t) / scale)
-    lagged, total = 0.0, float(t.size)
-    for i in range(decay.size):  # bounded by the frames
-        lagged = float(decay[i]) * (lagged + 1.0)
-        total += 2.0 * lagged
+    total = float(t.size) + _lagged_sum(decay, np.ones(decay.size))
     return _in_range(sigma * sigma * (total / t.size) / t.size, "the window variance")
 
 
@@ -582,10 +581,7 @@ def frame_paired_sd(sd: float, tau: float, times: ArrayLike) -> float:
     t = _frame_times(times)
     h = -np.expm1(-2.0 * t / scale)
     decay = np.exp(-np.diff(t) / scale)
-    lagged, total = 0.0, float(np.sum(h))
-    for i in range(decay.size):  # bounded by the frames
-        lagged = float(decay[i]) * (lagged + float(h[i]))
-        total += 2.0 * lagged
+    total = float(np.sum(h)) + _lagged_sum(decay, h[:-1])
     variance = 2.0 * sigma * sigma * (total / t.size) / t.size
     if not math.isfinite(variance):
         raise ValidationError(
@@ -773,6 +769,29 @@ def _frame_times(times: ArrayLike) -> FloatArray:
     if np.any(np.diff(t) <= 0.0):
         raise ValidationError("frame times must be strictly increasing")
     return t
+
+
+def _lagged_sum(decay: FloatArray, weights: FloatArray) -> float:
+    """Return ``2 sum_i A_i``, ``A_i = decay_i (A_{i-1} + weights_i)``, A_{-1} = 0.
+
+    The off-diagonal half of the frame double sums. The terms are
+    non-negative and nearly equal over long windows, where a plain running
+    sum drifts (1e-11 relative at 2e6 frames, D-270), so the sum is
+    compensated (Neumaier).
+    """
+    lagged, total, carry = 0.0, 0.0, 0.0
+    # Python floats in bounded chunks: as fast as a list, without its memory.
+    for start in range(0, decay.size, _CHUNK):  # bounded by the frames
+        chunk = slice(start, start + _CHUNK)
+        for d, w in zip(decay[chunk].tolist(), weights[chunk].tolist(), strict=True):
+            lagged = d * (lagged + w)
+            new = total + lagged
+            if total >= lagged:
+                carry += (total - new) + lagged
+            else:
+                carry += (lagged - new) + total
+            total = new
+    return 2.0 * (total + carry)
 
 
 def _evenly_spaced_ratio(n: int, step: float) -> float:

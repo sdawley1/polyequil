@@ -23,6 +23,9 @@
 // perpendicular to it) and not symmetric (the field exerts a torque): the
 // stored xy component is r_x F_y.
 //
+// The arithmetic of one segment is orient_kernel.cpp, shared with
+// polyequil.orientational_susceptibility.native, which calls it from Python.
+//
 // Andrea Aude, 12/2026. Part of polyequil (MIT license).
 
 #ifdef FIX_CLASS

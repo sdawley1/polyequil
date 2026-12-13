@@ -1,4 +1,5 @@
 import dataclasses
+import logging
 import pickle
 
 import h5py
@@ -310,3 +311,51 @@ def test_the_policy_threads_reach_every_observable_call(replicas, kwargs, thread
         fx.window_threads, windows=[(0.0, 0.1)], execution=policy
     )
     assert set(frames.mean.tolist()) == set(windows.mean.tolist()) == {threads}
+
+
+# ============================================================
+# LOGGING
+# ============================================================
+
+
+def test_evaluation_logs_its_tasks_and_each_slice_at_debug(replicas, caplog):
+    """One record for the plan of tasks, one per reduced time slice; nothing
+    at WARNING or above on the happy path."""
+    caplog.set_level(logging.DEBUG, logger="polyequil")
+    result = TrajectoryEnsemble(replicas).evaluate(radius_of_gyration)
+    records = [r for r in caplog.records if r.name == "polyequil.ensemble"]
+    assert all(r.levelno == logging.DEBUG for r in records)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    plan, *slices = records
+    n_slices = result.times.size
+    assert plan.getMessage() == (
+        "polyequil.observables.chain.radius_of_gyration: "
+        f"{3 * n_slices} tasks (3 replicas x {n_slices} "
+        "frame slices), mode serial"
+    )
+    assert [r.getMessage() for r in slices] == [
+        f"slice {t} reduced over 3 replicas" for t in range(n_slices)
+    ]
+
+
+def test_evaluation_is_silent_above_debug(replicas, caplog):
+    caplog.set_level(logging.INFO, logger="polyequil")
+    TrajectoryEnsemble(replicas).evaluate(radius_of_gyration)
+    assert caplog.records == []
+
+
+@example(seed=0, count=1)
+@given(seed=st.integers(0, 2**16), count=st.integers(1, 3))
+def test_results_do_not_depend_on_the_log_level(tmp_path_factory, seed, count):
+    """Logging observes; it never changes a number (DEBUG versus silent)."""
+    folder = tmp_path_factory.mktemp("logging")
+    paths = [
+        write_trajectory(folder / f"r{k}.h5", seed=seed + k, root_seed=k)
+        for k in range(count)
+    ]
+    logger = logging.getLogger("polyequil")  # restored by tests/conftest.py
+    results = []
+    for threshold in (logging.DEBUG, logging.CRITICAL):
+        logger.setLevel(threshold)
+        results.append(TrajectoryEnsemble(paths).evaluate(msid, separations=[1]))
+    assert results[0] == results[1]

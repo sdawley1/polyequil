@@ -20,6 +20,7 @@ Sam Dawley
 # ----- standard library -----
 import contextlib
 import inspect
+import logging
 import pickle
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -57,6 +58,7 @@ from polyequil.trajectory import FrameRef, Trajectory, TrajectoryWindow
 KINDS: tuple[str, ...] = ("frame", "window")
 RESERVED_PARAMETERS: tuple[str, ...] = ("threads", "rng")
 _BY_KEYWORD = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+_LOG = logging.getLogger(__name__)
 
 # ============================================================
 # TYPES
@@ -501,6 +503,11 @@ class TrajectoryEnsemble:
         worker = _evaluate_frame if kind == "frame" else _evaluate_window
         label = self._labeller(kind, axis)
         stores = [_new_accumulator(retain_samples) for _ in grid]
+        _LOG.debug(
+            "%s: %d tasks (%d replicas x %d %s slices), mode %s",
+            _observable_name(observable), len(payloads), m, len(grid), kind,
+            policy.mode,
+        )  # fmt: skip
         reference = _reduce(
             execute(policy, worker, payloads, label=label), stores, m, label
         )
@@ -707,6 +714,8 @@ def _reduce(
                     task_indices=(index,),
                 )
             stores[index // m].update(result)
+            if index % m == m - 1:  # the stream is ordered: the slice is complete
+                _LOG.debug("slice %d reduced over %d replicas", index // m, m)
     if reference is None:
         raise ValidationError("an evaluation needs at least one task")
     return reference

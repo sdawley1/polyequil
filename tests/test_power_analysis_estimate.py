@@ -1,5 +1,6 @@
 """Tests of the power-analysis helper (polyequil.power_analysis.estimate)."""
 
+import decimal
 import math
 
 import numpy as np
@@ -390,12 +391,41 @@ grids = st.lists(st.floats(0.0, 50.0), min_size=1, max_size=40, unique=True).map
 
 
 def brute_force_grid(sd, tau, times):
-    """Var of the window mean and sigma_d of two branches, by double loops."""
+    """Var of the window mean and sigma_d of two branches, by double loops.
+
+    sigma_d sums var - cov term by term, rho(|ti - tj|) - rho(ti) rho(tj) =
+    exp(-|ti - tj| / tau) (1 - exp(-2 min(ti, tj) / tau)), each term
+    non-negative, so nothing cancels far below tau (D-291).
+    """
     t = np.asarray(times)
     rho = np.exp(-np.abs(t[:, None] - t[None, :]) / tau)
     var = sd**2 * rho.mean()
-    cov = sd**2 * np.mean(np.exp(-t / tau)) ** 2
-    return var, math.sqrt(max(2.0 * (var - cov), 0.0))
+    terms = [
+        math.exp(-abs(a - b) / tau) * -math.expm1(-2.0 * min(a, b) / tau)
+        for a in t.tolist()
+        for b in t.tolist()
+    ]
+    return var, sd * math.sqrt(2.0 * math.fsum(terms)) / t.size
+
+
+def exact_paired_sd(sd, tau, times):
+    """sigma_d as sqrt(2 (var - cov)), the subtraction done in 60 digits."""
+    with decimal.localcontext() as context:
+        context.prec = 60
+        t = [decimal.Decimal(float(x)) for x in times]
+        rate, n = 1 / decimal.Decimal(float(tau)), len(t)
+        var = sum((-abs(a - b) * rate).exp() for a in t for b in t) / n**2
+        cov = (sum((-a * rate).exp() for a in t) / n) ** 2
+        return float(decimal.Decimal(float(sd)) * (2 * (var - cov)).sqrt())
+
+
+def test_regression_D291_the_reference_does_not_cancel_far_below_tau():
+    """D-291: the reference subtracted two numbers near sd^2 and lost seven
+    digits for frames far below tau, so a right frame_paired_sd failed."""
+    times = np.array([2.0**-23])
+    exact = exact_paired_sd(1.0, 552.0, times)
+    assert brute_force_grid(1.0, 552.0, times)[1] == pytest.approx(exact, rel=1e-12)
+    assert frame_paired_sd(1.0, 552.0, times) == pytest.approx(exact, rel=1e-12)
 
 
 def test_frame_sums_equal_the_double_loop_on_the_wp8_windows():
@@ -412,12 +442,14 @@ def test_frame_sums_equal_the_double_loop_on_the_wp8_windows():
 @settings(max_examples=60, deadline=None)
 @given(sds, st.floats(1e-2, 1e3), grids)
 @example(1.0, 0.5, np.arange(100.0, 1001.0, 10.0) / 20.0)
+@example(1.0, 552.0, np.array([2.0**-23]))  # D-291
 def test_frame_sums_match_the_double_loop_on_any_grid(sd, tau, times):
     var, paired = brute_force_grid(sd, tau, times)
     assert frame_window_variance(sd, tau, times) == pytest.approx(var, rel=1e-10)
-    assert frame_paired_sd(sd, tau, times) == pytest.approx(
-        paired, rel=1e-7, abs=1e-12 * sd
-    )
+    assert frame_paired_sd(sd, tau, times) == pytest.approx(paired, rel=1e-12)
+    if times.size <= 6:  # the exact reference is slow on long grids
+        exact = exact_paired_sd(sd, tau, times)
+        assert frame_paired_sd(sd, tau, times) == pytest.approx(exact, rel=1e-12)
 
 
 def test_frame_sums_match_a_monte_carlo_of_ou_branches_on_the_wp8_grid():
@@ -529,6 +561,53 @@ def test_required_window_on_a_grid_is_the_shortest_that_detects(tau, spacing, m)
 
     assert detects(frames)
     assert not detects(frames - 1)
+
+
+def even_grid_variance(tau, spacing, n):
+    """sigma_W^2 / sigma^2 of n frames ``spacing`` apart, in closed form.
+
+    ``sum_ij phi^|i - j| = n (1 + phi) / (1 - phi) - 2 phi (1 - phi^n) / (1 -
+    phi)^2``: two terms of one sign, so no cancellation at any n.
+    """
+    phi, gap = math.exp(-spacing / tau), -math.expm1(-spacing / tau)
+    total = n * (1.0 + phi) / gap - 2.0 * phi * -math.expm1(n * math.log(phi)) / gap**2
+    return total / n / n
+
+
+D270_TAU = 40.6545840413311  # the D-270 repro: m = 2, spacing 0.5
+
+
+@settings(max_examples=30, deadline=None)
+@given(st.floats(0.1, 50.0), st.sampled_from([0.5, 1.0, 10.0]), st.integers(2, 5000))
+@example(D270_TAU, 0.5, 2_000_000)
+def test_frame_sums_on_an_even_grid_equal_the_closed_form(tau, spacing, n):
+    """At any length: the running sum of D-270 drifted by 2e-11 at n = 2e6."""
+    times = 1e7 + spacing * np.arange(n)  # long after the branch: h = 1 exactly
+    expected = even_grid_variance(tau, spacing, n)
+    assert frame_window_variance(1.0, tau, times) == pytest.approx(
+        expected, rel=1e-12, abs=0.0
+    )
+    paired_half = frame_paired_sd(1.0, tau, times) ** 2 / 2.0
+    assert paired_half == pytest.approx(expected, rel=1e-12, abs=0.0)
+
+
+def test_regression_D270_frame_sums_do_not_drift_on_long_windows():
+    """D-270: a plain running sum of ~1e6 near-equal terms was off by 1e-11."""
+    for n in (1_000_000, 2_000_000):
+        times = 1e7 + 0.5 * np.arange(n)
+        expected = even_grid_variance(D270_TAU, 0.5, n)
+        got = frame_window_variance(1.0, D270_TAU, times)
+        assert got == pytest.approx(expected, rel=1e-13, abs=0.0)
+        paired_half = frame_paired_sd(1.0, D270_TAU, times) ** 2 / 2.0
+        assert paired_half == pytest.approx(expected, rel=1e-13, abs=0.0)
+
+
+@pytest.mark.slow
+def test_regression_D270_the_reported_window_detects_and_one_frame_less_does_not():
+    """D-270 as found (4.6e7 frames, about 8 s and 1 GB): the grid property's repro."""
+    test_required_window_on_a_grid_is_the_shortest_that_detects.hypothesis.inner_test(
+        D270_TAU, 0.5, 2
+    )
 
 
 def test_independent_frames_need_the_sigma_over_n_window():

@@ -127,6 +127,13 @@ def directions(draw: st.DrawFn) -> np.ndarray:
 
 
 @st.composite
+def segment_spans(draw: st.DrawFn, max_segments: int = 20) -> np.ndarray:
+    """Separations of 1 to ``max_segments`` segments, shape (S, 3), each 0.1-10 long."""
+    count = draw(st.integers(1, max_segments))
+    return np.array([draw(directions()) for _ in range(count)])
+
+
+@st.composite
 def calls_among_replicas(draw: st.DrawFn, max_replicas: int = 4) -> tuple[int, int]:
     """A number of replicas and the number (from 1) of one of their LAMMPS calls."""
     n_replicas = draw(st.integers(1, max_replicas))
