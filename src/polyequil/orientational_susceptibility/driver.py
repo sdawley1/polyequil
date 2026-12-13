@@ -144,6 +144,8 @@ from numpy.typing import NDArray
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
+    add_verbose_argument,
+    configure_logging,
     default_jobs,
     finite_or_null,
     from_finite_or_null,
@@ -501,6 +503,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Run the response runs of every set and write each set's chi.json."""
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     _check_values(ap, a)
     failed = False
     for set_dir in a.sets:
@@ -603,6 +606,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_set_arguments(ap)
     _add_measurement_arguments(ap)
     _add_run_arguments(ap)
+    add_verbose_argument(ap)
     return ap
 
 
