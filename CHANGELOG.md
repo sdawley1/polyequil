@@ -10,6 +10,19 @@ version and date.
 
 ### Added
 
+- `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
+  from the same fit over an early window of the same logs (`--glassy-window`,
+  default 10 to 50 τ, provisional), and calls the late one relaxed only if the
+  two windows and the late window's halves agree by a paired $t$ over parents
+  (`relaxed_status`, `window_t`, `drift_t`); `estimate.kappa_T_windows` and
+  `run_average(..., until=...)`. Opt-in NPT volume-fluctuation cross-check:
+  `--npt-time`/`--npt-damping` run `npt.in` (`fix nph` with the production's
+  Langevin thermostat) per parent at its own unstrained pressure, and
+  `fluctuation.kappa_T_from_volume` (finite-run bias of the variance
+  corrected) and `compare_with_response` report it beside $\kappa_T$, which it
+  never changes. `kappa_T.json` schema 3 adds keys only; NPT runs may be added
+  to a folder made without them. Prototype with provisional defaults (WP7, #PR).
+
 - `.pre-commit-config.yaml`: file-hygiene hooks and `ruff check`/`ruff format`
   (pinned to the ruff in `uv.lock`), run with `prek` on every commit after
   `uvx prek install`, and on all files by a new CI job; `.github/dependabot.yml`

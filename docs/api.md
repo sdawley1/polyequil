@@ -287,11 +287,35 @@ turn the response into the inputs of the two global indices:
 (orientational index). `--help` of each command is its user's guide; the text
 is the docstring of its `driver` module below.
 
+**Glassy and relaxed $\kappa_T$, and the NPT cross-check (prototype).**
+`kappa_T.json` (schema 3) also holds `glassy`, the same fit over an early
+window of the same runs (`--glassy-window T0 T1`, default 10 to 50 τ after
+the density step, a provisional pilot default; not recorded, so another
+window re-analyses the same runs), and `relaxed_status`. Read it before
+using `pooled`: `"relaxed"` means the late window agrees with the glassy one
+and its two halves agree (paired $t$ over parents, `window_t` and
+`drift_t`); `"not_relaxed: ..."` says which test failed, and `pooled` is then
+a late-window value, not the relaxed response; `"not_tested: ..."` means the
+runs end before the glassy window. A relaxation slower than the whole run
+leaves both windows at the glassy value and is not detected. Below $T_g$
+both values are legitimate inputs of
+{func}`~polyequil.indices.density_index`, and $X_\rho$ differs between them:
+pass `glassy.pooled` or `pooled` as an `Estimate` and name which one you
+used. `--npt-time TAU` adds one constant-pressure run per parent at the last
+age (`npt.in`; `--npt-damping`, default 10 τ) and reports `npt`: the
+volume-fluctuation $\kappa_T$ of each parent, pooled, and compared with the
+late-window and glassy values (`against_relaxed`, `against_glassy`). It is a
+cross-check only and changes no reported $\kappa_T$; check `all_resolved`
+(the run is long enough for its volume's correlation time) before reading
+it.
+
 ```{eval-rst}
 .. automodule:: polyequil.isothermal_compressibility
    :no-members:
 
 .. automodule:: polyequil.isothermal_compressibility.estimate
+
+.. automodule:: polyequil.isothermal_compressibility.fluctuation
 
 .. automodule:: polyequil.isothermal_compressibility.driver
 
