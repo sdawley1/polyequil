@@ -10,6 +10,10 @@ version and date.
 
 ### Added
 
+- `.pre-commit-config.yaml`: file-hygiene hooks and `ruff check`/`ruff format`
+  (pinned to the ruff in `uv.lock`), run with `prek` on every commit after
+  `uvx prek install`, and on all files by a new CI job; `.github/dependabot.yml`
+  opens a weekly grouped pull request that updates the GitHub Actions (WP11).
 - `polyequil.reference`: the registry of reference trajectory sets
   (`REFERENCE_SETS`: files with SHA-256 and size, and the system's metadata,
   including from when it is equilibrated), `reference_paths` and
