@@ -56,6 +56,18 @@ SHELLS: str = "modes grouped by exactly equal |k|; shell value = mean over its m
 SHELL_RELATIVE_TOLERANCE: float = 1e-10
 S_K_NORMALIZATION: str = "|sum_j exp(-i k.r_j)|^2 / N over monomers; k = 0 excluded"
 
+# ----- array backends (WP6) -----
+# CPU/GPU agreement of every reciprocal-space value (amplitudes, S(k), S_Q(k),
+# Q / N_seg), float64 on both: |gpu - cpu| <= GPU_RTOL |cpu| + GPU_ATOL_PER_TERM *
+# n_terms, n_terms the beads or segments summed. Proposed, not yet measured on
+# a device (D-260): the two backends only sum the same terms in another order.
+GPU_RTOL: float = 1e-10
+GPU_ATOL_PER_TERM: float = 1e-10
+GPU_TOLERANCE: str = (
+    "float64 on host and device; |gpu - cpu| <= 1e-10 |cpu| + 1e-10 n_terms, "
+    "n_terms = beads or segments summed (proposed, unmeasured on a device)"
+)
+
 # ----- orientation -----
 SEGMENT_DEFINITION: str = (
     "unit vector from bead i to bead i + n_s of the same chain, for every such i "
