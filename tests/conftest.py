@@ -107,7 +107,7 @@ SET_DOCTESTS = frozenset(
 )
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def _skip_set_doctests(items: list[pytest.Item]) -> None:
     """In an unpacked sdist without the reference set, skip the doctests that
     load it (D-310); in a checkout they run and fail if it is missing."""
     if not SDIST or EX_FILES:
@@ -115,6 +115,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if isinstance(item, pytest.DoctestItem) and item.name in SET_DOCTESTS:
             item.add_marker(pytest.mark.skip(reason=SDIST_WITHOUT_SET))
+
 
 # ----- the C++ compiler of the orient kernel (polyequil...native) -----
 NO_CXX = "no C++ compiler: set CXX or put c++, clang++ or g++ on PATH"
@@ -130,7 +131,7 @@ def need_cxx() -> None:
     pytest.skip(NO_CXX)
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def _skip_native_doctests(items: list[pytest.Item]) -> None:
     """Skip the doctests of native.py as need_cxx skips the tests (D-273).
 
     Under ``REQUIRE_CXX=1`` they are left to run, and fail, without a compiler.
@@ -141,6 +142,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if type(item).__name__ == "DoctestItem" and item.path.resolve() == source:
             item.add_marker(pytest.mark.skip(reason=NO_CXX))
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Apply both doctest skips (the reference set, D-310; the C++ kernel, D-273)."""
+    _skip_set_doctests(items)
+    _skip_native_doctests(items)
 
 
 @pytest.fixture
