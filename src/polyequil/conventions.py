@@ -456,6 +456,32 @@ KAPPA_T_POOLING: str = (
     "mean and standard error across independent parents; a parent's values at "
     "several ages are averaged before pooling"
 )
+# Glassy and relaxed kappa_T below T_g (docs/design.md section 3, item 3):
+# the early window, tau after the density step. PROVISIONAL: from the
+# Kremer-Grest pilot at T = 1 (the overshoot after the affine step was gone
+# within 10 tau; 50 tau is the default discard); to be re-piloted near and
+# below T_g for each model.
+KAPPA_T_GLASSY_START: float = 10.0
+KAPPA_T_GLASSY_STOP: float = 50.0
+KAPPA_T_WINDOWS: str = (
+    "glassy kappa_T: KAPPA_T_RESPONSE over the mean pressures in "
+    f"[{KAPPA_T_GLASSY_START:g}, {KAPPA_T_GLASSY_STOP:g}] tau after the density "
+    "step (the response at fixed structure: the branches of one frame share "
+    "it); relaxed kappa_T: the same over t >= discard, and called relaxed only "
+    "if it agrees with the glassy window and its two halves agree, each by a "
+    "paired t over parents at the level of the age test; otherwise reported as "
+    "a late-window value; a relaxation slower than the run is not detected "
+    "(prototype; the window is a provisional pilot default)"
+)
+KAPPA_T_FLUCTUATION: str = (
+    "cross-check only: kappa_T = <dV^2> / (T <V>) from a constant-pressure run "
+    "(fix nph, Nose-Hoover/MTK, with the production's Langevin thermostat) at "
+    "the mean pressure of the same parent's unstrained response run at the "
+    "last age; <dV^2> = mean squared deviation plus the squared block standard "
+    "error of the mean volume (the finite-run bias); mean and standard error "
+    "over parents; compared with the response by a paired t over parents; "
+    "never changes a reported kappa_T (prototype; provisional defaults)"
+)
 
 # ----- orientational susceptibility as a response (k_B = 1, LJ units) -----
 ALIGNING_FIELD: str = (

@@ -8,6 +8,10 @@ of one parent from a polynomial fit of P against ln(rho / rho0)
 ages (:func:`pool_ages`); :func:`kappa_T_from_response` does the last two in
 one call, from the run means of every parent and age. The definitions are
 ``conventions.KAPPA_T_RESPONSE`` and ``conventions.KAPPA_T_POOLING``.
+:func:`kappa_T_windows` makes the same fit over an early and the late
+window of the runs, the glassy and the late-window (relaxed) kappa_T, and
+tests whether the late one relaxed (``conventions.KAPPA_T_WINDOWS``; the
+window bounds are provisional pilot defaults).
 
 Error bars come from independent parents only (AGENTS.md rule 2): the runs
 branched off one parent at several ages share its chain conformations, so
@@ -98,13 +102,58 @@ class PooledCompressibility:
     per_parent: FloatArray
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class WindowedCompressibility:
+    """kappa_T over an early (glassy) and the late window of the same runs.
+
+    Parameters
+    ----------
+    glassy : PooledCompressibility
+        The fit over the early window (``conventions.KAPPA_T_WINDOWS``).
+    relaxed : PooledCompressibility
+        The fit over the late window: what :func:`kappa_T_from_response`
+        gives, called relaxed only if ``relaxed_status`` says so.
+    window_t : float
+        Paired t over parents of kappa_T late minus early (each parent's
+        values averaged over its ages first); 0 for a difference that is
+        zero in every parent, infinite for a nonzero one equal in every
+        parent.
+    drift_t : float
+        Paired t over parents of the late window's bulk modulus, second half
+        minus first half, likewise.
+    relaxed_status : str
+        ``"relaxed"`` if both t lie inside the two-sided quantile at level
+        ``AGE_SIGNIFICANCE`` with M - 1 degrees of freedom, otherwise
+        ``"not_relaxed: "`` and the tests that failed.
+    difference : Estimate
+        kappa_T glassy minus late: mean and standard error over parents.
+
+    Examples
+    --------
+    >>> from polyequil.isothermal_compressibility.estimate import (
+    ...     WindowedCompressibility,
+    ... )
+    >>> "relaxed_status" in WindowedCompressibility.__slots__
+    True
+    """
+
+    glassy: PooledCompressibility
+    relaxed: PooledCompressibility
+    window_t: float
+    drift_t: float
+    relaxed_status: str
+    difference: Estimate
+
+
 # ============================================================
 # PUBLIC API
 # ============================================================
 
 
-def run_average(time: ArrayLike, values: ArrayLike, *, discard: float) -> float:
-    """Return the mean of a logged quantity over the rows with time >= discard.
+def run_average(
+    time: ArrayLike, values: ArrayLike, *, discard: float, until: float | None = None
+) -> float:
+    """Return the mean of a logged quantity over the rows with discard <= time <= until.
 
     Parameters
     ----------
@@ -114,6 +163,9 @@ def run_average(time: ArrayLike, values: ArrayLike, *, discard: float) -> float:
         (n,) logged quantity (e.g. the pressure).
     discard : float
         Length of the transient to drop, tau; at least 0.
+    until : float, optional
+        End of the window, tau, at least ``discard``; None (default) keeps
+        every row after ``discard``, as before the window existed.
 
     Returns
     -------
@@ -124,13 +176,16 @@ def run_average(time: ArrayLike, values: ArrayLike, *, discard: float) -> float:
     ------
     ValidationError
         If the shapes differ or are not 1-D, a value is not finite,
-        ``discard`` is negative or not finite, or fewer than two rows remain.
+        ``discard`` is negative or not finite, ``until`` is not finite or
+        below ``discard``, or fewer than two rows remain.
 
     Examples
     --------
     >>> from polyequil.isothermal_compressibility.estimate import run_average
     >>> run_average([0.0, 1.0, 2.0, 3.0], [9.0, 5.0, 4.0, 6.0], discard=1.0)
     5.0
+    >>> run_average([0.0, 1.0, 2.0, 3.0], [9.0, 5.0, 4.0, 6.0], discard=1.0, until=2.0)
+    4.5
     """
     t = _real(time, "time")
     x = _real(values, "values")
@@ -140,10 +195,19 @@ def run_average(time: ArrayLike, values: ArrayLike, *, discard: float) -> float:
         )
     if not np.isfinite(discard) or discard < 0.0:
         raise ValidationError(f"discard must be finite and at least 0, got {discard}")
-    kept = x[t >= discard]
+    inside = t >= discard
+    if until is not None:
+        if not np.isfinite(until) or until < discard:
+            raise ValidationError(
+                f"until must be finite and at least discard = {discard}, got {until}"
+            )
+        inside &= t <= until
+    kept = x[inside]
     if kept.size < 2:
         raise ValidationError(
-            f"{kept.size} rows remain after discarding {discard} tau; run longer"
+            f"{kept.size} rows remain after discarding {discard} tau"
+            + ("" if until is None else f" and keeping those up to {until} tau")
+            + "; run longer"
         )
     return float(kept.mean())
 
@@ -338,6 +402,119 @@ def kappa_T_from_response(  # noqa: N802 (kappa_T is the quantity's name)
     >>> round(1.0 / float(result.pooled.value), 4), result.parent_count
     (0.85, 2)
     """
+    modulus = _moduli(strains, density, pressure, degree)
+    for m, a in zip(*np.nonzero(~(modulus > 0.0)), strict=True):
+        raise ValidationError(
+            f"parent {m}, age {a}: bulk modulus {modulus[m, a]} is not positive"
+        )
+    return pool_ages(1.0 / modulus)
+
+
+def kappa_T_windows(  # noqa: N802 (kappa_T is the quantity's name)
+    strains: ArrayLike,
+    density: ArrayLike,
+    pressure_early: ArrayLike,
+    pressure_late: ArrayLike,
+    pressure_late_halves: ArrayLike,
+) -> WindowedCompressibility:
+    """Return the glassy and the late-window kappa_T, and whether the late one relaxed.
+
+    The two values are the same fit (:func:`kappa_T_from_response`) over two
+    windows of the same response runs (``conventions.KAPPA_T_WINDOWS``):
+    an early window after the density step, where the branches of one frame
+    still share its structure (the glassy response), and the late window
+    (t >= discard), whose result is exactly the one of
+    :func:`kappa_T_from_response`. The late one is called relaxed only if
+    the per-parent difference of the two windows and the drift of the late
+    window's bulk modulus between its halves are both inside the two-sided
+    Student t quantile at ``AGE_SIGNIFICANCE`` with M - 1 degrees of freedom.
+    Agreement means that no relaxation was seen after the early window; one
+    much slower than the run leaves both windows at the glassy value and is
+    not detected.
+
+    Parameters
+    ----------
+    strains : ArrayLike
+        (S,) density strains of the runs; distinct, 0 included.
+    density : ArrayLike
+        (M, A, S) density of each run, sigma^-3, oldest age last; M >= 2.
+    pressure_early : ArrayLike
+        (M, A, S) mean pressure of each run over the early window.
+    pressure_late : ArrayLike
+        (M, A, S) mean pressure of each run over the late window.
+    pressure_late_halves : ArrayLike
+        (M, A, S, 2) mean pressure over the first and the second half of the
+        late window's rows.
+
+    Returns
+    -------
+    WindowedCompressibility
+        Both values, the two paired t statistics and the status.
+
+    Raises
+    ------
+    ValidationError
+        If the arrays do not have the shapes above or hold a value that is
+        not finite, or :func:`kappa_T_from_response` refuses either window
+        (e.g. a bulk modulus that is not positive).
+
+    Examples
+    --------
+    Two parents whose pressure follows one modulus in both windows:
+
+    >>> import numpy as np
+    >>> from polyequil.isothermal_compressibility.estimate import kappa_T_windows
+    >>> strains = np.array([-0.01, 0.0, 0.01])
+    >>> density = np.broadcast_to(0.85 * (1.0 + strains), (2, 1, 3))
+    >>> pressure = 5.0 + np.array([20.0, 21.0])[:, None, None] * np.log1p(strains)
+    >>> halves = np.stack([pressure, pressure], axis=-1)
+    >>> result = kappa_T_windows(strains, density, pressure, pressure, halves)
+    >>> result.relaxed_status, result.window_t, result.drift_t
+    ('relaxed', 0.0, 0.0)
+    """
+    late = _real(pressure_late, "pressure_late")
+    early = _real(pressure_early, "pressure_early")
+    halves = _real(pressure_late_halves, "pressure_late_halves")
+    if early.shape != late.shape:
+        raise ValidationError(
+            f"pressure_early {early.shape} must have the shape of pressure_late "
+            f"{late.shape}"
+        )
+    if halves.shape != (*late.shape, 2):
+        raise ValidationError(
+            f"pressure_late_halves {halves.shape} must have shape {(*late.shape, 2)}"
+        )
+    relaxed = kappa_T_from_response(strains, density, late)
+    glassy = kappa_T_from_response(strains, density, early)
+    window = (relaxed.per_parent - glassy.per_parent).mean(axis=1)
+    window_t = _parent_t(window, float(np.max(relaxed.per_parent)))
+    first, second = (_moduli(strains, density, halves[..., h]) for h in (0, 1))
+    drift_t = _parent_t((second - first).mean(axis=1), float(np.max(np.abs(first))))
+    root = np.sqrt(window.size)
+    return WindowedCompressibility(
+        glassy=glassy,
+        relaxed=relaxed,
+        window_t=window_t,
+        drift_t=drift_t,
+        relaxed_status=_relaxed_status(window_t, drift_t, window.size),
+        difference=Estimate(
+            np.asarray(-window.mean()), np.asarray(window.std(ddof=1) / root)
+        ),
+    )
+
+
+# ============================================================
+# PRIVATE HELPERS
+# ============================================================
+
+
+def _moduli(
+    strains: ArrayLike,
+    density: ArrayLike,
+    pressure: ArrayLike,
+    degree: int = FIT_DEGREE,
+) -> FloatArray:
+    """Return the (M, A) bulk moduli of :func:`kappa_T_from_response`, unchecked in sign."""
     eps = _real(strains, "strains")
     rho, p = _real(density, "density"), _real(pressure, "pressure")
     if eps.ndim != 1 or rho.ndim != 3 or rho.shape[2] != eps.size:
@@ -358,26 +535,47 @@ def kappa_T_from_response(  # noqa: N802 (kappa_T is the quantity's name)
     if not np.any(eps == 0.0):
         raise ValidationError(f"strains must include 0, the reference: {eps.tolist()}")
     reference = int(np.flatnonzero(eps == 0.0)[0])
-    kappa = np.empty(rho.shape[:2])
+    modulus: FloatArray = np.empty(rho.shape[:2])
     for m in range(rho.shape[0]):
         for a in range(rho.shape[1]):
-            modulus = bulk_modulus(
+            modulus[m, a] = bulk_modulus(
                 rho[m, a],
                 p[m, a],
                 reference_density=rho[m, a, reference],
                 degree=degree,
             )
-            if not modulus > 0.0:
-                raise ValidationError(
-                    f"parent {m}, age {a}: bulk modulus {modulus} is not positive"
-                )
-            kappa[m, a] = 1.0 / modulus
-    return pool_ages(kappa)
+    return modulus
 
 
-# ============================================================
-# PRIVATE HELPERS
-# ============================================================
+def _parent_t(difference: FloatArray, scale: float) -> float:
+    """Return the paired t of per-parent differences; rounding below scale is 0."""
+    root = np.sqrt(difference.size)
+    statistic = _paired_t(
+        np.atleast_1d(difference.mean()),
+        np.atleast_1d(difference.std(ddof=1) / root),
+        ROUNDING_FLOOR * scale,
+    )
+    return float(statistic[0])
+
+
+def _relaxed_status(window_t: float, drift_t: float, parents: int) -> str:
+    """Return "relaxed", or "not_relaxed: " and which test failed."""
+    critical = float(student_t.ppf(1.0 - AGE_SIGNIFICANCE / 2.0, parents - 1))
+    failed = []
+    if not abs(window_t) < critical:
+        failed.append(
+            f"the late window differs from the glassy one (t = {window_t:+.3g})"
+        )
+    if not abs(drift_t) < critical:
+        failed.append(f"the late window's halves differ (t = {drift_t:+.3g})")
+    if not failed:
+        return "relaxed"
+    return (
+        "not_relaxed: "
+        + "; ".join(failed)
+        + f", beyond {critical:.3g} (two-sided level {AGE_SIGNIFICANCE}, "
+        f"{parents - 1} degrees of freedom); the pooled value is a late-window value"
+    )
 
 
 def _real(values: ArrayLike, name: str) -> FloatArray:

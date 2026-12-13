@@ -19,6 +19,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
+import scipy.stats
 from hypothesis import example, given
 from hypothesis import strategies as st
 
@@ -87,6 +88,45 @@ def test_run_average_shifts_with_the_values(values, shift):
 def test_run_average_rejects_bad_input(time, values, discard):
     with pytest.raises(ValidationError):
         estimate.run_average(time, values, discard=discard)
+
+
+def test_run_average_until_keeps_the_rows_inside_the_window():
+    time = np.arange(6.0)
+    values = [9.0, 1.0, 2.0, 3.0, 4.0, 9.0]
+    assert estimate.run_average(time, values, discard=1.0, until=4.0) == 2.5
+
+
+@given(
+    st.lists(pressures, min_size=3, max_size=30),
+    st.floats(0.0, 5.0),
+)
+def test_run_average_without_until_is_unchanged(values, discard):
+    """until=None (and an until past the last row) keep today's mean bit for bit."""
+    time = np.arange(len(values), dtype=float) * 0.25
+    kept = np.asarray(values)[time >= discard]
+    if kept.size < 2:
+        return
+    plain = estimate.run_average(time, values, discard=discard)
+    assert plain == float(kept.mean())
+    assert estimate.run_average(time, values, discard=discard, until=None) == plain
+    late = estimate.run_average(time, values, discard=discard, until=float(time[-1]))
+    assert late == plain
+
+
+@pytest.mark.parametrize(
+    ("discard", "until", "message"),
+    [
+        (2.0, 1.0, "until"),  # the window ends before it starts
+        (0.0, np.nan, "until"),
+        (0.0, np.inf, "until"),
+        (2.0, 2.5, "rows remain"),  # one row inside
+    ],
+)
+def test_run_average_rejects_a_bad_window(discard, until, message):
+    with pytest.raises(ValidationError, match=message):
+        estimate.run_average(
+            np.arange(5.0), np.arange(5.0), discard=discard, until=until
+        )
 
 
 # ============================================================
@@ -337,6 +377,182 @@ def test_kappa_t_from_response_names_the_run_with_a_modulus_that_is_not_positive
 
 
 # ============================================================
+# kappa_T_windows: the glassy and the late window
+# ============================================================
+
+GLASSY = (10.0, 50.0)  # tau after the density step
+RUN_END = 2000.0  # tau
+
+
+def _two_timescale(late, glassy, relaxation, *, parents=8, noise=0.001, seed=1):
+    """Window means of P(t, eps) = 5 + K(t) ln(1 + eps) + noise per run mean.
+
+    A noise of 0.001 (half a standard error of the pilot's runs) puts
+    0.03 / K of scatter on each fitted K, 0.15 % at K = 20: the tests compare
+    with rtol 6e-3, four times it.
+
+    K(t) = late_m + (glassy - late) exp(-t / relaxation), late_m = late plus a
+    spread across parents; logged every 0.1 tau. Returns the arguments of
+    kappa_T_windows and the exact window means of K(t) per parent, (M, 3):
+    early, late, and late halves.
+    """
+    rng = np.random.default_rng(seed)
+    time = np.arange(0.0, RUN_END + 1e-9, 0.1)
+    late_m = late * (1.0 + 0.01 * rng.standard_normal(parents))
+    shape = np.exp(-time / relaxation)
+    kept = time >= GLASSY[1]
+    half = int(kept.sum()) // 2
+    windows = [
+        (time >= GLASSY[0]) & (time <= GLASSY[1]),
+        kept,
+        np.flatnonzero(kept)[:half],
+        np.flatnonzero(kept)[half:],
+    ]
+    excess = np.array([shape[w].mean() for w in windows]) * (glassy - late)
+    exact = late_m[:, None] + excess  # (M, 4) window means of K(t)
+    density = np.broadcast_to(0.85 * (1.0 + STRAINS), (parents, 1, STRAINS.size))
+    x = np.log(1.0 + STRAINS)
+    means = 5.0 + exact[:, None, :, None] * x  # (M, 1, 4, S)
+    means = means + rng.normal(0.0, noise, means.shape)
+    early, late_p = means[:, :, 0], means[:, :, 1]
+    halves = np.moveaxis(means[:, :, 2:], 2, -1)  # (M, 1, S, 2)
+    return (STRAINS, density.copy(), early, late_p, halves), exact
+
+
+def test_windows_of_a_slow_relaxation_are_not_called_relaxed():
+    """Relaxation time 300 tau in a 2000 tau run: the early window gives the
+    stiffer, glassy modulus, and the late window is still relaxing."""
+    arguments, exact = _two_timescale(20.0, 40.0, 300.0)
+    result = estimate.kappa_T_windows(*arguments)
+    np.testing.assert_allclose(
+        result.glassy.per_parent[:, 0], 1.0 / exact[:, 0], rtol=6e-3
+    )
+    np.testing.assert_allclose(
+        result.relaxed.per_parent[:, 0], 1.0 / exact[:, 1], rtol=6e-3
+    )
+    assert float(result.glassy.pooled.value) < float(result.relaxed.pooled.value)
+    critical = scipy.stats.t.ppf(1.0 - estimate.AGE_SIGNIFICANCE / 2.0, 7)
+    assert result.window_t > 10.0 * critical  # late minus early kappa_T > 0
+    assert result.drift_t < -critical  # K falls from the first half to the second
+    assert result.relaxed_status.startswith("not_relaxed: ")
+    assert "glassy" in result.relaxed_status and "halves" in result.relaxed_status
+
+
+def test_windows_of_a_fast_relaxation_agree_and_are_called_relaxed():
+    arguments, exact = _two_timescale(20.0, 40.0, 1.0)
+    result = estimate.kappa_T_windows(*arguments)
+    np.testing.assert_allclose(
+        result.glassy.per_parent, result.relaxed.per_parent, rtol=6e-3
+    )
+    np.testing.assert_allclose(
+        result.relaxed.per_parent[:, 0], 1.0 / exact[:, 1], rtol=6e-3
+    )
+    assert result.relaxed_status == "relaxed"
+
+
+def test_windows_of_one_modulus_differ_by_zero_within_the_error():
+    arguments, _ = _two_timescale(20.0, 20.0, 300.0, noise=0.01)
+    result = estimate.kappa_T_windows(*arguments)
+    difference = result.difference
+    assert float(difference.error) > 0.0
+    assert abs(float(difference.value)) < 3.0 * float(difference.error)
+    assert result.relaxed_status == "relaxed"
+
+
+def test_window_t_is_the_paired_t_over_parents():
+    """window_t against scipy's paired t test of the per-parent kappa_T means
+    over ages; drift_t against it on the bulk moduli of the halves."""
+    arguments, _ = _two_timescale(20.0, 30.0, 100.0, noise=0.05, seed=3)
+    strains, density, early, late, halves = arguments
+    two_ages = [np.concatenate([a, a * 1.001], axis=1) for a in (density, early, late)]
+    halves = np.concatenate([halves, halves], axis=1)
+    result = estimate.kappa_T_windows(strains, *two_ages, halves)
+    glassy = result.glassy.per_parent.mean(axis=1)
+    relaxed = result.relaxed.per_parent.mean(axis=1)
+    expected = scipy.stats.ttest_rel(relaxed, glassy).statistic
+    np.testing.assert_allclose(result.window_t, expected, rtol=1e-9)
+    np.testing.assert_allclose(
+        float(result.difference.value), np.mean(glassy - relaxed)
+    )
+    moduli = [
+        1.0
+        / estimate.kappa_T_from_response(
+            strains, two_ages[0], halves[..., h]
+        ).per_parent
+        for h in (0, 1)
+    ]
+    expected_drift = scipy.stats.ttest_rel(
+        moduli[1].mean(axis=1), moduli[0].mean(axis=1)
+    ).statistic
+    np.testing.assert_allclose(result.drift_t, expected_drift, rtol=1e-9)
+
+
+@given(
+    st.lists(st.lists(moduli, min_size=2, max_size=2), min_size=2, max_size=4),
+    curvatures,
+    st.floats(0.5, 2.0),
+)
+@example([[22.0, 22.0], [22.0, 22.0]], 0.0, 1.0)  # identical windows: t = 0
+def test_the_late_window_is_kappa_t_from_response(rows, curvature, factor):
+    """The relaxed field is today's result, field by field, whatever the early
+    window and the halves hold."""
+    density, late = _response(rows, curvature)
+    _, early = _response(np.asarray(rows) * factor, curvature)
+    halves = np.stack([late, late], axis=-1)
+    result = estimate.kappa_T_windows(STRAINS, density, early, late, halves)
+    expected = estimate.kappa_T_from_response(STRAINS, density, late)
+    np.testing.assert_array_equal(result.relaxed.per_parent, expected.per_parent)
+    for got, want in (
+        (result.relaxed.pooled, expected.pooled),
+        (result.relaxed.per_age, expected.per_age),
+    ):
+        np.testing.assert_array_equal(got.value, want.value)
+        np.testing.assert_array_equal(got.error, want.error)
+    assert result.relaxed.age_t == expected.age_t
+    assert result.relaxed.consistent == expected.consistent
+    assert result.drift_t == 0.0
+    if factor == 1.0:
+        assert result.window_t == 0.0 and result.relaxed_status == "relaxed"
+
+
+def test_a_difference_equal_in_every_parent_has_an_infinite_t():
+    """As age_t: a nonzero difference without spread is +-inf, never 0."""
+    density, late = _response([[20.0], [22.0], [24.0]], curvature=0.0)
+    _, early = _response([[40.0], [44.0], [48.0]], curvature=0.0)
+    halves = np.stack([late, late], axis=-1)
+    result = estimate.kappa_T_windows(STRAINS, density, early, late, halves)
+    # kappa_late - kappa_early = 1 / (2 K): not equal across parents, finite
+    assert math.isfinite(result.window_t) and result.window_t > 0.0
+    _, same = _response([[40.0], [40.0], [40.0]], curvature=0.0)
+    density, late = _response([[20.0], [20.0], [20.0]], curvature=0.0)
+    result = estimate.kappa_T_windows(STRAINS, density, same, late, halves)
+    assert result.window_t == np.inf
+    assert result.relaxed_status.startswith("not_relaxed: ")
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("early_shape", "pressure_early"),
+        ("halves_shape", "pressure_late_halves"),
+        ("early_nan", "finite"),
+    ],
+)
+def test_kappa_t_windows_rejects_bad_input(change, message):
+    density, late = _response([[22.0], [22.0]])
+    early = late.copy()
+    halves = np.stack([late, late], axis=-1)
+    if change == "early_shape":
+        early = early[:, :, :3]
+    elif change == "halves_shape":
+        halves = halves[..., :1]
+    else:
+        early[0, 0, 0] = np.nan
+    with pytest.raises(ValidationError, match=message):
+        estimate.kappa_T_windows(STRAINS, density, early, late, halves)
+
+
+# ============================================================
 # frames and ages
 # ============================================================
 
@@ -544,6 +760,15 @@ def test_analysis_refuses_an_unfinished_run(tmp_path):
 def test_conventions_name_the_estimator():
     assert "ln(rho / rho0)" in conventions.KAPPA_T_RESPONSE
     assert "parents" in conventions.KAPPA_T_POOLING
+
+
+def test_conventions_name_the_windows_and_the_cross_check():
+    assert conventions.KAPPA_T_GLASSY_START < conventions.KAPPA_T_GLASSY_STOP
+    assert conventions.KAPPA_T_GLASSY_STOP == driver.DISCARD  # the default discard
+    assert "[10, 50] tau" in conventions.KAPPA_T_WINDOWS
+    assert "provisional" in conventions.KAPPA_T_WINDOWS
+    assert "cross-check only" in conventions.KAPPA_T_FLUCTUATION
+    assert "provisional" in conventions.KAPPA_T_FLUCTUATION
 
 
 COMMAND = [sys.executable, "-m", "polyequil.isothermal_compressibility.driver"]
