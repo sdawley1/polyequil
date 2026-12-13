@@ -19,7 +19,7 @@ version and date.
   `--chi`, across replicas through `TrajectoryEnsemble` with standard
   errors; none with one file; a table, or strict JSON with `--json OUT`).
   Default window: the later half of the run. `polyequil --help` lists the
-  other commands (WP11, #PR).
+  other commands (WP11, #69).
 - Logging: three library modules log through `logging.getLogger(__name__)`
   (`polyequil.ensemble` at DEBUG: the tasks of an evaluation and each
   reduced slice; `polyequil.reference` and `polyequil.io.lammps` at INFO:
