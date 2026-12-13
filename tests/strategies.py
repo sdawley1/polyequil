@@ -505,3 +505,56 @@ finite_or_not = st.floats(-1e3, 1e3) | st.sampled_from([np.nan, np.inf, -np.inf]
 not_numbers = st.sampled_from(["np.float64(0.0)", "abc", "1.0.0", "--"]) | st.text(
     alphabet="xyz()_@", min_size=1, max_size=6
 )
+
+
+@st.composite
+def sensitivity_samples(draw: st.DrawFn) -> tuple[np.ndarray, int]:
+    """S0 samples of a k_fit scan, (T, M, K), T <= 2, M in 2..6, K in 2..4,
+    and a reference column."""
+    t, m, k = draw(st.integers(1, 2)), draw(st.integers(2, 6)), draw(st.integers(2, 4))
+    s0 = draw(hnp.arrays(np.float64, (t, m, k), elements=finite))
+    return s0, draw(st.integers(0, k - 1))
+
+
+@st.composite
+def crossing_cases(
+    draw: st.DrawFn,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
+    """Curves of M in 1..5 replicas on L in 2..8 increasing lags, a level per
+    replica, and a direction: inputs of crossing_time."""
+    m, n = draw(st.integers(1, 5)), draw(st.integers(2, 8))
+    first = draw(st.floats(0.0, 10.0, allow_subnormal=False))
+    steps = draw(hnp.arrays(np.float64, n - 1, elements=st.floats(0.01, 10.0)))
+    lags = first + np.concatenate([[0.0], np.cumsum(steps)])
+    curves = draw(hnp.arrays(np.float64, (m, n), elements=finite))
+    level = draw(hnp.arrays(np.float64, m, elements=finite))
+    return lags, curves, level, draw(st.sampled_from(["rising", "falling"]))
+
+
+@st.composite
+def power_law_cases(
+    draw: st.DrawFn,
+) -> tuple[np.ndarray, float, float, float]:
+    """Positive increasing lags (first >= 0.01), an amplitude, an exponent, and
+    a level between the first and last values of A t^alpha (fraction u in
+    log)."""
+    n = draw(st.integers(2, 8))
+    first = draw(st.floats(0.01, 10.0))
+    steps = draw(hnp.arrays(np.float64, n - 1, elements=st.floats(0.01, 10.0)))
+    lags = first + np.concatenate([[0.0], np.cumsum(steps)])
+    amplitude, alpha = draw(st.floats(0.1, 10.0)), draw(st.floats(0.1, 2.0))
+    u = draw(st.floats(0.01, 0.99))
+    y = amplitude * lags**alpha
+    return lags, amplitude, alpha, float(y[0] ** (1 - u) * y[-1] ** u)
+
+
+@st.composite
+def scaling_cases(
+    draw: st.DrawFn,
+) -> tuple[list[int], float, float, np.ndarray]:
+    """Two to six sorted chain lengths in [2, 2000], an exponent, an amplitude,
+    and a relative error per length: exact power-law relaxation times."""
+    lengths = draw(st.lists(st.integers(2, 2000), min_size=2, max_size=6, unique=True))
+    exponent, amplitude = draw(st.floats(0.5, 4.0)), draw(st.floats(1e-2, 1e2))
+    relative = draw(hnp.arrays(np.float64, len(lengths), elements=st.floats(1e-3, 0.3)))
+    return sorted(lengths), exponent, amplitude, relative

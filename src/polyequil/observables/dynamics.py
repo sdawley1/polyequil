@@ -57,6 +57,9 @@ _CHUNK_ELEMENTS: int = 1 << 21
 # |R_a . R_b| <= (|R_a|^2 + |R_b|^2) / 2 holds exactly; sums of the two sides
 # may differ by a few ulp, so the internal check allows this much
 _ROUND_OFF: float = 1e-12
+# The convention "quantity" of each observable, which readers check.
+MSD_QUANTITY: str = "mean-squared displacement"
+END_TO_END_QUANTITY: str = "end-to-end vector autocorrelation"
 
 # ============================================================
 # PUBLIC API
@@ -182,7 +185,7 @@ def msd(
         lags,
         pairs,
         {
-            "quantity": "mean-squared displacement",
+            "quantity": MSD_QUANTITY,
             "kind": kind,
             "definition": MSD_KINDS[kind],
             "units": f"{length}^2",
@@ -274,7 +277,7 @@ def end_to_end_autocorrelation(
         lags,
         pairs,
         {
-            "quantity": "end-to-end vector autocorrelation",
+            "quantity": END_TO_END_QUANTITY,
             "units": "1",
             "lag_units": UNIT_SYSTEMS[window.units][1],
             "correlation": END_TO_END_AUTOCORRELATION,

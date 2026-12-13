@@ -60,6 +60,77 @@ def test_invalid_k_max_raises():
         reciprocal_shells(CUBE, 0.5, include_zero=False)
 
 
+def _same_shells(a, b):
+    return all(
+        np.array_equal(getattr(a, name), getattr(b, name))
+        for name in ("modes", "shell_index", "shell_k", "shell_counts")
+    )
+
+
+def test_regression_D201_numpy_scalar_k_max_is_accepted_and_bool_refused():
+    """D-201: np.int64(2) was refused as not positive; True passed as k_max = 1."""
+    assert _same_shells(
+        reciprocal_shells(CUBE, np.int64(2), include_zero=False),
+        reciprocal_shells(CUBE, 2.0, include_zero=False),
+    )
+    assert _same_shells(
+        reciprocal_shells(CUBE, np.float32(1.5), include_zero=True),
+        reciprocal_shells(CUBE, float(np.float32(1.5)), include_zero=True),
+    )
+    for flag in (True, np.True_):
+        with pytest.raises(ValidationError, match="k_max"):
+            reciprocal_shells(CUBE, flag, include_zero=False)
+
+
+@given(
+    st.sampled_from([int, float, np.int32, np.int64, np.float32, np.float64]),
+    st.sampled_from([2, 3]),
+)
+@example(np.int64, 2)
+def test_k_max_of_any_real_scalar_type_gives_the_float_shells(kind, value):
+    """D-201: the type of a valid k_max does not change the shells."""
+    assert _same_shells(
+        reciprocal_shells(BRICK, kind(value), include_zero=False),
+        reciprocal_shells(BRICK, float(value), include_zero=False),
+    )
+
+
+def test_regression_D202_k_max_on_an_axis_shell_keeps_the_whole_shell():
+    """D-202: 5 (2 pi / 36.84) rounds one ulp low, and the (5, 0, 0) mode was lost."""
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 36.84))
+    k_max = 5 * (2 * np.pi / 36.84)
+    assert _same_shells(
+        reciprocal_shells(box, k_max, include_zero=False),
+        reciprocal_shells(box, k_max * (1 + 1e-9), include_zero=False),
+    )
+    edge = 3 * (2 * np.pi / 20.0) * (1 - 1e-13)  # within the slack below the shell
+    box20 = Box(lo=np.zeros(3), lengths=np.full(3, 20.0))
+    assert _same_shells(
+        reciprocal_shells(box20, edge, include_zero=False),
+        reciprocal_shells(box20, edge * (1 + 1e-9), include_zero=False),
+    )
+
+
+@given(
+    st.sampled_from([17.3, 18.0, 20.0, 22.0, 25.0, 31.7, 36.84]),
+    st.integers(1, 6),
+    st.sampled_from(["n * 2 pi / L", "2 pi n / L", "n * (2 pi / L)"]),
+)
+@example(36.84, 5, "n * (2 pi / L)")
+def test_a_k_max_spelled_as_an_axis_shell_keeps_every_mode_of_it(length, n, spelling):
+    """D-202: every spelling of n 2 pi / L selects the whole shell."""
+    k_max = {
+        "n * 2 pi / L": n * 2 * np.pi / length,
+        "2 pi n / L": 2 * np.pi * n / length,
+        "n * (2 pi / L)": n * (2 * np.pi / length),
+    }[spelling]
+    box = Box(lo=np.zeros(3), lengths=np.full(3, length))
+    assert _same_shells(
+        reciprocal_shells(box, k_max, include_zero=False),
+        reciprocal_shells(box, k_max * (1 + 1e-9), include_zero=False),
+    )
+
+
 def test_zero_only_when_k_max_is_below_the_first_shell():
     shells = reciprocal_shells(CUBE, 0.0, include_zero=True)
     np.testing.assert_array_equal(shells.modes, [[0, 0, 0]])
