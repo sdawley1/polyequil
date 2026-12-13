@@ -586,6 +586,63 @@ def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
     )
 
 
+# ----- T3: the single-chain form factor of ideal chains -----
+
+
+def gaussian_chain_frame(
+    seed: int, *, chain_lengths: tuple[int, ...], bond: float = 1.0
+) -> ChainConfiguration:
+    """Return chains of independent Gaussian bond vectors with <b^2> = bond^2."""
+    rng = np.random.default_rng(seed)
+    topology = linear_chains(chain_lengths)
+    steps = rng.normal(scale=bond / np.sqrt(3.0), size=(topology.n_beads, 3))
+    first = topology.chain_starts[topology.chain_id]
+    walked = np.cumsum(steps, axis=0)
+    unwrapped = (
+        walked
+        - walked[first]
+        + rng.uniform(0.0, 10.0, (len(chain_lengths), 3))[topology.chain_id]
+    )
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    return frame_from_unwrapped(unwrapped, topology, box)
+
+
+def ideal_chain_form_factor(bond_factor: np.ndarray, n_beads: int) -> np.ndarray:
+    """Exact discrete P(q) of an ideal chain of N beads (T3).
+
+    ``bond_factor`` is <exp(i q.b)> of one bond at each q, so a pair n bonds
+    apart contributes its n-th power: exp(-q^2 b^2 / 6) for Gaussian bonds,
+    sin(q b) / (q b) for freely jointed bonds of fixed length b. The N - k
+    pairs at separation k are counted twice, the N self terms once.
+    """
+    k = np.arange(1, n_beads)
+    powers = np.power.outer(np.asarray(bond_factor, dtype=float), k)
+    form_factor: np.ndarray = (n_beads + 2.0 * powers @ (n_beads - k)) / n_beads**2
+    return form_factor
+
+
+def debye_function(x: np.ndarray) -> np.ndarray:
+    """Continuous Debye function 2 (exp(-x) + x - 1) / x^2, x = q^2 R_g^2 > 0."""
+    x = np.asarray(x, dtype=float)
+    debye: np.ndarray = 2.0 * (np.expm1(-x) + x) / x**2
+    return debye
+
+
+def per_chain_form_factor(frame: ChainConfiguration, q: Sequence[float]) -> np.ndarray:
+    """P(q) of each chain (n_chains, n_q) by an explicit double loop over beads."""
+    x, top = frame.unwrapped(), frame.topology
+    out = np.empty((top.n_chains, len(q)))
+    for c, (s, n) in enumerate(zip(top.chain_starts, top.chain_lengths, strict=True)):
+        for m, qm in enumerate(q):
+            total = 0.0
+            for i in range(s, s + n):
+                for j in range(s, s + n):
+                    qr = qm * math.dist(x[i], x[j])
+                    total += 1.0 if qr == 0.0 else math.sin(qr) / qr
+            out[c, m] = total / n**2
+    return out
+
+
 def rod_order(a: float) -> tuple[float, float]:
     """T8: mean and variance of P2 of one rod in the field -h P2, a = h / T.
 
