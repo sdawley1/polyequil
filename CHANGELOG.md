@@ -25,7 +25,7 @@ version and date.
   and `compare_with_response` (ratio with its error, `inconclusive` below 4
   parents) report it beside $\kappa_T$, which it never changes;
   `polyequil-study` counts the NPT runs in its wall time (D-232). Prototype
-  with pilot defaults (WP7, #PR).
+  with pilot defaults (WP7, #59).
 - `.pre-commit-config.yaml`: file-hygiene hooks and `ruff check`/`ruff format`
   (pinned to the ruff in `uv.lock`), run with `prek` on every commit after
   `uvx prek install`, and on all files by a new CI job; `.github/dependabot.yml`
@@ -471,7 +471,7 @@ version and date.
 
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
   `until=`, the exclusive end of its window, and `driver.analyse` takes
-  `glassy_window=` (WP7, #PR).
+  `glassy_window=` (WP7, #59).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the
