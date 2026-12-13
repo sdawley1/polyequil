@@ -12,6 +12,8 @@ The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220�
 
 The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; its review needed D-230 to D-232. D-227 to D-232 were all used.
 
+D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
+
 D-280–D-289 were reserved for the threaded cell-list g(r) and the inner and hybrid execution modes (WP14, D3).
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
@@ -1447,13 +1449,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-165 — polyequil-power-analyse cannot take a chain-scale tau_int from the parent productions
 - **Found:** 2026-12-12, while building polyequil-power-analyse (WP9, P8)
-- **Status:** open
-- **Where:** src/polyequil/power_analysis/analysis.py (`analyse`, `CHAIN_NOTE`, which now states N and the continuation's run time)
+- **Status:** partially fixed: the path is built and tested, but on the current N = 50 sets of 20000 tau R_g^2 and the MSID at N - 1 are still `too_short` or `window_open` on the parents (the E3 science review: the Rouse time is about 1700 tau at k_theta = 0 and 3500 tau at 1.5, not the 1e3 tau below, and tau_int of R_g^2 about 820 +- 160 and 1650 +- 500 tau; the length rule passes reliably from about 33 tau_int of equilibrated window, so productions of about 33000 and 65000 tau). Fully fixed when such productions exist or the maintainer changes how an unresolved tau_int is used.
+- **Where:** src/polyequil/power_analysis/analysis.py (`analyse`, `CHAIN_NOTE`, which now states N and the continuation's run time); src/polyequil/power_analysis/parents.py
 - **Symptom:** R_g^2 and the MSID at N - 1 decorrelate over the Rouse time, about 1e3 tau at N = 50, and the order tensor (q_aa, the centred S_Q(0)) may have a slow part too (how slow is not established here), but the command reads only the 500 tau dense continuations. Their tau_int is then `window_open`, `too_short` or `no_plateau`, and power.json writes null for it and for its whole Ornstein-Uhlenbeck model (with the note that it must come from the parents). It does not report a wrong number, but it gives no model for these diagnostics.
 - **Repro:** `polyequil-power-analyse` on an N = 50 set after `polyequil-power-analysis` with the defaults: `diagnostics.rg2.tau.status` is not `resolved` and `diagnostics.rg2.model.sigma_d` is null.
 - **Impact:** for chain-scale diagnostics the window and M can be planned only from a measured sigma_d (`--detection`, the zero1 - zero0 control of WP8), not from the model. Building it needs: HDF5 of the parent productions (the melt commands leave a text dump, traj.lammpstrj, which is not converted), their equilibrated window (t_eq, a per-set choice), the slow, uniform part of the production's two-rate frame grid (autocorrelation_time refuses a non-uniform grid), and a check that each production's root_seed is its continuation's parent's. An option such as `--parents-from DIR --parent-window T0 T1` would then measure these diagnostics there.
-- **Regression test:** none yet; `tests/test_power_analysis_analysis.py::test_chain_scale_diagnostics_say_where_tau_must_come_from` pins the note.
-- **Fix:** —
+- **Regression test:** `tests/test_power_analysis_parents.py::test_regression_D165_chain_scale_tau_int_comes_from_the_parent_productions` (a continuation whose R_g^2 is `window_open`, parents with a planted tau_int of 150 tau on a two-rate grid: resolved within 3 s.e.); the property test `test_the_window_is_its_frames_exactly_when_they_are_uniform` (the KG production grid pinned by `@example`); `test_a_planted_parent_tau_is_measured_on_the_slow_grid` (slow; four fixed seeds, 4 s.e., D-254); the error contract in `test_parents_that_do_not_match_the_set_are_refused_before_any_write`; `test_chain_scale_diagnostics_say_where_tau_must_come_from` (tests/test_power_analysis_analysis.py) still pins the note without parents.
+- **Fix:** `--parents-from DIR --parent-window T_EQ T1` (`analyse(parents_from=, parent_window=)`, src/polyequil/power_analysis/parents.py, `conventions.POWER_ANALYSIS_PARENTS`): each parent of the manifest is matched to a finished production of DIR by replica, root_seed, the SHA-256 of final.restart (the manifest's restart_sha256), timestep and chains; its traj.lammpstrj is converted into a temporary directory; the frames in [T_EQ, T1] must be uniformly spaced (a window holding both rates of the grid is refused, naming where the uniform part starts); tau_int, sigma and the model of the chain-scale diagnostics come from that series (`tau_source` "parents", the continuation's under `dense`), and power.json records the window, the grid and the productions under `parents`. T_EQ has no default.
 
 ## D-166 — a non-finite number in detection.json is reported as one in the manifest
 - **Found:** 2026-12-12, standards review of polyequil-power-analyse (WP9, P8, S2); never released
@@ -1914,6 +1916,56 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** `test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs` and the property test `test_the_kappa_t_estimate_is_its_response_and_npt_step_counts` (pinned by `@example(npt_time=1000.0, damping=None, discard=50.0)`), tests/test_study_matrix.py
 - **Fix:** `_steps` adds (max(discard, NPT_DISCARD_DAMPINGS x damping) + npt_time) / dt per parent when `--npt-time` is given, as the driver's plan does.
 
+## D-250 — a parents' tau_int replaced a resolved one and was extrapolated below the parents' spacing
+- **Found:** 2026-12-13, science review of `--parents-from` (WP9, E3, B1 and S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`_diagnostics`, `_model` through `_entry` for a parents' series)
+- **Symptom:** (1) A chain-scale entry always took the parents' tau_int, measured at lags of 100 tau and more, and the single-exponential model of it was summed over the WP8 windows [1, 10] and [10, 100] tau, where nothing was measured. For the exact discrete Rouse chain (N = 50, tau_1 = 1700 and 3500 tau) the true sigma_d of the MSID at N - 1 is 1.97x and 2.22x the model's in [1, 10] and 1.19x and 1.40x in [10, 100]; written with status `computed` and `preferred: "model"`, the detectable effect was 2x and the required parents 4 to 5x too small. (2) A tau_int the continuation resolved (10 tau at 0.5 tau frames) was replaced by the parents' `window_sensitive` or `below_spacing` one, its model by null or a bracket.
+- **Repro:** (1) `reviews_e3/rouse.py` (the table now in `ROUSE_TABLE`); (2) `reviews_e3/precedence.py`: `tau_source` "parents", model `not_computed`, `preferred` null.
+- **Impact:** latent on the current sets (nothing resolves on the parents there), wrong planning numbers once productions are long enough.
+- **Regression test:** `test_regression_D250_a_parents_model_skips_windows_below_their_spacing` and `test_the_continuations_resolved_tau_is_kept_over_the_parents`; the property test `test_a_parents_window_is_modelled_exactly_when_it_starts_on_their_grid` (`@example(spacing=100.0, starts=[1.0, 10.0, 100.0, 1000.0])`); the exact reference `test_the_rouse_chain_shows_why_only_windows_on_the_parents_grid_are_modelled` (tests/test_power_analysis_parents.py)
+- **Fix:** per diagnostic, the continuation's entry is kept when its tau_int is resolved, else the parents' is used (`tau_source`; the other kept under `parents` or `dense`), with a warning when both resolve and differ beyond z combined errors; a parents' model is computed only for windows with t0 >= the parents' spacing (`model.window_status`, `window_reason`), the others `not_computed`.
+
+## D-251 — the stationarity warning missed a transient in the parents' window
+- **Found:** 2026-12-13, science review of `--parents-from` (WP9, E3, S2); the warning predates E3
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`_diagnostics`, now `_drift_warning`)
+- **Symptom:** a drift between the halves of a series was warned of only beyond `critical_value(M, z = 3)`, 3.59 at M = 16. R_g^2 of the real N50_k1.5_fjc set over [4000, 20000] tau has drift_z = 2.75 and was not warned of, though its replica mean is still 1.33 (6.5 %) below the plateau at t = 4000 (relaxation time about 2460 tau).
+- **Repro:** the k1.5 set with `--parent-window 4000 20000`: no warning.
+- **Impact:** a user-supplied t_eq that is too early passed silently; sd and tau_int are little affected (tau + 3 %).
+- **Regression test:** `test_regression_D251_a_drift_of_the_real_k15_set_is_warned_of`; the property test `test_a_drift_is_warned_of_exactly_at_the_threshold` (`@example(2.75)`, `@example(-2.0)`); `test_a_drifting_parent_window_is_named_in_the_warning`
+- **Fix:** warn at |drift_z| >= `conventions.POWER_ANALYSIS_DRIFT_Z` = 2 (the two-sided 5 % level), for the continuation and the parents alike; power.json records the threshold (`drift_warning_z`); drift_z is in every tau entry, as before.
+
+## D-252 — a SIGTERM leaves the parents' converted HDF5 in $TMPDIR
+- **Found:** 2026-12-13, standards and SWE review of `--parents-from` (WP9, E3, S5); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/analysis.py (`main`, `analyse`'s TemporaryDirectory)
+- **Symptom:** Python runs no `finally` on the default SIGTERM action, so `scancel` or a time limit after a conversion left `polyequil-parents-*/rep000_0.h5`: about 0.76 GB for 16 productions of the real sets (47 MB each), RAM where /tmp is tmpfs.
+- **Repro:** `reviews_e3/probe_sigterm.py`: exit -15 and the file stays.
+- **Impact:** disk or RAM on clusters, per invocation; no wrong number. Same family as D-169 (worker processes outlive a SIGTERM of `--jobs`, open), which this does not fix.
+- **Regression test:** `test_regression_D252_sigterm_during_the_conversion_leaves_no_scratch`. No property test: the input is one signal at one point.
+- **Fix:** `main` turns SIGTERM into `SystemExit(143)` while it runs (`_terminate`), so the context managers remove the scratch; the module docstring (`--help`) and parents.py state that the scratch is under $TMPDIR and needs about 0.4 times the dumps' size.
+
+## D-253 — check_parent_window reads bytes as numbers and refuses an array; print_report fails on an older power.json
+- **Found:** 2026-12-13, standards and SWE review of `--parents-from` (WP9, E3, S6 and S8); never released
+- **Status:** fixed
+- **Where:** src/polyequil/power_analysis/parents.py (`check_parent_window`); src/polyequil/power_analysis/analysis.py (`print_report`)
+- **Symptom:** `check_parent_window(b"ab")` returned (97.0, 98.0); `np.array([4000., 20000.])` was refused as "not two numbers"; `print_report` raised `KeyError: 'tau_source'` on a power.json written before the parents' option.
+- **Repro:** the three calls above (`reviews_e3/probe_edges.py`, cases 1 and 8).
+- **Impact:** a wrong or misleading refusal through `analyse(parent_window=...)`, and a traceback reading back an older report.
+- **Regression test:** `test_regression_D253_bytes_are_refused_and_an_array_is_a_window`, `test_regression_D253_print_report_reads_a_report_written_before_e3`; the property test `test_any_parent_window_is_read_or_refused` (`@example(b"ab")`, `@example(np.array([4000.0, 20000.0]))`)
+- **Fix:** strings, bytes and bytearrays are refused, a 1-d array is read as its numbers; `print_report` reads `tau_source` with `.get`; power.json is schema 2.
+
+## D-254 — the jackknife error of autocorrelation_time undercovers: misses are all low, down to -6.2 s.e.
+- **Found:** 2026-12-13, standards and SWE review of `--parents-from` (WP9, E3, blocker); in `autocorrelation_time` (WP9, #48), not in E3
+- **Status:** open
+- **Where:** src/polyequil/observables/autocorrelation.py (`autocorrelation_time`: the delete-one-replica jackknife error, Sokal's window)
+- **Symptom:** on 8 replicas of 191 frames of a planted AR(1) R_g^2 (rho_j = phi2^j per 100 tau), the resolved tau_int misses the exact value by 3 s.e. or more in 2 of 24 resolved seeds at phi2 = 0.5 (z = -3.77, -3.71) and 2 of 24 at phi2 = 0.6 (z = -6.2, -3.77), seeds 300-324; every large miss is negative. A 3 s.e. band should miss about 0.3 %. Either a low bias (truncation of the window) or an underestimated error.
+- **Repro:** `reviews_e3/probe_flaky.py 300 325` (output in `reviews_e3/flaky.log`).
+- **Impact:** a resolved tau_int can be low beyond its stated error, so sigma_d and the required parents of the model are too small; the E3 science review finds the same low selection at the margin of the length rule (S4). The planted test uses fixed seeds and 4 s.e. until this is resolved.
+- **Regression test:** none yet
+- **Fix:** —
+
 ## D-280 — g(r) bins an edge pair by an einsum sum, not as the double loop it is checked against
 - **Found:** 2026-12-13, while working on WP14 (threaded cell-list g(r), D3)
 - **Status:** fixed
@@ -1923,13 +1975,3 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** only pairs within rounding of a bin edge, so g(r) itself is unaffected beyond one pair in a bin; the exact-equality oracle of the threaded kernel could not be stated against the old code.
 - **Regression test:** tests/test_pair.py::test_regression_D280_edge_pairs_are_binned_as_a_double_loop_bins_them; property tests tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count (both frames pinned by `@example`) and test_counts_equal_a_brute_force_double_loop_in_any_box, both with exact equality.
 - **Fix:** the cell-list kernel sums the three squares in the fixed order of the double loop, compiled without `fastmath` (no fused multiply-add in the generated code, checked on arm64); the docstring of `pair_correlation` states the order.
-
-## D-281 — the double-loop reference of frame_paired_sd cancels catastrophically on a grid of one tiny time
-- **Found:** 2026-12-13, while working on WP14 (D3), in the full-suite run; unrelated to it
-- **Status:** open
-- **Where:** tests/test_power_analysis_estimate.py (`brute_force_grid`, used by `test_frame_sums_match_the_double_loop_on_any_grid`)
-- **Symptom:** the reference forms `sqrt(2 (var - cov))` with `var = 1` and `cov = exp(-t / tau)^2`; for `times = [2.468e-15]` and `tau = 1` the difference, about 5e-15, keeps only a couple of significant digits. `frame_paired_sd` returns 9.9357e-08, the exact `sqrt(2 (1 - exp(-2 t)))`, and the reference 9.8843e-08, so the `rel=1e-7, abs=1e-12` comparison fails. The package value is the right one.
-- **Repro:** Hypothesis (dev profile) drew `sd=1.0, tau=1.0, times=array([2.46796498e-15])`; `frame_paired_sd(1.0, 1.0, np.array([2.46796498e-15]))` = 9.935723379188899e-08 against the reference's 9.8843121241194e-08.
-- **Impact:** a test that fails intermittently on draws of very short single-time grids; no wrong number in the package.
-- **Regression test:** none yet (not fixed here).
-- **Fix:** none yet; the reference could use `-expm1(-2 t / tau)` for the one-time case, or the strategy could keep times well above rounding.
