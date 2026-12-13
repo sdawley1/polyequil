@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from scipy.integrate import quad
 from scipy.stats import t as student_t
@@ -16,6 +16,9 @@ from polyequil.power_analysis.estimate import (
     critical_value,
     detectable_effect,
     detection_power,
+    frame_paired_sd,
+    frame_window_variance,
+    ou_time,
     paired_window_sd,
     required_replicas,
     required_window,
@@ -374,3 +377,165 @@ def test_a_bracket_that_never_reaches_the_power_raises(monkeypatch):
     monkeypatch.setattr(estimate, "BRACKET_DOUBLINGS", 0)
     with pytest.raises(ValidationError, match="no noncentrality"):
         detectable_effect(1.0, 4, power=0.99)
+
+
+# ============================================================
+# window means on a frame grid (D-170)
+# ============================================================
+
+WP8_GRID = np.concatenate([np.arange(0.0, 101.0, 1.0), np.arange(110.0, 3001.0, 10.0)])
+grids = st.lists(st.floats(0.0, 50.0), min_size=1, max_size=40, unique=True).map(
+    lambda t: np.sort(np.asarray(t))
+)
+
+
+def brute_force_grid(sd, tau, times):
+    """Var of the window mean and sigma_d of two branches, by double loops."""
+    t = np.asarray(times)
+    rho = np.exp(-np.abs(t[:, None] - t[None, :]) / tau)
+    var = sd**2 * rho.mean()
+    cov = sd**2 * np.mean(np.exp(-t / tau)) ** 2
+    return var, math.sqrt(max(2.0 * (var - cov), 0.0))
+
+
+def test_frame_sums_equal_the_double_loop_on_the_wp8_windows():
+    for tau in (0.3, 2.0, 25.0, 1e4):
+        for t0, t1 in ((1, 10), (10, 100), (100, 1000), (1000, 3000)):
+            times = WP8_GRID[(t0 <= WP8_GRID) & (t1 >= WP8_GRID)]
+            var, paired = brute_force_grid(1.3, tau, times)
+            assert frame_window_variance(1.3, tau, times) == pytest.approx(
+                var, rel=1e-12
+            )
+            assert frame_paired_sd(1.3, tau, times) == pytest.approx(paired, rel=1e-9)
+
+
+@settings(max_examples=60, deadline=None)
+@given(sds, st.floats(1e-2, 1e3), grids)
+@example(1.0, 0.5, np.arange(100.0, 1001.0, 10.0) / 20.0)
+def test_frame_sums_match_the_double_loop_on_any_grid(sd, tau, times):
+    var, paired = brute_force_grid(sd, tau, times)
+    assert frame_window_variance(sd, tau, times) == pytest.approx(var, rel=1e-10)
+    assert frame_paired_sd(sd, tau, times) == pytest.approx(
+        paired, rel=1e-7, abs=1e-12 * sd
+    )
+
+
+def test_frame_sums_match_a_monte_carlo_of_ou_branches_on_the_wp8_grid():
+    """The reviewer's grid.py: OU branch pairs from one start, sampled on the
+    WP8 grid; the sd of the window-mean difference against frame_paired_sd."""
+    rng = np.random.default_rng(1)
+    pairs = 4000
+    for tau in (0.5, 2.0, 25.0):
+        start = rng.normal(size=pairs)
+        branches = []
+        for _ in range(2):
+            x = np.empty((WP8_GRID.size, pairs))
+            x[0] = start
+            for i in range(1, WP8_GRID.size):
+                phi = math.exp(-(WP8_GRID[i] - WP8_GRID[i - 1]) / tau)
+                x[i] = phi * x[i - 1] + math.sqrt(1 - phi * phi) * rng.normal(
+                    size=pairs
+                )
+            branches.append(x)
+        for t0, t1 in ((1, 10), (10, 100), (100, 1000), (1000, 3000)):
+            inside = (t0 <= WP8_GRID) & (t1 >= WP8_GRID)
+            d = branches[0][inside].mean(axis=0) - branches[1][inside].mean(axis=0)
+            predicted = frame_paired_sd(1.0, tau, WP8_GRID[inside])
+            # sd of a sample sd of `pairs` Gaussian values: sigma / sqrt(2 (P - 1))
+            error = predicted / math.sqrt(2.0 * (pairs - 1))
+            assert abs(d.std(ddof=1) - predicted) < 4.0 * error, (tau, t0, t1)
+
+
+def test_frame_sums_tend_to_the_continuous_window_on_a_fine_grid():
+    times = np.linspace(10.0, 30.0, 20001)
+    assert frame_paired_sd(1.0, 5.0, times) == pytest.approx(
+        paired_window_sd(1.0, 5.0, 10.0, 30.0), rel=1e-4
+    )
+    assert frame_window_variance(1.0, 5.0, times) == pytest.approx(
+        window_variance(1.0, 5.0, 20.0), rel=1e-4
+    )
+
+
+def test_independent_frames_give_sigma_squared_over_n():
+    times = np.arange(100.0, 1001.0, 10.0)
+    assert frame_window_variance(2.0, 1e-3, times) == pytest.approx(4.0 / times.size)
+    assert frame_paired_sd(2.0, 1e-3, times) == pytest.approx(
+        math.sqrt(2.0 * 4.0 / times.size)
+    )
+
+
+@pytest.mark.parametrize(
+    ("times", "match"),
+    [
+        ([], "times"),
+        ([[1.0, 2.0]], "times"),
+        ([2.0, 1.0], "increasing"),
+        ([1.0, 1.0], "increasing"),
+        ([-1.0, 2.0], "times"),
+        ([1.0, math.nan], "times"),
+    ],
+)
+def test_bad_frame_times_are_refused(times, match):
+    with pytest.raises(ValidationError, match=match):
+        frame_paired_sd(1.0, 1.0, times)
+    with pytest.raises(ValidationError, match=match):
+        frame_window_variance(1.0, 1.0, times)
+
+
+# ----- the exponential time of a sampled tau_int -----
+
+
+@given(st.floats(1e-2, 1e3), st.floats(1e-2, 10.0))
+@example(1.0, 1.0)
+def test_ou_time_inverts_the_tau_int_of_sampled_exponentials(tau, spacing):
+    # the inverse loses e^(spacing / tau) of the precision of tau_int (tau_int
+    # - spacing / 2 ~ spacing phi), so test it where phi >= e^-10; a resolved
+    # tau_int is >= spacing, i.e. tau >= 0.91 spacing
+    assume(spacing / tau <= 10.0)
+    phi = math.exp(-spacing / tau)
+    tau_int = spacing * (0.5 + phi / (1.0 - phi))  # 1/2 + sum_k phi^k
+    if not math.isfinite(tau_int) or tau_int > 1e12:
+        return
+    assert ou_time(tau_int, spacing) == pytest.approx(tau, rel=1e-6)
+
+
+def test_ou_time_of_a_slow_series_is_tau_int():
+    assert ou_time(1000.0, 0.5) == pytest.approx(1000.0, rel=1e-6)
+
+
+@pytest.mark.parametrize("tau_int", [0.5, 0.2, 0.0, -1.0, math.inf])
+def test_ou_time_refuses_a_tau_int_no_exponential_has(tau_int):
+    with pytest.raises(ValidationError, match="tau_int"):
+        ou_time(tau_int, 1.0)
+
+
+# ----- the required window on a frame grid -----
+
+
+@settings(max_examples=40, deadline=None)
+@given(st.floats(0.1, 50.0), st.sampled_from([0.5, 1.0, 10.0]), st.integers(2, 64))
+@example(0.5, 10.0, 16)
+def test_required_window_on_a_grid_is_the_shortest_that_detects(tau, spacing, m):
+    effect = 0.3
+    window = required_window(effect, 1.0, tau, m, spacing=spacing)
+    if window == 0.0:
+        return
+    frames = round(window / spacing) + 1
+    assert window == pytest.approx((frames - 1) * spacing)
+
+    def detects(n):
+        var = frame_window_variance(1.0, tau, spacing * np.arange(n))
+        return detectable_effect(math.sqrt(2.0 * var), m) <= effect
+
+    assert detects(frames)
+    assert not detects(frames - 1)
+
+
+def test_independent_frames_need_the_sigma_over_n_window():
+    """tau << spacing: the window mean of n frames has sigma^2 / n."""
+    m, effect = 16, 0.2
+    nu_sd = detectable_effect(1.0, m)  # nu* / sqrt(M) per unit sigma_d
+    frames = math.ceil(2.0 * (nu_sd / effect) ** 2)
+    assert required_window(effect, 1.0, 1e-3, m, spacing=10.0) == pytest.approx(
+        10.0 * (frames - 1)
+    )

@@ -14,14 +14,22 @@ version and date.
   (prototype), the dilute WCA fluid against its virial equation of state,
   the density-channel twin of T8. B2 and B3 of the WCA Mayer function by
   Gauss-Legendre quadrature (checked on hard spheres, the square well,
-  scipy quad and Monte Carlo), `virial_state` (P, K, kappa_T, S(0) of the
-  series to B3), and a `lammps`- and `slow`-marked test that runs the fluid
-  at five densities, eight replicas each, and finds the logged pressure,
-  kappa_T by response and S(0) by fluctuation within 4 standard errors of
-  the reference, so X_rho = 0. Conventions `VIRIAL_EOS`, `WCA_FLUID` and
-  `VIRIAL_CHECK_PRESSURE` (LAMMPS counts 3N - 3 kinetic degrees of
-  freedom). Every default of the check is provisional. `docs/api.md` gains
-  a section for `polyequil.isothermal_compressibility` (D-211) (WP7, #PR).
+  scipy quad and the Fourier route; validated for 1e-3 <= T <= 1e6),
+  `WCA_B4` (2.968 at T = 1, a Monte Carlo of its three diagrams),
+  `virial_state` (P, K, kappa_T, S(0) of the series to B4) and
+  `lammps_pressure` (the pressure LAMMPS logs, which counts 3N - 3 kinetic
+  degrees of freedom). A `lammps`- and `slow`-marked test runs the fluid at
+  five densities, eight replicas each (40 runs, three minutes), and tests
+  every run's pressure against the reference at its own logged
+  temperature, per density and pooled, the bulk modulus of the residuals,
+  and S(0) by fluctuation, so X_rho = 0 to about 0.013. Conventions
+  `VIRIAL_EOS`, `WCA_FLUID` and `VIRIAL_CHECK_PRESSURE`. Every default of
+  the check is provisional; `virial` joins the API section of #39 (D-211)
+  (WP7, #PR).
+- `.pre-commit-config.yaml`: file-hygiene hooks and `ruff check`/`ruff format`
+  (pinned to the ruff in `uv.lock`), run with `prek` on every commit after
+  `uvx prek install`, and on all files by a new CI job; `.github/dependabot.yml`
+  opens a weekly grouped pull request that updates the GitHub Actions (WP11).
 - `polyequil.reference`: the registry of reference trajectory sets
   (`REFERENCE_SETS`: files with SHA-256 and size, and the system's metadata,
   including from when it is equilibrated), `reference_paths` and
@@ -406,9 +414,42 @@ version and date.
   model-free window variance from the block curve; `indices` still computes
   the t critical value itself instead of calling `critical_value`
   (WP9, #48).
+- `polyequil-power-analyse` (`polyequil.power_analysis.analysis`: `analyse`,
+  `diagnostic_power`, `production_grid`, `check_options`, `main`,
+  `print_report`): reads the dense continuations of
+  `polyequil-power-analysis` and writes `power.json` (strict JSON, schema 1,
+  with the SHA-256 of the manifest read) beside their manifest. Per
+  diagnostic (S(k_min), S0 with `--k-fit`, the centred S_Q(0), q_aa, the
+  MSID at each separation, R_g^2, the pressure of the logs): tau_int with
+  its status, the single-frame s.d. across replicas, and, only from a
+  `resolved` tau_int, the Ornstein-Uhlenbeck sigma_d per `--window` summed
+  over the frames the WP8 test averages (D-170), the detectable effect per
+  `--replicas` M and, for an `--effect`, the parents and the window that
+  detect it, labelled approximate (`model_accuracy`, D-171); the centred
+  S_Q(0) carries sqrt((M - 1) / (M - 2)) at each M (D-173). `below_spacing`
+  gives a bracket of sigma_d, `window_sensitive` an upper bound on tau_int;
+  any other status writes null, never an extrapolation. `--detection` takes
+  the measured sigma_d of a WP8 control (zero1 - zero0) of the same model,
+  temperature, N and options (D-172), which is then preferred; a malformed
+  file is refused (D-166, D-167). Options go to `power_options.json`
+  before any work, with the output directory locked; a rerun of
+  `polyequil-power-analysis` removes `power.json` (D-168). The manifest's
+  sizes are checked against the files before use (D-174). Conventions
+  `POWER_ANALYSIS_SPREAD`, `POWER_ANALYSIS_MEASURED`,
+  `POWER_ANALYSIS_WINDOW`; `WINDOW_VARIANCE` now states the frame sums and
+  that the model is approximate for several modes. `estimate` gains
+  `frame_window_variance`, `frame_paired_sd`, `ou_time` and
+  `required_window(..., spacing=)`; `polyequil._run` gains `check_finite`
+  and `non_finite`. Chain-scale tau_int (R_g^2, MSID at N - 1) from the
+  parents' productions is not built (D-165); worker processes outlive a
+  SIGTERM of `--jobs` (D-169, open) (WP9, #51).
 
 ### Changed
 
+- The API reference documents `polyequil.isothermal_compressibility` and
+  `polyequil.orientational_susceptibility` (estimate, driver and field
+  modules): `kappa_T_from_response` and `chi_from_response` were not on the
+  docs site because `docs/api.md` lists modules by hand (WP11).
 - `conventions.ARTIFACT_CONTROL` and `docs/design.md` section 4: every WP8
   branch has its own seeds, so the two lambda = 0 branches are independent
   from the branch point (zero0 the paired reference, zero1 the control), and
@@ -604,8 +645,9 @@ version and date.
 
 ### Fixed
 
-- D-210: Grest's `pair_energy` and `pair_force` return +inf, not NaN, for
-  beads closer than about 1e-51 sigma (WP7, #PR).
+- D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
+  and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
+  or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #PR).
 - D-060: the WP8 artifact levels are no longer compared with an unpaired
   score, which counted a response measured once (kappa_T, chi) twice and made
   the test conservative; `paired_detection` scores them by paired per-parent

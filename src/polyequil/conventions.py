@@ -227,12 +227,38 @@ POWER_ANALYSIS: str = (
 )
 WINDOW_VARIANCE: str = (
     "window means of an exponentially correlated (Ornstein-Uhlenbeck) "
-    "observable of correlation time tau: var = sigma^2 (2 tau / T)(1 - (tau / T)"
-    "(1 - exp(-T / tau))) over a window of length T; two branches of one parent "
-    "frame over [t0, t1] have sigma_d^2 = 2 (var - sigma^2 rhobar^2), rhobar = "
-    "(tau / T)(exp(-t0 / tau) - exp(-t1 / tau)), T = t1 - t0; exact for one "
-    "mode, a lower bound on sigma_d for several modes in a window shorter than "
-    "tau_int"
+    "observable, rho(t) = exp(-t / tau), sampled at the frame times t_i of the "
+    "window (n frames): var = (sigma^2 / n^2) sum_ij exp(-|t_i - t_j| / tau); two "
+    "branches of one parent frame at t = 0 have sigma_d^2 = (2 sigma^2 / n^2) "
+    "sum_ij exp(-|t_i - t_j| / tau)(1 - exp(-2 min(t_i, t_j) / tau)); tau is the "
+    "exponential time of the measured tau_int on its sampling spacing dt, tau = "
+    "dt / (2 atanh(dt / (2 tau_int))); exact for one mode, approximate for "
+    "several (R_g^2, the MSID, the order tensor): in a window much shorter "
+    "than tau_int the single-tau sigma_d is too small when a fast mode with "
+    "part of the variance decorrelates within the window (the branches part "
+    "sooner), and in a window comparable with tau_int it is too large (the "
+    "fast modes average out), so the power it implies is approximate in either "
+    "direction; long after the branch in a window much longer than every mode "
+    "it is close; a measured sigma_d (the zero1 - zero0 control) has no such "
+    "bias"
+)
+POWER_ANALYSIS_SPREAD: str = (
+    "sigma, the single-frame standard deviation of a diagnostic: the root of "
+    "the mean over frames of its across-replica variance (ddof = 1); frames of "
+    "one replica are never pooled as independent"
+)
+POWER_ANALYSIS_MEASURED: str = (
+    "measured sigma_d = (paired standard error of the zero1 - zero0 control "
+    "in a window) sqrt(M) for M parents, the centred S_Q(0) error first divided "
+    "by its S_Q_CENTRED_PAIRED factor at the detection's M; a table at M' "
+    "multiplies sigma_d of the centred S_Q(0) by sqrt((M' - 1) / (M' - 2)) and "
+    "is null below M' = 3"
+)
+POWER_ANALYSIS_WINDOW: str = (
+    "required window: the fewest frames n, spaced as the production's last "
+    "frames and long after the branch (no shared noise, sigma_d^2 = 2 var), "
+    "whose paired test of M parents detects the effect; reported as (n - 1) "
+    "spacing"
 )
 
 # ----- pair correlation -----

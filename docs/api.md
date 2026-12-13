@@ -278,6 +278,47 @@ polyequil-hsu-kremer --kappa 1.5 --history stepwise --temperature 0.5 \
 .. automodule:: polyequil.melts.models.hsu_kremer.potentials
 ```
 
+## Response measurements: $\kappa_T$ and $\chi$
+
+Two commands continue finished run sets of any melt model with LAMMPS and
+turn the response into the inputs of the two global indices:
+`polyequil-kappa-t` measures the isothermal compressibility $\kappa_T$
+(density index) and `polyequil-chi` the orientational susceptibility $\chi$
+(orientational index). `--help` of each command is its user's guide; the text
+is the docstring of its `driver` module below.
+
+```{eval-rst}
+.. automodule:: polyequil.isothermal_compressibility
+   :no-members:
+
+.. automodule:: polyequil.isothermal_compressibility.estimate
+
+.. automodule:: polyequil.isothermal_compressibility.driver
+
+.. automodule:: polyequil.orientational_susceptibility
+   :no-members:
+
+.. automodule:: polyequil.orientational_susceptibility.estimate
+
+.. automodule:: polyequil.orientational_susceptibility.driver
+
+.. automodule:: polyequil.orientational_susceptibility.field
+```
+
+**Virial check (test T9, prototype).** `polyequil.isothermal_compressibility.virial`
+holds the exact reference of the density-channel twin of T8: B2 and B3 of
+the WCA fluid by quadrature, its B4 at T = 1, and P, κ_T and S(0) of the
+virial series to B4, with the pressure LAMMPS logs for N atoms
+(`lammps_pressure`). The `lammps`- and `slow`-marked test of
+`tests/test_virial.py` runs `wca_fluid.in` (a dilute WCA fluid) at five
+densities and checks that every run's pressure, κ_T by response and S(0)
+by fluctuation match it, so that X_ρ = 0. Its defaults are provisional
+(design section 7.1).
+
+```{eval-rst}
+.. automodule:: polyequil.isothermal_compressibility.virial
+```
+
 ## Power analysis: `polyequil.power_analysis`
 
 The command `polyequil-power-analysis` continues every finished production of
@@ -285,12 +326,17 @@ a run set in its own ensemble, with a new Langevin seed, and stores frames
 every 0.5 τ (no velocities) for 500 τ by default, from which the
 decorrelation times of the power analysis are measured (WP9). Its `--help`
 is its user's guide; the text is the docstring of the driver below.
+`polyequil-power-analyse` reads those continuations and writes `power.json`:
+the decorrelation time, single-frame spread and detectable effects of each
+diagnostic (`polyequil.power_analysis.analysis`).
 
 ```{eval-rst}
 .. automodule:: polyequil.power_analysis
    :no-members:
 
 .. automodule:: polyequil.power_analysis.driver
+
+.. automodule:: polyequil.power_analysis.analysis
 ```
 
 ## Study matrix and SLURM: `polyequil.study`

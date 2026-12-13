@@ -2,6 +2,7 @@
 
 import ast
 import json
+import math
 import re
 import shutil
 import signal
@@ -22,6 +23,7 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.io.atomistic import AtomisticTopology
 from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.melts import driver as melt_driver
+from polyequil.melts import runset
 from polyequil.melts.cell.build_melt import write_data
 from polyequil.melts.history import temperature_label
 from polyequil.topology import ChainTopology, linear_chains
@@ -891,6 +893,120 @@ def signal_at_lammps_call(patch: pytest.MonkeyPatch, number: int) -> list[str]:
     return made
 
 
+# Short times of polyequil-power-analysis for the stand-in below (WP7).
+POWER_SHORT = ["--run-time", "2", "--dump-every", "0.5", "--thermo-every", "0.1"]
+
+# Stands in for LAMMPS under power_analysis.in: records its variables (and
+# its working directory in $FAKE_CALLS), fails where $FAKE_FAIL names a part
+# of its directory, and otherwise logs the parent's step ($FAKE_PARENT_STEP,
+# default 2000), a thermo block at the thermostat's temperature times
+# $FAKE_TEMPERATURE_FACTOR, and dumps every dumpevery steps the parent's
+# final.data (the production's last frame, beside the restart) without
+# velocities, as LAMMPS would from read_restart; then the final files, and
+# exits with $FAKE_EXIT (default 0). The thermo line of step 0 repeats the
+# last line of the parent's log.production.lammps, if there is one, as a
+# continuation of the same state does; where $FAKE_WRONG_ANGLE names a part
+# of the directory its E_angle is 0 instead (another k_theta). Where
+# $FAKE_NO_TEMP does, the log has no Temp column; where $FAKE_TRUNCATE does,
+# the dump ends inside its last frame.
+POWER_FAKE_LAMMPS = """#!{python}
+import os, sys
+from pathlib import Path
+from polyequil.io.lammps import read_data, read_log
+def here(name):
+    return bool(os.environ.get(name)) and os.environ[name] in str(Path.cwd())
+args = sys.argv[1:]
+if "-h" in args:
+    sys.exit(0)
+v = {{args[i + 1]: args[i + 2] for i, w in enumerate(args) if w == "-var"}}
+Path("variables.txt").write_text(repr(v))
+if os.environ.get("FAKE_CALLS"):
+    with open(os.environ["FAKE_CALLS"], "a") as calls:
+        calls.write(str(Path.cwd()) + "\\n")
+if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in str(Path.cwd()):
+    Path("log.lammps").write_text("ERROR: something\\n")
+    sys.exit(1)
+data = read_data(Path(v["restart"]).parent / "final.data")
+n, dt = data.topology.n_beads, float(v["dt"])
+nsteps, every = int(v["nsteps"]), int(v["dumpevery"])
+temp = float(v["temp"]) * float(os.environ.get("FAKE_TEMPERATURE_FACTOR", "1"))
+log = ["polyequil-power-analysis: parent step "
+       + os.environ.get("FAKE_PARENT_STEP", "2000")]
+names = ["Step", "Time", "Temp", "Press", "Pxx", "Pyy", "Pzz", "Pxy", "Pxz", "Pyz",
+         "PotEng", "KinEng", "E_bond", "E_angle", "Density"]
+row = {{"press": 5.0, "pxx": 5.0, "pyy": 5.0, "pzz": 5.0, "pxy": 0.0, "pxz": 0.0,
+       "pyz": 0.0, "poteng": 1.0, "kineng": 1.5, "e_bond": 1.0, "e_angle": 1.0,
+       "density": 0.85}}
+parent = Path(v["restart"]).parent / "log.production.lammps"
+first = dict(row)
+if parent.exists():
+    last = read_log(parent)
+    first.update({{k: float(last[k][-1]) for k in row if k in last}})
+if here("FAKE_WRONG_ANGLE"):
+    first["e_angle"] = 0.0
+if here("FAKE_NO_TEMP"):
+    names[2] = "Tmp"
+log += [" ".join(names)]
+for step in range(0, nsteps + 1, int(v["thermoevery"])):
+    values = first if step == 0 else row
+    log.append(f"{{step}} {{step * dt}} {{temp}} "
+               + " ".join(repr(float(values[k])) for k in row))
+log += ["Loop time of 1 on 1 procs", "Total wall time: 0:00:00", ""]
+Path("log.lammps").write_text("\\n".join(log))
+lo, hi = data.box.lo, data.box.hi
+head = "ITEM: BOX BOUNDS pp pp pp\\n" + "".join(
+    f"{{float(a)!r}} {{float(b)!r}}\\n" for a, b in zip(lo, hi))
+rows = "".join(
+    f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
+    + " ".join(repr(float(c)) for c in data.positions[i]) + " "
+    + " ".join(str(int(c)) for c in data.images[i]) + "\\n" for i in range(n))
+with open("traj.lammpstrj", "w") as dump:
+    for step in range(0, nsteps + 1, every):
+        dump.write(f"ITEM: TIMESTEP\\n{{step}}\\nITEM: NUMBER OF ATOMS\\n{{n}}\\n"
+                   + head + "ITEM: ATOMS id mol type x y z ix iy iz\\n" + rows)
+    if here("FAKE_TRUNCATE"):
+        dump.write("ITEM: TIMESTEP\\n")
+Path("final.data").write_text("data")
+Path("final.restart").write_text("restart")
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+"""
+
+# The last thermo line of every parent production (its log.production.lammps):
+# the state of final.restart, which the continuation's step 0 must repeat.
+POWER_PARENT_ROW = {"pxx": 4.687048, "pyy": 4.6, "pzz": 4.7, "poteng": 21.505859,
+              "e_bond": 19.2, "e_angle": 0.73832}  # fmt: skip
+
+
+def write_power_parent_logs(set_dir, step=2000):
+    """Give every finished production a log.production.lammps ending at step."""
+    header = "Step Time Temp Press " + " ".join(POWER_PARENT_ROW)
+    for restart in set_dir.rglob(runset.RESTART):
+        if "power_analysis" in restart.parts:
+            continue
+        values = " ".join(map(repr, POWER_PARENT_ROW.values()))
+        rows = [f"{s} {s * 0.01} 1.0 5.0 {values}" for s in (step - 100, step)]
+        text = "\n".join([header, *rows, "Loop time of 1 on 1 procs", ""])
+        (restart.parent / runset.PRODUCTION_LOG).write_text(text)
+
+
+def power_stage_set(tmp_path, replicas=4, **options):
+    """A made run set for polyequil-power-analysis (Kremer-Grest unless
+    ``options`` say otherwise) and its stand-in for LAMMPS."""
+    set_dir = make_run_set(tmp_path / "set", replicas=range(replicas), **options)
+    write_power_parent_logs(set_dir)
+    fake = tmp_path / "fake_lammps"
+    fake.write_text(POWER_FAKE_LAMMPS.format(python=sys.executable))
+    fake.chmod(0o755)
+    return set_dir, fake
+
+
+def run_power_stage(set_dir, fake, *arguments, env=None):
+    """Run the command on a set with short times; return the finished process."""
+    command = [sys.executable, "-m", "polyequil.power_analysis.driver"]
+    command += [str(set_dir), "--lammps", str(fake), *POWER_SHORT, *arguments]
+    return subprocess.run(command, capture_output=True, text=True, env=env)
+
+
 # ----- run sets as the melt driver leaves them, without running anything -----
 
 # What the model's write_files hands the driver (seeds.json: model.variables).
@@ -1150,3 +1266,160 @@ def fake_sbatch(directory: Path) -> Path:
         )
         path.chmod(0o755)
     return directory
+
+
+# ----- dense power-analysis sets (WP9) -----
+
+POWER_DUMP_STEPS = 50  # steps between frames: 0.5 tau at dt = 0.01
+POWER_THERMO_STEPS = 100  # steps between thermo lines: 1 tau
+
+
+def ar1_bond_frames(
+    topology: ChainTopology,
+    box: Box,
+    rng: np.random.Generator,
+    *,
+    n_frames: int,
+    phi: float,
+    stride: int = POWER_DUMP_STEPS,
+) -> list[ChainConfiguration]:
+    """Return frames whose bonds and chain starts are stationary Gaussian AR(1).
+
+    Every bond vector (and every chain's first bead) is ``b_t = phi b_(t-1)
+    + sqrt(1 - phi^2) e_t`` with unit-variance Gaussian components, so any
+    quadratic function of the bonds (R_g^2, the MSID, the order tensor of
+    unnormalised bonds) has rho_j = phi^(2j) and tau_int / spacing = (1 +
+    phi^2) / (2 (1 - phi^2)) exactly (the square of a Gaussian AR(1)). No
+    velocities.
+    """
+    n = topology.n_beads
+    starts = topology.chain_starts[topology.chain_id] == np.arange(n)
+    bonds = rng.normal(size=(n, 3))
+    frames = []
+    for k in range(n_frames):
+        if k:
+            bonds = phi * bonds + math.sqrt(1.0 - phi * phi) * rng.normal(size=(n, 3))
+        steps = bonds.copy()
+        steps[starts] += box.lo + box.lengths / 2.0
+        walked = np.cumsum(steps, axis=0)
+        first = topology.chain_starts[topology.chain_id]
+        unwrapped = walked - walked[first] + steps[first]
+        frames.append(frame_from_unwrapped(unwrapped, topology, box, step=k * stride))
+    return frames
+
+
+def write_power_set(
+    set_dir: Path,
+    *,
+    replicas: int = 4,
+    n_frames: int = 41,
+    phi: float | None = None,
+    velocities: bool = False,
+    temperature: str | None = None,
+    chain_lengths: tuple[int, ...] = (6, 6, 6),
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Write a set as polyequil-power-analysis leaves it, without LAMMPS.
+
+    One continuation per replica, rep<NNN>/[<temperature>/]power_analysis/,
+    with an HDF5 of ``n_frames`` frames every POWER_DUMP_STEPS steps at dt =
+    0.01 (0.5 tau; random walks, or :func:`ar1_bond_frames` with ``phi``)
+    keeping root_seed 1000 + i, and a log.lammps of Gaussian pressures
+    (mean 5, sd 0.3) every POWER_THERMO_STEPS steps; and the manifest
+    power_analysis.json (:func:`power_manifest`) in
+    <set>/power_analysis[/<temperature>]. Returns the manifest plus ``out``,
+    the manifest's directory, and ``pressure``, (rows, M).
+    """
+    rng = np.random.default_rng(seed)
+    label = [temperature] if temperature else []
+    out = set_dir.joinpath("power_analysis", *label)
+    out.mkdir(parents=True)
+    topology = linear_chains(chain_lengths)
+    box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
+    nsteps = POWER_DUMP_STEPS * (n_frames - 1)
+    thermo = np.arange(0, nsteps + 1, POWER_THERMO_STEPS)
+    pressure = rng.normal(5.0, 0.3, (thermo.size, replicas))
+    runs = []
+    for i in range(replicas):
+        run = set_dir.joinpath(f"rep{i:03d}", *label, "power_analysis")
+        run.mkdir(parents=True)
+        path = run / f"{set_dir.name}_rep{i:03d}_power_analysis.h5"
+        if phi is None:
+            write_trajectory(
+                path,
+                chain_lengths=chain_lengths,
+                n_frames=n_frames,
+                seed=seed + i,
+                root_seed=1000 + i,
+                stride=POWER_DUMP_STEPS,
+                velocities=velocities,
+            )
+        else:
+            frames = ar1_bond_frames(topology, box, rng, n_frames=n_frames, phi=phi)
+            attrs = {"dt": 0.01, "root_seed": 1000 + i}
+            with TrajectoryWriter(path, topology, attrs) as w:
+                for frame in frames:
+                    w.append(frame)
+        write_power_log(run / "log.lammps", thermo, pressure[:, i])
+        runs.append(run)
+    manifest = power_manifest(set_dir, runs, n_frames)
+    (out / "power_analysis.json").write_text(json.dumps(manifest, indent=2))
+    return manifest | {"out": out, "pressure": pressure}
+
+
+def write_power_log(path: Path, steps: np.ndarray, pressure: np.ndarray) -> None:
+    """Write a continuation's log.lammps: one thermo block, Time and Press."""
+    rows = "".join(
+        f"{s} {0.01 * s:.2f} 1.0 {float(p)!r}\n"
+        for s, p in zip(steps, pressure, strict=True)
+    )
+    path.write_text("LAMMPS (fake)\nStep Time Temp Press\n" + rows + "Loop time of 1\n")
+
+
+def power_manifest(
+    set_dir: Path, runs: Sequence[Path], n_frames: int
+) -> dict[str, Any]:
+    """Return power_analysis.json of :func:`write_power_set`'s runs (schema 1).
+
+    The fields of the driver's ``_record`` that the analysis reads, for
+    frames every POWER_DUMP_STEPS steps and thermo lines every
+    POWER_THERMO_STEPS steps at dt = 0.01; replica i has root_seed 1000 + i.
+    """
+    nsteps = POWER_DUMP_STEPS * (n_frames - 1)
+    names = [run.relative_to(set_dir).parts[0] for run in runs]
+    return {
+        "schema": 1,
+        "set": str(set_dir),
+        "model": "kg",
+        "temperature": 1.0,
+        "timestep": 0.01,
+        "replicas": names,
+        "unfinished": [],
+        "trajectories": [
+            (run / f"{set_dir.name}_{name}_power_analysis.h5")
+            .relative_to(set_dir)
+            .as_posix()
+            for run, name in zip(runs, names, strict=True)
+        ],
+        "logs": [(run / "log.lammps").relative_to(set_dir).as_posix() for run in runs],
+        "frames": {
+            "count": n_frames,
+            "every": 0.5,
+            "first": 0.0,
+            "last": 0.01 * nsteps,
+        },
+        "parents": [
+            {"replica": name, "root_seed": 1000 + i} for i, name in enumerate(names)
+        ],
+        "options": {
+            "run_time": 0.01 * nsteps,
+            "dump_every": 0.5,
+            "thermo_every": 0.01 * POWER_THERMO_STEPS,
+            "dt": 0.01,
+            "ktheta": 1.5,
+            "root_seed": 20261213,
+            "model": "kg",
+            "temperature": 1.0,
+        },
+        "conventions": {"stage": "power analysis stage"},
+    }
