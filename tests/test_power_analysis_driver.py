@@ -23,7 +23,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from polyequil._run import MAX_SEED, output_lock
+from polyequil._run import MAX_SEED, output_lock, reuse_mismatch
 from polyequil.conventions import (
     IMAGES_FROM_DUMP,
     POWER_ANALYSIS_STAGE,
@@ -681,7 +681,7 @@ def test_reuse_compares_every_expected_field(recorded, expected):
     recorded value is another, a missing one included."""
     with tempfile.TemporaryDirectory() as folder:
         (Path(folder) / "seeds.json").write_text(json.dumps(recorded))
-        mismatch = driver._reuse_mismatch(Path(folder), expected)
+        mismatch = reuse_mismatch(Path(folder), expected)
     assert set(mismatch) == {k for k in expected if recorded.get(k) != expected[k]}
     assert all(mismatch[k] == (recorded.get(k), expected[k]) for k in mismatch)
 

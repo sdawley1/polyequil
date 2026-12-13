@@ -2228,7 +2228,10 @@ def test_regression_D105_make_set_passes_options_the_model_takes(module):
             mock.patch.object(conftest.shutil, "which", return_value="/bin/lmp"),
             mock.patch.object(conftest.subprocess, "run", side_effect=record),
         ):
-            assert conftest.make_set(module, runs, "--kappa", "1.5") == runs / "set"
+            arguments = ["--kappa", "1.5"]
+            if model.switch_on:  # as the response commands' tests call it
+                arguments += ["--history", "isothermal", "--temperature", "0.7"]
+            assert conftest.make_set(module, runs, *arguments) == runs / "set"
     (command,) = seen
     at = command.index("--runs")
     assert command[at - 1] == f"polyequil.melts.models.{module}"
