@@ -10,6 +10,13 @@ version and date.
 
 ### Added
 
+- `.github/workflows/cd.yml`: on pull requests, by hand and on a pushed tag
+  `v*`, builds the sdist and wheel, runs `twine check --strict`, installs the
+  wheel in a clean venv and runs `import polyequil` and every console
+  script's `--help`, and keeps both files as a run artifact; on a tag it
+  checks that the tag matches the version. It publishes nothing; how to
+  turn on TestPyPI and how to tag a release are in `docs/dev/style.md` §6
+  (WP11, #PR).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values
@@ -498,6 +505,10 @@ version and date.
 
 ### Changed
 
+- The sdist ships only `src/polyequil`, `tests`, `docs`, `examples`,
+  `README.md`, `CHANGELOG.md`, `LICENSE` and `pyproject.toml`: 1.2 MB instead
+  of 20.7 MB, without `trajectories/ex`, `uv.lock`, `DEFECTS.md` or the agent
+  and CI files. The wheel is unchanged (WP11, #PR).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the

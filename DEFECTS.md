@@ -10,6 +10,8 @@ D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five a
 
 The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220–D-224 and used all five, for defects found in review.
 
+D-310–D-319 were reserved for the release workflow and the sdist contents (WP11, D6); used: D-310.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1829,3 +1831,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a valid request refused from Python, and one error outside the package's types (hard rule 5); no wrong number.
 - **Regression test:** tests/test_artifact_response_analysis.py::test_regression_D224_numpy_numbers_and_non_numbers_are_validated; property test tests/test_artifact_response_analysis.py::test_g_r_options_are_judged_by_value_not_by_numeric_type (NumPy types pinned by `@example`)
 - **Fix:** one `_is_real` check (Python and NumPy reals, not bools) for r_max, z and align_stretch; n_bins may be a NumPy integer; g_r must be a tuple or list of two.
+
+## D-310 — tests that read trajectories/ex fail in an unpacked sdist
+- **Found:** 2026-12-13, while working on WP11 (release workflow, sdist contents)
+- **Status:** open
+- **Where:** tests/conftest.py (`EX_FILES`, `ex_files`)
+- **Symptom:** the sdist ships `tests/` but not `trajectories/ex` (19 MB of HDF5), so every test that uses the `ex_files` fixture or `EX_FILES` fails with an AssertionError (`len(EX_FILES) == 3`) when the suite is run from the unpacked sdist, although `polyequil.reference` can download the same verified files into its cache.
+- **Repro:** `uv build`, unpack `polyequil-0.1.0.tar.gz`, run `pytest tests/test_reference.py -x` in it: `test_registry_checksums_equal_the_committed_files` fails (expected: the files are found through `polyequil.reference` or the tests are skipped with a reason that names the missing set).
+- **Impact:** a downstream packager who runs the tests from the sdist sees failures in test_ensemble, test_extrapolation, test_hdf5, test_reference, test_structure, test_trajectory, test_window and test_examples; no package result is affected, and a checkout and CI are not.
+- **Regression test:** none yet
+- **Fix:** none yet. Suggested: resolve the files in conftest through `polyequil.reference.reference_paths` (checkout, then `POLYEQUIL_REFERENCE`, then the download cache), so a missing set downloads once or fails with the package's own message; the maintainer could instead ship `trajectories/ex` in the sdist.
