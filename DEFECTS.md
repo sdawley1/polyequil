@@ -2,7 +2,9 @@
 
 Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-002, ...) and never reused; entries are updated, never deleted.
 
-On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; D-165–D-174 is reserved for the power-analysis command, still in progress. D-210–D-214 were reserved for the virial check of the dilute WCA fluid (WP7, test T9); D-212–D-214 are unused. Unused IDs are not back-filled (test names carry the IDs).
+On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; D-165–D-174 is reserved for the power-analysis command, still in progress. Unused IDs are not back-filled (test names carry the IDs).
+
+D-210–D-214 were reserved for the virial check of the dilute WCA fluid (WP7, test T9); all five are used.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1508,13 +1510,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-211 — the API reference has no entry for the kappa_T and chi packages
 - **Found:** 2026-12-12, while adding the virial check of the dilute WCA fluid to `docs/api.md` (WP7, test T9)
-- **Status:** open (`polyequil.isothermal_compressibility` added, with `estimate` and `virial`; `polyequil.orientational_susceptibility` still missing)
+- **Status:** fixed (by #39, open when this was logged and merged since)
 - **Where:** docs/api.md
-- **Symptom:** `docs/design.md` §5 lists `kappa_T_from_response` and `chi_from_response` as implemented public functions, but `docs/api.md` has no `automodule` for `polyequil.isothermal_compressibility` or `polyequil.orientational_susceptibility`, so neither package, its estimators nor its commands appear in the Sphinx site.
+- **Symptom:** `docs/design.md` §5 lists `kappa_T_from_response` and `chi_from_response` as implemented public functions, but `docs/api.md` had no `automodule` for `polyequil.isothermal_compressibility` or `polyequil.orientational_susceptibility`, so neither package, its estimators nor its commands appeared in the Sphinx site.
 - **Repro:** `grep -n "isothermal_compressibility\|orientational_susceptibility" docs/api.md` on origin/main at e0a95c1: no match.
-- **Impact:** documentation only; the two response measurements behind the two indices are invisible in the API reference.
-- **Regression test:** (none; the Sphinx build cannot tell a missing page)
-- **Fix:** a section "Isothermal compressibility" with the package, `estimate` and `virial`; the same for `orientational_susceptibility` is left to its owner.
+- **Impact:** documentation only; the two response measurements behind the two indices were invisible in the API reference.
+- **Regression test:** (none; the Sphinx build cannot tell a missing page. A test that every public module has an `automodule` would; it belongs with the API page.)
+- **Fix:** #39 adds the section "Response measurements" with both packages, their estimators and drivers; WP7 adds `polyequil.isothermal_compressibility.virial` to it.
 
 ## D-212 — the WCA of make_protocol, and the Hsu-Kremer pair built on it, return NaN or raise as beads meet
 - **Found:** 2026-12-12, software-engineering review of the virial check of the dilute WCA fluid (WP7, test T9): the sibling copies of the formula D-210 fixed in Grest's model; never released in a form that a run reaches
@@ -1525,3 +1527,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** none on the simulations (the Hsu-Kremer pair table starts at r_cut / 2 and the capped tables at 1e-4 sigma); a silent NaN, or a crash, for any other caller near r = 0.
 - **Regression test:** `test_regression_D212_tiny_distances_give_infinite_repulsion_not_nan` and the property test `test_the_core_repulsion_grows_without_nan_as_beads_approach` (pinned by `@example(1e-60)` and `@example(1e-30)`), tests/test_melts_hsu_kremer.py
 - **Fix:** `wca` and `dwca` are written in `r^-6` alone, as Grest's pair is since D-210, with overflow to +inf expected; values at physical distances change by at most a few ulp.
+
+## D-213 — T9's pressure and kappa_T checks use an unpaired error and pass without the 3N - 3 term
+- **Found:** 2026-12-12, science review of the virial check of the dilute WCA fluid (WP7, test T9); never released
+- **Status:** fixed
+- **Where:** tests/test_virial.py (`t9_numbers`, `test_T9_...`)
+- **Symptom:** the reference pressure of each density was evaluated at that density's mean logged temperature, which removes the kinetic noise from the difference, but the difference was tested against the replica spread of the raw pressure, 80 % of which is that kinetic noise: the "4 standard errors" were 6 to 14 true standard errors. The same holds for kappa_T, whose reference was the quadratic fit of pressures at five noisy mean temperatures. On the 40 runs of 2026-12-12 the check passes with the 3N - 3 kinetic term left out (z from -1.1 to -2.5; paired, -2.0 to -5.1 per density and -7.9 pooled) and with B2 1 % too high.
+- **Repro:** `reviews_p11a/sci_logs.py` on the builder's runs: "no 3N-3 correction" gives builder z `-1.4, -1.1, -2.1, -2.5, -1.1`, all inside 4.
+- **Impact:** T9 could not see the very effect it corrects for; the "within 4 SE" in docs/design.md overstated the test.
+- **Regression test:** `test_regression_D213_t9_sees_a_missing_kinetic_term_and_a_wrong_b2` (synthetic runs whose temperatures scatter as the LAMMPS runs' do: the unpaired statistic accepts both wrong references, the paired one rejects them) and the property test `test_paired_residuals_cancel_the_temperature_of_each_run` (pinned by `@example(213, 0.0011)`), tests/test_virial.py
+- **Fix:** every run is compared with the reference at its own logged temperature, `P_i - P_ref(rho, T_i)`; the mean residual at each density is tested against its own replica error, and the 40 relative residuals pooled; K is tested as the slope of each replica's residuals against zero. At that precision B3 is visibly truncated (pooled z = +4.1), so the reference carries B4 = 2.968. On the 40 runs: every density within 0.8 standard errors and pooled -0.4; without the 3N - 3 term pooled -12.6, with B2 1 % high -13.7, without B4 +4.1, all rejected.
+
+## D-214 — the virial functions accept inputs they cannot handle
+- **Found:** 2026-12-12, software-engineering review of the virial check (WP7, test T9); never released
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/virial.py (`wca_virial_coefficients`, `virial_state`, `wca_potential`, `mayer_function`, `_mayer_values`)
+- **Symptom:** (a) `wca_virial_coefficients` accepts any positive, finite T, but its fixed grid on [0, rc] cannot resolve the core at high T: B3 is 14 % wrong at T = 1e30 and B2 100 % wrong at 1e100, silently. (b) `virial_state(1e200, 1.0, 1.0)` raises `OverflowError`, `(1e-200, 1e-200, 0.0)` raises `ZeroDivisionError`, `(1e-320, 1.0, 0.0)` returns `kappa_t = inf`. (c) `wca_potential("1.0")` and `wca_potential(True)` are coerced, a complex distance raises `TypeError`. (d) `mayer_function` warns on overflow (an error under the test configuration) instead of returning +inf, and a non-finite Mayer value is reported as "of shape (400,), got shape (400,)".
+- **Repro:** the calls above.
+- **Impact:** no effect on T9 (T = 1, rho = 0.05); a wrong or unhelpful answer for any other caller.
+- **Regression test:** `test_regression_D214_inputs_the_functions_cannot_handle_are_refused`, and the property tests `test_virial_state_is_finite_or_refused` (pinned by `@example(1e200, 1.0, 1.0, 0.0)`, `@example(1e-200, 1e-200, 0.0, 0.0)`, `@example(1e-320, 1.0, 0.0, 0.0)` and `@example(0.1, 1.0, 1e308, 0.0)`) and `test_wca_b2_is_exact_over_the_validated_temperatures` (pinned at both ends), tests/test_virial.py
+- **Fix:** `wca_virial_coefficients` raises outside `VALIDATED_TEMPERATURES` = (1e-3, 1e6); `virial_state` computes in NumPy floats and raises unless every field is finite and positive; `wca_potential` checks for real numbers first; `mayer_function` returns +inf on overflow, documented, and the quadratures name a non-finite Mayer value as such (and pass the callable a read-only view of the nodes).

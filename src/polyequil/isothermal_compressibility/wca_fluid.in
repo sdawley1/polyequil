@@ -26,7 +26,8 @@
 #   lseed    Langevin seed
 #   thermoevery   steps between thermo lines
 #   nequil   steps of equilibration (not dumped)
-#   dumpevery     steps between dumped frames
+#   dumpevery     steps between dumped frames (nsteps for a run whose
+#                 frames are not read: two frames)
 #   nsteps   steps of the kept run
 #
 # Run from inside the directory that is to hold log.lammps and traj.lammpstrj.

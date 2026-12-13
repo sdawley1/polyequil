@@ -6,12 +6,14 @@ response pipeline (``estimate.kappa_T_from_response``) and the fluctuation
 pipeline (``structure_factor`` and ``small_k_limit``) must both give the
 kappa_T of a system whose kappa_T is known, hence a density index of zero.
 The system is the monatomic WCA fluid of ``wca_fluid.in`` at low density,
-where the virial series truncated after B3 is exact to about the error of
-the check: at rho = 0.05 the neglected B4 term is about 0.03 % of P
-(``conventions.VIRIAL_EOS``, ``conventions.WCA_FLUID``).
+where the virial series is exact once B4 is carried: at rho = 0.05 the B3
+term is 0.67 % of P and the B4 term 0.033 %, which the check resolves
+(``conventions.VIRIAL_EOS``, ``conventions.WCA_FLUID``). LAMMPS logs the
+pressure of 3N - 3 kinetic degrees of freedom, :func:`lammps_pressure`
+(``conventions.VIRIAL_CHECK_PRESSURE``).
 
-Prototype (P11-A): the functions here are exact, but the state point, run
-lengths and acceptance of the check that uses them are provisional
+Prototype (WP7, T9): the functions here are exact, but the state point,
+run lengths and acceptance of the check that uses them are provisional
 defaults, set in ``tests/test_virial.py`` and listed in ``docs/design.md``
 section 7.1.
 
@@ -46,25 +48,23 @@ from polyequil.melts.models.grest.model import pair_energy
 # CONSTANTS
 # ============================================================
 
-__all__ = [
-    "QUADRATURE_NODES",
-    "QUADRATURE_NODES_B3",
-    "WCA_CUTOFF",
-    "VirialState",
-    "mayer_function",
-    "second_virial",
-    "third_virial",
-    "virial_state",
-    "wca_potential",
-    "wca_virial_coefficients",
-]
-
 # Gauss-Legendre nodes for B2: the WCA B2 agrees with scipy quad to 6e-14.
 QUADRATURE_NODES: int = 400
 # Nodes per axis for B3 (nodes^2 inner integrals of nodes points): the
 # hard-sphere B3 is 1.8e-5 relative off at 120, set by the kink of the
 # inner limit min(r + s, cutoff) on the outer grid.
 QUADRATURE_NODES_B3: int = 120
+# Temperatures at which wca_virial_coefficients is validated (D-214): B2
+# against adaptive quadrature to 1e-12 and B3 converged in the node count
+# to 3e-6. Beyond 1e6 the core, r* = (4 / T)^(1/12), shrinks below what the
+# fixed grid on [0, 2^(1/6)] resolves (B3 off by 14 % at T = 1e30).
+VALIDATED_TEMPERATURES: tuple[float, float] = (1e-3, 1e6)
+# B4 of the WCA fluid at T = 1, sigma^9: 2.968 +- 0.004 from a Monte Carlo
+# of the three four-point Mayer diagrams, B4 = -(1/8V) int [3 ring + 6 ring
+# f13 + ring f13 f24] (2.4e7 samples, science review of test T9,
+# 2026-12-12); the same code gives 2.635 +- 0.007 for hard spheres, exact
+# 2.636. Valid at T = 1 only; tests/test_virial.py repeats the Monte Carlo.
+WCA_B4: float = 2.968
 
 # ============================================================
 # TYPES
@@ -76,21 +76,24 @@ Mayer = Callable[[FloatArray], FloatArray]
 
 @dataclass(frozen=True, slots=True)
 class VirialState:
-    """The virial series to B3 at one density and temperature (k_B = 1).
+    """The virial series to B4 at one density and temperature (k_B = 1).
 
     Parameters
     ----------
     pressure : float
-        P = rho T (1 + B2 rho + B3 rho^2), epsilon / sigma^3.
+        P = rho T Z, Z = 1 + B2 rho + B3 rho^2 + B4 rho^3, epsilon / sigma^3.
     bulk_modulus : float
-        K = dP/dln(rho) = rho T (1 + 2 B2 rho + 3 B3 rho^2), epsilon / sigma^3.
+        K = dP/dln(rho) = rho T (1 + 2 B2 rho + 3 B3 rho^2 + 4 B4 rho^3),
+        epsilon / sigma^3.
     kappa_t : float
         kappa_T = 1 / K, sigma^3 / epsilon.
     s0 : float
-        S(0) = rho T kappa_T = 1 / (1 + 2 B2 rho + 3 B3 rho^2).
+        S(0) = rho T kappa_T = 1 / (1 + 2 B2 rho + 3 B3 rho^2 + 4 B4 rho^3).
     truncation : float
-        abs(B3) rho^2 / (1 + B2 rho + B3 rho^2): the share of P of the last
-        term kept, a scale for the neglected B4 term (reported, not used).
+        abs(B_n rho^(n-1)) / Z for the highest n with a nonzero B_n: the
+        share of P of the last term kept (0 for the ideal gas). Reported,
+        not used; the first neglected term is usually far smaller (for the
+        WCA fluid at rho = 0.05, B3 is 0.67 % of P and B4 0.033 %).
 
     Examples
     --------
@@ -132,7 +135,8 @@ def wca_potential(r: ArrayLike) -> FloatArray:
     Raises
     ------
     ValidationError
-        If a distance is not positive and finite.
+        If ``r`` is not real numbers, or a distance is not positive and
+        finite.
 
     Examples
     --------
@@ -140,11 +144,14 @@ def wca_potential(r: ArrayLike) -> FloatArray:
     >>> [round(float(u), 12) for u in wca_potential([1.0, 2 ** (1 / 6), 1.5])]
     [1.0, 0.0, 0.0]
     """
-    return pair_energy(np.asarray(r, dtype=np.float64), WCA_CUTOFF)
+    return pair_energy(_real(r, "r"), WCA_CUTOFF)
 
 
 def mayer_function(potential: ArrayLike, temperature: float) -> FloatArray:
     """Return f = exp(-u / T) - 1, exactly -1 where u = +inf.
+
+    +inf where exp(-u / T) overflows (a deep attraction at a low T); the
+    quadratures refuse it, naming it.
 
     Parameters
     ----------
@@ -156,7 +163,7 @@ def mayer_function(potential: ArrayLike, temperature: float) -> FloatArray:
     Returns
     -------
     FloatArray
-        f with the shape of ``potential``, in [-1, inf).
+        f with the shape of ``potential``, in [-1, +inf].
 
     Raises
     ------
@@ -174,7 +181,8 @@ def mayer_function(potential: ArrayLike, temperature: float) -> FloatArray:
     u = _real(potential, "potential")
     if np.any(np.isnan(u)) or np.any(u == -np.inf):
         raise ValidationError(f"potential must not be NaN or -inf, got {potential!r}")
-    result: FloatArray = np.expm1(-u / t)
+    with np.errstate(over="ignore"):  # D-214: +inf, documented, not a warning
+        result: FloatArray = np.expm1(-u / t)
     return result
 
 
@@ -289,12 +297,14 @@ def third_virial(
 def wca_virial_coefficients(temperature: float) -> tuple[float, float]:
     """Return (B2, B3) of the WCA fluid at a temperature, sigma^3 and sigma^6.
 
-    Both by quadrature at the default node counts.
+    Both by quadrature at the default node counts, which are validated for
+    T in ``VALIDATED_TEMPERATURES`` (1e-3 to 1e6): B2 to 1e-12 and B3 to
+    3e-6 relative.
 
     Parameters
     ----------
     temperature : float
-        T, epsilon / k_B; positive and finite.
+        T, epsilon / k_B; inside ``VALIDATED_TEMPERATURES``.
 
     Returns
     -------
@@ -304,7 +314,8 @@ def wca_virial_coefficients(temperature: float) -> tuple[float, float]:
     Raises
     ------
     ValidationError
-        If ``temperature`` is not positive and finite.
+        If ``temperature`` is not a finite number inside
+        ``VALIDATED_TEMPERATURES``.
 
     Examples
     --------
@@ -316,6 +327,12 @@ def wca_virial_coefficients(temperature: float) -> tuple[float, float]:
     (2.204723155, 3.011)
     """
     t = _positive(temperature, "temperature")
+    low, high = VALIDATED_TEMPERATURES
+    if not low <= t <= high:
+        raise ValidationError(
+            f"temperature {t} is outside [{low:g}, {high:g}], where the WCA "
+            f"coefficients are validated (D-214)"
+        )
 
     def mayer(r: FloatArray) -> FloatArray:
         return mayer_function(wca_potential(r), t)
@@ -325,9 +342,13 @@ def wca_virial_coefficients(temperature: float) -> tuple[float, float]:
 
 
 def virial_state(
-    density: float, temperature: float, b2: float, b3: float = 0.0
+    density: float,
+    temperature: float,
+    b2: float,
+    b3: float = 0.0,
+    b4: float = 0.0,
 ) -> VirialState:
-    """Return P, K, kappa_T and S(0) of the virial series truncated after B3.
+    """Return P, K, kappa_T and S(0) of the virial series truncated after B4.
 
     Parameters
     ----------
@@ -339,6 +360,8 @@ def virial_state(
         B2, sigma^3; finite.
     b3 : float, optional
         B3, sigma^6; finite (default 0: the series to B2).
+    b4 : float, optional
+        B4, sigma^9; finite (default 0: the series to B3).
 
     Returns
     -------
@@ -348,39 +371,99 @@ def virial_state(
     Raises
     ------
     ValidationError
-        If ``density`` or ``temperature`` is not positive and finite, ``b2``
-        or ``b3`` is not finite, or 1 + B2 rho + B3 rho^2 or
-        1 + 2 B2 rho + 3 B3 rho^2 is not positive (no gas state: the series
-        is outside its range).
+        If ``density`` or ``temperature`` is not positive and finite, a
+        coefficient is not one finite number, Z or
+        1 + 2 B2 rho + 3 B3 rho^2 + 4 B4 rho^3 is not positive (no gas
+        state: the series is outside its range), or a field of the state
+        overflows or underflows to a value that is not finite and positive.
 
     Examples
     --------
     The WCA fluid at the state point of test T9:
 
     >>> from polyequil.isothermal_compressibility.virial import virial_state
-    >>> state = virial_state(0.05, 1.0, 2.204723155, 3.0115)
+    >>> state = virial_state(0.05, 1.0, 2.204723155, 3.0114648)
     >>> round(state.pressure, 6), round(state.s0, 4)
     (0.055888, 0.8045)
+    >>> state = virial_state(0.05, 1.0, 2.204723155, 3.0114648, 2.968)
+    >>> round(state.pressure, 6), round(state.s0, 4)
+    (0.055907, 0.8035)
     """
-    rho = _positive(density, "density")
-    t = _positive(temperature, "temperature")
-    second, third = _finite(b2, "b2"), _finite(b3, "b3")
-    z = 1.0 + second * rho + third * rho**2
-    stiffness = 1.0 + 2.0 * second * rho + 3.0 * third * rho**2
-    if not (z > 0.0 and stiffness > 0.0):
+    rho = np.float64(_positive(density, "density"))  # numpy: inf, not raise
+    t = np.float64(_positive(temperature, "temperature"))
+    coefficients = np.array([_finite(b2, "b2"), _finite(b3, "b3"), _finite(b4, "b4")])
+    with np.errstate(all="ignore"):  # D-214: the checks below catch it all
+        powers = rho ** np.arange(1.0, 4.0)
+        terms = np.where(coefficients != 0.0, coefficients * powers, 0.0)
+        z = 1.0 + float(terms.sum())
+        stiffness = 1.0 + float((np.arange(2.0, 5.0) * terms).sum())
+        if not (z > 0.0 and stiffness > 0.0):
+            raise ValidationError(
+                f"Z = {z} and 1 + 2 B2 rho + 3 B3 rho^2 + 4 B4 rho^3 = {stiffness} "
+                f"must both be positive (rho = {rho}, B = {coefficients.tolist()})"
+            )
+        modulus = rho * t * stiffness
+        kept = np.flatnonzero(terms)
+        fields = [rho * t * z, modulus, 1.0 / modulus, 1.0 / stiffness]
+        truncation = abs(float(terms[kept[-1]])) / z if kept.size else 0.0
+    if not all(np.isfinite(v) and v > 0.0 for v in [*fields, z]) or not (
+        np.isfinite(truncation)
+    ):
         raise ValidationError(
-            f"1 + B2 rho + B3 rho^2 = {z} and 1 + 2 B2 rho + 3 B3 rho^2 = "
-            f"{stiffness} must both be positive (rho = {rho}, B2 = {second}, "
-            f"B3 = {third})"
+            f"rho = {rho}, T = {t}, B = {coefficients.tolist()} give a state that "
+            f"is not finite and positive: P, K, kappa_T, S(0) = {fields}"
         )
-    modulus = rho * t * stiffness
-    return VirialState(
-        pressure=rho * t * z,
-        bulk_modulus=modulus,
-        kappa_t=1.0 / modulus,
-        s0=1.0 / stiffness,
-        truncation=abs(third) * rho**2 / z,
-    )
+    pressure, bulk, kappa_t, s0 = (float(v) for v in fields)
+    return VirialState(pressure, bulk, kappa_t, s0, float(truncation))
+
+
+def lammps_pressure(
+    density: float,
+    temperature: float,
+    b2: float,
+    b3: float = 0.0,
+    b4: float = 0.0,
+    *,
+    atoms: int,
+) -> float:
+    """Return the pressure LAMMPS logs for N atoms at the virial state.
+
+    ``conventions.VIRIAL_CHECK_PRESSURE``: LAMMPS counts the kinetic energy
+    of 3N - 3 degrees of freedom (the centre of mass at rest), so the ideal
+    part of its pressure is (N - 1) T / V: the virial P less rho T / N.
+
+    Parameters
+    ----------
+    density, temperature, b2, b3, b4 : float
+        As in :func:`virial_state`; ``temperature`` is the logged one.
+    atoms : int
+        N, at least 2.
+
+    Returns
+    -------
+    float
+        P - rho T / N, epsilon / sigma^3.
+
+    Raises
+    ------
+    ValidationError
+        If ``atoms`` is not an integer of at least 2, or :func:`virial_state`
+        refuses the other arguments.
+
+    Examples
+    --------
+    The ideal gas of 1000 atoms at rho = 0.05, T = 1: (N - 1) T / V.
+
+    >>> from polyequil.isothermal_compressibility.virial import lammps_pressure
+    >>> round(lammps_pressure(0.05, 1.0, 0.0, atoms=1000), 12)
+    0.04995
+    """
+    if isinstance(atoms, bool) or not isinstance(atoms, int | np.integer):
+        raise ValidationError(f"atoms must be an integer of at least 2, got {atoms!r}")
+    if atoms < 2:
+        raise ValidationError(f"atoms must be an integer of at least 2, got {atoms!r}")
+    state = virial_state(density, temperature, b2, b3, b4)
+    return state.pressure - float(density) * float(temperature) / int(atoms)
 
 
 # ============================================================
@@ -424,11 +507,19 @@ def _legendre(nodes: object) -> tuple[FloatArray, FloatArray]:
 
 
 def _mayer_values(mayer: Mayer, r: FloatArray) -> FloatArray:
-    """Return mayer(r); raise unless finite real values of r's shape."""
-    values = _real(mayer(r), "the values of mayer")
-    if values.shape != r.shape or not np.all(np.isfinite(values)):
+    """Return mayer(r); raise unless finite real values of r's shape.
+
+    ``mayer`` gets a read-only view, so a callable that writes into its
+    argument fails loudly instead of corrupting the nodes.
+    """
+    view = r.view()
+    view.flags.writeable = False
+    values = _real(mayer(view), "the values of mayer")
+    if values.shape != r.shape:
         raise ValidationError(
-            f"mayer must return finite values of shape {r.shape}, got shape "
-            f"{values.shape}"
+            f"mayer must return values of shape {r.shape}, got {values.shape}"
         )
+    if not np.all(np.isfinite(values)):
+        bad = values[~np.isfinite(values)][:3].tolist()
+        raise ValidationError(f"mayer must return finite values, got {bad}")
     return values
