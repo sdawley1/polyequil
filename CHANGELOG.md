@@ -13,11 +13,12 @@ version and date.
 - Logging: three library modules log through `logging.getLogger(__name__)`
   (`polyequil.ensemble` at DEBUG: the tasks of an evaluation and each
   reduced slice; `polyequil.reference` and `polyequil.io.lammps` at INFO:
-  the set found or downloaded, the frames converted). The package logger has a `NullHandler`, and the library never
-  configures logging or prints. Every console command takes `-v`/`--verbose`
-  (repeatable: INFO, then DEBUG, to stderr). `docs/dev/debugging.md` lists the
-  loggers and the debugging workflow (`pytest --pdb`, `--log-cli-level`,
-  `caplog`) (WP11, #PR).
+  the set found or downloaded, the frames converted). The package logger
+  has a `NullHandler`, and the library never configures logging or prints.
+  Every console command takes `-v`/`--verbose` (repeatable: INFO, then
+  DEBUG, to stderr). `docs/dev/debugging.md` lists the loggers and the
+  debugging workflow (`pytest --pdb`, `--log-cli-level`, `caplog`)
+  (WP11, #PR).
 - `polyequil-kappa-t` reports a glassy $\kappa_T$ beside the late-window one,
   from the same fit over an early window [T0, T1) of the same logs
   (`--glassy-window`, default 10 to 50 τ, a pilot default), and tests for a

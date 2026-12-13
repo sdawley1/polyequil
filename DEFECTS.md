@@ -12,7 +12,7 @@ The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220�
 
 The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; its review needed D-230 to D-232. D-227 to D-232 were all used.
 
-D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290.
+D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-291.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1923,3 +1923,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** style only; no behaviour or number is affected.
 - **Regression test:** none yet (a repository-wide function-length test would catch it).
 - **Fix:** not attempted here (outside this package's scope): split the g(r) part of `analyse` into a helper.
+
+## D-291 — the brute-force reference of `frame_paired_sd` cancels at times much shorter than tau
+- **Found:** 2026-12-13, while working on WP11 (logging): the full suite failed on a Hypothesis example in a module this package does not touch
+- **Status:** open
+- **Where:** tests/test_power_analysis_estimate.py (`brute_force_grid`, used by `test_frame_sums_match_the_double_loop_on_any_grid`)
+- **Symptom:** the reference computes sigma_d as `sqrt(2 (var - cov))`, with `var` and `cov` both near sd^2. When every frame time is much shorter than tau, the difference loses about seven digits, so the reference misses the `rel=1e-7` tolerance while the library is right.
+- **Repro:** `frame_paired_sd(1.0, 552.0, np.array([1.1920929e-07]))` returns 2.93910774164e-05. The exact value, `sqrt(-2 expm1(-2 t / tau))`, is 2.93910774657e-05 (relative error 1.7e-9). `brute_force_grid` gives 2.93910739098e-05 (relative error 1.2e-7).
+- **Impact:** a test flake on Hypothesis draws with t much shorter than tau; `frame_paired_sd` itself is accurate (its O(n) sum avoids the cancellation, D-170). No number in the package is affected.
+- **Regression test:** none yet.
+- **Fix:** not attempted here (outside this package's scope). Compute the reference without the subtraction, e.g. with `expm1` in a direct double sum of the paired covariance, or in exact arithmetic (`fractions`/`mpmath`), and pin the repro with `@example`.
