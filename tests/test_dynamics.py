@@ -692,31 +692,69 @@ def test_regression_D233_lags_closer_than_the_tolerance_are_refused(start, dt):
     assert result.auxiliary["origin_counts"].tolist() == [3, 1, 1, 1]
 
 
+@pytest.mark.parametrize(
+    ("t0", "dt"), [(5e3, 0.005), (2e4, 0.005), (2e4, 0.01), (1e5, 0.005)]
+)
+def test_regression_D236_windows_shifted_to_their_start_are_counted(t0, dt):
+    """D-236: the D-233 rule refused a uniform window whose times were moved to
+    start at 0 in floating point (rounding of t0 left between "same lag" and
+    "two lags"); main counted it correctly."""
+    times = t0 + np.arange(201) * dt
+    x = np.cumsum(np.random.default_rng(13).normal(size=(201, 2, 3)), axis=0)
+    window = window_from_unwrapped(x, linear_chains([2]), BOX, times - times[0])
+    result = msd(window, lags=[0.0, dt, 2 * dt, 10 * dt])
+    assert result.auxiliary["origin_counts"].tolist() == [201, 200, 199, 191]
+
+
+def test_regression_D236_times_rounded_beyond_the_tolerance_are_named():
+    """D-236: the D-233 repro moved to start at 0 (the advice of the old
+    message) carries the rounding of t = 1e7, above the tolerance at 0.11:
+    refused, with advice that works."""
+    times = 9999999.0 + np.array([0.0, 5.0, 11.0]) * 0.01
+    x = np.cumsum(np.random.default_rng(12).normal(size=(3, 2, 3)), axis=0)
+    window = window_from_unwrapped(x, linear_chains([2]), BOX, times - times[0])
+    with pytest.raises(ValidationError, match=r"\(step - step0\) \* dt"):
+        msd(window, lags=[0.0, 0.05, 0.06, 0.11])
+
+
+def _tolerance_matching_is_exact(grid, times, lags_in_steps, dt):
+    """The oracle of the lag rule, from its definition alone: every lag k dt
+    must pick, within LAG_RELATIVE_TOLERANCE x the largest |t|, exactly the
+    pairs of frames k steps apart."""
+    tolerance = LAG_RELATIVE_TOLERANCE * max(abs(float(t)) for t in times)
+    for k in lags_in_steps:
+        for a in range(len(grid)):
+            for b in range(a, len(grid)):
+                near = abs(float(times[b] - times[a]) - k * dt) <= tolerance
+                if near != (grid[b] - grid[a] == k):
+                    return False
+    return True
+
+
 @given(
     st.floats(0.0, 1e9),
     st.sampled_from([0.005, 0.01, 1.0, 100.0]),
     st.sets(st.integers(1, 30), min_size=1, max_size=5),
+    st.booleans(),
 )
-@example(1e7, 0.005, {1, 2})
-@example(9999999.0, 0.01, {11, 5})  # D-233
-@example(5e6, 0.005, {11, 5})  # D-233
-def test_lags_match_exactly_the_pairs_of_frames_that_far_apart(start, dt, steps):
-    """Either the grid is refused, or every lag counts exactly its step pairs."""
+@example(1e7, 0.005, {1, 2}, False)
+@example(9999999.0, 0.01, {11, 5}, False)  # D-233
+@example(5e6, 0.005, {11, 5}, False)  # D-233
+@example(2e4, 0.005, {1, 2, 3}, True)  # D-236: shifted to start at 0
+@example(9999999.0, 0.01, {11, 5}, True)  # D-236: rounding beyond tolerance
+def test_lags_match_exactly_the_pairs_of_frames_that_far_apart(start, dt, steps, shift):
+    """Either the lags are refused, or every lag counts exactly its step pairs;
+    refused exactly when tolerance matching cannot tell the lags apart."""
     grid = [0, *sorted(steps)]
     times = start + np.array(grid, dtype=np.float64) * dt
+    if shift:
+        times = times - times[0]
     x = np.cumsum(np.random.default_rng(12).normal(size=(len(grid), 2, 3)), axis=0)
     window = window_from_unwrapped(x, linear_chains([2]), BOX, times)
     differences = sorted({b - a for a in grid for b in grid if b >= a})
     lags = [k * dt for k in differences]
-    # the documented refusal (D-156, D-233): two time differences of pairs of
-    # frames that differ by more than rounding (a thousandth of the tolerance)
-    # but by no more than twice the tolerance; the frame spacing is the gap
-    # between 0 and the shortest one
-    tolerance = LAG_RELATIVE_TOLERANCE * times[-1]
-    apart = sorted(float(b - a) for a in times for b in times if b >= a)
-    gaps = [g for g in np.diff(apart) if g > 1e-3 * tolerance]
-    if gaps and 2 * tolerance >= min(gaps):
-        with pytest.raises(ValidationError, match="spacing"):
+    if not _tolerance_matching_is_exact(grid, times, differences, dt):
+        with pytest.raises(ValidationError):
             msd(window, lags=lags)
         return
     result = msd(window, lags=lags)

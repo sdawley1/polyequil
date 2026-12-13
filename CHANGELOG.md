@@ -702,10 +702,12 @@ version and date.
   `pair_correlation`) is dropped and named in the new
   `auxiliary["frame_dependent"]`; entries equal in every frame (shell
   counts, msid pair counts) are kept (WP4, #PR).
-- D-233: `msd` and `end_to_end_autocorrelation` refuse a window whose pair
-  time differences (not only its frame spacings) lie within twice the lag
-  tolerance of each other, instead of counting a pair of one lag at its
-  neighbour (frames 0, 5 and 11 dt apart near t = 1e7) (WP4, #PR).
+- D-233, D-236: `msd` and `end_to_end_autocorrelation` refuse a lag whose
+  tolerance reaches the pairs of another lag, instead of counting a pair of
+  one lag at its neighbour (frames 0, 5 and 11 dt apart near t = 1e7), and
+  name times rounded more coarsely than the tolerance; each lag must select
+  one whole group of pair time differences (`conventions.LAG_SAME_FRACTION`)
+  (WP4, #PR).
 - D-102: the LAMMPS readers (`read_data`, `iter_dump`, `dump_images_source`,
   `read_log`, and `io.atomistic`, which shares them) raise `FormatError`
   naming the file for a position that is not finite, an image flag, atom

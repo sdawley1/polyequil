@@ -36,6 +36,7 @@ from polyequil.conventions import (
     END_TO_END_AUTOCORRELATION,
     IMAGES_FROM_DUMP,
     LAG_RELATIVE_TOLERANCE,
+    LAG_SAME_FRACTION,
     MSD,
     MSD_KINDS,
     UNIT_SYSTEMS,
@@ -50,6 +51,7 @@ from polyequil.trajectory import WindowData
 # ============================================================
 
 FloatArray = NDArray[np.float64]
+IntArray = NDArray[np.int64]
 Pairs = tuple[NDArray[np.int64], NDArray[np.int64]]
 
 # bound on the temporary (pairs, items, 3) array of one chunk, in float64s
@@ -87,11 +89,14 @@ def msd(
         without any motion (D-155), so such windows are refused.
     lags : Sequence[float]
         Distinct lags t >= 0 in the window's time unit (tau), each the time
-        difference of at least one pair of frames of the window (to
-        ``conventions.LAG_RELATIVE_TOLERANCE`` of the largest absolute time,
-        which must be below half the smallest spacing between the time
-        differences of pairs of frames, the frame spacing among them). The output
-        follows their order.
+        difference of at least one pair of frames of the window, to
+        ``conventions.LAG_RELATIVE_TOLERANCE`` of the largest absolute time.
+        Within that tolerance each lag must select exactly the pairs that far
+        apart (time differences within ``conventions.LAG_SAME_FRACTION`` of
+        the smallest frame spacing are one lag): the times must be
+        ``step * dt`` to rounding, so a new origin is built as
+        ``(step - step0) * dt``, not ``times - t0``. The output follows their
+        order.
     kind : {"g1", "g2", "g3"}
         ``"g1"`` monomers (default), ``"g2"`` monomers relative to their
         chain's centre of mass, ``"g3"`` chain centres of mass
@@ -125,11 +130,12 @@ def msd(
     ValidationError
         If ``window`` is not a ``WindowData`` or has no frames, its image
         flags were rebuilt from bonds, its box lengths change between frames,
-        a time or position is not finite, its times do not strictly increase
-        or two time differences of pairs of frames (the frame spacing among
-        them) lie no more than twice the lag tolerance apart, ``lags`` is not
-        a one-dimensional sequence of distinct finite numbers >= 0 each found
-        on the frame grid, two lags select the same pairs of frames, ``kind``
+        a time or position is not finite, its times do not strictly increase,
+        ``lags`` is not a one-dimensional sequence of distinct finite numbers
+        >= 0 each found on the frame grid, the tolerance of a lag reaches the
+        pairs of another lag or only some of the pairs of its own (times
+        rounded more coarsely than the tolerance), two lags select the same
+        pairs of frames, ``kind``
         is not one of ``conventions.MSD_KINDS``, ``subtract_drift`` is not a
         bool, ``kind="g3"`` with one chain and ``subtract_drift=True``,
         ``inner`` is not an int in [1, shortest chain] or is given with
@@ -313,17 +319,13 @@ def _checked_window_and_pairs(window: WindowData, lags: Sequence[float]) -> list
     apart = times[ends] - times[origins]
     order = np.argsort(apart, kind="stable")
     sorted_apart = apart[order]
-    _check_lag_resolution(sorted_apart, times, tolerance)
+    groups = _lag_groups(sorted_apart, times)
     pairs: list[Pairs] = []
     ranges: dict[tuple[int, int], float] = {}
     for lag in checked:
         lo = int(np.searchsorted(sorted_apart, lag - tolerance, side="left"))
         hi = int(np.searchsorted(sorted_apart, lag + tolerance, side="right"))
-        if hi == lo:
-            raise ValidationError(
-                f"lag {lag:g} is not the time difference of any two frames of the "
-                f"window (times {times.tolist()})"
-            )
+        _check_one_whole_group(lag, (lo, hi), groups, sorted_apart, times)
         if (lo, hi) in ranges:
             raise ValidationError(
                 f"lags {ranges[(lo, hi)]!r} and {lag!r} select the same pairs of frames"
@@ -344,30 +346,63 @@ def _checked_times(window: WindowData) -> FloatArray:
     return times
 
 
-def _check_lag_resolution(
-    sorted_apart: FloatArray, times: FloatArray, tolerance: float
-) -> None:
-    """Refuse a grid on which a lag could match pairs of two different lags.
+def _lag_groups(sorted_apart: FloatArray, times: FloatArray) -> IntArray:
+    """Label the sorted pair time differences by lag: one label per group.
 
-    Two time differences of pairs of frames within a thousandth of the
-    tolerance of each other (1e-12 of the largest |t|, thousands of ulp) are
-    the same lag: they differ by rounding of the times only;
-    different lags must lie more than twice the tolerance apart, so that each
-    lag's window of +- tolerance holds one of them. The self pairs (0) make
-    this the frame-spacing rule of D-156; differences of differences can be
-    closer than any spacing on a non-uniform grid (D-233).
+    Differences within ``LAG_SAME_FRACTION`` of the smallest frame spacing of
+    their neighbour are one lag; they differ by rounding of the times only.
     """
-    largest = float(np.max(np.abs(times)))
-    gaps = np.diff(sorted_apart)
-    distinct = gaps[gaps > 1e-3 * tolerance]
-    if distinct.size and not 2.0 * tolerance < float(np.min(distinct)):
+    spacing = float(np.min(np.diff(times))) if times.size > 1 else 0.0
+    new_group = np.diff(sorted_apart) > LAG_SAME_FRACTION * spacing
+    labels: IntArray = np.concatenate(([0], np.cumsum(new_group))).astype(np.int64)
+    return labels
+
+
+def _check_one_whole_group(
+    lag: float,
+    selected: tuple[int, int],
+    groups: IntArray,
+    sorted_apart: FloatArray,
+    times: FloatArray,
+) -> None:
+    """Refuse a lag whose +- tolerance selects more or less than one lag group.
+
+    None: not a time difference of the window, unless one lies within the
+    rounding band, then the times are rounded more coarsely than the tolerance
+    (as are part of one group), as when large times are moved to a new origin
+    in floating point (D-236). Two groups: the tolerance reaches the pairs of
+    another lag (D-156, D-233).
+    """
+    lo, hi = selected
+    tolerance = LAG_RELATIVE_TOLERANCE * float(np.max(np.abs(times)))
+    rounding = (
+        f"lag {lag:g}: the time differences of the pairs of frames that far "
+        f"apart are spread more widely than the lag tolerance {tolerance:g} "
+        "(LAG_RELATIVE_TOLERANCE x the largest |t|): the times are rounded more "
+        "coarsely than that, as after moving large times to a new origin in "
+        "floating point; build them as (step - step0) * dt"
+    )
+    if hi == lo:
+        spacing = float(np.min(np.diff(times))) if times.size > 1 else 0.0
+        if np.min(np.abs(sorted_apart - lag)) <= LAG_SAME_FRACTION * spacing:
+            raise ValidationError(rounding)
         raise ValidationError(
-            f"the lag tolerance {tolerance:g} (LAG_RELATIVE_TOLERANCE x the largest "
-            f"|t|, {largest:g}) is not below half the smallest spacing "
-            f"{float(np.min(distinct)):g} between the time differences of pairs "
-            "of frames (the frame spacing among them): shift the window's time "
-            "origin closer to its frames"
+            f"lag {lag:g} is not the time difference of any two frames of the "
+            f"window (times {times.tolist()})"
         )
+    first, last = int(groups[lo]), int(groups[hi - 1])
+    if first != last:
+        raise ValidationError(
+            f"lag {lag:g}: the lag tolerance {tolerance:g} (LAG_RELATIVE_TOLERANCE "
+            "x the largest |t|) reaches pairs of frames "
+            f"{float(sorted_apart[lo]):g} and {float(sorted_apart[hi - 1]):g} "
+            "apart, two lags it cannot separate (their spacing is too small "
+            "against the tolerance): give the window times nearer 0, built "
+            "exactly as (step - step0) * dt"
+        )
+    whole = np.flatnonzero(groups == first)
+    if lo != int(whole[0]) or hi != int(whole[-1]) + 1:
+        raise ValidationError(rounding)
 
 
 def _check_finite_positions(window: WindowData) -> None:
