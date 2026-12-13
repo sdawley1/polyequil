@@ -1,42 +1,54 @@
 """
-The umbrella command ``polyequil``: what a trajectory holds, and is it equilibrated.
+The command ``polyequil``: what a trajectory holds, and its equilibration diagnostics.
 
 The other commands (``polyequil-kg``, ``polyequil-kappa-t``, ...) run or read
 LAMMPS run sets. This one works on trajectories alone::
 
     polyequil --version
     polyequil [-v] COMMAND ...      (-v: INFO log on stderr, -vv: DEBUG)
-    polyequil info FILE.h5 [FILE.h5 ...] [--json]
+    polyequil info FILE.h5 [FILE.h5 ...] [--json [OUT]]
     polyequil convert DATA DUMP OUT.h5 [--log LOG] [--dt DT] [--overwrite]
     polyequil diagnose FILE.h5|DIR [...] [--window T0 T1] [--k-fit K]
-                       [--kappa-t VALUE ERROR] [--chi VALUE ERROR] [--json OUT]
+                       [--kappa-t VALUE ERROR] [--chi VALUE ERROR] [--json [OUT]]
 
-``python -m polyequil`` is the same command.
+``python -m polyequil`` is the same command. ``--json`` alone prints strict
+JSON to stdout; ``--json OUT`` writes it to OUT. A bad option or an input
+that cannot be read exits 2 with the usage; a failure after that (in the
+evaluation, the conversion or a write) exits 1 with ``polyequil COMMAND:
+message``.
 
 ``diagnose`` reads every file (a directory stands for its ``*.h5`` files) as
 one independent replica and reports, per time window, the window mean of
-each diagnostic, averaged across replicas with its standard error. It runs
-nothing of its own: every value comes from
-:class:`~polyequil.ensemble.TrajectoryEnsemble` with an existing observable
-and, for the indices, :func:`~polyequil.indices.density_index` and
-:func:`~polyequil.indices.orientational_index`. The default set is small and
-cheap, one pass over the window's frames each:
+each diagnostic, averaged across replicas with its standard error and its
+M - 1 degrees of freedom. It runs nothing of its own: every value comes
+from :class:`~polyequil.ensemble.TrajectoryEnsemble` with an existing
+observable and, for the indices, :func:`~polyequil.indices.density_index`
+and :func:`~polyequil.indices.orientational_index`. The default set is small
+and cheap, one pass over the window's frames each (so the frames are read
+once per diagnostic):
 
 - ``R_g^2`` (:func:`~polyequil.observables.chain.radius_of_gyration`);
 - ``<R^2(n)>`` at ``n = N - 1`` for the shortest chain, the end-to-end MSID
   (:func:`~polyequil.observables.chain.msid`), the slowest chain diagnostic;
 - the number density (:func:`~polyequil.observables.number_density.density`);
-- ``S_Q(0)``, the k = 0 orientational structure factor
+- ``S_Q(0)``, the direct k = 0 orientational structure factor
   (:func:`~polyequil.observables.structure.orientational_structure_factor`
   with ``k_max = 0``), uncentred: for an aligned melt use
   :func:`~polyequil.indices.centred_orientational_fluctuation`;
-- ``S0``, the small-k limit of S(k)
+- ``S0``, the small-k limit of S(k), ``S0 + a k^2`` fitted up to ``k_fit``
   (:func:`~polyequil.observables.extrapolation.small_k_limit`), only with
   ``--k-fit``, because the fit range depends on the box and has no safe
-  default;
+  default (the pre-check of ``k_fit`` uses the box of the first frame of
+  the first replica);
 - ``X_rho`` and ``X_Q``, only with the response measured elsewhere
   (``--kappa-t`` from ``polyequil-kappa-t``, ``--chi`` from
-  ``polyequil-chi``), at least two replicas, and a temperature.
+  ``polyequil-chi``, measured with the same ``--segment-bonds``), at least
+  two replicas, and a temperature.
+
+An index of zero is necessary for equilibrium, not sufficient: a value
+within its error means no violation above that resolution at M replicas.
+Below 8 replicas each standard error has few degrees of freedom and is
+itself uncertain, so the output says to read it as a t interval.
 
 g(r), S(k) curves, bond angles and the dynamics are left out: they are
 curves, not numbers, or need choices (bins, lags) a default cannot make.
@@ -56,14 +68,17 @@ Andrea Aude
 # ----- standard library -----
 import argparse
 import json
+import logging
 import math
-from collections.abc import Sequence
+import sys
+from collections.abc import Callable, Sequence
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any
 
 # ----- third party -----
 import numpy as np
+from scipy.stats import t as student_t
 
 # ----- local -----
 from polyequil import __version__
@@ -90,35 +105,57 @@ from polyequil.trajectory import Trajectory
 # CONSTANTS
 # ============================================================
 
+_LOG = logging.getLogger(__name__)
 PROG = "polyequil"
 OK = "ok"
-SKIP_S0 = "skipped: pass --k-fit K (the largest k of the S0 fit)"
+SMALL_M = 8  # below this many replicas the output warns about the error bars
+SKIP_S0 = (
+    "skipped: pass --k-fit K (largest k of the S0 fit; two k shells at "
+    "least, more give a steadier fit)"
+)
 ONE_REPLICA = (
     "one replica: no standard error (the frames of one trajectory are "
     "correlated, so they are not independent samples; give two or more)"
 )
+NECESSARY = (
+    "X = 0 is necessary for equilibrium, not sufficient; a value within its "
+    "error means no violation above that resolution at M = {m} replicas."
+)
+X_Q_ESTIMATOR = (
+    "X_Q uses the direct, uncentred S_Q(0) at k = 0; for an aligned melt use "
+    "polyequil.indices.centred_orientational_fluctuation."
+)
+ONE_WINDOW = "one window: give two --window (early and late) to see a drift"
 DIAGNOSE_HELP = """\
 Each file is one independent replica (a directory stands for its *.h5
 files). Per time window: the window mean of R_g^2, the end-to-end MSID
 <R^2(N-1)>, the density and S_Q(0), averaged across replicas with their
-standard errors; S0 with --k-fit; the indices X_rho and X_Q with the
-response measured elsewhere (--kappa-t, --chi). One file gives values
-without error bars: its frames are correlated, not independent samples."""
+standard errors and M - 1 degrees of freedom; S0 with --k-fit; the indices
+X_rho and X_Q with the response measured elsewhere (--kappa-t, --chi). One
+file gives values without error bars: its frames are correlated, not
+independent samples. X = 0 is necessary for equilibrium, not sufficient; a
+value within its error means no violation above that resolution at M
+replicas."""
 DIAGNOSE_EXAMPLES = """\
 examples:
   polyequil diagnose trajectories/ex
   polyequil diagnose rep*.h5 --window 0 500 --window 4000 5000 --k-fit 1.5
-  polyequil diagnose runs/ --k-fit 1.5 --kappa-t 0.0812 0.0021 --json out.json"""
-# name -> (table label, unit as a power of the length unit, value component)
-DIAGNOSTICS: dict[str, tuple[str, int, tuple[int, ...]]] = {
-    "rg2": ("R_g^2", 2, ()),
-    "msid_end": ("<R^2(n)>", 2, (0,)),
-    "density": ("rho", -3, ()),
-    "s_q0": ("S_Q(0)", 0, (0,)),
-    "s0": ("S0", 0, (0,)),
-    "x_rho": ("X_rho", 0, ()),
-    "x_q": ("X_Q", 0, ()),
+  polyequil diagnose runs/ --k-fit 1.5 --kappa-t VALUE ERROR --json out.json"""
+WINDOW_MEAN = "window mean per replica"
+S0_FIT = "S0 + a k^2 fit up to k_fit"
+DIRECT_SQ = "direct k = 0, uncentred"
+# name -> (table label, unit as a power of the length unit, value component,
+# estimator)
+DIAGNOSTICS: dict[str, tuple[str, int, tuple[int, ...], str]] = {
+    "rg2": ("R_g^2", 2, (), WINDOW_MEAN),
+    "msid_end": ("<R^2(n)>", 2, (0,), WINDOW_MEAN),
+    "density": ("rho", -3, (), WINDOW_MEAN),
+    "s_q0": ("S_Q(0)", 0, (0,), DIRECT_SQ),
+    "s0": ("S0", 0, (0,), S0_FIT),
+    "x_rho": ("X_rho", 0, (), S0_FIT),
+    "x_q": ("X_Q", 0, (), DIRECT_SQ),
 }
+Task = Callable[[], None]
 
 # ============================================================
 # PUBLIC API
@@ -133,15 +170,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     if a.command is None:
         ap.error("choose a command: info, convert or diagnose")
     sub = a.parser
-    try:
-        if a.command == "info":
-            _info(a)
-        elif a.command == "convert":
-            _convert(a)
-        else:
-            _diagnose(sub, a)
+    prepare = {"info": _info, "convert": _convert, "diagnose": _diagnose}
+    try:  # options and inputs: a usage error, exit 2
+        task = prepare[a.command](sub, a)
     except (PolyequilError, OSError) as exc:
         sub.error(str(exc))
+    try:  # the work itself: exit 1, as the other commands do
+        task()
+    except (PolyequilError, OSError) as exc:
+        print(f"{sub.prog}: {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
 
 
 # ============================================================
@@ -156,18 +194,18 @@ def _parser() -> argparse.ArgumentParser:
         for e in entry_points(group="console_scripts")
         if e.value.startswith("polyequil.") and e.name != PROG
     )
+    epilog = "commands that run or read LAMMPS run sets (each has --help):\n  "
     ap = argparse.ArgumentParser(
         prog=PROG,
         description="Equilibration diagnostics for simulated polymer melts.",
-        epilog="commands that run or read LAMMPS run sets (each has --help):\n  "
-        + "\n  ".join(others),
+        epilog=epilog + "\n  ".join(others) if others else None,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--version", action="version", version=f"{PROG} {__version__}")
     commands = ap.add_subparsers(dest="command", metavar="COMMAND")
     info = commands.add_parser("info", help="summarise trajectory files")
     info.add_argument("files", nargs="+", type=Path, metavar="FILE")
-    info.add_argument("--json", action="store_true", help="print JSON instead")
+    _json_argument(info)
     convert = commands.add_parser(
         "convert", help="convert a LAMMPS data file and dump to HDF5"
     )
@@ -193,6 +231,14 @@ def _parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _json_argument(ap: argparse.ArgumentParser) -> None:
+    """Add ``--json [OUT]``, the same in every subcommand."""
+    ap.add_argument(
+        "--json", nargs="?", const="-", metavar="OUT",
+        help="strict JSON instead of text: to stdout, or written to OUT",
+    )  # fmt: skip
+
+
 def _diagnose_arguments(ap: argparse.ArgumentParser) -> None:
     """Add the arguments of ``polyequil diagnose``."""
     ap.add_argument(
@@ -206,7 +252,9 @@ def _diagnose_arguments(ap: argparse.ArgumentParser) -> None:
     )  # fmt: skip
     ap.add_argument(
         "--k-fit", type=float, metavar="K",
-        help="largest k of the S0 fit, 1/length; it must reach two k shells",
+        help="largest k of the S0 fit, 1/length; two k shells at least, more "
+        "give a steadier fit (trajectories/ex: 1.5; see "
+        "observables.extrapolation.small_k_sensitivity)",
     )  # fmt: skip
     ap.add_argument(
         "--segment-bonds", type=int, default=1, metavar="N",
@@ -218,7 +266,8 @@ def _diagnose_arguments(ap: argparse.ArgumentParser) -> None:
     )  # fmt: skip
     ap.add_argument(
         "--chi", nargs=2, type=float, metavar=("VALUE", "ERROR"),
-        help="chi with its standard error (polyequil-chi), for X_Q",
+        help="chi with its standard error (polyequil-chi), for X_Q; measured "
+        "with the same --segment-bonds",
     )  # fmt: skip
     ap.add_argument(
         "--temperature", type=float,
@@ -226,12 +275,27 @@ def _diagnose_arguments(ap: argparse.ArgumentParser) -> None:
     )  # fmt: skip
     ap.add_argument(
         "--jobs", type=int, default=1,
-        help="worker processes (default 1); results are identical",
+        help="worker processes (default 1); results are identical. Starting "
+        "workers takes about a second, so this helps on large inputs only",
     )  # fmt: skip
-    ap.add_argument(
-        "--json", type=Path, metavar="OUT",
-        help="write the result as strict JSON to OUT ('-' for stdout)",
-    )  # fmt: skip
+    _json_argument(ap)
+
+
+def _write(data: dict[str, Any], out: str) -> None:
+    """Print strict JSON to stdout (``out == "-"``) or write it to ``out``."""
+    if out == "-":
+        print(json.dumps(data, indent=2, allow_nan=False), flush=True)
+    else:
+        write_json(Path(out), data, strict=True)
+
+
+def _check_output(out: str | None) -> None:
+    """Refuse a ``--json OUT`` whose directory does not exist."""
+    if out is None or out == "-":
+        return
+    parent = Path(out).parent
+    if not parent.is_dir():
+        raise ValidationError(f"--json {out}: the directory {parent} does not exist")
 
 
 # ============================================================
@@ -239,12 +303,19 @@ def _diagnose_arguments(ap: argparse.ArgumentParser) -> None:
 # ============================================================
 
 
-def _info(a: argparse.Namespace) -> None:
-    """Print a summary of every file, as text or JSON."""
+def _info(ap: argparse.ArgumentParser, a: argparse.Namespace) -> Task:
+    """Read every file's summary; return the task that prints it."""
+    del ap  # info has no option to check against the files
     records = [_info_record(path) for path in a.files]
-    if a.json:
-        print(json.dumps(records, indent=2, allow_nan=False), flush=True)
-        return
+    _check_output(a.json)
+    if a.json is not None:
+        record = {"command": f"{PROG} info", "version": __version__}
+        return lambda: _write({**record, "files": records}, a.json)
+    return lambda: _print_info(records)
+
+
+def _print_info(records: Sequence[dict[str, Any]]) -> None:
+    """Print each file's summary as text."""
     for record in records:
         length, time = UNIT_SYSTEMS[record["units"]]
         first, last = record["times"]
@@ -269,7 +340,14 @@ def _info(a: argparse.Namespace) -> None:
 
 def _info_record(path: Path) -> dict[str, Any]:
     """Return what ``polyequil info`` reports about one file."""
-    trajectory = Trajectory(path)
+    if path.is_dir():
+        raise ValidationError(f"{path} is a directory; info takes trajectory files")
+    try:
+        trajectory = Trajectory(path)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise ValidationError(f"{path}: not an HDF5 trajectory ({exc})") from None
     header = trajectory.header
     seed = trajectory.attrs.get("root_seed")
     return {
@@ -307,7 +385,21 @@ def _chains_text(chains: dict[str, Any], beads: int) -> str:
     return f"{chains['count']} chains: {', '.join(parts)} beads ({beads} beads)"
 
 
-def _convert(a: argparse.Namespace) -> None:
+def _convert(ap: argparse.ArgumentParser, a: argparse.Namespace) -> Task:
+    """Check the inputs; return the task that converts and reports."""
+    for path in (a.data, a.dump, a.log):
+        if path is not None and not path.is_file():
+            raise ValidationError(f"{path}: no such file")
+    if a.out.exists() and not a.overwrite:
+        raise ValidationError(f"{a.out} exists: pass --overwrite to replace it")
+    if a.dt is None and a.log is None:
+        raise ValidationError("the time per step is unknown: pass --dt or --log")
+    if a.dt is not None and not (math.isfinite(a.dt) and a.dt > 0):
+        ap.error(f"--dt must be positive and finite, got {a.dt}")
+    return lambda: _run_convert(a)
+
+
+def _run_convert(a: argparse.Namespace) -> None:
     """Convert with :func:`~polyequil.io.lammps.convert_lammps`; report the file."""
     out = convert_lammps(
         a.data, a.dump, a.out, log=a.log, dt=a.dt, overwrite=a.overwrite
@@ -326,23 +418,30 @@ def _convert(a: argparse.Namespace) -> None:
 # ============================================================
 
 
-def _diagnose(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
-    """Evaluate the diagnostics; print the table and/or write the JSON."""
+def _diagnose(ap: argparse.ArgumentParser, a: argparse.Namespace) -> Task:
+    """Open the replicas and check the options; return the evaluation task."""
     files = _replica_files(a.paths)
     ensemble = TrajectoryEnsemble(files)
     temperature = _check_diagnose_options(ap, a, ensemble)
     windows = a.window or [_default_window(ensemble)]
-    execution = (
-        None if a.jobs == 1 else ExecutionPolicy("outer", ensemble_workers=a.jobs)
-    )
-    results = _evaluate(ensemble, windows, a, execution)
-    record = _record(files, ensemble, windows, results, a, temperature)
-    if a.json is not None and str(a.json) == "-":
-        print(json.dumps(record, indent=2, allow_nan=False), flush=True)
-        return
-    if a.json is not None:
-        write_json(a.json, record, strict=True)
-    _print_table(record)
+    for t0, t1 in windows:
+        if not (math.isfinite(t0) and math.isfinite(t1) and t0 <= t1):
+            ap.error(f"--window {t0:g} {t1:g} must be finite with T0 <= T1")
+    frames = [[_frame_count(t, w) for t in ensemble.trajectories] for w in windows]
+    _check_output(a.json)
+
+    def task() -> None:
+        execution = (
+            None if a.jobs == 1 else ExecutionPolicy("outer", ensemble_workers=a.jobs)
+        )
+        results = _evaluate(ensemble, windows, a, execution)
+        record = _record(files, ensemble, windows, frames, results, a, temperature)
+        if a.json is not None:
+            _write(record, a.json)
+        if a.json != "-":
+            _print_table(record)
+
+    return task
 
 
 def _replica_files(paths: Sequence[Path]) -> list[Path]:
@@ -361,8 +460,8 @@ def _replica_files(paths: Sequence[Path]) -> list[Path]:
 
 def _check_diagnose_options(
     ap: argparse.ArgumentParser, a: argparse.Namespace, ensemble: TrajectoryEnsemble
-) -> float | None:
-    """Refuse options the files cannot serve; return the temperature (or None)."""
+) -> tuple[float | None, str | None]:
+    """Refuse options the files cannot serve; return the temperature and source."""
     lengths = ensemble.topology.chain_lengths
     if a.jobs < 1:
         ap.error(f"--jobs must be at least 1, got {a.jobs}")
@@ -380,11 +479,17 @@ def _check_diagnose_options(
         ):  # fmt: skip
             flag = "--" + name.replace("_", "-")
             ap.error(f"{flag} needs a positive VALUE and an ERROR >= 0, got {given}")
+    if a.temperature is not None and not (
+        math.isfinite(a.temperature) and a.temperature > 0
+    ):
+        ap.error(f"--temperature must be positive and finite, got {a.temperature}")
     if a.k_fit is not None:
         _check_k_fit(ap, a.k_fit, ensemble)
+    if a.temperature is not None:
+        return float(a.temperature), "--temperature"
     if a.kappa_t is None and a.chi is None:
-        return None if a.temperature is None else float(a.temperature)
-    return _temperature(ap, a.temperature, ensemble)
+        return None, None
+    return _file_temperature(ap, ensemble), "file attribute"
 
 
 def _check_k_fit(
@@ -399,18 +504,15 @@ def _check_k_fit(
         ap.error(
             f"--k-fit {k_fit:g} must reach two k shells of the box: at least "
             f"{math.ceil(second * 1e4) / 1e4:g} (the two smallest k are {first:.6g} "
-            f"and {second:.6g})"
+            f"and {second:.6g}); two shells fit S0 and a with no residual, so "
+            "choose more for a steadier S0"
         )
 
 
-def _temperature(
-    ap: argparse.ArgumentParser, given: float | None, ensemble: TrajectoryEnsemble
+def _file_temperature(
+    ap: argparse.ArgumentParser, ensemble: TrajectoryEnsemble
 ) -> float:
-    """Return the temperature of the indices: given, or the files' common one."""
-    if given is not None:
-        if not (math.isfinite(given) and given > 0):
-            ap.error(f"--temperature must be positive and finite, got {given}")
-        return given
+    """Return the replicas' common ``temperature`` attribute, or refuse."""
     found = {t.attrs.get("temperature") for t in ensemble.trajectories}
     if len(found) != 1 or None in found:
         ap.error(
@@ -420,6 +522,12 @@ def _temperature(
     (value,) = found
     assert value is not None, "checked above"
     return float(value)
+
+
+def _frame_count(trajectory: Trajectory, window: Sequence[float]) -> int:
+    """Return how many frames of one replica lie in the window."""
+    handle = trajectory.window(float(window[0]), float(window[1]))
+    return handle.stop - handle.start
 
 
 def _default_window(ensemble: TrajectoryEnsemble) -> list[float]:
@@ -436,30 +544,37 @@ def _evaluate(
     execution: ExecutionPolicy | None,
 ) -> dict[str, TimeResolvedResult | None]:
     """Evaluate every diagnostic on every window through the ensemble."""
-    run: dict[str, Any] = {
-        "windows": [tuple(w) for w in windows],
-        "execution": execution,
-    }
     n_end = int(np.min(ensemble.topology.chain_lengths)) - 1
-    mean = ensemble.evaluate_windows
-    results: dict[str, TimeResolvedResult | None] = {
-        "rg2": mean(window_mean, frame_observable=radius_of_gyration, **run),
-        "msid_end": mean(
-            window_mean, frame_observable=msid, separations=[n_end], **run
-        ),
-        "density": mean(window_mean, frame_observable=density, **run),
-        "s_q0": mean(
+    plan: dict[str, tuple[Callable[..., Any], dict[str, Any]] | None] = {
+        "rg2": (window_mean, {"frame_observable": radius_of_gyration}),
+        "msid_end": (window_mean, {"frame_observable": msid, "separations": [n_end]}),
+        "density": (window_mean, {"frame_observable": density}),
+        "s_q0": (
             window_mean,
-            frame_observable=orientational_structure_factor,
-            k_max=0.0,
-            segment_bonds=a.segment_bonds,
-            **run,
+            {
+                "frame_observable": orientational_structure_factor,
+                "k_max": 0.0,
+                "segment_bonds": a.segment_bonds,
+            },
         ),
-        "s0": None,
+        "s0": None
+        if a.k_fit is None
+        else (small_k_limit, {"frame_observable": structure_factor, "k_fit": a.k_fit}),
     }
-    if a.k_fit is not None:
-        results["s0"] = mean(
-            small_k_limit, frame_observable=structure_factor, k_fit=a.k_fit, **run
+    results: dict[str, TimeResolvedResult | None] = {}
+    for name, step in plan.items():
+        if step is None:
+            results[name] = None
+            continue
+        _LOG.info(
+            "%s on %d window(s) of %d replica(s)", name, len(windows), len(ensemble)
+        )
+        observable, parameters = step
+        results[name] = ensemble.evaluate_windows(
+            observable,
+            windows=[(float(w[0]), float(w[1])) for w in windows],
+            execution=execution,
+            **parameters,
         )
     return results
 
@@ -468,32 +583,33 @@ def _record(
     files: Sequence[Path],
     ensemble: TrajectoryEnsemble,
     windows: Sequence[Sequence[float]],
+    frames: Sequence[Sequence[int]],
     results: dict[str, TimeResolvedResult | None],
     a: argparse.Namespace,
-    temperature: float | None,
+    temperature: tuple[float | None, str | None],
 ) -> dict[str, Any]:
     """Return the JSON record of ``polyequil diagnose``."""
     units = ensemble.trajectories[0].header.units
     n_end = int(np.min(ensemble.topology.chain_lengths)) - 1
+    m = len(ensemble)
     blocks = []
     for w, window in enumerate(windows):
-        entries = _entries(results, w, units)
+        entries = _entries(results, w, units, m)
         entries["msid_end"]["label"] = f"<R^2({n_end})>"
-        entries.update(_indices(entries, a, temperature, len(ensemble), units))
-        frames = [_frame_count(t, window) for t in ensemble.trajectories]
+        entries.update(_indices(entries, a, temperature[0], m, units))
         blocks.append(
-            {"window": [float(x) for x in window], "frames": frames,
+            {"window": [float(x) for x in window], "frames": list(frames[w]),
              "diagnostics": entries}
         )  # fmt: skip
-    notes = [ONE_REPLICA] if len(ensemble) == 1 else []
     return {
         "command": f"{PROG} diagnose",
         "version": __version__,
         "files": [str(f) for f in files],
-        "replica_count": len(ensemble),
+        "replica_count": m,
         "units": units,
         "chains": _chains(ensemble.topology),
-        "temperature": temperature,
+        "temperature": temperature[0],
+        "temperature_source": temperature[1],
         "options": {
             "k_fit": a.k_fit,
             "segment_bonds": a.segment_bonds,
@@ -501,26 +617,43 @@ def _record(
             "chi": a.chi,
         },
         "windows": blocks,
-        "notes": notes,
+        "notes": _notes(blocks, m),
     }
 
 
-def _frame_count(trajectory: Trajectory, window: Sequence[float]) -> int:
-    """Return how many frames of one replica lie in the window."""
-    handle = trajectory.window(float(window[0]), float(window[1]))
-    return handle.stop - handle.start
+def _notes(blocks: Sequence[dict[str, Any]], m: int) -> list[str]:
+    """Return what the reader must know to read the numbers."""
+    notes = []
+    if m == 1:
+        notes.append(ONE_REPLICA)
+    elif m < SMALL_M:
+        factor = float(student_t.ppf(0.975, m - 1))
+        spread = 100.0 / math.sqrt(2.0 * (m - 1))
+        notes.append(
+            f"M = {m} replicas: each standard error has {m - 1} degree(s) of "
+            f"freedom and is itself uncertain by about {spread:.0f} %; read +/- "
+            f"as a t interval (95 %: {factor:.3g} standard errors), not a normal one."
+        )
+    if len(blocks) == 1:
+        notes.append(ONE_WINDOW)
+    shown = {
+        n for b in blocks for n, e in b["diagnostics"].items() if e["value"] is not None
+    }
+    if shown & {"x_rho", "x_q"}:
+        notes.append(NECESSARY.format(m=m))
+    if "x_q" in shown:
+        notes.append(X_Q_ESTIMATOR)
+    return notes
 
 
 def _entries(
-    results: dict[str, TimeResolvedResult | None],
-    w: int,
-    units: str,
+    results: dict[str, TimeResolvedResult | None], w: int, units: str, m: int
 ) -> dict[str, dict[str, Any]]:
     """Return the entry of every evaluated diagnostic at window ``w``."""
     entries: dict[str, dict[str, Any]] = {}
     for name, result in results.items():
         if result is None:
-            entries[name] = _entry(name, units, None, None, SKIP_S0)
+            entries[name] = _entry(name, units, None, None, m, SKIP_S0)
             continue
         component = (w, *DIAGNOSTICS[name][2])
         error = result.standard_error
@@ -529,6 +662,7 @@ def _entries(
             units,
             float(result.mean[component]),
             None if error is None else float(error[component]),
+            m,
         )
     return entries
 
@@ -537,7 +671,7 @@ def _indices(
     entries: dict[str, dict[str, Any]],
     a: argparse.Namespace,
     temperature: float | None,
-    replicas: int,
+    m: int,
     units: str,
 ) -> dict[str, dict[str, Any]]:
     """Return the X_rho and X_Q entries, or why each was skipped."""
@@ -547,25 +681,28 @@ def _indices(
         ("x_q", a.chi, "s_q0", "--chi VALUE ERROR (polyequil-chi)"),
     ):
         fluctuation = entries[source]
+        skip = None
         if given is None:
-            out[name] = _entry(name, units, None, None, f"skipped: pass {flag}")
+            skip = f"skipped: pass {flag}"
         elif fluctuation["value"] is None:
-            out[name] = _entry(name, units, None, None, f"skipped: {SKIP_S0[9:]}")
-        elif replicas < 2:
-            out[name] = _entry(name, units, None, None, f"skipped: {ONE_REPLICA}")
-        else:
-            assert temperature is not None, "checked with the options"
-            est = Estimate(fluctuation["value"], fluctuation["standard_error"])
-            response = Estimate(given[0], given[1])
-            index = (
-                density_index(
-                    est, density=entries["density"]["value"],
-                    temperature=temperature, kappa_t=response,
-                )
-                if name == "x_rho"
-                else orientational_index(est, temperature=temperature, chi=response)
-            )  # fmt: skip
-            out[name] = _entry(name, units, float(index.value), float(index.error))
+            skip = f"skipped: needs S0; {SKIP_S0[9:]}"
+        elif m < 2:
+            skip = f"skipped: {ONE_REPLICA}"
+        if skip is not None:
+            out[name] = _entry(name, units, None, None, m, skip)
+            continue
+        assert temperature is not None, "checked with the options"
+        est = Estimate(fluctuation["value"], fluctuation["standard_error"])
+        response = Estimate(given[0], given[1])
+        index = (
+            density_index(
+                est, density=entries["density"]["value"],
+                temperature=temperature, kappa_t=response,
+            )
+            if name == "x_rho"
+            else orientational_index(est, temperature=temperature, chi=response)
+        )  # fmt: skip
+        out[name] = _entry(name, units, float(index.value), float(index.error), m)
     return out
 
 
@@ -574,10 +711,11 @@ def _entry(
     units: str,
     value: float | None,
     error: float | None,
+    m: int,
     status: str = OK,
 ) -> dict[str, Any]:
     """Return one diagnostic's entry; a non-finite number becomes null."""
-    label, power, _ = DIAGNOSTICS[name]
+    label, power, _, estimator = DIAGNOSTICS[name]
     length = UNIT_SYSTEMS[units][0]
     unit = "1" if power == 0 else f"{length}^{power}"
     if value is not None and not math.isfinite(value):
@@ -588,7 +726,9 @@ def _entry(
         "label": label,
         "value": value,
         "standard_error": error,
+        "degrees_of_freedom": None if error is None else m - 1,
         "unit": unit,
+        "estimator": estimator,
         "status": status,
     }
 
@@ -603,9 +743,10 @@ def _print_table(record: dict[str, Any]) -> None:
     lines = [
         f"{count} replica{'s' if count != 1 else ''}: {names}",
         f"{_chains_text(chains, beads)}, {record['units']} units",
+        *_inputs_text(record),
         *record["notes"],
     ]
-    row = "{:<12} {:>14} {:>14}  {:<10} {}"
+    row = "{:<12} {:>14} {:>10} {:>4}  {:<10} {}"
     for block in record["windows"]:
         t0, t1 = block["window"]
         frames = sorted(set(block["frames"]))
@@ -613,13 +754,39 @@ def _print_table(record: dict[str, Any]) -> None:
             "",
             f"window [{t0:g}, {t1:g}] {time}, frames per replica: "
             + ", ".join(map(str, frames)),
-            row.format("diagnostic", "value", "std. error", "unit", "").rstrip(),
+            row.format("diagnostic", "value", "std. error", "dof", "unit", "").rstrip(),
         ]
         for entry in block["diagnostics"].values():
-            value, error = entry["value"], entry["standard_error"]
-            shown = "-" if value is None else f"{value:.6g}"
-            spread = "n/a" if error is None else f"{error:.6g}"
+            shown, spread = _shown(entry["value"], entry["standard_error"])
+            dof = entry["degrees_of_freedom"]
             note = "" if entry["status"] == OK else entry["status"]
-            line = row.format(entry["label"], shown, spread, entry["unit"], note)
+            line = row.format(
+                entry["label"], shown, spread, "-" if dof is None else dof,
+                entry["unit"], note,
+            )  # fmt: skip
             lines.append(line.rstrip())
     print("\n".join(lines), flush=True)
+
+
+def _inputs_text(record: dict[str, Any]) -> list[str]:
+    """Return the line naming the temperature and responses used, if any."""
+    parts = []
+    if record["temperature"] is not None:
+        parts.append(f"T = {record['temperature']:g} ({record['temperature_source']})")
+    for name, key in (("kappa_T", "kappa_t"), ("chi", "chi")):
+        given = record["options"][key]
+        if given is not None:
+            parts.append(f"{name} = {given[0]:g} +/- {given[1]:g}")
+    return ["; ".join(parts)] if parts else []
+
+
+def _shown(value: float | None, error: float | None) -> tuple[str, str]:
+    """Return a value and its error as text, the error to 2 significant digits."""
+    if value is None:
+        return "-", "n/a"
+    if error is None:
+        return f"{value:.6g}", "n/a"
+    if error == 0:
+        return f"{value:.6g}", "0"
+    decimals = max(0, 1 - math.floor(math.log10(error)))
+    return f"{value:.{decimals}f}", f"{error:.2g}"

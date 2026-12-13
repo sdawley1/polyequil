@@ -17,8 +17,11 @@ version and date.
   window means of $R_g^2$, the end-to-end MSID, the density and $S_Q(0)$,
   with $S_0$ given `--k-fit` and $X_\rho$, $X_Q$ given `--kappa-t` and
   `--chi`, across replicas through `TrajectoryEnsemble` with standard
-  errors; none with one file; a table, or strict JSON with `--json OUT`).
-  Default window: the later half of the run. `polyequil --help` lists the
+  errors and M - 1 degrees of freedom; none with one file; a table, or
+  strict JSON with `--json [OUT]`). The notes say that a zero index is
+  necessary, not sufficient, that errors below 8 replicas are t intervals,
+  and which S_Q(0) X_Q uses. Default window: the later half of the run. Bad
+  options exit 2, failures after them exit 1. `polyequil --help` lists the
   other commands (WP11, #69).
 - Logging: three library modules log through `logging.getLogger(__name__)`
   (`polyequil.ensemble` at DEBUG: the tasks of an evaluation and each

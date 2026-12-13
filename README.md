@@ -51,7 +51,8 @@ window, $R_g^2$, the end-to-end MSID, the density, $S_Q(0)$ and (with
 `--k-fit`) $S_0$, averaged across replicas with standard errors. Given the
 measured response (`--kappa-t VALUE ERROR`, `--chi VALUE ERROR`) it adds
 $X_\rho$ and $X_Q$; `--json OUT` writes the same as strict JSON. One file
-gives values without error bars, because its frames are not independent.
+gives values without error bars, because its frames are not independent. An index
+of zero is necessary for equilibrium, not sufficient.
 `polyequil --help` lists every command; `python -m polyequil` is the same.
 
 In Python, $R_g^2$ at every time, averaged across replicas:

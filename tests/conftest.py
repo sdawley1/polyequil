@@ -213,6 +213,7 @@ def write_trajectory(
     velocities: bool = True,
     units: str = "lj",
     temperature: float | None = None,
+    first_step: int = 0,
 ) -> Path:
     """Write a small synthetic trajectory and return its path."""
     rng = np.random.default_rng(seed)
@@ -230,7 +231,7 @@ def write_trajectory(
                     topology,
                     box,
                     rng,
-                    step=k * stride,
+                    step=first_step + k * stride,
                     velocities=velocities,
                     units=units,
                 )
