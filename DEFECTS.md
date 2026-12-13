@@ -2,7 +2,7 @@
 
 Entry format and rules: `docs/dev/testing.md` §6. IDs are sequential (D-001, D-002, ...) and never reused; entries are updated, never deleted.
 
-On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs). D-200–D-209 were reserved for the relaxation times and the S0 sensitivity (WP5); unused: D-208–D-209.
+On 2026-12-12 the parallel work packages were given blocks of IDs in advance (D-095 to D-184 in blocks of ten, and D-185 to D-199 for defects found in review), so the log has gaps that are not deleted entries. Reserved and unused: D-103–D-104, D-113–D-114, D-136–D-144, D-151–D-154, D-158–D-164, D-178–D-184 and D-188–D-199; the power-analysis command used all of D-165–D-174, none unused. Unused IDs are not back-filled (test names carry the IDs). D-200–D-209 were reserved for the relaxation times and the S0 sensitivity (WP5); unused: D-208–D-209. D-233–D-239 were reserved for the open-defect fixes in core, io, docs and execution (WP4, E1).
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1003,13 +1003,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-098 — chain_statistics returns a NaN bond cosine for a zero-length bond
 - **Found:** 2026-12-12, while fixing D-071 (WP4 open defects, P1); not fixed there
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `bonds / np.linalg.norm(bonds, ...)`)
 - **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and `"mean_bond_cosine": nan`, with no error naming the bond (AGENTS.md rule 5). The docstring does not say NaN can be returned.
 - **Repro:** `chain_statistics(np.array([[[0, 0, 0], [0, 0, 0], [0, 0, 1.0]]]))` returns `mean_bond_cosine` nan after "invalid value encountered in divide"; expected a ValidationError naming the zero-length bond, or a documented NaN.
 - **Impact:** degenerate cells only (a built cell has bonds near 0.97). `amplitude_measure` turns the NaN into a "not finite" ValidationError on the angle scale; on the chain scale the cosine is unused, so raising inside `chain_statistics` would change that function's behaviour, which is why it was left for a decision.
-- **Regression test:** none yet
-- **Fix:** pending (raise ValidationError naming the chain and bond, after checking that no caller measures cells with coincident beads on purpose)
+- **Regression test:** tests/test_melts_kg.py::test_regression_D098_zero_length_bond_raises_a_validation_error and the property test `test_chain_statistics_name_any_zero_length_bond` (any chain and bond of a random cell; the repro, chain 0 bond 0 of one three-bead chain, pinned by `@example`)
+- **Fix:** the bond directions are computed by a new `build_melt.bond_directions`, which raises `ValidationError` naming the first zero-length bond, its chain and where its beads coincide. `chain_statistics` calls it only for chains of three beads or more, where the mean cosine is measured; a two-bead chain with a zero-length bond is measured as before (cosine None). Behaviour change (decision taken, recorded here): `amplitude_measure` on the chain scale, which does not use the cosine, now also refuses a cell with coincident successive beads (through its existing ValidationError wrapper); no caller measures such cells on purpose (a built cell or a KG frame has bonds near 0.97).
 
 ## D-099 — read_data raises a bare ValueError for a section row that is not numeric
 - **Found:** 2026-12-12, while fixing D-072 (WP4 open defects, P1): the same unguarded conversion in `_numeric_table`, shared by data files and dump atom rows
@@ -1673,3 +1673,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** round-off only (3e-16). But a reference curve whose C_ee(0) is not 1 and that is not monotone in its last bit breaks exact comparisons. The property test `test_rouse_curve_is_a_decreasing_fraction` had no slack between equal lags and failed on CI. Not ported code; no heteromorph counterpart.
 - **Regression test:** tests/test_relaxation.py::test_regression_D207_rouse_curve_is_exactly_one_at_zero_lag, with the property test `test_rouse_curve_is_a_decreasing_fraction` pinned by `@example(69, 0.0, 0.0)` and `@example(132, 1.086972351315089e-67, 0.0)`.
 - **Fix:** a zero lag returns exactly 1 and the curve is capped at 1. The property test now allows a relative 1e-12 between consecutive lags, the same slack it already allowed at t = 0, because a sum of decaying exponentials rounded in its last bit need not be monotone at that level.
+
+## D-234 — bond_order_tensor returns NaN for a cell with a zero-length bond
+- **Found:** 2026-12-12, while fixing D-098 (WP4 open defects, E1): the same unguarded normalization, in the function next to `chain_statistics`
+- **Status:** fixed
+- **Where:** src/polyequil/melts/cell/build_melt.py (`bond_order_tensor`: `bonds / np.linalg.norm(bonds, ...)`)
+- **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and a Q full of NaN, with no error naming the bond (AGENTS.md rule 5); the docstring does not say NaN can be returned.
+- **Repro:** `bond_order_tensor(np.array([[[0, 0, 0], [0, 0, 1.0], [0, 0, 1.0]]]))` returns NaN after "invalid value encountered in divide".
+- **Impact:** degenerate cells only. `affine.cell_measurements` and `amplitude_measure` (align, bond scale) call it; the latter turned the NaN into a "not finite" ValidationError, the former reported NaN.
+- **Regression test:** tests/test_melts_kg.py::test_regression_D234_bond_order_tensor_refuses_a_zero_length_bond; the property test of D-098 covers the shared `bond_directions`
+- **Fix:** `bond_order_tensor` takes its unit vectors from `bond_directions` (D-098), which raises `ValidationError` naming the bond.

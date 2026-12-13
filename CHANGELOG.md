@@ -652,6 +652,11 @@ version and date.
 
 ### Fixed
 
+- D-098, D-234: `chain_statistics` (for chains of three beads or more) and
+  `bond_order_tensor` of `polyequil.melts.cell.build_melt` raise
+  `ValidationError` naming a zero-length bond, instead of returning a NaN
+  bond cosine or order tensor; the new `build_melt.bond_directions` holds the
+  check (WP4, #PR).
 - D-097: `Box.wrap` no longer returns a coordinate equal to the upper face
   `lo + L` when a point a hair below `lo` rounds onto it; such a coordinate
   is returned one ulp below `lo + L` (WP4, #PR).
