@@ -1118,13 +1118,13 @@ def choose_aligned(
 
 
 def bond_order_tensor(x: FloatArray) -> FloatArray:
-    """Return the bond order tensor Q = <(3 u u - I) / 2> of a cell.
+    """Return the bond order tensor S = <(3 u u - I) / 2> of a cell.
 
     The Saupe normalization (``conventions.ORDER_TENSOR_SAUPE``):
     ``conventions.ORDER_TENSOR_P2_SCALE`` times the ``<u u> - I/3`` of
     :func:`polyequil.observables.structure.order_tensor`, here over bonds.
-    The average runs over the unit vectors u of all bonds. Q is symmetric and
-    traceless; Q_zz = <P2(cos theta_z)> is the bond orientational order about
+    The average runs over the unit vectors u of all bonds. S is symmetric and
+    traceless; S_zz = <P2(cos theta_z)> is the bond orientational order about
     z that --alignment targets. Its eigenvalues are (0, 0, 0) for isotropic
     bonds and (-1/2, -1/2, 1) for bonds all along one axis.
 
@@ -1136,7 +1136,7 @@ def bond_order_tensor(x: FloatArray) -> FloatArray:
     Returns
     -------
     np.ndarray
-        Q, shape (3, 3), dimensionless.
+        S, shape (3, 3), dimensionless.
 
     Raises
     ------

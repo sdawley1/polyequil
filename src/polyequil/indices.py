@@ -570,10 +570,12 @@ def centred_orientational_fluctuation(
         ``standard_error`` are corrected by the inverse factor
         (``conventions.S_Q_CENTRED_ERROR``), so the deviation is the
         effective one, ``sqrt(M)`` times the error, not the plain spread of
-        the contributions. A paired score of the ``samples`` applies the
-        same factor itself (``conventions.S_Q_CENTRED_PAIRED``). The
-        estimate is a scaled chi-squared, so an absolute interval at small M
-        is not Gaussian.
+        the contributions; ``metadata["uncertainty"]`` says so.
+        :func:`paired_estimate` of the ``samples`` does not apply the
+        factor: multiply its error by ``sqrt((M - 1) / (M - 2))``, as the
+        artifact and power analyses do (``conventions.S_Q_CENTRED_PAIRED``).
+        The estimate is a scaled chi-squared, so even the corrected error
+        gives an absolute interval below its nominal coverage at small M.
 
     Raises
     ------
@@ -617,6 +619,11 @@ def centred_orientational_fluctuation(
         "quantity": "centred orientational fluctuation S_Q(0) about <Q>",
         "normalization": S_Q_CENTRED,
         "standard_error": S_Q_CENTRED_ERROR,
+        "uncertainty": {
+            "standard_deviation": "effective: sqrt(replica_count) x standard_error",
+            "standard_error": S_Q_CENTRED_ERROR,
+            "assumption": "independent replicas; Gaussian q",
+        },
         "n_segments": int(n_segments),
     }
     return TimeResolvedResult(

@@ -91,8 +91,10 @@ class TimeResolvedResult:
     mean : numpy.ndarray
         Mean across replicas, shape ``(T, *value_shape)``.
     standard_deviation : numpy.ndarray or None
-        Sample standard deviation across replicas (``ddof=1``), shape of
-        ``mean``; ``None`` for one replica.
+        Sample standard deviation across replicas (``ddof=1``), or an
+        effective value where ``metadata["uncertainty"]`` says so (the
+        centred S_Q(0) of :mod:`polyequil.indices`), shape of ``mean``;
+        ``None`` for one replica.
     standard_error : numpy.ndarray or None
         ``standard_deviation / sqrt(replica_count)``; ``None`` for one
         replica.

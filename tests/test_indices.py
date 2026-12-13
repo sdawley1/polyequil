@@ -10,7 +10,7 @@ from hypothesis.extra import numpy as hnp
 from scipy.stats import t as student_t
 from scipy.stats import ttest_rel
 
-from polyequil.conventions import DETECTION_Z, S_Q_PREFACTOR
+from polyequil.conventions import DETECTION_Z, S_Q_CENTRED_ERROR, S_Q_PREFACTOR
 from polyequil.ensemble import TimeResolvedResult, TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.indices import (
@@ -36,6 +36,7 @@ from polyequil.results import SeparableAxes
 from tests import observable_fixtures as fx
 from tests.conftest import (
     chain_frame,
+    error_ratio_tolerance,
     frc_msid,
     gaussian_order_tensors,
     per_chain_msid,
@@ -937,6 +938,9 @@ def test_centred_fluctuation_matches_hand_computation():
     np.testing.assert_allclose(
         result.standard_error, [0.5 * math.sqrt(2.0)], rtol=1e-14
     )
+    uncertainty = result.metadata["uncertainty"]
+    assert uncertainty["standard_deviation"].startswith("effective")
+    assert uncertainty["standard_error"] == S_Q_CENTRED_ERROR
     assert result.replica_count == 3
     assert result.kind == "frame"
 
@@ -1056,11 +1060,6 @@ def _centred_error_ratio(replicas, seed, slices):
     return reported / float(result.mean.std(ddof=1))
 
 
-def _ratio_tolerance(slices):
-    """Five standard errors of the ratio: the spread's and the rms error's."""
-    return 5.0 * math.sqrt(2.0 / slices) + 5.0 / math.sqrt(2.0 * slices)
-
-
 @pytest.mark.parametrize("replicas", [3, 4, 8, 16])
 def test_regression_D341_centred_sq_error_is_unbiased_at_small_m(replicas):
     """D-341: the M contributions share <q>, so their spread is low.
@@ -1070,7 +1069,7 @@ def test_regression_D341_centred_sq_error_is_unbiased_at_small_m(replicas):
     """
     slices = 100_000
     ratio = _centred_error_ratio(replicas, replicas, slices)
-    assert ratio == pytest.approx(1.0, abs=_ratio_tolerance(slices)), (
+    assert ratio == pytest.approx(1.0, abs=error_ratio_tolerance(slices)), (
         f"reported / true = {ratio:.3f} at M = {replicas}; "
         f"sqrt((M - 2) / (M - 1)) = {math.sqrt((replicas - 2) / (replicas - 1)):.3f}"
     )
@@ -1079,10 +1078,12 @@ def test_regression_D341_centred_sq_error_is_unbiased_at_small_m(replicas):
 @settings(max_examples=10, deadline=None)
 @given(st.integers(3, 16), st.integers(0, 2**32 - 1))
 @example(3, 3)
+@example(16, 16)
 def test_centred_fluctuation_error_is_the_spread_of_its_mean(replicas, seed):
-    slices = 20_000
+    """Tolerance 0.021 at 40 000 slices: the missing factor (0.034 at M = 16) fails."""
+    slices = 40_000
     ratio = _centred_error_ratio(replicas, seed, slices)
-    assert ratio == pytest.approx(1.0, abs=_ratio_tolerance(slices))
+    assert ratio == pytest.approx(1.0, abs=error_ratio_tolerance(slices))
 
 
 @settings(max_examples=6, deadline=None)

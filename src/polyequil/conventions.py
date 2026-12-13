@@ -553,7 +553,8 @@ S_Q_CENTRED_PAIRED: str = (
 # paired scoring (S_Q_CENTRED_PAIRED), which uses the contributions alone.
 S_Q_CENTRED_ERROR: str = (
     "standard error of the mean of the M centred contributions (S_Q_CENTRED): "
-    "their sample standard deviation / sqrt(M), times sqrt((M - 1) / (M - 2)); "
+    "their sample standard deviation / sqrt(M), times sqrt((M - 1) / (M - 2)), "
+    "exact in variance for Gaussian q; "
     f"undefined below M = {S_Q_CENTRED_MIN_PARENTS}"
 )
 AXIAL_ORDER: str = (

@@ -15,6 +15,7 @@ from polyequil.observables.structure import (
     orientational_structure_factor,
     structure_factor,
 )
+from polyequil.orientational_susceptibility.field import mean_p2
 from polyequil.topology import linear_chains
 from polyequil.trajectory import Trajectory
 from tests.conftest import chain_frame, point_configuration
@@ -262,3 +263,7 @@ def test_regression_D342_order_tensors_are_one_convention_bit_for_bit(frame):
     np.testing.assert_array_equal(q, s.T @ s / len(s) - np.eye(3) / 3.0)
     np.testing.assert_allclose(saupe, ORDER_TENSOR_P2_SCALE * q, rtol=0, atol=1e-12)
     assert order_tensor(frame).convention["normalization"] == ORDER_TENSOR
+    # field.py runs inside LAMMPS without polyequil, so it holds the scale as
+    # a literal: pin it to the convention
+    n = np.array([1.0, 2.0, 2.0]) / 3.0
+    assert mean_p2(q, n) == pytest.approx(ORDER_TENSOR_P2_SCALE * n @ q @ n, abs=1e-15)

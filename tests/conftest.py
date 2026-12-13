@@ -790,6 +790,20 @@ def gaussian_order_tensors(
     return q
 
 
+def error_ratio_tolerance(samples: int) -> float:
+    """Five standard errors of a reported-over-measured error ratio (D-341).
+
+    The ratio of the rms reported error to the measured spread of the mean,
+    over ``samples`` independent slices or windows, scatters by at most
+    about ``0.85 / sqrt(samples)``, measured over seeds: 0.66 for the
+    absolute centred S_Q(0) and 0.69-0.84 for its paired difference at
+    M = 3-16. It is not the Gaussian ``sqrt(2 / samples)``: the
+    contributions are scaled chi-squared variables, whose excess kurtosis
+    sets the spread.
+    """
+    return 5.0 * 0.85 / math.sqrt(samples)
+
+
 ARTIFACT_FRAMES = 5  # frames of every branch, at t = 0, 0.1, ..., 0.4
 ARTIFACT_THERMO_EVERY = 5  # steps between log rows; frames are 10 steps apart
 

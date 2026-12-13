@@ -78,8 +78,14 @@ def _fluctuation(rng, cubic, frames, rotors):
 @pytest.mark.slow
 @settings(max_examples=3, deadline=None)
 @given(temperature=st.floats(0.5, 2.0), seed=st.integers(0, 2**32 - 1))
-def test_T8_free_rotors_have_a_zero_orientational_index(temperature, seed):
-    """Isotropic rotors at any T: chi = 1 / (5 T), S_Q(0) = 1/5, X_Q = 0."""
+def test_free_rotors_have_a_zero_orientational_index_at_any_temperature(
+    temperature, seed
+):
+    """Isotropic rotors at any T: chi = 1 / (5 T), S_Q(0) = 1/5, X_Q = 0.
+
+    T8 of tests/test_orientational_susceptibility.py checks the rod response
+    by quadrature at T = 1; this one goes through field_forces at T != 1.
+    """
     rng = np.random.default_rng(seed)
     axis = _response(rng, 0.0, temperature, CHI_DIRECTIONS["axis"], 4, 150_000)
     diagonal = _response(rng, 0.0, temperature, CHI_DIRECTIONS["diagonal"], 4, 150_000)

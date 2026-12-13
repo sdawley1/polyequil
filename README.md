@@ -3,9 +3,10 @@
 [![CI](https://github.com/sdawley1/polyequil/actions/workflows/ci.yml/badge.svg)](https://github.com/sdawley1/polyequil/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://sdawley1.github.io/polyequil/)
 
-Equilibration diagnostics for simulated polymer melts. `polyequil` tests
-whether a Kremer–Grest melt (or an all-atom melt mapped to beads) has reached
-equilibrium, with error bars across independent replicas.
+Equilibration diagnostics for simulated polymer melts. `polyequil` checks a
+necessary condition for a Kremer–Grest melt (or an all-atom melt mapped to
+beads) to have reached equilibrium, with error bars across independent
+replicas.
 
 | Diagnostic | Tests | Function |
 |---|---|---|
@@ -17,7 +18,7 @@ equilibrium, with error bars across independent replicas.
 Observables are in `polyequil.observables`, indices in `polyequil.indices`.
 
 Both indices are zero in equilibrium. The converse does not hold: zero
-indices are a necessary test of equilibrium, not a sufficient one. "Zero"
+indices are a necessary condition for equilibrium, not a sufficient one. "Zero"
 means within the error at a given number of independent replicas M, so a
 null result says only that no violation larger than that resolution was
 seen; state it with its M.

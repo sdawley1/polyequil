@@ -47,6 +47,7 @@ from polyequil.trajectory import Trajectory
 from tests.conftest import (
     centred_contributions,
     correlated_noise,
+    error_ratio_tolerance,
     frame_from_unwrapped,
     gaussian_order_tensors,
     planted_branches,
@@ -274,7 +275,7 @@ def test_the_paired_centred_s_q0_error_is_corrected_exactly_once(parents):
     spread of the paired difference over windows is the true error, so the
     rms reported error must match it: without the correction the ratio is
     sqrt((M - 2) / (M - 1)), and with it applied twice (once in indices,
-    once here) sqrt((M - 1) / (M - 2)). Tolerance: 5 standard errors.
+    once here) sqrt((M - 1) / (M - 2)). Tolerance: about 5 standard errors.
     """
     rng = np.random.default_rng(341 + parents)
     windows, frames, sd = 40_000, 2, 0.01
@@ -296,7 +297,7 @@ def test_the_paired_centred_s_q0_error_is_corrected_exactly_once(parents):
     entry = _score_diagnostic(
         "centred_s_q0", level[None], base, control, [0.5], DETECTION_Z
     )
-    tolerance = 5.0 * math.sqrt(2.0 / windows) + 5.0 / math.sqrt(2.0 * windows)
+    tolerance = error_ratio_tolerance(windows)
     for value, error in zip(
         entry["difference"]["value"], entry["difference"]["error"], strict=True
     ):

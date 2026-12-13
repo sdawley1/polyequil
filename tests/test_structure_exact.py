@@ -159,13 +159,15 @@ def test_einstein_crystal_is_hyperuniform_so_its_density_index_is_minus_one():
     assert abs(reference[0]) < 1e-3
     assert reference[1] == pytest.approx(sigma**2, rel=0.05)
     index = density_index(
-        Estimate(mean[0], error[0]),
+        Estimate(mean[0] - reference[0], error[0]),  # the fit's truncation removed
         density=cells**3 / (cells * spacing) ** 3,
         temperature=1.0,
         kappa_t=Estimate(0.05, 0.0),
     )
     assert abs(float(index.value) + 1.0) < SIGMAS * float(index.error) + 0.01
-    assert float(index.error) < 0.05
+    # power guard: the index error is 0.042-0.054 over seeds (median 0.049,
+    # Fable review of #71); 0.08 keeps head-room and still tells -1 from 0
+    assert float(index.error) < 0.08
 
 
 # ----- Gaussian chains: the Debye sum (T3) -----

@@ -99,7 +99,10 @@ def test_hard_sphere_density_index_vanishes(fluid):
     truncation = fit_small_k(k, py, counts, k_fit=K_FIT)[0] - percus_yevick_s0(ETA)
     target = carnahan_starling_s0(ETA)
     assert abs(mean - (target + truncation)) < 4.0 * error + 0.01 * target
-    assert error < 0.03 * target  # a 15 % error of normalization would be 5 s.e.
+    # power guard: the replica error is typically 0.023 of the target and up to
+    # 0.038 over seeds (Fable review of #71), so 0.05 leaves head-room while a
+    # 15 % error of normalization is still 3 standard errors
+    assert error < 0.05 * target
     density = CELLS**3 / box.volume
     index = density_index(
         Estimate(mean - truncation, error),
