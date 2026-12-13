@@ -1849,4 +1849,3 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a stale handler (the signal still acted as before) and, across threads, an unexpected ValueError when a pooled evaluation is closed.
 - **Regression test:** tests/test_execution.py::test_regression_D239_guards_closed_out_of_order_leave_the_first_handler and `test_regression_D239_a_guard_closed_from_another_thread_raises_nothing`
 - **Fix:** on exit the guard drops its pool (from then on its handler only passes the signal on), restores the previous handler when it is the current one and this is the main thread, and otherwise unlinks itself from the chain of guards (the later guard's previous handler becomes its own previous one); off the main thread it never calls `signal.signal`.
-
