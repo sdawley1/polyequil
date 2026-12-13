@@ -16,7 +16,11 @@ equilibrium, with error bars across independent replicas.
 
 Observables are in `polyequil.observables`, indices in `polyequil.indices`.
 
-Both indices are zero in equilibrium.
+Both indices are zero in equilibrium. The converse does not hold: zero
+indices are a necessary test of equilibrium, not a sufficient one. "Zero"
+means within the error at a given number of independent replicas M, so a
+null result says only that no violation larger than that resolution was
+seen; state it with its M.
 
 - **Documentation** (user guide and API reference): <https://sdawley1.github.io/polyequil/>
 - **Examples**: [`examples/`](examples/README.md); a guided tour in
@@ -39,8 +43,10 @@ Optional extras: `plot` (matplotlib) and `atomistic` (RDKit), e.g.
 
 ## Quick start
 
-Three reference replicas ship in `trajectories/ex/`. $R_g^2$ at every time,
-averaged across replicas:
+Three reference replicas ship in `trajectories/ex/`. They show the calls,
+not a test: at M = 3 the error of an index is itself uncertain by about 50 %,
+so a real check needs more replicas. $R_g^2$ at every time, averaged across
+replicas:
 
 ```python
 >>> from pathlib import Path
