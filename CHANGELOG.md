@@ -19,9 +19,13 @@ version and date.
   bins of fewer than `ARTIFACT_G_R_MIN_PAIRS` pairs per frame in `zero0`
   excluded and `r_max` checked against the most aligned cell before any
   run; with Bonferroni and enough parents the sign-flip detections are
-  reported beside it. `indices.onset_amplitude` makes the lambda* rule
-  public (no change in behaviour). `DETECTION_SCHEMA` stays 1. A prototype:
-  its defaults are provisional (WP8, #PR).
+  reported beside it, with the level each attains (sign-flip runs at
+  floor(alpha n) / n), and the smallest detectable per-bin difference shows
+  that below about M = 10 an undetected g(r) cannot test H1. On synthetic
+  data sign-flip gains power only when many bins move together.
+  `indices.onset_amplitude` makes the lambda* rule public (no change in
+  behaviour). `DETECTION_SCHEMA` stays 1. A prototype: its defaults are
+  provisional (WP8, #PR).
 - `.pre-commit-config.yaml`: file-hygiene hooks and `ruff check`/`ruff format`
   (pinned to the ruff in `uv.lock`), run with `prek` on every commit after
   `uvx prek install`, and on all files by a new CI job; `.github/dependabot.yml`
