@@ -165,7 +165,8 @@ def pair_energy(r: FloatOrArray) -> FloatOrArray:
     Returns
     -------
     float or ndarray
-        Energy, epsilon; a float for a float, else an array of r's shape.
+        Energy, epsilon; a float for a float, else an array of r's shape;
+        +inf where r^-6 overflows, never NaN (D-212).
 
     Raises
     ------
@@ -206,7 +207,8 @@ def pair_force(r: FloatOrArray) -> FloatOrArray:
     -------
     float or ndarray
         Force, epsilon / sigma, positive when repulsive; a float for a
-        float, else an array of r's shape.
+        float, else an array of r's shape; +inf where r^-6 overflows, never
+        NaN (D-212).
 
     Raises
     ------

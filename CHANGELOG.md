@@ -10,6 +10,22 @@ version and date.
 
 ### Added
 
+- `polyequil.isothermal_compressibility.virial` and `wca_fluid.in`: test T9
+  (prototype), the dilute WCA fluid against its virial equation of state,
+  the density-channel twin of T8. B2 and B3 of the WCA Mayer function by
+  Gauss-Legendre quadrature (checked on hard spheres, the square well,
+  scipy quad and the Fourier route; validated for 1e-3 <= T <= 1e6),
+  `WCA_B4` (2.968 at T = 1, a Monte Carlo of its three diagrams),
+  `virial_state` (P, K, kappa_T, S(0) of the series to B4) and
+  `lammps_pressure` (the pressure LAMMPS logs, which counts 3N - 3 kinetic
+  degrees of freedom). A `lammps`- and `slow`-marked test runs the fluid at
+  five densities, eight replicas each (40 runs, three minutes), and tests
+  every run's pressure against the reference at its own logged
+  temperature, per density and pooled, the bulk modulus of the residuals,
+  and S(0) by fluctuation, so X_rho = 0 to about 0.013. Conventions
+  `VIRIAL_EOS`, `WCA_FLUID` and `VIRIAL_CHECK_PRESSURE`. Every default of
+  the check is provisional; `virial` joins the API section of #39 (D-211)
+  (WP7, #57).
 - `polyequil.orientational_susceptibility.chain_length` and the command
   `polyequil-chi-extrapolate` (prototype): chi(N) extrapolated from run sets
   of several chain lengths, chi_inf + a/M by default in M = N - n_s segments
@@ -665,6 +681,9 @@ version and date.
 
 ### Fixed
 
+- D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
+  and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
+  or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).
 - D-200: `small_k_limit` and `fit_small_k` accept a `k_fit` of a NumPy
   integer or float32 type, which they refused as not positive and finite
   (WP5, #52).

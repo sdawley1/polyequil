@@ -307,6 +307,20 @@ is the docstring of its `driver` module below.
 .. automodule:: polyequil.orientational_susceptibility.field
 ```
 
+**Virial check (test T9, prototype).** `polyequil.isothermal_compressibility.virial`
+holds the exact reference of the density-channel twin of T8: B2 and B3 of
+the WCA fluid by quadrature, its B4 at T = 1, and P, κ_T and S(0) of the
+virial series to B4, with the pressure LAMMPS logs for N atoms
+(`lammps_pressure`). The `lammps`- and `slow`-marked test of
+`tests/test_virial.py` runs `wca_fluid.in` (a dilute WCA fluid) at five
+densities and checks that every run's pressure, κ_T by response and S(0)
+by fluctuation match it, so that X_ρ = 0. Its defaults are provisional
+(design section 7.1).
+
+```{eval-rst}
+.. automodule:: polyequil.isothermal_compressibility.virial
+```
+
 ### chi(N) extrapolation: `polyequil.orientational_susceptibility.chain_length`
 
 The command `polyequil-chi-extrapolate` reads the `chi.json` that
