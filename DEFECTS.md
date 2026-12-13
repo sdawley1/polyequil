@@ -10,6 +10,8 @@ D-215–D-219 were reserved for the χ(N) extrapolation (WP7, P11-B); all five a
 
 The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220–D-224 and used all five, for defects found in review.
 
+D-300–D-309 were reserved for the task runner (`noxfile.py`, WP11, D5); used: D-300.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -1829,3 +1831,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a valid request refused from Python, and one error outside the package's types (hard rule 5); no wrong number.
 - **Regression test:** tests/test_artifact_response_analysis.py::test_regression_D224_numpy_numbers_and_non_numbers_are_validated; property test tests/test_artifact_response_analysis.py::test_g_r_options_are_judged_by_value_not_by_numeric_type (NumPy types pinned by `@example`)
 - **Fix:** one `_is_real` check (Python and NumPy reals, not bools) for r_max, z and align_stretch; n_bins may be a NumPy integer; g_r must be a tuple or list of two.
+
+## D-300 — AGENTS.md says CI runs its commands exactly, but CI's flags differ
+- **Found:** 2026-12-13, while writing `noxfile.py` (WP11, task runner)
+- **Status:** open (AGENTS.md is edited by the maintainer only)
+- **Where:** AGENTS.md §2 ("CI (`.github/workflows/ci.yml`) runs exactly these commands"); .github/workflows/ci.yml
+- **Symptom:** the commands listed in AGENTS.md §2 are not the ones CI runs. CI runs `uv sync --locked` (AGENTS.md: `uv sync`), `ruff format --check .` (AGENTS.md: `ruff format .`, which rewrites files instead of failing), `pytest --hypothesis-profile=ci --cov ...` (AGENTS.md: plain `pytest`, the `dev` profile, no coverage gate) and `sphinx-build -W --keep-going` (AGENTS.md: without `--keep-going`). The extended-suite command is not run by CI at all.
+- **Repro:** compare AGENTS.md lines 39-43 with the `run:` steps of the `check` and `docs` jobs.
+- **Impact:** documentation only. A contributor who runs the AGENTS.md commands can pass locally and fail CI on coverage (`fail_under`) or on a Hypothesis example the `ci` profile draws. `noxfile.py` follows the workflow, and `tests/test_noxfile.py` pins it to the workflow, not to AGENTS.md (except the extended-suite command, which matches).
+- **Regression test:** none yet (needs the AGENTS.md wording decided first).
+- **Fix:** proposed for the maintainer: change the AGENTS.md sentence to "CI runs these checks; `uvx nox` runs CI's exact commands (`docs/dev/tasks.md`)", or list CI's flags.
