@@ -1,4 +1,6 @@
 import contextlib
+import subprocess
+import sys
 
 import pytest
 from hypothesis import example, given, settings
@@ -7,6 +9,7 @@ from hypothesis import strategies as st
 from polyequil.errors import EnsembleError, ValidationError
 from polyequil.execution import ExecutionPolicy, execute
 from tests import observable_fixtures as fx
+from tests.conftest import NUMBA_THREADS, needs_two_threads
 
 
 def _run(policy, worker, payloads):
@@ -82,6 +85,7 @@ def test_invalid_policies_are_rejected(kwargs, match):
         ExecutionPolicy(**kwargs)
 
 
+@needs_two_threads
 def test_every_mode_agrees_and_keeps_index_order():
     payloads = [float(i) for i in range(50)]
     serial = _run(ExecutionPolicy(), fx.square, payloads)
@@ -120,15 +124,26 @@ def test_regression_D001_serial_mode_limits_native_threads():
         assert {r for _, r in _run(policy, fx.blas_thread_count, [0, 1])} == {1}
 
 
+@needs_two_threads
 def test_threads_go_to_the_observable_and_native_pools_stay_single():
     """Inner and hybrid threads are the observable's to use (``threads=``);
     BLAS and OpenMP pools stay at one thread, so a BLAS reduction inside an
     observable does not change with the split of the budget."""
     for policy in (
-        ExecutionPolicy("inner", total_cpus=4),
+        ExecutionPolicy("inner", total_cpus=2),
         ExecutionPolicy("outer", total_cpus=4, threads_per_worker=2),
     ):
         assert {r for _, r in _run(policy, fx.blas_thread_count, [0, 1])} == {1}
+
+
+@pytest.mark.parametrize("mode", ["inner", "outer"])
+def test_more_threads_than_numba_can_start_are_refused_before_any_task(mode):
+    """A policy may be built for a budget beyond this machine; execute
+    refuses it before the first task, naming numba's pool."""
+    threads = NUMBA_THREADS + 1
+    policy = ExecutionPolicy(mode, total_cpus=threads, threads_per_worker=threads)
+    with pytest.raises(ValidationError, match=f"threads {threads} exceeds the"):
+        _run(policy, fx.raise_on_three, [3])
 
 
 @settings(max_examples=5, deadline=None)
@@ -139,3 +154,25 @@ def test_every_mode_runs_tasks_single_threaded(task_count):
         ExecutionPolicy(total_cpus=4), fx.blas_thread_count, range(task_count)
     )
     assert all(r == 1 for _, r in results)
+
+
+@needs_two_threads
+def test_regression_D281_native_pools_stay_single_after_a_threaded_g_r():
+    """D-281: numba's OpenMP runtime loaded at the first threaded g(r), after
+    the limit of one thread was applied, and came up with every core. Inner
+    mode runs in a fresh interpreter, as the limit must hold on the first
+    call of a process; hybrid workers are fresh processes anyway."""
+    code = (
+        "from polyequil.execution import ExecutionPolicy, execute\n"
+        "from tests import observable_fixtures as fx\n"
+        "policy = ExecutionPolicy('inner', total_cpus=2)\n"
+        "print([r for _, r in execute(policy, fx.pools_after_threaded_g_r, [2, 2])])\n"
+    )
+    inner = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert inner.stdout.strip() == "[1, 1]"
+    hybrid = ExecutionPolicy(
+        "outer", total_cpus=4, ensemble_workers=2, threads_per_worker=2
+    )
+    assert {r for _, r in _run(hybrid, fx.pools_after_threaded_g_r, [2, 2, 2])} == {1}

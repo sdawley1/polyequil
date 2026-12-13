@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numba
 import numpy as np
 import pytest
 from hypothesis import HealthCheck, settings
@@ -45,6 +46,14 @@ settings.load_profile("dev")
 
 REPO = Path(__file__).resolve().parents[1]
 EX_FILES = tuple(sorted((REPO / "trajectories" / "ex").glob("*.h5")))
+
+# Threads numba can start here: the CPU count, or NUMBA_NUM_THREADS (often 1
+# in cluster job scripts). Tests that thread more skip below two.
+NUMBA_THREADS: int = numba.config.NUMBA_NUM_THREADS  # type: ignore[attr-defined]
+THREAD_COUNTS: tuple[int, ...] = tuple(t for t in (1, 2, 4) if t <= NUMBA_THREADS)
+needs_two_threads = pytest.mark.skipif(
+    NUMBA_THREADS < 2, reason="numba's thread pool has one thread"
+)
 
 
 @pytest.fixture

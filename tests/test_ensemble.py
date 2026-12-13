@@ -12,7 +12,7 @@ from polyequil.errors import EnsembleError, ValidationError
 from polyequil.execution import ExecutionPolicy
 from polyequil.observables.chain import msid, radius_of_gyration
 from tests import observable_fixtures as fx
-from tests.conftest import write_trajectory
+from tests.conftest import needs_two_threads, write_trajectory
 from tests.observable_fixtures import axes
 from tests.strategies import changed, changed_coordinates, time_resolved_results
 
@@ -294,8 +294,12 @@ def test_replicas_in_different_units_are_refused(tmp_path):
     ("kwargs", "threads"),
     [
         ({"total_cpus": 4}, 1),
-        ({"mode": "inner", "total_cpus": 3}, 3),
-        ({"mode": "outer", "total_cpus": 4, "threads_per_worker": 2}, 2),
+        pytest.param({"mode": "inner", "total_cpus": 2}, 2, marks=needs_two_threads),
+        pytest.param(
+            {"mode": "outer", "total_cpus": 4, "threads_per_worker": 2},
+            2,
+            marks=needs_two_threads,
+        ),
     ],
 )
 def test_the_policy_threads_reach_every_observable_call(replicas, kwargs, threads):

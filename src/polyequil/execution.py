@@ -65,7 +65,9 @@ class ExecutionPolicy:
     :func:`~polyequil.observables.pair_correlation`) must give the same
     answer for every thread count. Native pools (BLAS, OpenMP) stay at one
     thread in every mode, so a reduction inside one does not change with the
-    split of the budget.
+    split of the budget: numba's pool, which runs the threaded observables,
+    is started before that limit is applied, so its OpenMP runtime is held
+    to one thread too (D-281).
 
     Parameters
     ----------
@@ -88,7 +90,8 @@ class ExecutionPolicy:
     threads_per_worker : int or None, optional
         Threads given to each task. ``None`` means ``total_cpus`` in
         ``inner`` mode and 1 otherwise; must be ``None`` or 1 in ``serial``
-        mode.
+        mode. More than numba can start (``NUMBA_NUM_THREADS``, the CPU
+        count unless set) is refused by :func:`execute` before any task runs.
     start_method : str or None, optional
         ``"forkserver"`` or ``"spawn"``; ``None`` picks ``"forkserver"`` on
         Linux and ``"spawn"`` elsewhere. Plain ``fork`` is refused.
@@ -115,10 +118,10 @@ class ExecutionPolicy:
     >>> hybrid = ExecutionPolicy("outer", total_cpus=8, threads_per_worker=2)
     >>> hybrid.ensemble_workers, hybrid.threads_per_worker
     (4, 2)
-    >>> ExecutionPolicy("outer", total_cpus=2, ensemble_workers=3)
+    >>> ExecutionPolicy("outer", total_cpus=2, ensemble_workers=3)  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
-    polyequil.errors.ValidationError: 3 workers x 1 threads exceeds the CPU budget (2)
+    polyequil.errors.ValidationError: ensemble_workers (3) x threads_per_worker (1) ...
     """
 
     mode: str = "serial"
@@ -135,8 +138,8 @@ class ExecutionPolicy:
         workers = _resolve_workers(self.mode, self.ensemble_workers, total, threads)
         if workers * threads > total:
             raise ValidationError(
-                f"{workers} workers x {threads} threads exceeds the CPU budget "
-                f"({total})"
+                f"ensemble_workers ({workers}) x threads_per_worker ({threads}) "
+                f"exceeds the CPU budget ({total})"
             )
         method = self.start_method
         if method is None:
@@ -208,7 +211,12 @@ def execute(
     >>> list(execute(ExecutionPolicy("serial"), abs, [-1, 2, -3]))
     [(0, 1), (1, 2), (2, 3)]
     """
+    threaded = (policy.threads_per_worker or 1) > 1
+    if threaded:
+        _check_thread_limit(policy.threads_per_worker or 1)
     if policy.mode in ("serial", "inner"):
+        if threaded:
+            _start_numba_threads()  # before the limit, so it applies (D-281)
         # The parent limits native pools as the workers do (D-001); otherwise
         # BLAS calls inside observables reduce in a different order there.
         with threadpool_limits(limits=1):
@@ -294,8 +302,32 @@ def _execute_serially(
         yield index, result
 
 
-def _limit_worker_threads(threads: int) -> None:
-    """Pool initializer: limit native thread pools already loaded in a child."""
+def _check_thread_limit(threads: int) -> None:
+    """Refuse more threads per task than numba can start, before any task."""
+    from polyequil.observables._pair_kernels import check_thread_limit
+
+    check_thread_limit(threads)
+
+
+def _start_numba_threads() -> None:
+    """Start numba's thread pool, loading its OpenMP runtime (D-281).
+
+    A native-pool limit applied afterwards holds it to one thread; started
+    by a later first threaded call, it would come up with every core.
+    """
+    from polyequil.observables._pair_kernels import start_threads
+
+    start_threads()
+
+
+def _limit_worker_threads(threads: int, task_threads: int = 1) -> None:
+    """Pool initializer: limit native thread pools already loaded in a child.
+
+    With threaded tasks, numba's pool is started first, so the limit holds
+    it too (D-281).
+    """
+    if task_threads > 1:
+        _start_numba_threads()
     threadpool_limits(limits=int(threads))
 
 
@@ -361,7 +393,7 @@ def _execute_pooled(
             max_workers=workers,
             mp_context=context,
             initializer=_limit_worker_threads,
-            initargs=(threads,),
+            initargs=(threads, policy.threads_per_worker or 1),
         ) as pool,
     ):
         pending: dict[int, Future[Any]] = {}
