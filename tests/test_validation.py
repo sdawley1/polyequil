@@ -1,6 +1,8 @@
 import dataclasses
+import json
 import math
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,24 +18,42 @@ from polyequil._validation import (
     positive_real,
     real_array,
 )
+from polyequil.artifact_response import analysis as artifact_analysis
+from polyequil.artifact_response._manifest import amplitude_key, branch_name
 from polyequil.artifact_response.analysis import (
+    AnalysedSet,
     check_analysis_options,
     paired_vector_detection,
 )
-from polyequil.artifact_response.driver import largest_admissible
+from polyequil.artifact_response.driver import (
+    cap_per_step,
+    largest_admissible,
+    long_bonds,
+)
+from polyequil.artifact_response.estimate import retained_amplitude
+from polyequil.artifacts import align
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.errors import ValidationError
-from polyequil.observables import autocorrelation_time
+from polyequil.isothermal_compressibility.fluctuation import kappa_T_from_volume
+from polyequil.melts import runset
+from polyequil.observables import autocorrelation_time, dynamics, pair_correlation
 from polyequil.observables.extrapolation import fit_small_k
+from polyequil.observables.relaxation import _reference_exponent
+from polyequil.orientational_susceptibility.driver import round_strength
 from polyequil.power_analysis import analysis, estimate, parents
+from polyequil.reciprocal import reciprocal_shells
+from polyequil.study.matrix import _numbers
 from polyequil.topology import linear_chains
+from tests.conftest import write_power_set
 from tests.strategies import (
     booleans_of_any_kind,
     finite,
+    ints_beyond_floats,
     not_real_numbers,
     numpy_complex,
     numpy_integers,
+    numpy_times,
 )
 
 # ============================================================
@@ -294,3 +314,222 @@ def test_every_int_beyond_the_float_range_is_refused_as_not_finite(value):
     for call in _scalar_entry_points(value):
         with pytest.raises(ValidationError, match="finite"):
             call()
+
+
+# ============================================================
+# Defects fixed by the follow-up of the shared checks
+# ============================================================
+
+ANALYSED = {
+    "times": (0.0, 1.0, 2.0),
+    "timestep": 0.01,
+    "chain_length": 6,
+    "segment_bonds": 1,
+    "box_lengths": (6.0, 6.0, 6.0),
+}
+PRODUCTION = {
+    "replica": Path("rep000"),
+    "number": 0,
+    "directory": Path("rep000"),
+    "model": "kg",
+    "temperature": 1.0,
+    "timestep": 0.01,
+    "damping": 1.0,
+    "stage": None,
+}
+VOLUME = 1000.0 + np.tile([-5.0, 5.0], 50)
+# Two beads half a sigma apart: no bond is near any max_bond tested here.
+PAIR = ChainConfiguration(
+    Box(lo=np.zeros(3), lengths=np.full(3, 4.0)),
+    np.array([[1.0, 1.0, 1.0], [1.0, 1.0, 1.5]]),
+    np.zeros((2, 3), dtype=np.int32),
+    linear_chains([2]),
+    step=0,
+    time=0.0,
+)
+
+
+def _overflow_entry_points(value):
+    """Call each D-370 site that #76 left open with ``value``.
+
+    Level names and seed keys, the analysed set's align_stretch and a
+    branch's amplitude, the kappa_T temperature, a production's temperature
+    and a force field's ktheta, MSD lags, g(r)'s r_max, k_max, a chi field
+    strength, a study cell's numbers and the expected scaling exponent.
+    """
+    production = runset.Production(**PRODUCTION)
+    return [
+        lambda: branch_name("align", value),
+        lambda: amplitude_key(value),
+        lambda: AnalysedSet(**ANALYSED, align_stretch=value),
+        lambda: artifact_analysis._amplitude({"name": "b", "amplitude": value}),
+        lambda: kappa_T_from_volume(VOLUME, value),
+        lambda: runset.Production(**{**PRODUCTION, "temperature": value}),
+        lambda: runset.forcefield_variables(production, value),
+        lambda: dynamics._checked_lags([1.0, value]),
+        lambda: pair_correlation(ROD, r_max=value, n_bins=4),
+        lambda: reciprocal_shells(ROD.box, value, include_zero=False),
+        lambda: round_strength(value),
+        lambda: _numbers({"kappa": [1.0, value]}, "kappa", "cell 1"),
+        lambda: _reference_exponent(value, np.array([4, 8]), np.ones(2)),
+    ]
+
+
+def test_regression_D370_every_site_refuses_an_int_beyond_the_float_range():
+    """D-370: 10**400 raised a bare OverflowError or TypeError at 11 more sites."""
+    for value in (10**400, -(10**400)):
+        for call in _overflow_entry_points(value):
+            with pytest.raises(ValidationError) as info:
+                call()
+            assert str(value) in str(info.value)
+
+
+@given(ints_beyond_floats)
+@example(10**400)
+@example(-(10**400))
+def test_no_int_beyond_the_float_range_gets_past_a_finite_check(value):
+    for call in _overflow_entry_points(value):
+        with pytest.raises(ValidationError):
+            call()
+
+
+def _duration_entry_points(value):
+    """Call the checks that take NumPy integers with ``value``.
+
+    The shared checks, and the three public sites that went from refusing a
+    timedelta to accepting it in #76: g(r)'s r_max in the artifact options,
+    the autocorrelation window and the vector detection's z.
+    """
+    return [
+        lambda: check_int(value, "count", least=0),
+        lambda: positive_real(value, "z"),
+        lambda: check_bin_count(value),
+        lambda: check_analysis_options([(0.1, 0.2)], 1.5, 2, 3.0, g_r=(value, 10)),
+        lambda: autocorrelation_time(SAMPLES, window=value),
+        lambda: paired_vector_detection(
+            BRANCHES[None] + 1.0, BRANCHES, BRANCHES + 0.5, [0.1], z=value
+        ),
+    ]
+
+
+def test_regression_D371_a_timedelta_is_not_a_number():
+    """D-371: np.timedelta64 subclasses np.signedinteger, so it passed as an int."""
+    value = np.timedelta64(5, "s")
+    assert not is_int(value) and not is_real(value)
+    for call in _duration_entry_points(value):
+        with pytest.raises(ValidationError, match=re.escape(repr(value))):
+            call()
+
+
+@given(numpy_times)
+@example(np.timedelta64(5, "s"))
+@example(np.datetime64("2020-01-01"))
+def test_no_numpy_duration_or_date_is_a_number(value):
+    for numpy in (True, False):
+        assert not is_int(value, numpy=numpy)
+        assert not is_real(value, numpy=numpy)
+    for call in _duration_entry_points(value):
+        with pytest.raises(ValidationError):
+            call()
+
+
+def _bool_entry_points(value):
+    """Call each D-372 site that a bool reaches, with its own message.
+
+    align's max_bond, retained_amplitude's amplitude, cap_per_step's speed
+    and dt, long_bonds' bound, and the power of the power analysis, which
+    no bool reached (True is 1, outside the open interval); the manifest's
+    first time is in the regression test, and the parents' timestep in
+    tests/test_power_analysis_parents.py.
+    """
+    windows, replicas = [(1.0, 10.0)], [8]
+    return [
+        (lambda: align(PAIR, 0.01, max_bond=value), "max_bond must be a positive"),
+        (
+            lambda: retained_amplitude(
+                [0.2, 0.2], [0.0, 0.0], "stiffen", "angle", value
+            ),
+            "amplitude must be a positive number",
+        ),
+        (lambda: cap_per_step(value, 0.005), "speed must be positive and finite"),
+        (lambda: cap_per_step(2.0, value), "dt must be positive and finite"),
+        (lambda: long_bonds({}, value), "bound must be positive and finite"),
+        (
+            lambda: analysis.check_options(
+                windows=windows, replicas=replicas, power=value
+            ),
+            "power must be in",
+        ),
+    ]
+
+
+def test_regression_D372_a_bool_is_not_a_real_number(tmp_path):
+    """D-372: isinstance(True, int | float) held, so True passed as 1."""
+    for call, message in _bool_entry_points(True):
+        with pytest.raises(ValidationError, match=re.escape(message) + ".*True"):
+            call()
+    written = write_power_set(tmp_path / "set")
+    path = written["out"] / "power_analysis.json"
+    manifest = json.loads(path.read_text())
+    manifest["frames"]["first"] = True
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValidationError, match="frames needs a count >= 2 and a first"):
+        analysis.analyse(tmp_path / "set", windows=[(1.0, 10.0)], replicas=[4])
+
+
+@given(booleans_of_any_kind)
+@example(True)
+def test_no_bool_passes_a_real_number_check(value):
+    for call, message in _bool_entry_points(value):
+        with pytest.raises(ValidationError, match=re.escape(message)):
+            call()
+
+
+def test_regression_D374_max_bond_and_the_speed_cap_beyond_the_float_range():
+    """D-374: 10**400 raised OverflowError in align's max_bond and cap_per_step.
+
+    A max_bond beyond the float range is infinite, which align accepts as
+    no limit; cap_per_step refuses a speed or dt that is not finite.
+    """
+    np.testing.assert_array_equal(
+        align(PAIR, 0.01, max_bond=10**400).positions,
+        align(PAIR, 0.01, max_bond=math.inf).positions,
+    )
+    for speed, dt, name in ((10**400, 0.005, "speed"), (2.0, 10**400, "dt")):
+        with pytest.raises(ValidationError, match=f"{name} must be positive and fin"):
+            cap_per_step(speed, dt)
+
+
+@given(ints_beyond_floats)
+@example(10**400)
+def test_max_bond_and_speed_cap_take_an_int_beyond_floats_as_infinite(value):
+    if value > 0:
+        np.testing.assert_array_equal(
+            align(PAIR, 0.01, max_bond=value).positions,
+            align(PAIR, 0.01, max_bond=math.inf).positions,
+        )
+    else:
+        with pytest.raises(ValidationError, match="max_bond must be a positive"):
+            align(PAIR, 0.01, max_bond=value)
+    for args in ((value, 0.005), (2.0, value)):
+        with pytest.raises(ValidationError, match="must be positive and finite"):
+            cap_per_step(*args)
+
+
+def test_regression_D376_an_int_beyond_int64_is_still_a_finite_number():
+    """D-376: np.isfinite(2**70) raised TypeError; 2**70 is a finite float."""
+    assert dynamics._checked_lags([1.0, 2**70]) == [1.0, float(2**70)]
+    with pytest.raises(ValidationError, match="exceeds half the shortest box edge"):
+        pair_correlation(ROD, r_max=2**70, n_bins=4)
+    with pytest.raises(ValidationError, match="k_max"):
+        reciprocal_shells(ROD.box, 2**70, include_zero=False)
+
+
+@given(st.integers(2**63, 2**1023))
+@example(2**70)
+def test_ints_beyond_int64_within_floats_pass_the_finite_checks(value):
+    assert dynamics._checked_lags([value]) == [float(value)]
+    with pytest.raises(ValidationError, match="exceeds half"):
+        pair_correlation(ROD, r_max=value, n_bins=4)
+    with pytest.raises(ValidationError, match="k_max"):
+        reciprocal_shells(ROD.box, value, include_zero=False)

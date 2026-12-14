@@ -42,7 +42,7 @@ D-350–D-359 were reserved for the course map (WP11, `wp11-course-map`, `docs/c
 
 D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark table (`wp6-benchmarks`, gap build D7); used: D-360; D-361 went to the hang of the pool tests on macOS CI (#74). D-362–D-369 went to the melt driver's shared stop (WP4, `wp4-melt-driver-stop`, the fixes of D-346 and D-347), which used D-362–D-364; D-365–D-369 then went to the validation helpers (next paragraph).
 
-D-365–D-369 went to the shared validation helpers (`wp0-validation-helpers`, gap build D12); all five are used. Its review (#76) extended the block to D-370–D-379; used: D-370–D-373.
+D-365–D-369 went to the shared validation helpers (`wp0-validation-helpers`, gap build D12); all five are used. Its review (#76) extended the block to D-370–D-379; used: D-370–D-373, and D-374–D-378 by its follow-up (`wp0-validation-followups`).
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -2626,3 +2626,53 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** the public result type; `relaxation_time_scaling` always passes an int.
 - **Regression test:** tests/test_relaxation.py::test_regression_D373_degrees_of_freedom_must_be_an_int, plus the property test test_scaling_exponent_takes_only_the_int_k_minus_2 (`@example(1, True)`)
 - **Fix:** the check is `not is_int(dof) or dof != K - 2`, keeping its message.
+
+## D-374 — `max_bond` and `cap_per_step` raise a bare OverflowError on an int beyond the float range
+- **Found:** 2026-12-14, while fixing D-372 (`wp0-validation-followups`), by the differential probe
+- **Status:** open
+- **Where:** src/polyequil/artifacts.py (`_bond_limit`, max_bond); src/polyequil/artifact_response/driver.py (`cap_per_step`, speed and dt)
+- **Symptom:** the D-370 pattern at two D-372 sites that the D-370 list does not name. `10**400 > 0.0` and `0.0 < 10**400 < math.inf` are True for a Python int, so the check passes and the conversion after it (`float(max_bond)`, `speed * dt`) raises OverflowError.
+- **Repro:** `cap_per_step(10**400, 0.005)` and `_bond_limit(frame, 10**400)` raise OverflowError. Expected: ValidationError, or for max_bond, the treatment it gives `inf`.
+- **Impact:** error type only.
+- **Regression test:** none yet
+- **Fix:** none yet
+
+## D-375 — `retained_amplitude` accepts an infinite amplitude or one beyond MAX_STRETCH unless the scale is the bond scale
+- **Found:** 2026-12-14, while fixing D-372 (`wp0-validation-followups`)
+- **Status:** open
+- **Where:** src/polyequil/artifact_response/estimate.py (`retained_amplitude`)
+- **Symptom:** the docstring says it raises ValidationError if `amplitude` "is not a positive finite number within `melts.cell.affine.MAX_STRETCH`", but the check is only `amplitude > 0.0`. Only the `align` bond scale reaches `isotropic_bond_order`, which refuses such a stretch.
+- **Repro:** `retained_amplitude([0.21, 0.19, 0.2], [0.0, 0.0, 0.0], "stiffen", "angle", math.inf)` and `retained_amplitude(..., "align", "chain", 50.0)` return `Estimate(0.2, 0.0058)`. Expected: ValidationError, as for `("align", "bond", 50.0)`, which says "stretch must be finite with |stretch| <= 10, got 50.0".
+- **Impact:** inputs only. The amplitude only scales the bond-scale result, so the other scales return the right number for an amplitude they should have refused.
+- **Regression test:** none yet
+- **Fix:** none yet. Fixing it narrows a public function's accepted inputs, which is outside D-372's bool-only change.
+
+## D-376 — `np.isfinite` raises TypeError on an int beyond int64 that is still within the float range
+- **Found:** 2026-12-14, while fixing D-370 (`wp0-validation-followups`)
+- **Status:** open
+- **Where:** src/polyequil/observables/dynamics.py (`_checked_lags`); src/polyequil/observables/pair.py (`_checked_edges`, r_max); src/polyequil/reciprocal.py (`reciprocal_shells`, k_max)
+- **Symptom:** NumPy holds a Python int of 2**64 or more only as an object, and `np.isfinite` has no loop for objects. So `2**70`, which is finite and converts to a float exactly, raises a bare TypeError. This is the same TypeError as D-370's `10**400`, at the same three sites.
+- **Repro:** `_checked_lags([1.0, 2**70])`, `_checked_edges(2**70, 4, box)` and `reciprocal_shells(box, 2**70, include_zero=False)` raise TypeError "ufunc 'isfinite' not supported". Expected: the lag is accepted as 1.18e21; r_max and k_max are refused by their range checks (more than half the box; too many modes).
+- **Impact:** error type only, for absurd values.
+- **Regression test:** none yet
+- **Fix:** none yet
+
+## D-377 — more checks raise a bare error on an int beyond the float or index range
+- **Found:** 2026-12-14, while fixing D-370 (`wp0-validation-followups`), by the differential probe
+- **Status:** open
+- **Where:** src/polyequil/ensemble.py (`TimeResolvedResult`, replica_count); src/polyequil/isothermal_compressibility/virial.py (`lammps_pressure` atoms, `_legendre`); src/polyequil/power_analysis/estimate.py (`critical_value`) and through it `power_analysis.analysis.check_options` (replicas); src/polyequil/topology.py (`pairs_at_separation`); src/polyequil/observables/structure.py (`segments`); src/polyequil/observables/pair.py, number_density.py and relaxation.py (`n_bins`, `n_beads`)
+- **Symptom:** counts that pass an `is_int` check but are too large for what follows. `10**400` raises OverflowError ("int too large to convert to float", "cannot fit 'int' into an index-sized integer", "Python int too large to convert to C long"), TypeError ("ufunc 'stdtrit' not supported") or ValueError ("Maximum allowed size exceeded"). The D-370 list covers only positive-real and finite checks, not counts.
+- **Repro:** `critical_value(10**400)` raises TypeError; `TimeResolvedResult(..., replica_count=10**400)` raises OverflowError; `density(frame, axis=0, n_bins=10**400)` raises ValueError. Expected: ValidationError naming the value.
+- **Impact:** error type only, for absurd counts.
+- **Regression test:** none yet
+- **Fix:** none yet
+
+## D-378 — two checks outside `_validation` still accept `np.timedelta64`
+- **Found:** 2026-12-14, while fixing D-371 (`wp0-validation-followups`)
+- **Status:** open
+- **Where:** src/polyequil/orientational_susceptibility/field.py (`chain_segments`, segment_bonds: `isinstance(x, (int, np.integer))`); src/polyequil/orientational_susceptibility/native.py (`_checked_inputs`, strength: `numbers.Real`)
+- **Symptom:** `np.timedelta64` subclasses `np.signedinteger`, which NumPy registers as `numbers.Integral`, so both checks take a duration as a number. D-371's fix is in `_validation`, which neither module uses: field.py keeps NumPy-only checks for the embedded LAMMPS interpreter, and native.py tests `numbers.Real`.
+- **Repro:** `chain_segments([1, 1, 1, 2, 2], np.timedelta64(1))` returns `([0, 1, 3], [1, 2, 4])`. Expected: ValueError "segment_bonds must be an integer".
+- **Impact:** inputs only; no caller passes a timedelta.
+- **Regression test:** none yet
+- **Fix:** none yet

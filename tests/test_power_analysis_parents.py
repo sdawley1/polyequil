@@ -1,5 +1,6 @@
 """Tests of chain-scale tau_int from the parent productions (D-165, WP9)."""
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -18,7 +19,7 @@ from polyequil.conventions import POWER_ANALYSIS_DRIFT_Z, POWER_ANALYSIS_PARENTS
 from polyequil.errors import FormatError, ValidationError
 from polyequil.melts import runset
 from polyequil.observables.autocorrelation import RESOLVED
-from polyequil.power_analysis import analysis
+from polyequil.power_analysis import analysis, parents
 from polyequil.power_analysis.analysis import (
     OPTIONS,
     POWER,
@@ -789,3 +790,22 @@ def test_a_thermal_history_takes_the_production_of_the_manifests_temperature(
 
 def test_power_json_is_schema_2():
     assert analysis.POWER_SCHEMA == 2
+
+
+def test_regression_D372_a_bool_timestep_is_not_the_manifest_timestep(tmp_path):
+    """D-372: isinstance(True, int | float) held, so a manifest timestep True was
+    compared as 1. analyse refuses it earlier, so the production check is called
+    with a production run at timestep 1, where True used to match.
+    """
+    set_dir = parent_set(tmp_path, replicas=4)
+    manifest = json.loads(
+        (set_dir / "power_analysis" / "power_analysis.json").read_text()
+    )
+    production = runset.productions(set_dir)[0]
+    production = dataclasses.replace(production, timestep=1.0)
+    parent = next(
+        p for p in manifest["parents"] if p["replica"] == production.replica.name
+    )
+    parents._check_production(production, parent, manifest | {"timestep": 1})
+    with pytest.raises(ValidationError, match="but the manifest's is True"):
+        parents._check_production(production, parent, manifest | {"timestep": True})
