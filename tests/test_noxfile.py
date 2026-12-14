@@ -15,6 +15,8 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 ROOT = Path(__file__).resolve().parents[1]
 NOXFILE = ROOT / "noxfile.py"
@@ -43,7 +45,7 @@ SESSIONS = {
     ),
     "tests": (
         "nox.session(python=PYTHONS)",
-        ["_sync(session)", "session.run(*TESTS, *session.posargs)"],
+        ["_sync(session)", "session.run(*TESTS, *session.posargs, env=TESTS_ENV)"],
     ),
     "docs": (
         "nox.session(python=NEWEST)",
@@ -154,32 +156,59 @@ def ci_jobs() -> dict[str, str]:
     return jobs
 
 
-def run_steps(job: str) -> list[list[str]]:
-    """The `run:` commands of a job, named or not, split as argv.
+Command = tuple[list[str], dict[str, str]]
 
-    A folded block (`>` or `>-`) is one command; every line of a literal
-    block (`|`) is its own command, as the shell runs it.
-    """
-    lines = ci_jobs()[job].splitlines()
-    steps: list[list[str]] = []
-    for i, line in enumerate(lines):
-        match = re.fullmatch(r"(\s*)(?:- )?run: (.*)", line)
-        if match is None:
+
+def parse_steps(job_text: str) -> list[dict[str, list[str]]]:
+    """The items of a job's `steps:` list: each step's top-level keys, mapped
+    to the lines of their value (the inline part first, then the block)."""
+    lines = [ln for ln in job_text.splitlines() if not ln.strip().startswith("#")]
+    start = next(i for i, ln in enumerate(lines) if ln.strip() == "steps:")
+    steps: list[dict[str, list[str]]] = []
+    item_indent = None
+    key = ""
+    for line in lines[start + 1 :]:
+        if not line.strip():
             continue
-        indent, command = len(match.group(1)), match.group(2)
-        if command[:1] not in (">", "|"):
-            steps.append(shlex.split(command))
-            continue
-        block = []
-        for nxt in lines[i + 1 :]:
-            if len(nxt) - len(nxt.lstrip()) <= indent + 2:
-                break
-            block.append(nxt.strip())
-        if command.startswith(">"):
-            steps.append(shlex.split(" ".join(block)))
+        indent = len(line) - len(line.lstrip())
+        if item_indent is None:
+            item_indent = indent
+        if indent < item_indent:
+            break
+        if indent == item_indent and line.lstrip().startswith("- "):
+            steps.append({})
+            line = line.replace("- ", "  ", 1)
+            indent += 2
+        if indent == item_indent + 2:
+            key, _, value = line.strip().partition(":")
+            steps[-1][key] = [value.strip()] if value.strip() else []
         else:
-            steps.extend(shlex.split(part) for part in block if part)
+            steps[-1][key].append(line.strip())
     return steps
+
+
+def step_commands(step: dict[str, list[str]]) -> list[Command]:
+    """A step's commands as (argv, env). A folded block (`>`, `>-`) is one
+    command; each line of a literal block (`|`) is its own, as the shell
+    runs it. Every command carries the step's `env:`."""
+    env = {}
+    for entry in step.get("env", []):
+        name, _, value = entry.partition(":")
+        env[name.strip()] = value.strip().strip("\"'")
+    head, *block = step["run"]
+    if head.startswith(">"):
+        runs = [" ".join(block)]
+    elif head.startswith("|"):
+        runs = [part for part in block if part]
+    else:
+        runs = [head]
+    return [(shlex.split(run), env) for run in runs]
+
+
+def run_steps(job: str) -> list[Command]:
+    """The `run:` commands of a job, named or not, as (argv, env)."""
+    steps = parse_steps(ci_jobs()[job])
+    return [cmd for step in steps if "run" in step for cmd in step_commands(step)]
 
 
 # ============================================================
@@ -192,9 +221,14 @@ def test_ci_jobs_are_the_known_ones():
 
 
 @pytest.mark.parametrize("job", ["check", "docs", "pre-commit"])
-def test_mirrored_jobs_set_no_environment(job):
-    # A job- or step-level env: changes what the commands do; nox would not.
-    assert "env:" not in ci_jobs()[job]
+def test_mirrored_jobs_set_env_only_on_run_steps(job):
+    # A job-level env:, or one on a `uses:` step, changes what the commands
+    # do in a way the noxfile does not model; only a run step's env is read.
+    text = ci_jobs()[job]
+    steps = parse_steps(text)
+    with_env = [step for step in steps if "env" in step]
+    assert all("run" in step for step in with_env)
+    assert text.count("env:") == len(with_env)
 
 
 def test_check_job_runs_the_noxfile_commands_in_order():
@@ -202,21 +236,24 @@ def test_check_job_runs_the_noxfile_commands_in_order():
     sync, lint, typecheck, tests = (c["SYNC"], c["LINT"], c["TYPECHECK"], c["TESTS"])
     steps = run_steps("check")
     assert len(steps) == 5
-    assert steps[0] == ["uv", *sync]
-    assert steps[1:3] == [["uv", "run", *cmd] for cmd in lint]
-    assert steps[3] == ["uv", "run", *typecheck]
+    assert steps[0] == (["uv", *sync], {})
+    assert steps[1:3] == [(["uv", "run", *cmd], {}) for cmd in lint]
+    assert steps[3] == (["uv", "run", *typecheck], {})
     # The step-summary report needs $GITHUB_STEP_SUMMARY, which exists only
-    # on CI; it is the single argument the noxfile leaves out.
-    *pytest_argv, summary = steps[4]
+    # on CI; it is the single argument the noxfile leaves out. The env is
+    # the one the tests session passes (its body is pinned below).
+    argv, env = steps[4]
+    *pytest_argv, summary = argv
     assert pytest_argv == ["uv", "run", *tests]
     assert summary.startswith(CI_ONLY_SUMMARY)
+    assert env == c["TESTS_ENV"]
 
 
 def test_docs_job_runs_the_noxfile_commands():
     c = constants()
     assert run_steps("docs") == [
-        ["uv", *c["SYNC"], "--group", "docs"],
-        ["uv", "run", *c["DOCS"]],
+        (["uv", *c["SYNC"], "--group", "docs"], {}),
+        (["uv", "run", *c["DOCS"]], {}),
     ]
     assert f'python-version: "{c["NEWEST"]}"' in ci_jobs()["docs"]
 
@@ -314,3 +351,54 @@ def test_every_session_and_command_is_documented_in_the_dev_guide():
     c = constants()
     for command in (*c["LINT"], c["TYPECHECK"], c["TESTS"], c["DOCS"], c["PREK"]):
         assert f"`{' '.join(command)}" in text, command
+
+
+# ============================================================
+# REGRESSIONS
+# ============================================================
+
+
+def test_regression_D301_a_step_that_starts_with_env_is_read_with_its_env():
+    steps = run_steps("check")
+    assert len(steps) == 5
+    argv, env = steps[4]
+    assert argv[:3] == ["uv", "run", "pytest"]
+    assert env == {"POLYEQUIL_REQUIRE_CXX": "1"}
+
+
+_NAMES = st.from_regex(r"[A-Z][A-Z0-9_]{0,8}", fullmatch=True)
+_VALUES = st.from_regex(r"[a-z0-9]{1,6}", fullmatch=True)
+_WORDS = st.lists(st.from_regex(r"[a-z][a-z0-9-]{0,6}", fullmatch=True), min_size=1)
+
+
+@given(
+    argv=_WORDS,
+    env=st.dictionaries(_NAMES, _VALUES, max_size=3),
+    env_first=st.booleans(),
+    named=st.booleans(),
+    folded=st.booleans(),
+)
+@example(
+    argv=["uv", "run", "pytest"],
+    env={"POLYEQUIL_REQUIRE_CXX": "1"},
+    env_first=True,
+    named=False,
+    folded=True,
+)  # the step of ci.yml that D-301 misread
+def test_step_parser_reads_run_and_env_in_any_order(
+    argv, env, env_first, named, folded
+):
+    run = (
+        ["run: >-", *(f"  {w}" for w in argv)] if folded else ["run: " + " ".join(argv)]
+    )
+    env_lines = ["env:", *(f'  {k}: "{v}"' for k, v in env.items())] if env else []
+    keys = (["name: step"] if named else []) + (
+        env_lines + run if env_first else run + env_lines
+    )
+    text = "    steps:\n" + "".join(
+        ("      - " if i == 0 else "        ") + line + "\n"
+        for i, line in enumerate(keys)
+    )
+    steps = parse_steps(text)
+    assert len(steps) == 1
+    assert step_commands(steps[0]) == [(argv, env)]

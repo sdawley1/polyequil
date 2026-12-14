@@ -43,6 +43,9 @@ SYNC = ("sync", "--locked")
 LINT = (("ruff", "format", "--check", "."), ("ruff", "check", "."))
 TYPECHECK = ("mypy",)
 TESTS = ("pytest", "--hypothesis-profile=ci", "--cov", "--cov-report=term")
+# The env of CI's pytest step: the C++ kernel tests fail, never skip, when
+# there is no C++ compiler (tests/conftest.py).
+TESTS_ENV = {"POLYEQUIL_REQUIRE_CXX": "1"}
 DOCS = ("sphinx-build", "-W", "--keep-going", "docs", "docs/_build/html")
 PREK = ("prek", "run", "--all-files")
 
@@ -74,7 +77,7 @@ def mypy(session: nox.Session) -> None:
 def tests(session: nox.Session) -> None:
     """Run the default suite with coverage; posargs go to pytest."""
     _sync(session)
-    session.run(*TESTS, *session.posargs)
+    session.run(*TESTS, *session.posargs, env=TESTS_ENV)
 
 
 @nox.session(python=NEWEST)

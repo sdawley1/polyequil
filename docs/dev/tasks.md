@@ -31,7 +31,7 @@ Python version itself.
 |---|---|---|
 | `lint` | `ruff format --check .` and `ruff check .`, on Python 3.13 | `check` |
 | `mypy` | `mypy` (strict; the files listed in `pyproject.toml`), once per Python 3.11, 3.12, 3.13 | `check` |
-| `tests` | `pytest --hypothesis-profile=ci --cov --cov-report=term`, once per Python 3.11, 3.12, 3.13 | `check` |
+| `tests` | `pytest --hypothesis-profile=ci --cov --cov-report=term` with `POLYEQUIL_REQUIRE_CXX=1` (the C++ kernel tests fail rather than skip without a compiler), once per Python 3.11, 3.12, 3.13 | `check` |
 | `docs` | `sphinx-build -W --keep-going docs docs/_build/html`, with the `docs` group, on Python 3.13 | `docs` |
 | `prek` | `prek run --all-files` through `uvx`: the hooks of `.pre-commit-config.yaml` | `pre-commit` |
 | `slow` | `pytest -m slow` | none (opt-in) |
@@ -70,7 +70,9 @@ reads the noxfile with `ast` (nox is not imported) and `ci.yml` as text, and
 checks:
 
 - the `run:` steps of the `check` and `docs` jobs, named or not, against the
-  constants, in order, and that those jobs set no `env:`;
+  constants, in order, each with exactly the `env:` of its step (the
+  noxfile passes the same variables); a job-level `env:`, or one on a
+  `uses:` step, fails;
 - the job ids of `ci.yml`, so a new job fails until a session mirrors it;
 - that the `pre-commit` job runs prek-action with no inputs;
 - the Python matrix and the docs job's Python;
