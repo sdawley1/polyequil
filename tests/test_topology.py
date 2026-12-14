@@ -2,7 +2,7 @@ import pickle
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from polyequil.box import Box
@@ -73,3 +73,25 @@ def test_equality_and_pickling():
     copy = pickle.loads(pickle.dumps(top))
     assert copy == top and copy != linear_chains([3, 5])
     assert not copy.bonds.flags.writeable
+
+
+def test_regression_D235_make_whole_refuses_non_finite_positions():
+    """D-235: a NaN position tripped an assert instead of a ValidationError."""
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    positions = np.array([[np.nan, 0, 0], [0.5, 0, 0], [1.5, 0, 0]])
+    with pytest.raises(ValidationError, match="positions must contain only finite"):
+        linear_chains([3]).make_whole(positions, box)
+
+
+@given(
+    st.integers(0, 4),
+    st.integers(0, 2),
+    st.sampled_from([np.nan, np.inf, -np.inf]),
+)
+@example(bead=0, axis=0, value=np.nan)  # D-235 repro (and D-004's make_whole)
+def test_make_whole_refuses_any_non_finite_coordinate(bead, axis, value):
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    positions = np.tile(np.arange(5.0)[:, None], (1, 3))
+    positions[bead, axis] = value
+    with pytest.raises(ValidationError, match="finite"):
+        linear_chains([2, 3]).make_whole(positions, box)

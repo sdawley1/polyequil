@@ -15,13 +15,17 @@ Sam Dawley
 # ============================================================
 
 # ----- standard library -----
+import contextlib
 import multiprocessing
 import os
+import signal
 import sys
+import threading
 from collections.abc import Callable, Generator, Iterable, Sequence
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
+from types import FrameType
 from typing import Any
 
 # ----- third party -----
@@ -37,6 +41,8 @@ from polyequil.errors import EnsembleError, ValidationError
 MODES: tuple[str, ...] = ("serial", "outer")
 START_METHODS: tuple[str, ...] = ("forkserver", "spawn")
 SUBMISSION_WINDOW_PER_WORKER: int = 2
+# Signals that end a pool's workers before the parent acts on them (D-169).
+POOL_SIGNALS: tuple[signal.Signals, ...] = (signal.SIGTERM, signal.SIGINT)
 THREAD_VARIABLES: tuple[str, ...] = (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
@@ -173,6 +179,15 @@ def execute(
     pool while suspended; a caller that may abandon it early must close it
     (``contextlib.closing``).
 
+    While the pool exists (in the main thread), SIGTERM and SIGINT first end
+    its workers, then act as before: the handler that was installed is
+    called (SIGINT raises KeyboardInterrupt), or the default kills the
+    process; an ignored signal stays ignored. A worker also exits by itself
+    as soon as the process that started the pool dies, so a SIGKILL of the
+    parent, which no handler sees, leaves no worker behind either (D-169).
+    Not covered: a worker stuck in native code that holds the GIL outlives
+    its parent until that call returns.
+
     Parameters
     ----------
     policy : ExecutionPolicy
@@ -250,9 +265,98 @@ def _execute_serially(
         yield index, result
 
 
-def _limit_worker_threads(threads: int) -> None:
-    """Pool initializer: limit native thread pools already loaded in a child."""
+def _initialize_worker(threads: int) -> None:
+    """Pool initializer: limit native thread pools, and exit with the parent."""
     threadpool_limits(limits=int(threads))
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        threading.Thread(
+            target=_exit_with, args=(parent,), name="parent-watch", daemon=True
+        ).start()
+
+
+def _exit_with(parent: multiprocessing.process.BaseProcess) -> None:
+    """Exit the worker as soon as the process that started the pool dies.
+
+    ``join`` waits on the parent's sentinel, a pipe that closes when it dies
+    under spawn and forkserver alike; the parent id cannot tell, because
+    under forkserver the parent is the fork server, which lives as long as
+    any worker does. ``os._exit`` skips the pool's cleanup, which needs the
+    dead parent (D-169).
+    """
+    parent.join()
+    os._exit(1)
+
+
+class _EndWorkersOnSignal:
+    """While a pool runs, end its workers on SIGTERM or SIGINT (D-169).
+
+    The previous handler then runs as it would have: a callable is called,
+    the default disposition is restored and the signal raised again; an
+    ignored signal is left alone. Handlers can only be set from the main
+    thread; elsewhere nothing is installed. On exit the previous handler is
+    restored, or, when guards close out of order, unlinked from the chain;
+    a guard that cannot be removed (closed from another thread) only passes
+    the signal on (D-239). A worker the pool is starting at that moment is
+    not yet in its process table and is ended by its parent watch instead.
+    """
+
+    def __init__(self, pool: ProcessPoolExecutor) -> None:
+        self._pool: ProcessPoolExecutor | None = pool
+        self._owner = os.getpid()
+        self._previous: dict[int, Any] = {}
+        self.received: int | None = None
+
+    def __enter__(self) -> "_EndWorkersOnSignal":
+        if threading.current_thread() is not threading.main_thread():
+            return self
+        for signum in POOL_SIGNALS:
+            previous = signal.getsignal(signum)
+            if previous in (signal.SIG_IGN, None):
+                continue
+            self._previous[signum] = previous
+            signal.signal(signum, self._handle)
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._pool = None  # from here on the handler only passes signals on
+        main = threading.current_thread() is threading.main_thread()
+        for signum, previous in self._previous.items():
+            current = signal.getsignal(signum)
+            if current == self._handle:
+                if main:
+                    signal.signal(signum, previous)
+                continue
+            _unlink(current, signum, self._handle, previous)
+
+    def _handle(self, signum: int, frame: FrameType | None) -> None:
+        pool = self._pool
+        if pool is not None and os.getpid() == self._owner:
+            self.received = signum
+            # Private, but lock-free: 3.14's terminate_workers() calls
+            # shutdown(), whose lock submit() may hold in this very thread.
+            processes = getattr(pool, "_processes", None) or {}
+            for process in list(processes.values()):
+                with contextlib.suppress(Exception):
+                    process.terminate()
+        previous = self._previous[signum]
+        if callable(previous):
+            previous(signum, frame)
+            return
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+
+def _unlink(handler: Any, signum: int, removed: Any, replacement: Any) -> None:
+    """Make the guard whose previous handler is ``removed`` call ``replacement``."""
+    for _ in range(sys.getrecursionlimit()):
+        guard = getattr(handler, "__self__", None)
+        if not isinstance(guard, _EndWorkersOnSignal) or signum not in guard._previous:
+            return
+        if guard._previous[signum] == removed:
+            guard._previous[signum] = replacement
+            return
+        handler = guard._previous[signum]
 
 
 class _ThreadEnvironment:
@@ -280,11 +384,22 @@ class _ThreadEnvironment:
 
 
 def _pool_failure(
-    index: int, pending: dict[int, Future[Any]], label: Callable[[int], str]
+    index: int,
+    pending: dict[int, Future[Any]],
+    label: Callable[[int], str],
+    guard: _EndWorkersOnSignal,
 ) -> EnsembleError:
     """Build the error for a worker that died; in-flight tasks are candidates."""
     candidates = tuple(sorted({index, *pending}))
     names = ", ".join(label(i) for i in candidates)
+    if guard.received is not None:  # D-237
+        name = signal.Signals(guard.received).name
+        return EnsembleError(
+            f"the workers were ended on {name} and the handler installed for it "
+            f"returned, so the run stops; the in-flight tasks were {candidates} "
+            f"({names})",
+            task_indices=candidates,
+        )
     detail = (
         "a worker process terminated before returning; the candidate in-flight "
         f"tasks were {candidates} ({names}). Which one caused the termination "
@@ -316,9 +431,10 @@ def _execute_pooled(
         ProcessPoolExecutor(
             max_workers=workers,
             mp_context=context,
-            initializer=_limit_worker_threads,
+            initializer=_initialize_worker,
             initargs=(threads,),
         ) as pool,
+        _EndWorkersOnSignal(pool) as guard,
     ):
         pending: dict[int, Future[Any]] = {}
         submitted = 0
@@ -334,7 +450,7 @@ def _execute_pooled(
                         submitted += 1
                     result = pending.pop(index).result()
                 except BrokenProcessPool as exc:
-                    raise _pool_failure(index, pending, label) from exc
+                    raise _pool_failure(index, pending, label, guard) from exc
                 except Exception as exc:
                     raise _task_failure(index, exc, label(index)) from exc
                 yield index, result
