@@ -24,6 +24,8 @@ D-280–D-289 were reserved for the threaded cell-list g(r) and the inner and hy
 
 D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
+D-300 to D-309 were reserved for the task runner (`noxfile.py`, WP11, D5); D-300 and D-301 were used.
+
 D-310–D-319 were reserved for the release workflow and the sdist contents (WP11, D6); used: D-310 and D-311.
 
 D-320–D-329 were reserved for the single-chain form factor (WP4, `chain_form_factor`, test T3); D-320 and D-321 are used, D-322–D-329 unused.
@@ -2233,6 +2235,26 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** tests and debugging only; no number is affected, and a real command runs in its own process.
 - **Regression test:** tests/test_logging.py::test_regression_D292_a_command_does_not_hide_later_tests_records (runs the two halves of the repro, in order, in a fresh pytest session with `--log-cli-level=DEBUG`)
 - **Fix:** an autouse fixture in tests/conftest.py saves the level, handlers and propagate flag of the `polyequil` logger before every test and restores them after; the manual restores in the logging tests are gone.
+
+## D-300 — AGENTS.md says CI runs its commands exactly, but CI's flags differ
+- **Found:** 2026-12-13, while writing `noxfile.py` (WP11, task runner)
+- **Status:** open (AGENTS.md is edited by the maintainer only)
+- **Where:** AGENTS.md §2 ("CI (`.github/workflows/ci.yml`) runs exactly these commands"); .github/workflows/ci.yml
+- **Symptom:** the commands listed in AGENTS.md §2 are not the ones CI runs. CI runs `uv sync --locked` (AGENTS.md: `uv sync`), `ruff format --check .` (AGENTS.md: `ruff format .`, which rewrites files instead of failing), `pytest --hypothesis-profile=ci --cov ...` (AGENTS.md: plain `pytest`, the `dev` profile, no coverage gate) and `sphinx-build -W --keep-going` (AGENTS.md: without `--keep-going`). The extended-suite command is not run by CI at all.
+- **Repro:** compare AGENTS.md lines 39-43 with the `run:` steps of the `check` and `docs` jobs.
+- **Impact:** documentation only. A contributor who runs the AGENTS.md commands can pass locally and fail CI on coverage (`fail_under`) or on a Hypothesis example the `ci` profile draws. `noxfile.py` follows the workflow, and `tests/test_noxfile.py` pins it to the workflow, not to AGENTS.md (except the extended-suite command, which matches).
+- **Regression test:** none yet (needs the AGENTS.md wording decided first).
+- **Fix:** proposed for the maintainer: change the AGENTS.md sentence to "CI runs these checks; `uvx nox` runs CI's exact commands (`docs/dev/tasks.md`)", or list CI's flags.
+
+## D-301 — the noxfile sync test misreads a CI step that starts with `env:`
+- **Found:** 2026-12-13, when #66 gave the pytest step of `ci.yml` `env: POLYEQUIL_REQUIRE_CXX: "1"` and #64's CI failed after merging main (head 3017b42)
+- **Status:** fixed
+- **Where:** tests/test_noxfile.py (`run_steps`), noxfile.py (`tests`)
+- **Symptom:** the step parser found `run:` by its own line and took the block below it to be indented two more than `- run:`. In a step written `- env:` / `run: >-` the `run:` line is two columns deeper, so the folded command came out empty and `test_check_job_runs_the_noxfile_commands_in_order` raised "not enough values to unpack". The test also refused any `env:` at all, so the noxfile could not mirror the new step.
+- **Repro:** `run_steps("check")[4]` on `ci.yml` after #66: the pytest argv is empty.
+- **Impact:** test only: CI went red on a real drift (the noxfile lacked the variable) but for a parser reason. No library code affected.
+- **Regression test:** tests/test_noxfile.py::test_regression_D301_a_step_that_starts_with_env_is_read_with_its_env; property test tests/test_noxfile.py::test_step_parser_reads_run_and_env_in_any_order (the D-301 shape pinned by `@example`)
+- **Fix:** parse each `steps:` item into its keys (`run`, `env`, ...) whatever their order or the item's first key, return each command with its step's env, and require the noxfile to pass the same env (`TESTS_ENV` in the `tests` session, whose body is pinned); a job-level env or one on a non-run step still fails.
 
 ## D-310 — tests, doctests and examples that read trajectories/ex fail in an unpacked sdist
 - **Found:** 2026-12-13, while working on WP11 (release workflow, sdist contents); never released

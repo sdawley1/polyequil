@@ -1,4 +1,5 @@
 .venv/
+.nox/
 .hypothesis/
 .mypy_cache/
 .ruff_cache/

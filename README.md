@@ -171,6 +171,13 @@ uv run --with cupy-cuda12x pytest -m gpu   # CPU/GPU agreement, on a CUDA machin
 uv run ruff format . && uv run ruff check . && uv run mypy
 ```
 
+The same checks run through [nox](https://nox.thea.codes/) with
+`uvx nox` (no install needed), with CI's exact commands:
+`uvx nox -s lint mypy-3.13 tests-3.13` for everyday use, `uvx nox` for every
+CI job on Python 3.11–3.13 (`tests`, `lint`, `mypy`, `docs`, `prek`; about
+an hour), and `uvx nox -s extended` for the marked tests. See
+[`docs/dev/tasks.md`](docs/dev/tasks.md).
+
 The reciprocal-space observables take `backend="cupy"` to run on a GPU
 (`polyequil.backends`); a missing GPU raises, it never falls back to the CPU.
 
