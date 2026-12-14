@@ -334,16 +334,11 @@ def orient_cases(frame: ChainConfiguration, build_dir: Path) -> list[Case]:
 
 
 def ensemble_cases(paths: list[Path], n_beads: int, workers: int) -> list[Case]:
-    """Return a ``TrajectoryEnsemble`` evaluation in serial and outer mode."""
+    """Return a ``TrajectoryEnsemble`` evaluation in every execution mode."""
     ensemble = TrajectoryEnsemble(paths)
     tasks = sum(len(t) for t in ensemble.trajectories)
     params = f"{len(paths)} replicas x {tasks // len(paths)} frames"
-    policies = {
-        "serial": ExecutionPolicy("serial"),
-        f"outer, {workers} workers": ExecutionPolicy(
-            "outer", total_cpus=workers, ensemble_workers=workers
-        ),
-    }
+    policies = _policies(workers)
     cases = []
     for label, policy in policies.items():
         cases.append(
@@ -636,6 +631,36 @@ def _load_limit(text: str) -> float:
     return value
 
 
+def _policies(workers: int) -> dict[str, ExecutionPolicy]:
+    """Return the execution modes of the ensemble rows, by label.
+
+    Every mode uses the same budget of ``workers`` CPUs: serial uses one;
+    inner gives them all to one task as threads; outer runs one process per
+    CPU; the hybrid splits them into processes of two threads (#68).
+    """
+    hybrid = max(workers // 2, 1)
+    return {
+        "serial": ExecutionPolicy("serial"),
+        f"inner, {_count(workers, 'thread')}": ExecutionPolicy(
+            "inner", total_cpus=workers, threads_per_worker=workers
+        ),
+        f"outer, {_count(workers, 'worker')}": ExecutionPolicy(
+            "outer", total_cpus=workers, ensemble_workers=workers
+        ),
+        f"outer, {_count(hybrid, 'worker')} x 2 threads": ExecutionPolicy(
+            "outer",
+            total_cpus=2 * hybrid,
+            ensemble_workers=hybrid,
+            threads_per_worker=2,
+        ),
+    }
+
+
+def _count(n: int, noun: str) -> str:
+    """Return ``n`` with ``noun`` in the singular or plural."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def _bind(
     function: Callable[..., object], *args: object, **kwargs: object
 ) -> Callable[[], object]:
@@ -650,7 +675,7 @@ def _thread_kw(threads: int) -> dict[str, int]:
 
 def _threads(threads: int) -> str:
     """Return the execution label of a single-frame case."""
-    return "1 thread" if threads == 1 else f"{threads} threads"
+    return _count(threads, "thread")
 
 
 def _not_run(name: str, n_beads: int, parameters: str, reason: str) -> Case:
@@ -712,7 +737,7 @@ def _scaling_table(rows: list[tuple[Case, Timing | None]]) -> list[str]:
     """Return the strong-scaling table of the threaded cases, if any."""
     groups: dict[tuple[str, int, str], dict[int, float]] = {}
     for case, timing in rows:
-        if timing is not None and case.execution.endswith(("thread", "threads")):
+        if timing is not None and case.execution == _threads(case.threads):
             key = (case.name, case.n_beads, case.parameters)
             groups.setdefault(key, {})[case.threads] = timing.best
     groups = {k: v for k, v in groups.items() if len(v) > 1 and 1 in v}

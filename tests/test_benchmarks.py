@@ -29,6 +29,15 @@ COLUMNS = [
     "best (ms)",
     "calls",
 ]
+SCALING = [
+    "benchmark",
+    "N",
+    "parameters",
+    "threads",
+    "speedup",
+    "efficiency",
+    "Amdahl serial fraction",
+]
 
 
 @pytest.fixture(scope="module")
@@ -65,7 +74,8 @@ def table_rows(text: str, header: list[str]) -> list[list[str]]:
 
 def test_quick_run_emits_a_well_formed_table_and_profile(bench, tmp_path, capsys):
     out = tmp_path / "bench.md"
-    argv = ["--quick", "--max-load", "inf", "--profile", "--out", str(out)]
+    argv = ["--quick", "--max-load", "inf", "--profile", "--workers", "2"]
+    argv += ["--threads", "1,2", "--out", str(out)]
     assert bench.main(argv) == 0
     text = out.read_text()
     assert text == capsys.readouterr().out  # the same table on stdout
@@ -107,7 +117,17 @@ def test_quick_run_emits_a_well_formed_table_and_profile(bench, tmp_path, capsys
         assert int(row[6]) >= 1
     executions = {row[3] for row in rows if row[0] == "ensemble g(r)"}
     assert any(e.startswith("serial") for e in executions)
-    assert any(e.startswith("outer") for e in executions)
+    assert executions == {
+        "serial",
+        "inner, 2 threads",
+        "outer, 2 workers",
+        "outer, 1 worker x 2 threads",
+    }
+    scaling = table_rows(text, SCALING)
+    assert [row[0] for row in scaling] == ["g(r)", "g(r)"]
+    for row in scaling:
+        assert row[3] == "1, 2"
+        assert 0.0 <= float(row[6]) <= 1.0
     profile = text[text.index("```text") :]  # the cProfile block comes last
     assert "polyequil diagnose of 2 replicas" in profile
     assert "Ordered by: internal time" in profile
