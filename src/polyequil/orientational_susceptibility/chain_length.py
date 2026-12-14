@@ -85,6 +85,7 @@ from polyequil._run import (
     read_json,
     write_json,
 )
+from polyequil._validation import is_int, is_real
 from polyequil.conventions import (
     CHI_CHAIN_LENGTH,
     CHI_EXTRAPOLATION_CHECK_Z,
@@ -507,11 +508,7 @@ def _lengths(chain_lengths: Sequence[float]) -> FloatArray:
             f"chain lengths must be a sequence of numbers, got {chain_lengths!r}"
         )
     items = list(chain_lengths)
-    if any(
-        isinstance(x, bool | np.bool_)
-        or not isinstance(x, int | float | np.integer | np.floating)
-        for x in items
-    ):
+    if not all(is_real(x) for x in items):
         raise ValidationError(f"chain lengths must be real numbers, got {items!r}")
     try:
         n: FloatArray = np.asarray(items, dtype=np.float64)
@@ -562,11 +559,7 @@ def _series(
 def _segment_bonds(segment_bonds: int, n: FloatArray) -> int:
     """Return n_s, an integer from 0 to one less than the shortest N."""
     shortest = float(np.min(n))
-    if (
-        isinstance(segment_bonds, bool)
-        or not isinstance(segment_bonds, int | np.integer)
-        or not 0 <= segment_bonds <= shortest - 1.0
-    ):
+    if not is_int(segment_bonds) or not 0 <= segment_bonds <= shortest - 1.0:
         raise ValidationError(
             f"segment_bonds must be an integer from 0 to {shortest - 1.0:g} (the "
             f"shortest chain's bonds), got {segment_bonds!r}"
@@ -881,7 +874,7 @@ def _read_set(set_dir: Path, temperature: float | None) -> dict[str, Any]:
 
 def _number(value: object) -> float | None:
     """Return a recorded number as a finite float, or None if it is not one."""
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    if not is_real(value, numpy=False):
         return None
     try:
         number = float(value)
@@ -897,9 +890,7 @@ def _recorded_chi(record: dict[str, Any], path: Path) -> tuple[float, float]:
     positive error, raises ValidationError.
     """
     schema = record.get("schema")
-    if schema is not None and (
-        isinstance(schema, bool) or not isinstance(schema, int) or schema > CHI_SCHEMA
-    ):
+    if schema is not None and (not is_int(schema, numpy=False) or schema > CHI_SCHEMA):
         raise ValidationError(
             f"{path} has schema {schema!r}; this command reads up to {CHI_SCHEMA}"
         )

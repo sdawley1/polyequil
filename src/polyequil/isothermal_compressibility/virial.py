@@ -40,6 +40,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
+from polyequil._validation import check_int, real_array
 from polyequil.errors import ValidationError
 from polyequil.melts.cell.make_protocol import WCA_CUTOFF
 from polyequil.melts.models.grest.model import pair_energy
@@ -144,7 +145,7 @@ def wca_potential(r: ArrayLike) -> FloatArray:
     >>> [round(float(u), 12) for u in wca_potential([1.0, 2 ** (1 / 6), 1.5])]
     [1.0, 0.0, 0.0]
     """
-    return pair_energy(_real(r, "r"), WCA_CUTOFF)
+    return pair_energy(real_array(r, "r"), WCA_CUTOFF)
 
 
 def mayer_function(potential: ArrayLike, temperature: float) -> FloatArray:
@@ -178,7 +179,7 @@ def mayer_function(potential: ArrayLike, temperature: float) -> FloatArray:
     [-1.0, -0.393469]
     """
     t = _positive(temperature, "temperature")
-    u = _real(potential, "potential")
+    u = real_array(potential, "potential")
     if np.any(np.isnan(u)) or np.any(u == -np.inf):
         raise ValidationError(f"potential must not be NaN or -inf, got {potential!r}")
     with np.errstate(over="ignore"):  # D-214: +inf, documented, not a warning
@@ -458,10 +459,7 @@ def lammps_pressure(
     >>> round(lammps_pressure(0.05, 1.0, 0.0, atoms=1000), 12)
     0.04995
     """
-    if isinstance(atoms, bool) or not isinstance(atoms, int | np.integer):
-        raise ValidationError(f"atoms must be an integer of at least 2, got {atoms!r}")
-    if atoms < 2:
-        raise ValidationError(f"atoms must be an integer of at least 2, got {atoms!r}")
+    check_int(atoms, "atoms", least=2)
     state = virial_state(density, temperature, b2, b3, b4)
     return state.pressure - float(density) * float(temperature) / int(atoms)
 
@@ -471,20 +469,9 @@ def lammps_pressure(
 # ============================================================
 
 
-def _real(values: ArrayLike, name: str) -> FloatArray:
-    """Return ``values`` as a float array; raise unless real numbers."""
-    try:
-        array = np.asarray(values)
-    except (TypeError, ValueError):
-        array = np.asarray(None)
-    if array.dtype.kind not in "iuf":
-        raise ValidationError(f"{name} must be real numbers, got {values!r}")
-    return np.asarray(array, dtype=np.float64)
-
-
 def _finite(value: float, name: str) -> float:
     """Return ``value`` as a float; raise unless one finite real number."""
-    array = _real(value, name)
+    array = real_array(value, name)
     if array.ndim != 0 or not np.isfinite(array):
         raise ValidationError(f"{name} must be one finite number, got {value!r}")
     return float(array)
@@ -500,9 +487,7 @@ def _positive(value: float, name: str) -> float:
 
 def _legendre(nodes: object) -> tuple[FloatArray, FloatArray]:
     """Return the Gauss-Legendre nodes and weights on [-1, 1]; check the count."""
-    if isinstance(nodes, bool) or not isinstance(nodes, int | np.integer) or nodes < 2:
-        raise ValidationError(f"nodes must be an integer of at least 2, got {nodes!r}")
-    x, w = np.polynomial.legendre.leggauss(int(nodes))
+    x, w = np.polynomial.legendre.leggauss(check_int(nodes, "nodes", least=2))
     return np.asarray(x, dtype=np.float64), np.asarray(w, dtype=np.float64)
 
 
@@ -514,7 +499,7 @@ def _mayer_values(mayer: Mayer, r: FloatArray) -> FloatArray:
     """
     view = r.view()
     view.flags.writeable = False
-    values = _real(mayer(view), "the values of mayer")
+    values = real_array(mayer(view), "the values of mayer")
     if values.shape != r.shape:
         raise ValidationError(
             f"mayer must return values of shape {r.shape}, got {values.shape}"

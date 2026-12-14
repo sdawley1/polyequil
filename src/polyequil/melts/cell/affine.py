@@ -146,6 +146,7 @@ from numpy.typing import NDArray
 from polyequil._run import write_json
 
 # ----- local -----
+from polyequil._validation import is_int, is_real
 from polyequil.errors import ValidationError
 from polyequil.melts.cell._data import box_lengths, read_cell
 from polyequil.melts.cell.build_melt import (
@@ -460,8 +461,7 @@ def cell_measurements(
 
 def _check_stretch(stretch: float) -> None:
     """Raise ValidationError unless stretch is a usable Hencky strain."""
-    real = isinstance(stretch, int | float | np.integer | np.floating)
-    if not real or isinstance(stretch, bool | np.bool_):
+    if not is_real(stretch):
         raise ValidationError(f"stretch must be a real number, got {stretch!r}")
     if not abs(stretch) <= MAX_STRETCH:  # also refuses NaN
         raise ValidationError(
@@ -471,7 +471,7 @@ def _check_stretch(stretch: float) -> None:
 
 def _check_axis(axis: int) -> None:
     """Raise ValidationError unless axis is 0, 1 or 2."""
-    if isinstance(axis, bool) or axis not in (0, 1, 2):
+    if not is_int(axis) or axis not in (0, 1, 2):  # D-368: 1.0 is not an axis
         raise ValidationError(f"axis must be 0, 1 or 2, got {axis!r}")
 
 

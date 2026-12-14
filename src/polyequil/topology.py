@@ -23,6 +23,7 @@ from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
 from polyequil._arrays import frozen_array
+from polyequil._validation import is_int
 from polyequil.box import Box
 from polyequil.errors import ValidationError
 
@@ -143,7 +144,7 @@ class ChainTopology:
 
     def pairs_at_separation(self, n: int) -> tuple[IntArray, IntArray]:
         """Return index arrays ``(i, i + n)`` of all same-chain pairs n bonds apart."""
-        if not isinstance(n, (int, np.integer)) or isinstance(n, bool) or n < 1:
+        if not is_int(n) or n < 1:
             raise ValidationError(f"separation must be a positive int, got {n!r}")
         remaining = self.chain_lengths[self.chain_id] - self.bead_index_in_chain
         first = np.flatnonzero(remaining > n).astype(np.int64)

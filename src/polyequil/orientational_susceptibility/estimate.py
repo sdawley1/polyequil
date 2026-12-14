@@ -29,6 +29,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
+from polyequil._validation import is_int, real_array
 from polyequil.conventions import CHI_WEIGHTS
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
@@ -170,7 +171,7 @@ def run_means(
     >>> run_means([0, 1, 2, 3, 4], [9.0, 1.0, 2.0, 3.0, 4.0], discard=1)
     (2.5, 1.5, 3.5)
     """
-    t, v = _real(time, "time"), _real(values, "values")
+    t, v = real_array(time, "time"), real_array(values, "values")
     if t.ndim != 1 or t.shape != v.shape:
         raise ValidationError(f"time {t.shape} and values {v.shape} must be equal, 1-D")
     if not np.isfinite(discard) or discard < 0.0:
@@ -225,7 +226,7 @@ def fit_response(
     >>> [round(float(c), 12) for c in fit[0]]
     [0.01, 0.2, 0.03]
     """
-    h, p = _real(strengths, "strengths"), _real(order, "order")
+    h, p = real_array(strengths, "strengths"), real_array(order, "order")
     if h.ndim != 1 or p.ndim != 2 or p.shape[1] != h.size:
         raise ValidationError(
             f"order {p.shape} must be (replicas, {h.size}) for strengths {h.shape}"
@@ -234,7 +235,7 @@ def fit_response(
         raise ValidationError("strengths and order must be finite")
     if np.unique(h).size != h.size:
         raise ValidationError(f"strengths repeat: {h.tolist()}")
-    if isinstance(degree, bool) or not isinstance(degree, int):
+    if not is_int(degree, numpy=False):
         raise ValidationError(f"degree must be an int, got {degree!r}")
     if not 1 <= degree < h.size:
         raise ValidationError(
@@ -283,7 +284,7 @@ def response_fit(strengths: ArrayLike, order: ArrayLike) -> ResponseFit:
     >>> round(float(fit.chi_pair.value), 12), round(float(fit.curvature.value), 12)
     (0.2, 0.03)
     """
-    h, p = _real(strengths, "strengths"), _real(order, "order")
+    h, p = real_array(strengths, "strengths"), real_array(order, "order")
     if p.ndim != 2 or p.shape[0] < 2:
         raise ValidationError(
             f"order {p.shape} must hold at least two replicas for an error bar"
@@ -365,17 +366,6 @@ def chi_from_response(
 # ============================================================
 # PRIVATE HELPERS
 # ============================================================
-
-
-def _real(values: ArrayLike, name: str) -> FloatArray:
-    """Return ``values`` as a float array; raise unless they are real numbers."""
-    try:
-        array = np.asarray(values)
-    except (TypeError, ValueError):
-        array = np.asarray(None)
-    if array.dtype.kind not in "iuf":
-        raise ValidationError(f"{name} must be real numbers, got {values!r}")
-    return np.asarray(array, dtype=np.float64)
 
 
 def _across(per_replica: FloatArray) -> Estimate:

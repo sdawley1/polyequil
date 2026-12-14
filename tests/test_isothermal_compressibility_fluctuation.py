@@ -294,3 +294,19 @@ def test_a_difference_equal_in_every_parent_is_an_infinite_t():
 def test_compare_with_response_rejects_bad_input(npt, response, message):
     with pytest.raises(ValidationError, match=message):
         fluctuation.compare_with_response(npt, response)
+
+
+def test_regression_D367_kappa_values_must_be_real_numbers():
+    """D-367: True was read as 1.0, and "a" raised a bare ValueError."""
+    for bad in ([True, True], ["a", "b"], [[0.05], [0.04, 0.06]]):
+        with pytest.raises(ValidationError, match="kappa_fluctuation must be real"):
+            fluctuation.compare_with_response(bad, [0.05, 0.06])
+
+
+@given(
+    st.lists(st.booleans() | st.text(min_size=1, max_size=3), min_size=2, max_size=4)
+)
+@example([True, True])
+def test_compare_with_response_refuses_what_is_not_real_numbers(bad):
+    with pytest.raises(ValidationError, match="kappa_response must be real"):
+        fluctuation.compare_with_response([0.05] * len(bad), bad)

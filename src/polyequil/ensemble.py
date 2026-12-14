@@ -39,9 +39,10 @@ from polyequil._randomness import (
     find_random_state,
     root_stream,
 )
-from polyequil.accumulators import Accumulator, SampleStore, WelfordAccumulator
 
 # ----- local -----
+from polyequil._validation import is_int
+from polyequil.accumulators import Accumulator, SampleStore, WelfordAccumulator
 from polyequil.backends import BACKENDS
 from polyequil.errors import EnsembleError, ValidationError
 from polyequil.execution import ExecutionPolicy, execute
@@ -154,7 +155,7 @@ class TimeResolvedResult:
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
             raise ValidationError(f"kind must be one of {KINDS}, not {self.kind!r}")
-        if isinstance(self.replica_count, bool) or self.replica_count < 1:
+        if not is_int(self.replica_count) or self.replica_count < 1:
             raise ValidationError("replica_count must be a positive int")
         times = np.array(self.times, dtype=np.float64)
         if times.shape[1:] != ((2,) if self.kind == "window" else ()):

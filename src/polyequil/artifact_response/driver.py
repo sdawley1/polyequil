@@ -166,6 +166,7 @@ from polyequil._run import (
     stop_on_sigterm,
     write_json,
 )
+from polyequil._validation import is_int, positive_real
 from polyequil.artifact_response._manifest import (
     CONTROL,
     DECIMALS,
@@ -313,7 +314,7 @@ class Parent:
 
     def __post_init__(self) -> None:
         seed = self.root_seed
-        if not (isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0):
+        if not (is_int(seed, numpy=False) and seed >= 0):
             raise ValidationError(
                 f"{self.path}: root_seed must be an integer >= 0, got {seed!r}"
             )
@@ -535,11 +536,7 @@ def largest_admissible(
         raise ValidationError(
             f"unknown operator {operator!r}; known: {', '.join(OPERATORS)}"
         )
-    number = isinstance(amplitude, float | int) and not isinstance(amplitude, bool)
-    if not (number and 0.0 < amplitude < math.inf):
-        raise ValidationError(
-            f"amplitude must be positive and finite, got {amplitude!r}"
-        )
+    positive_real(amplitude, "amplitude", numpy=False)
     try:
         apply_operator(frame, operator, amplitude, axis=axis)
     except ValidationError:
@@ -1008,7 +1005,7 @@ def _parents(found: Sequence[runset.Production]) -> list[Parent]:
                 f"{path}: need linear chains of one length with consecutive atom ids"
             )
         seed = (read_json(production.replica / "seeds.json") or {}).get("root_seed")
-        if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
+        if not is_int(seed, numpy=False) or seed < 0:
             raise ValidationError(
                 f"{production.replica / 'seeds.json'}: no root_seed (an integer "
                 f">= 0), which the branches' trajectories must keep; got {seed!r}"

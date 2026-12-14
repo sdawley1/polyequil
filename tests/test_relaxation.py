@@ -996,3 +996,35 @@ def test_end_to_end_relaxation_time_is_crossing_time_for_any_curves(case):
     got = end_to_end_relaxation_time(result, interpolation="linear")
     expected = crossing_time(lags, curves, LEVEL, direction="falling")
     _same_but_convention(got, expected, END_TO_END_RELAXATION_TIME)
+
+
+def _scaling_fields():
+    """The fields of a three-length ScalingExponent (one degree of freedom)."""
+    got = relaxation_time_scaling(
+        [10, 20, 40], Estimate([100.0, 400.0, 1700.0], [1.0, 4.0, 17.0])
+    )
+    return {name: getattr(got, name) for name in ScalingExponent.__slots__}
+
+
+def test_regression_D373_degrees_of_freedom_must_be_an_int():
+    """D-373: degrees_of_freedom=1.0 equals K - 2 = 1 and was accepted."""
+    fields = _scaling_fields()
+    assert fields["degrees_of_freedom"] == 1
+    with pytest.raises(
+        ValidationError, match=r"degrees_of_freedom must be 1, got 1\.0"
+    ):
+        ScalingExponent(**{**fields, "degrees_of_freedom": 1.0})
+
+
+@given(st.integers(-2, 4), st.booleans())
+@example(1, True)
+def test_scaling_exponent_takes_only_the_int_k_minus_2(dof, as_float):
+    fields = {
+        **_scaling_fields(),
+        "degrees_of_freedom": float(dof) if as_float else dof,
+    }
+    if dof == 1 and not as_float:
+        ScalingExponent(**fields)
+    else:
+        with pytest.raises(ValidationError, match="degrees_of_freedom must be 1"):
+            ScalingExponent(**fields)

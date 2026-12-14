@@ -37,6 +37,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.stats import t as student_t
 
 # ----- local -----
+from polyequil._validation import is_int
 from polyequil.conventions import SIGN_FLIP_MAX_PARENTS
 from polyequil.errors import ValidationError
 
@@ -275,7 +276,10 @@ def sign_flip_critical(differences: ArrayLike, alpha: float) -> FloatArray:
 
 def _differences(differences: ArrayLike) -> FloatArray:
     """Return the differences as a (T, M, B) float array; validate."""
-    array = np.asarray(differences)
+    try:
+        array = np.asarray(differences)
+    except (TypeError, ValueError):  # D-367: ragged; refused below as dtype object
+        array = np.asarray(None)
     if array.dtype.kind not in "iuf":
         raise ValidationError(f"differences must be real numbers, got {array.dtype}")
     if array.ndim != 3:
@@ -332,8 +336,6 @@ def _alpha(alpha: float) -> float:
 
 def _count(value: int, name: str, least: int) -> int:
     """Return ``value`` as an int; raise unless an integer of at least ``least``."""
-    if isinstance(value, bool) or not isinstance(value, int | np.integer):
-        raise ValidationError(f"{name} must be an int >= {least}, got {value!r}")
-    if value < least:
+    if not is_int(value) or value < least:
         raise ValidationError(f"{name} must be an int >= {least}, got {value!r}")
     return int(value)

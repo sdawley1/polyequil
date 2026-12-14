@@ -651,6 +651,15 @@ version and date.
   lambda* as the code computes it; pressure is described as read from the
   thermo log; §8 and §9 gain the risks and departures found since they were
   written (WP0, #77).
+- `polyequil._validation` holds the package's argument checks: `is_int` and
+  `is_real` (a bool is neither; `numpy=` keeps each caller's rule on NumPy
+  scalars), `check_int`, `positive_real`, `real_array`, and `check_threads`
+  and `check_bin_count`, moved from `polyequil.observables._validation`,
+  which is removed. Nine copies are deleted (`_real` three times and
+  `indices._numeric`, one `_positive`, `_replicas`, `_replica_count`,
+  `_is_real`, `_is_number`), and about 70 inline int-not-bool and
+  real-not-bool checks in 35 modules call the helpers instead; every error
+  type and message is unchanged outside the fixes below (WP0, #76).
 - Tests on exactly solvable systems (WP15, Stage 2 science review): S(k),
   g(r) and the small-k fit of Gaussian clusters, an Einstein crystal and
   ideal Gaussian chains (the Debye sum); hard spheres by Monte Carlo against
@@ -885,6 +894,16 @@ version and date.
 
 ### Fixed
 
+- D-365–D-369: the argument checks refuse complex NumPy scalars (which
+  `np.number` admitted, dropping the imaginary part), treat an int beyond
+  the float range as not finite rather than raising a bare OverflowError,
+  refuse booleans, strings and ragged lists in `compare_with_response`,
+  `paired_detection`, `max_abs_t` and `sign_flip_critical` with
+  ValidationError, refuse an axis of 1.0, and require an int
+  `TimeResolvedResult.replica_count` (WP0, #76).
+- D-370 (one of twelve sites), D-373: `ReferenceSet` refuses a positive
+  field beyond the float range with ValidationError, and `ScalingExponent`
+  refuses `degrees_of_freedom=1.0` (WP0, #76).
 - D-346, D-347, D-362, D-363, D-364: the melt commands (`polyequil-kg`,
   `polyequil-grest`, `polyequil-hsu-kremer`) share the stop of the commands
   that run LAMMPS (`polyequil._run`: `start_run`, `wait_run`, `stop_runs`,

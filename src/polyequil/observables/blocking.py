@@ -37,6 +37,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.stats import chi2 as chi_squared
 
 # ----- local -----
+from polyequil._validation import check_bin_count, real_array
 from polyequil.conventions import (
     BLOCK_AVERAGE,
     BLOCK_PLATEAU_LEVELS,
@@ -47,7 +48,6 @@ from polyequil.conventions import (
 )
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
-from polyequil.observables._validation import check_bin_count
 
 # ============================================================
 # TYPES
@@ -363,15 +363,9 @@ def replica_consistency(results: Sequence[BlockAverage]) -> ReplicaConsistency:
 
 def _series(values: ArrayLike) -> FloatArray:
     """Return ``values`` as a float array; raise unless 1-D finite real numbers."""
-    try:
-        array = np.asarray(values)
-    except (TypeError, ValueError):
-        array = np.asarray(None)
-    if array.dtype.kind not in "iuf":
-        raise ValidationError(f"the series must be real numbers, got {values!r}")
-    if array.ndim != 1:
-        raise ValidationError(f"the series must be 1-D, got shape {array.shape}")
-    result = np.asarray(array, dtype=np.float64)
+    result = real_array(values, "the series")
+    if result.ndim != 1:
+        raise ValidationError(f"the series must be 1-D, got shape {result.shape}")
     if not np.all(np.isfinite(result)):
         raise ValidationError("every value of the series must be finite")
     return result

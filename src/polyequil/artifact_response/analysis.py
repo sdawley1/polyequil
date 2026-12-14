@@ -59,6 +59,7 @@ from polyequil._run import (
     read_json,
     write_json,
 )
+from polyequil._validation import is_int, is_real, positive_real
 from polyequil.artifact_response._manifest import (
     CONTROL,
     LEVEL,
@@ -198,14 +199,14 @@ class AnalysedSet:
             )
         for name in ("chain_length", "segment_bonds"):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            if not is_int(value, numpy=False) or value < 1:
                 raise ValidationError(f"{name} must be an int >= 1, got {value!r}")
         stretch = self.align_stretch
-        if not (_is_real(stretch) and math.isfinite(stretch) and stretch >= 0.0):
+        if not (is_real(stretch) and math.isfinite(stretch) and stretch >= 0.0):
             raise ValidationError(
                 f"align_stretch must be finite and >= 0, got {self.align_stretch!r}"
             )
-        if self.axis not in AXES or isinstance(self.axis, bool):
+        if not is_int(self.axis) or self.axis not in AXES:  # D-368: not 1.0
             raise ValidationError(f"axis must be 0, 1 or 2, got {self.axis!r}")
 
 
@@ -235,9 +236,7 @@ class VectorDetection:
             raise ValidationError(
                 f"detection must be a Detection, got {self.detection!r}"
             )
-        if isinstance(self.family, bool) or not isinstance(
-            self.family, int | np.integer
-        ):
+        if not is_int(self.family):
             raise ValidationError(f"family must be an int >= 1, got {self.family!r}")
         if self.family < 1:
             raise ValidationError(f"family must be an int >= 1, got {self.family!r}")
@@ -427,8 +426,7 @@ def paired_vector_detection(
         )
     if rule not in VECTOR_RULES:
         raise ValidationError(f"rule must be one of {VECTOR_RULES}, got {rule!r}")
-    if not (_is_real(z) and 0 < z < math.inf):
-        raise ValidationError(f"z must be positive and finite, got {z!r}")
+    positive_real(z, "z")
     alpha = math.erfc(float(z) / math.sqrt(2.0))
     if alpha == 0.0:
         raise ValidationError(f"z = {z!r} leaves no false-positive probability")
@@ -787,14 +785,8 @@ def check_analysis_options(
     window [1e-09, 1] contains t = 0, the end of the relaxation, which is never scored
     """
     for name, value in (("k_fit", k_fit), ("z", z)):
-        number = isinstance(value, int | float) and not isinstance(value, bool)
-        if not number or not math.isfinite(value) or value <= 0.0:
-            raise ValidationError(f"{name} must be positive and finite, got {value!r}")
-    if (
-        isinstance(short_separation, bool)
-        or not isinstance(short_separation, int)
-        or short_separation < 1
-    ):
+        positive_real(value, name, numpy=False)
+    if not is_int(short_separation, numpy=False) or short_separation < 1:
         raise ValidationError(
             f"short_separation must be a positive int, got {short_separation!r}"
         )
@@ -924,7 +916,10 @@ def _paired_estimates(
 
 def _real(values: ArrayLike, name: str, *, finite: bool = True) -> FloatArray:
     """Return ``values`` as a float array; raise unless (finite) real numbers."""
-    array = np.asarray(values)
+    try:
+        array = np.asarray(values)
+    except (TypeError, ValueError):  # D-367: ragged; refused below as dtype object
+        array = np.asarray(None)
     if array.dtype.kind not in "iuf":
         raise ValidationError(f"{name} must be real numbers, got dtype {array.dtype}")
     if finite and not np.all(np.isfinite(array)):
@@ -997,16 +992,16 @@ def _check_sizes(manifest: Mapping[str, Any]) -> None:
     """Raise unless the chain length, segment, timestep and axis are usable."""
     for key, least in (("chain_length", 3), ("segment_bonds", 1)):
         value = manifest[key]
-        if isinstance(value, bool) or not isinstance(value, int) or value < least:
+        if not is_int(value, numpy=False) or value < least:
             raise ValidationError(
                 f"the manifest's {key} must be an int of at least {least}, "
                 f"got {value!r}"
             )
     step = manifest["timestep"]
-    if isinstance(step, bool) or not isinstance(step, int | float) or step <= 0:
+    if not is_real(step, numpy=False) or step <= 0:
         raise ValidationError(f"the manifest's timestep must be positive, got {step!r}")
     axis = manifest["axis"]
-    if isinstance(axis, bool) or axis not in AXES:
+    if not is_int(axis) or axis not in AXES:  # D-368: 1.0 is not an axis
         raise ValidationError(f"the manifest's axis must be 0, 1 or 2, got {axis!r}")
 
 
@@ -1045,11 +1040,7 @@ def _roles(
 def _amplitude(branch: Mapping[str, Any]) -> float:
     """Return a level's amplitude; raise unless a positive, finite number."""
     amplitude = branch.get("amplitude")
-    if (
-        isinstance(amplitude, bool)
-        or not isinstance(amplitude, int | float)
-        or not 0.0 < amplitude < math.inf
-    ):
+    if not is_real(amplitude, numpy=False) or not 0.0 < amplitude < math.inf:
         raise ValidationError(
             f"branch {branch.get('name')!r}: amplitude must be positive, got "
             f"{amplitude!r}"
@@ -1469,10 +1460,8 @@ def _check_g_r(g_r: Any, vector_rule: str, z: float) -> None:
     if not isinstance(g_r, tuple | list) or len(g_r) != 2:
         raise ValidationError(f"g_r must be (r_max, n_bins), got {g_r!r}")
     r_max, n_bins = g_r
-    if not _is_real(r_max) or not math.isfinite(r_max) or r_max <= 0.0:
-        raise ValidationError(f"g_r r_max must be positive and finite, got {r_max!r}")
-    whole = isinstance(n_bins, int | np.integer) and not isinstance(n_bins, bool)
-    if not whole or not 1 <= n_bins <= G_R_MAX_BINS:
+    positive_real(r_max, "g_r r_max")
+    if not is_int(n_bins) or not 1 <= n_bins <= G_R_MAX_BINS:
         raise ValidationError(
             f"g_r n_bins must be an int from 1 to {G_R_MAX_BINS}, got {n_bins!r}"
         )
@@ -1483,13 +1472,6 @@ def _check_g_r(g_r: Any, vector_rule: str, z: float) -> None:
             f"alpha / (2 n_bins) = {per_bin:g}, below the smallest normal float; "
             "lower z"
         )
-
-
-def _is_real(value: Any) -> bool:
-    """Return whether ``value`` is a real number (NumPy included), not a bool."""
-    return isinstance(value, int | float | np.integer | np.floating) and not (
-        isinstance(value, bool | np.bool_)
-    )
 
 
 def _check_r_max(analysed: AnalysedSet, r_max: float) -> None:

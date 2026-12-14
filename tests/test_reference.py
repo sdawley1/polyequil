@@ -604,3 +604,18 @@ def test_a_download_logs_each_file_then_the_cache_hit(served, caplog):
         f"reference set {FAKE}: {len(served)} files verified in {cache}",
     ]
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_regression_D370_a_positive_field_beyond_the_float_range_is_not_finite():
+    """D-370: density=10**400 raised a bare OverflowError from math.isfinite."""
+    with pytest.raises(
+        ValidationError, match=r"density of .* must be positive and finite"
+    ):
+        replaced(N20, density=10**400)
+
+
+@given(st.integers(2**1024, 2**1100), st.sampled_from(["density", "temperature"]))
+@example(10**400, "density")
+def test_every_positive_field_refuses_an_int_beyond_the_float_range(value, field):
+    with pytest.raises(ValidationError, match=rf"{field} of .* must be positive"):
+        replaced(N20, **{field: value})

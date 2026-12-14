@@ -330,3 +330,18 @@ def test_the_two_rules_agree_when_one_bin_moves():
 def test_vector_functions_refuse_bad_input(call, match):
     with pytest.raises(ValidationError, match=match):
         call()
+
+
+def test_regression_D367_ragged_differences_raise_validation_error():
+    """D-367: ragged differences raised NumPy's bare ValueError."""
+    with pytest.raises(ValidationError, match="differences must be real numbers"):
+        max_abs_t([[[1.0], [2.0]], [[1.0]]])
+
+
+@given(st.integers(1, 4))
+@example(1)
+def test_ragged_differences_are_refused_by_both_entry_points(extra):
+    ragged = [[[0.5, 0.1]] * 2, [[0.5, 0.1]] * (2 + extra)]
+    for call in (lambda: max_abs_t(ragged), lambda: sign_flip_critical(ragged, 0.05)):
+        with pytest.raises(ValidationError, match="differences must be real numbers"):
+            call()
