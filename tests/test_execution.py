@@ -3,6 +3,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -320,6 +321,84 @@ def test_no_worker_outlives_a_signalled_parent(tmp_path_factory, signum, start_m
     assert run["gone"], f"workers {run['workers']} outlived the parent ({signum!r})"
     assert run["closed"]
     assert run["returncode"] == -signum
+
+
+# ----- D-345: a signal another thread takes is handled at once -----
+
+
+class _Stopped(BaseException):
+    """Raised by the test's handler for a stop signal (as SystemExit is: an
+    Exception would be reported as the task's failure, D-347)."""
+
+
+def _raise_stopped(signum: int, frame: object) -> None:
+    raise _Stopped(signum)
+
+
+def _interrupt_a_pool(folder: Path, signum: int, receiver: str) -> tuple[float, int]:
+    """Run two 20 s tasks in an in-process pool; once both run, send ``signum``
+    to a thread that is not the main one (``receiver="other"``, as the macOS
+    kernel may pick) or to the main thread. Return the seconds from the
+    signal to its exception, and the pid files' workers left alive."""
+    policy = ExecutionPolicy("outer", total_cpus=2, start_method="spawn")
+    sent: list[float] = []
+
+    def send() -> None:
+        for _ in range(600):  # until both workers run a task (60 s)
+            if len(list(folder.iterdir())) == 2:
+                break
+            time.sleep(0.1)
+        time.sleep(0.2)  # the main thread is waiting for the first result
+        sent.append(time.monotonic())
+        target = threading.get_ident() if receiver == "other" else main
+        signal.pthread_kill(target, signum)
+
+    main = threading.main_thread().ident or 0
+    sender = threading.Thread(target=send, name="signal-sender")
+    sender.start()
+    with pytest.raises((_Stopped, KeyboardInterrupt)):
+        list(execute(policy, fx.mark_and_sleep, [(str(folder), 20.0)] * 2))
+    took = time.monotonic() - sent[0]
+    sender.join()
+    workers = [int(p.stem) for p in folder.iterdir()]
+    deadline = time.monotonic() + 15
+    while any(_alive(w) for w in workers) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return took, sum(_alive(w) for w in workers)
+
+
+def test_regression_D345_sigint_taken_by_another_thread_stops_the_pool_at_once(
+    tmp_path, sigterm_restored
+):
+    """D-345: a SIGINT the kernel gave to a thread other than the main one
+    (macOS may) waited for the next result, here 20 s, as the main thread
+    was blocked in an untimed wait; the pooled-SIGINT test then saw the
+    workers alive after 15 s. It is handled within a second now."""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    took, left = _interrupt_a_pool(tmp_path, signal.SIGINT, "other")
+    assert took < 5, f"the signal waited {took:.1f} s for the main thread"
+    assert left == 0
+
+
+@settings(max_examples=4, deadline=None)
+@given(
+    st.sampled_from([signal.SIGINT, signal.SIGTERM]),
+    st.sampled_from(["other", "main"]),
+)
+@example(signum=signal.SIGINT, receiver="other")  # the D-345 repro
+def test_a_stop_signal_reaches_the_pool_whichever_thread_takes_it(signum, receiver):
+    """Generalizes D-345 to both pool signals and both receiving threads."""
+    saved = {
+        s: signal.signal(s, _raise_stopped) for s in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            took, left = _interrupt_a_pool(Path(folder), signum, receiver)
+    finally:
+        for number, handler in saved.items():
+            signal.signal(number, handler)
+    assert took < 5, f"{signum!r} to the {receiver} thread waited {took:.1f} s"
+    assert left == 0
 
 
 # ----- the signal guard in-process (D-169, D-239) -----

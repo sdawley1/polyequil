@@ -1,6 +1,7 @@
 """Module-level (picklable) observables used by the ensemble tests."""
 
 import os
+import time
 
 import numpy as np
 
@@ -88,6 +89,15 @@ def exit_on_four(value: int) -> int:
     if value == 4:
         os._exit(1)
     return value
+
+
+def mark_and_sleep(payload: tuple[str, float]) -> float:
+    """Leave this worker's pid in a folder, then sleep; return the seconds."""
+    folder, seconds = payload
+    with open(os.path.join(folder, f"{os.getpid()}.pid"), "w"):
+        pass
+    time.sleep(seconds)
+    return seconds
 
 
 def blas_thread_count(value: int) -> int:
