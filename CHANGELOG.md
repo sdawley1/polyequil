@@ -14,6 +14,20 @@ version and date.
   the polyequil feature, files, command and tests that cover it, honest
   about the partial weeks; `tests/test_docs_course_map.py` checks that every
   path and name the page cites exists (WP11, #72).
+- `benchmarks/bench_kernels.py`: a benchmark harness that times g(r), S(k)
+  at N_q = 10^2, 10^3 and 10^4 modes, S_Q(k), the order tensor, R_g^2, MSID,
+  P(q), the aligning field in Python and in C++ through ctypes, S(k),
+  S_Q(k) and the order tensor on each GPU backend of `--gpu` (a backend
+  that cannot run is a row marked "not run" with its reason), and a
+  `TrajectoryEnsemble` in serial, inner, outer and hybrid mode, with the
+  strong scaling of g(r) over `--threads` and its Amdahl serial fraction, on
+  random-walk melts of N = 2000 and 20000 beads at density 0.85 built in
+  code; best of N after a warm-up that is reported on its own, the machine
+  and its load average recorded, and a run on a loaded machine refused
+  unless flagged. With `--profile` it adds a cProfile of one
+  `polyequil diagnose`. The tables, g(r) before and after #68 among them,
+  how to profile, and the Della command for the GPU column are in
+  `docs/benchmarks.md` (WP6, #73).
 - `noxfile.py`, a task runner run as `uvx nox` (nox is not a dependency):
   the default sessions `lint`, `mypy`, `tests` (Python 3.11-3.13), `docs`
   and `prek` run CI's exact commands in `uv sync --locked` environments, and
@@ -628,6 +642,18 @@ version and date.
 
 ### Changed
 
+- Tests on exactly solvable systems (WP15, Stage 2 science review): S(k),
+  g(r) and the small-k fit of Gaussian clusters, an Einstein crystal and
+  ideal Gaussian chains (the Debye sum); hard spheres by Monte Carlo against
+  Percus-Yevick and Carnahan-Starling, so the density index is checked on an
+  interacting fluid without LAMMPS; exact Rouse trajectories through `msd`
+  and `end_to_end_autocorrelation`; rotors in a cubic crystal field for the
+  2/5, 3/5 weights of chi; freely rotating chains for S_Q(0) with correlated
+  segments and the 1/M law of `fit_chain_length`; the noise model of the
+  shells and of S_Q(0); test levels under few-mode noise. The Jensen bias of
+  the pooled kappa_T is documented in `kappa_T_from_response`, and
+  `docs/design.md` section 7.4 lists the known limitations the review left
+  open (WP15, #71).
 - The sdist ships only `src/polyequil`, `tests`, `docs`, `examples`,
   `README.md`, `CHANGELOG.md`, `LICENSE` and `pyproject.toml`: 1.2 MB instead
   of 20.7 MB, without `trajectories/ex`, `uv.lock`, `DEFECTS.md` or the agent
@@ -920,6 +946,24 @@ version and date.
   `lo + L` when a point a hair below `lo` rounds onto it; such a coordinate
   is returned one ulp below `lo + L`. A NaN coordinate stays NaN, and the
   docstring no longer claims bit-exact idempotency (D-238) (WP4, #61).
+- D-341: `centred_orientational_fluctuation` reported a standard error low by
+  sqrt((M - 2) / (M - 1)) (29 % at M = 3, 18 % at M = 4), because its M
+  contributions share the slice mean, and a zero error at M = 2. Its
+  `standard_deviation` and `standard_error` now carry the factor
+  sqrt((M - 1) / (M - 2)) (`conventions.S_Q_CENTRED_ERROR`), and M = 2
+  raises `ValidationError`. The paired scoring of the artifact analysis and
+  the power analysis already corrected their own errors and still apply the
+  factor once (WP15, #71).
+- D-342: the two normalizations of the order tensor, `<u u> - I/3`
+  (`order_tensor`) and the Saupe `<(3 u u - I) / 2>` (`bond_order_tensor`),
+  are defined once in `conventions` (`ORDER_TENSOR`, `ORDER_TENSOR_SAUPE`,
+  `ORDER_TENSOR_P2_SCALE`); both results are unchanged bit for bit (WP15, #71).
+- D-343: the README says that zero indices are necessary, not sufficient,
+  for equilibrium, that "zero" means within the error at a given M, and that
+  the M = 3 example shows the calls, not a test (WP15, #71).
+- D-344: two formulas of design §7.4 held a tab and carriage returns where
+  `\to` and `\rm`, `\rangle` were meant; a test now refuses control
+  characters other than the newline in `docs/**/*.md` (WP15, #71).
 - D-270: `power_analysis.estimate.frame_window_variance` and
   `frame_paired_sd` sum their lagged terms with compensation; the plain
   running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7

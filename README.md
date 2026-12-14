@@ -3,9 +3,10 @@
 [![CI](https://github.com/sdawley1/polyequil/actions/workflows/ci.yml/badge.svg)](https://github.com/sdawley1/polyequil/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://sdawley1.github.io/polyequil/)
 
-Equilibration diagnostics for simulated polymer melts. `polyequil` tests
-whether a Kremer–Grest melt (or an all-atom melt mapped to beads) has reached
-equilibrium, with error bars across independent replicas.
+Equilibration diagnostics for simulated polymer melts. `polyequil` checks a
+necessary condition for a Kremer–Grest melt (or an all-atom melt mapped to
+beads) to have reached equilibrium, with error bars across independent
+replicas.
 
 | Diagnostic | Tests | Function |
 |---|---|---|
@@ -16,7 +17,11 @@ equilibrium, with error bars across independent replicas.
 
 Observables are in `polyequil.observables`, indices in `polyequil.indices`.
 
-Both indices are zero in equilibrium.
+Both indices are zero in equilibrium. The converse does not hold: zero
+indices are a necessary condition for equilibrium, not a sufficient one. "Zero"
+means within the error at a given number of independent replicas M, so a
+null result says only that no violation larger than that resolution was
+seen; state it with its M.
 
 - **Documentation** (user guide and API reference): <https://sdawley1.github.io/polyequil/>
 - **Examples**: [`examples/`](examples/README.md); a guided tour in
@@ -56,6 +61,9 @@ measured response (`--kappa-t VALUE ERROR`, `--chi VALUE ERROR`) it adds
 $X_\rho$ and $X_Q$; `--json OUT` writes the same as strict JSON. One file
 gives values without error bars, because its frames are not independent. An index
 of zero is necessary for equilibrium, not sufficient.
+The three reference replicas show the calls, not a test: at M = 3 the
+error of an index is itself uncertain by about 50 %, so a real check needs
+more replicas.
 `polyequil --help` lists every command; `python -m polyequil` is the same.
 
 In Python, $R_g^2$ at every time, averaged across replicas:

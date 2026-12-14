@@ -44,6 +44,7 @@ api
 tutorial
 design
 course
+benchmarks
 dev/style
 dev/testing
 dev/tasks
