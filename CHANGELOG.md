@@ -23,7 +23,7 @@ version and date.
   unless flagged. With `--profile` it adds a cProfile of one
   `polyequil diagnose`. The tables, g(r) before and after #68 among them,
   how to profile, and the Della command for the GPU column are in
-  `docs/benchmarks.md` (WP6, #PR).
+  `docs/benchmarks.md` (WP6, #73).
 - `polyequil.backends`: the array-namespace switch (`BACKENDS`,
   `array_namespace`, `to_numpy`, the `ArrayNamespace` protocol) and
   `backend="numpy" | "cupy"` on `structure_factor`,
