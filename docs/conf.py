@@ -36,8 +36,7 @@ extensions = [
     "sphinx.ext.viewcode",
 ]
 
-# attrs_inline: docs/course.md marks entries of unmerged PRs with {pending="#N"}
-myst_enable_extensions = ["dollarmath", "attrs_inline"]
+myst_enable_extensions = ["dollarmath"]
 myst_heading_anchors = 3
 
 autodoc_default_options = {"members": True, "show-inheritance": True}

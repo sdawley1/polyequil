@@ -18,7 +18,7 @@ cited here exists, so the page cannot go stale silently.
 | 3 | Testing, logging and debugging | covered |
 | 4 | Packaging and quality control | covered |
 | 5 | CI, CD and documentation | covered; nothing is published to an index |
-| 6 | Compiled languages | covered; no Rust, no committed benchmark record |
+| 6 | Compiled languages | covered; no Rust, no benchmark record yet |
 | 7 | Parallel computing | covered; no MPI inside the analysis |
 | 8 | GPU programming | partial: not yet run on a GPU |
 | 9 | Mixing languages | covered (ctypes) |
@@ -124,19 +124,17 @@ installs, pre-commit, ruff, mypy, task runners (nox).
 **In polyequil:** a hatchling build with the `src/` layout, extras `plot`
 and `atomistic`, dependency groups `dev` and `docs`, console scripts, and a
 shipped `py.typed`. The umbrella command `polyequil`
-(`src/polyequil/cli.py`{pending="#69"}, `polyequil.cli.main`{pending="#69"})
-gives a user with trajectories a `--version`, `info`, `convert` and
-`diagnose` without LAMMPS. pre-commit hooks run through prek. ruff and mypy are
-configured in `pyproject.toml`. `noxfile.py`{pending="#64"} mirrors every CI
-job as a nox session; nox is run with `uvx`, so it is not a dependency, and
-a test keeps the sessions and the CI workflow in step.
+(`src/polyequil/cli.py`, `polyequil.cli.main`) gives a user with
+trajectories a `--version`, `info`, `convert` and `diagnose` without
+LAMMPS. pre-commit hooks run through prek. ruff and mypy are configured in
+`pyproject.toml`. `noxfile.py` mirrors every CI job as a nox session; nox
+is run with `uvx`, so it is not a dependency, and a test keeps the sessions
+and the CI workflow in step.
 
 - Files: `pyproject.toml`, `.pre-commit-config.yaml`,
-  `src/polyequil/py.typed`, `noxfile.py`{pending="#64"},
-  `docs/dev/tasks.md`{pending="#64"}
-- Tests: `tests/test_noxfile.py`{pending="#64"},
-  `tests/test_cli.py`{pending="#69"}, `tests/test_console_scripts.py`,
-  `tests/test_packaging.py`
+  `src/polyequil/py.typed`, `noxfile.py`, `docs/dev/tasks.md`
+- Tests: `tests/test_noxfile.py`, `tests/test_cli.py`,
+  `tests/test_console_scripts.py`, `tests/test_packaging.py`
 
 ```bash
 uv build                                # sdist and wheel
@@ -153,8 +151,8 @@ napoleon, deployment to GitHub Pages.
 
 **In polyequil:** the CI workflow tests Python 3.11-3.13 on Ubuntu and
 3.13 on macOS, runs ruff, mypy, prek and the docs build with warnings as
-errors, and deploys these pages from `main`. The CD workflow builds the sdist and
-wheel on every pull request and pushed tag, runs `twine check`, compares
+errors, and deploys these pages from `main`. The CD workflow builds the
+sdist and wheel on every pull request and pushed tag, runs `twine check`, compares
 the archives with the tracked files and smoke-tests the wheel.
 **Partial:** nothing is published to (Test)PyPI yet; the steps to add
 trusted publishing are in the workflow's header. Dependabot keeps the
@@ -175,19 +173,19 @@ Rust, debuggers, profiling, cache and vectorisation.
 
 **In polyequil:** the chain pre-packing Monte Carlo is compiled with numba
 (`njit`). $g(r)$ runs on a cell list in a numba kernel threaded with
-`prange` (`src/polyequil/observables/_pair_kernels.py`{pending="#68"}); its
-integer counts equal a brute-force double loop exactly, for every thread
-count. The LAMMPS fix that applies the aligning field is C++17, built as a
+`prange` (`src/polyequil/observables/_pair_kernels.py`); its integer
+counts equal a brute-force double loop exactly, for every thread count. The LAMMPS fix that applies the aligning field is C++17, built as a
 shared library by CMake. **Partial:** no Rust: the compiled code is C++ and
 numba. A before/after timing of $g(r)$ is in pull request #68, but no
-benchmark record is committed.
+benchmark record is committed yet; a benchmark harness and table are
+proposed in pull request #73.
 
 - Files: `src/polyequil/melts/cell/prepack.py`,
-  `src/polyequil/observables/_pair_kernels.py`{pending="#68"},
+  `src/polyequil/observables/_pair_kernels.py`,
   `src/polyequil/orientational_susceptibility/fix_orient_field/CMakeLists.txt`,
   `src/polyequil/orientational_susceptibility/fix_orient_field/fix_orient_field.cpp`
 - Tests:
-  `tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count`{pending="#68"},
+  `tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count`,
   `tests/test_melts_kg.py::test_auhl_prepack_moves_rigid_chains_and_lowers_the_merit`
 
 ```bash
@@ -206,17 +204,17 @@ method; native BLAS and OpenMP pools are pinned to one thread with
 threadpoolctl; the CPU budget follows the Slurm allocation; and results are
 bit-identical to serial. The `inner` mode gives one task many numba threads,
 and `outer` with `threads_per_worker` above 1 is the two-level (processes ×
-threads) hybrid. LAMMPS runs are fanned out with a
-`ThreadPoolExecutor` and launched under MPI through `--lammps "mpirun -np 4
-lmp"`. The study driver writes one Slurm job per run, chained with
-`--dependency=afterok` (`src/polyequil/study/driver.py`). **Partial:** the analysis
-itself does not use MPI.
+threads) hybrid. LAMMPS runs are fanned out with a `ThreadPoolExecutor`
+and launched under MPI through `--lammps "mpirun -np 4 lmp"`. The study
+driver writes one Slurm job per run, chained with `--dependency=afterok`
+(`src/polyequil/study/driver.py`). **Partial:** the analysis itself does not
+use MPI.
 
 - Files: `src/polyequil/execution.py`, `src/polyequil/ensemble.py`,
   `src/polyequil/study/templates/job.slurm`, `src/polyequil/study/matrix.py`
 - Tests: `tests/test_execution.py`,
-  `tests/test_execution.py::test_hybrid_mode_splits_the_budget_into_workers_times_threads`{pending="#68"},
-  `tests/test_pair.py::test_serial_inner_and_hybrid_execution_agree_bit_for_bit`{pending="#68"}
+  `tests/test_execution.py::test_hybrid_mode_splits_the_budget_into_workers_times_threads`,
+  `tests/test_pair.py::test_serial_inner_and_hybrid_execution_agree_bit_for_bit`
 
 ```bash
 uv run pytest -q tests/test_execution.py
@@ -227,22 +225,21 @@ uv run pytest -q tests/test_execution.py
 **Topics:** CUDA kernels, host and device copies, synchronisation, GPU jobs
 on Slurm; CuPy, JAX and numba as alternatives.
 
-**In polyequil:** `polyequil.backends`{pending="#67"} is an array-namespace
-switch, `numpy` or `cupy`. $S(k)$, $S_Q(k)$ and the order tensor take
+**In polyequil:** `polyequil.backends` is an array-namespace switch,
+`numpy` or `cupy`. $S(k)$, $S_Q(k)$ and the order tensor take
 `backend="cupy"`: inputs cross to the device once and only the amplitudes
 come back. CuPy is imported lazily, and a missing CuPy or device raises
-`polyequil.errors.BackendUnavailableError`{pending="#67"}; it never falls
-back to the CPU. In CI a NumPy stand-in installed as `cupy` drives the device
-code path. **Partial:** the `gpu`-marked tests that compare CuPy with NumPy
+`polyequil.errors.BackendUnavailableError`; it never falls back to the
+CPU. In CI a NumPy stand-in installed as `cupy` drives the device code
+path. **Partial:** the `gpu`-marked tests that compare CuPy with NumPy
 have **not yet been run on a GPU**, so the tolerance
-`polyequil.conventions.GPU_ATOL_PER_TERM`{pending="#67"} is proposed, not
-measured (D-260). A Slurm template for running them is in the testing guide.
+`polyequil.conventions.GPU_ATOL_PER_TERM` is proposed, not measured
+(D-260). A Slurm template for running them is in the testing guide.
 
-- Files: `src/polyequil/backends.py`{pending="#67"},
-  `src/polyequil/reciprocal.py`, `src/polyequil/observables/structure.py`,
-  `tests/fake_cupy.py`{pending="#67"}
-- Tests: `tests/test_backends.py`{pending="#67"},
-  `tests/test_backends.py::test_gpu_matches_cpu_to_the_documented_tolerance`{pending="#67"}
+- Files: `src/polyequil/backends.py`, `src/polyequil/reciprocal.py`,
+  `src/polyequil/observables/structure.py`, `tests/fake_cupy.py`
+- Tests: `tests/test_backends.py`,
+  `tests/test_backends.py::test_gpu_matches_cpu_to_the_documented_tolerance`
 
 ```bash
 uv run pytest -q tests/test_backends.py                # stand-in, any machine
@@ -327,8 +324,8 @@ uv run pytest -q tests/test_ensemble.py
 on Python 3.11 and 3.13; `py.typed` is shipped. Arrays are typed as
 `NDArray[np.float64]`. `@overload` and `TypeVar` are used where a return
 type depends on the input. The GPU backend's
-`polyequil.backends.ArrayNamespace`{pending="#67"} is a `typing.Protocol`
-listing the only array functions a kernel may call. `Literal` and `Final`
+`polyequil.backends.ArrayNamespace` is a `typing.Protocol` listing the only
+array functions a kernel may call. `Literal` and `Final`
 are not used: string modes are checked at run time.
 
 - Files: `pyproject.toml`, `src/polyequil/py.typed`,
