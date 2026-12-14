@@ -890,8 +890,8 @@ version and date.
   path (D-244), makes `mpirun -np 4 ./lmp` absolute and refuses an
   unbalanced quote (D-246); a wrapper must `exec` LAMMPS for SIGTERM to
   reach it (D-245, open) (WP4, #70).
-- D-245, D-345, D-348: the four commands that run LAMMPS for a set start
-  each run in a process group of its own and pass SIGTERM, SIGINT, SIGHUP
+- D-245, D-345, D-348, D-349, D-361: the four commands that run LAMMPS for
+  a set start each run in a process group of its own and pass SIGTERM, SIGINT, SIGHUP
   and SIGQUIT to the whole group, so a `--lammps` wrapper that does not
   `exec` stops with the command (`mpirun` passes the signal on to its
   ranks); the handler starts no thread (D-349); a group still alive 10 s
@@ -904,7 +904,11 @@ version and date.
   the running task or LAMMPS run. Logged open: the melt driver's own stop
   (D-346) and a signal handler's exception reported as a task's failure
   (D-347). The handler no longer starts a thread, which could hang the
-  command on Python 3.11 and 3.12 (D-349) (WP4, #74).
+  command on Python 3.11 and 3.12 (D-349). Pool workers die of SIGTERM
+  again even with an inherited Python handler (coverage's in CI), whose
+  idle worker hung a broken pool's join on macOS; pytest dumps every
+  thread's traceback for a test still running after 300 s
+  (`faulthandler_timeout`) (D-361) (WP4, #74).
 - D-261: `collective_amplitudes` returns the empty (0, c) sum for no modes
   instead of raising NumPy's ValueError (WP6, #67).
 - D-331: `reciprocal_shells` counts the modes of a `k_max` in floats, so a
