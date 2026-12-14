@@ -323,12 +323,6 @@ def _wait_done(
         wait((future,), timeout=SIGNAL_POLL)
 
 
-def _result(future: Future[Any]) -> Any:
-    """Return a task's result once it is done (:func:`_wait_done`)."""
-    _wait_done(future)
-    return future.result()
-
-
 def _task_failure(index: int, exc: BaseException, label: str) -> EnsembleError:
     """Build the error for one task whose observable raised (both modes)."""
     return EnsembleError(f"{label} failed: {exc}", task_indices=(index,))
