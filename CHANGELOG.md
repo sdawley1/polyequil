@@ -642,6 +642,15 @@ version and date.
 
 ### Changed
 
+- Docs sync after #75: `docs/design.md` §6 lists the 15 merged pull requests
+  its status table lacked and adds WP14 (threads, #68) and WP15 (science
+  tests, #71) to both tables; §5 describes the command `polyequil`, logging,
+  the run stop, the CD and `nox` tooling, the four exported types missing
+  from §5.2, and where a device backend may run; §7.1 lists the exact-system
+  tests, and T9 goes to B_4 there and in `docs/dev/testing.md`; §2 states
+  lambda* as the code computes it; pressure is described as read from the
+  thermo log; §8 and §9 gain the risks and departures found since they were
+  written (WP0, #77).
 - `polyequil._validation` holds the package's argument checks: `is_int` and
   `is_real` (a bool is neither; `numpy=` keeps each caller's rule on NumPy
   scalars), `check_int`, `positive_real`, `real_array`, and `check_threads`
@@ -651,7 +660,6 @@ version and date.
   `_is_real`, `_is_number`), and about 70 inline int-not-bool and
   real-not-bool checks in 35 modules call the helpers instead; every error
   type and message is unchanged outside the fixes below (WP0, #76).
-
 - Tests on exactly solvable systems (WP15, Stage 2 science review): S(k),
   g(r) and the small-k fit of Gaussian clusters, an Einstein crystal and
   ideal Gaussian chains (the Debye sum); hard spheres by Monte Carlo against
