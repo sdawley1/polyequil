@@ -642,6 +642,15 @@ version and date.
 
 ### Changed
 
+- Docs sync after #75: `docs/design.md` §6 lists the 15 merged pull requests
+  its status table lacked and adds WP14 (threads, #68) and WP15 (science
+  tests, #71) to both tables; §5 describes the command `polyequil`, logging,
+  the run stop, the CD and `nox` tooling, the four exported types missing
+  from §5.2, and where a device backend may run; §7.1 lists the exact-system
+  tests, and T9 goes to B_4 there and in `docs/dev/testing.md`; §2 states
+  lambda* as the code computes it; pressure is described as read from the
+  thermo log; §8 and §9 gain the risks and departures found since they were
+  written (WP0, #PR).
 - Tests on exactly solvable systems (WP15, Stage 2 science review): S(k),
   g(r) and the small-k fit of Gaussian clusters, an Einstein crystal and
   ideal Gaussian chains (the Debye sum); hard spheres by Monte Carlo against
