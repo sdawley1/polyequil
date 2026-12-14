@@ -292,5 +292,44 @@ this small.
 
 ## GPU
 
-The array backend of WP6 (PR #67) is not on `main` yet, so this page has no
-GPU row.
+PR #67 added the CuPy backend of `structure_factor`,
+`orientational_structure_factor` and `order_tensor` (`backend="cupy"`). The
+harness times those three on every GPU backend named by `--gpu` (default
+`cupy`) next to their NumPy rows. A backend that cannot run is reported, per
+row, as `not run: no CuPy` (CuPy cannot be imported) or
+`not run: no CUDA device`; nothing falls back to the CPU. The results come
+back to the host before the timer stops, so a GPU time includes the kernel,
+its synchronisation and the copy of the result.
+
+| benchmark | N | execution |
+|---|---:|---|
+| S(k), N_q = 10², 10³, 10⁴ | 2000, 20000 | not run: no CuPy |
+| S_Q(k), N_q = 10³ | 2000, 20000 | not run: no CuPy |
+| order tensor | 2000, 20000 | not run: no CuPy |
+
+The build machine is an Apple M2 Max, which has no CUDA device, and CuPy
+does not install without CUDA, so the run reports these rows as
+`not run: no CuPy`. To fill them, run the harness on a Della
+GPU node, from the repository root (set the account, time and the CuPy
+wheel for the cluster's CUDA version, `cupy-cuda12x` or `cupy-cuda13x`, as
+in the `gpu` test template of `docs/dev/testing.md`):
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=polyequil-bench-gpu
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --gres=gpu:1
+#SBATCH --time=00:30:00
+#SBATCH --output=bench-gpu-%j.log
+set -euo pipefail
+nvidia-smi                       # record the device and the driver's CUDA version
+uv run --with cupy-cuda12x python benchmarks/bench_kernels.py \
+    --threads 1,2,4,8 --out bench-gpu.md
+```
+
+On a node shared with other jobs the load guard may refuse the run (exit
+status 3); then raise `--max-load`, or pass `--allow-loaded` to record it
+flagged. Paste `bench-gpu.md` into this
+page with the date and the device from `nvidia-smi`.

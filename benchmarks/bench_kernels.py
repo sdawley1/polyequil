@@ -61,8 +61,10 @@ import numpy as np
 # ----- local -----
 import polyequil
 from polyequil import ExecutionPolicy, TrajectoryEnsemble, cli
+from polyequil.backends import BACKENDS, array_namespace
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
+from polyequil.errors import BackendUnavailableError
 from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.observables import (
     chain_form_factor,
@@ -93,6 +95,7 @@ SLOW_CALL: float = 1.0  # s; slower cases are timed best of three at most
 REPLICAS: int = 4
 FRAMES: int = 10
 EXIT_LOADED: int = 3
+GPU_BACKENDS: tuple[str, ...] = tuple(b for b in BACKENDS if b != "numpy")
 K_FIT: float = 1.5  # 1/sigma, the S0 fit of the profiled diagnose
 PROFILE_LINES: int = 15
 COLUMNS: tuple[str, ...] = (
@@ -293,6 +296,34 @@ def frame_cases(frame: ChainConfiguration) -> list[Case]:
     cases += [
         Case(name, n, params, one, call) for name, (params, call) in calls.items()
     ]
+    return cases
+
+
+def gpu_cases(frame: ChainConfiguration, backend: str) -> list[Case]:
+    """Return S(k), S_Q(k) and the order tensor on a GPU ``backend`` (#67).
+
+    A backend that cannot run here gives rows marked "not run", with the
+    reason; nothing falls back to the CPU.
+    """
+    n = frame.topology.n_beads
+    try:
+        array_namespace(backend)
+        execution = f"GPU ({backend})"
+    except BackendUnavailableError as exc:
+        imported = "could not be imported" not in str(exc)
+        execution = "not run: " + ("no CUDA device" if imported else "no CuPy")
+    cases = []
+    for target in MODE_TARGETS:
+        k_max = k_max_for_modes(frame.box, target)
+        call = _bind(structure_factor, frame, k_max=k_max, backend=backend)
+        params = f"k_max = {k_max:.3f}, N_q = {target}"
+        cases.append(Case("S(k)", n, params, execution, call))
+    k_max = k_max_for_modes(frame.box, MODE_TARGETS[1])
+    call = _bind(orientational_structure_factor, frame, k_max=k_max, backend=backend)
+    params = f"k_max = {k_max:.3f}, N_q = {MODE_TARGETS[1]}"
+    cases.append(Case("S_Q(k)", n, params, execution, call))
+    call = _bind(order_tensor, frame, backend=backend)
+    cases.append(Case("order tensor", n, "bond segments", execution, call))
     return cases
 
 
@@ -507,6 +538,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         for n in sizes:
             frame = melt_frame(n, SEED)
             cases += pair_cases(frame, args.threads) + frame_cases(frame)
+            for backend in args.gpu:
+                cases += gpu_cases(frame, backend)
             cases += orient_cases(frame, folder / "kernel")
         paths = write_ensemble(folder, sizes[0], replicas, frames)
         cases += ensemble_cases(paths, sizes[0], args.workers)
@@ -557,6 +590,13 @@ def _parser() -> argparse.ArgumentParser:
         help="timed calls per case after the warm-up (5)",
     )
     parser.add_argument(
+        "--gpu",
+        type=_gpu_backends,
+        default=list(GPU_BACKENDS),
+        help="GPU backends of S(k), S_Q(k) and the order tensor, comma-separated, "
+        "or 'none' (cupy); one that cannot run here is reported as not run",
+    )
+    parser.add_argument(
         "--quick",
         action="store_true",
         help=f"one call per case at N = {QUICK_SIZE} (smoke test)",
@@ -566,7 +606,12 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="append a cProfile of one serial polyequil diagnose",
     )
-    # ----- load guard and output -----
+    _add_output_arguments(parser, cpus)
+    return parser
+
+
+def _add_output_arguments(parser: argparse.ArgumentParser, cpus: int) -> None:
+    """Add the load guard and the output options."""
     parser.add_argument(
         "--max-load",
         type=_load_limit,
@@ -581,7 +626,6 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--out", type=Path, default=None, help="also write the Markdown report here"
     )
-    return parser
 
 
 def _positive_ints(option: str) -> Callable[[str], list[int]]:
@@ -616,6 +660,18 @@ def _positive_int(option: str) -> Callable[[str], int]:
         return value
 
     return parse
+
+
+def _gpu_backends(text: str) -> list[str]:
+    """Read --gpu: backends of ``polyequil.backends.BACKENDS`` other than numpy."""
+    if text == "none":
+        return []
+    names = text.split(",")
+    if not names or any(name not in GPU_BACKENDS for name in names):
+        raise argparse.ArgumentTypeError(
+            f"--gpu must be 'none' or names from {GPU_BACKENDS}, got {text!r}"
+        )
+    return names
 
 
 def _load_limit(text: str) -> float:
@@ -709,27 +765,12 @@ def _at_step(frame: ChainConfiguration, step: int) -> ChainConfiguration:
 
 
 def _table_row(case: Case, timing: Timing | None) -> str:
-    """Return one row of the timing table."""
-    if timing is None:
-        cells = [
-            case.name,
-            str(case.n_beads),
-            case.parameters,
-            "",
-            case.execution,
-            "",
-            "",
-        ]
-    else:
-        cells = [
-            case.name,
-            str(case.n_beads),
-            case.parameters,
-            case.execution,
-            f"{timing.first * 1e3:.2f}",
-            f"{timing.best * 1e3:.2f}",
-            str(timing.calls),
-        ]
+    """Return one row of the timing table; a case not run shows ``-`` times."""
+    times = ["-", "-", "-"]
+    if timing is not None:
+        times = [f"{timing.first * 1e3:.2f}", f"{timing.best * 1e3:.2f}"]
+        times.append(str(timing.calls))
+    cells = [case.name, str(case.n_beads), case.parameters, case.execution, *times]
     return "| " + " | ".join(cells) + " |"
 
 

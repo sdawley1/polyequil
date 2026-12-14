@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 
 from polyequil.box import Box
 from polyequil.reciprocal import K_MAX_RELATIVE_SLACK, reciprocal_shells
+from tests.fake_cupy import make_fake_cupy
 
 BENCHMARKS = Path(__file__).resolve().parent.parent / "benchmarks"
 COLUMNS = [
@@ -109,12 +110,16 @@ def test_quick_run_emits_a_well_formed_table_and_profile(bench, tmp_path, capsys
         assert name in names, name
     for row in rows:
         assert len(row) == len(COLUMNS), row
-        if row[4].startswith("not run"):
+        if row[3].startswith("not run"):
+            assert row[4:] == ["-", "-", "-"]
             continue
         assert int(row[1]) > 0
         assert float(row[4]) > 0.0
         assert float(row[5]) > 0.0
         assert int(row[6]) >= 1
+    gpu = [row[3] for row in rows if row[0] == "S(k)" and row[3] != "1 thread"]
+    assert len(gpu) == 3  # one per N_q, on the GPU or marked not run
+    assert all(e == "GPU (cupy)" or e.startswith("not run: no ") for e in gpu)
     executions = {row[3] for row in rows if row[0] == "ensemble g(r)"}
     assert any(e.startswith("serial") for e in executions)
     assert executions == {
@@ -162,6 +167,7 @@ def test_allow_loaded_records_with_a_loud_flag(bench, tmp_path, monkeypatch):
         (["--repeats", "0"], "--repeats must be a positive int"),
         (["--threads", "1,0"], "--threads must be positive ints"),
         (["--sizes", "2000,x"], "--sizes must be positive ints"),
+        (["--gpu", "numpy"], "--gpu must be 'none' or names from ('cupy',)"),
     ],
 )
 def test_bad_options_are_usage_errors(bench, argv, message, capsys):
@@ -226,3 +232,28 @@ def test_k_max_for_modes_in_the_unit_lattice(bench, target, k_max):
     # |k| = 1, 6 at sqrt(2), 4 at sqrt(3) (half of 6, 12 and 8)
     box = Box(lo=np.zeros(3), lengths=np.full(3, 2 * np.pi))
     assert bench.k_max_for_modes(box, target) == pytest.approx(k_max, rel=1e-12)
+
+
+# ============================================================
+# THE GPU ROWS
+# ============================================================
+
+
+@pytest.mark.parametrize(
+    ("fake", "execution"),
+    [
+        (lambda: make_fake_cupy(), "GPU (cupy)"),
+        (lambda: make_fake_cupy(device_count=0), "not run: no CUDA device"),
+        (lambda: None, "not run: no CuPy"),  # None in sys.modules: import fails
+    ],
+)
+def test_gpu_rows_run_on_a_device_and_say_why_not_otherwise(
+    bench, monkeypatch, fake, execution
+):
+    monkeypatch.setitem(sys.modules, "cupy", fake())
+    cases = bench.gpu_cases(bench.melt_frame(bench.QUICK_SIZE, bench.SEED), "cupy")
+    assert [c.name for c in cases] == ["S(k)"] * 3 + ["S_Q(k)", "order tensor"]
+    assert {c.execution for c in cases} == {execution}
+    if execution.startswith("GPU"):
+        result = cases[0].call()  # the stand-in device: results on the host
+        assert result.provenance["backend"] == "cupy"
