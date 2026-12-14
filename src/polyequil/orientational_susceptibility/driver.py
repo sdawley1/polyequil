@@ -114,8 +114,10 @@ end was not seen (the command killed) is never finished and is run again; a
 non-zero status, or a status.json that cannot be read, is not finished
 either; a run with no status.json was made before the file existed and is
 judged by its log alone. On SIGTERM (what SLURM sends before a time limit)
-the command terminates the LAMMPS runs it started and exits with 143; a
-wrapper given as --lammps must exec LAMMPS for that to reach it
+the command stops the LAMMPS runs it started and exits with 143; the
+signal reaches each run's whole process group, a wrapper's LAMMPS
+included (mpirun passes it on to its ranks), and SIGINT, SIGHUP and SIGQUIT
+stop the runs the same way
 (DEFECTS.md D-125, D-245).
 
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
@@ -142,7 +144,6 @@ import math
 import shlex
 import sys
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -162,6 +163,7 @@ from polyequil._run import (
     from_finite_or_null,
     lammps_command,
     lammps_info,
+    map_runs,
     output_lock,
     record_options,
     response_seed,
@@ -555,8 +557,7 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
             f"fields, {len(todo)} runs to do, {plan['nsteps']} steps each",
             flush=True,
         )
-        with ThreadPoolExecutor(max_workers=a.jobs or default_jobs()) as pool:
-            done = list(pool.map(_run, todo))
+        done = map_runs(_run, todo, a.jobs or default_jobs())
         if not all(done):
             raise ValidationError(f"{done.count(False)} runs failed; see their logs")
         report = analyse(plan)

@@ -1,6 +1,8 @@
 """Module-level (picklable) observables used by the ensemble tests."""
 
 import os
+import signal
+import time
 
 import numpy as np
 
@@ -86,6 +88,29 @@ def raise_on_three(value: int) -> int:
 
 def exit_on_four(value: int) -> int:
     if value == 4:
+        os._exit(1)
+    return value
+
+
+def mark_and_sleep(payload: tuple[str, float]) -> float:
+    """Leave this worker's pid in a folder, then sleep; return the seconds."""
+    folder, seconds = payload
+    with open(os.path.join(folder, f"{os.getpid()}.pid"), "w"):
+        pass
+    time.sleep(seconds)
+    return seconds
+
+
+def mask_sigterm_then_exit_at(payload: tuple[int, int]) -> int:
+    """Block SIGTERM in this worker's main thread, nap, and exit at ``last``.
+
+    With SIGTERM blocked in the main thread, the kernel gives it to another
+    thread of the worker, as macOS may at any time (D-361).
+    """
+    value, last = payload
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    time.sleep(0.2)
+    if value == last:
         os._exit(1)
     return value
 

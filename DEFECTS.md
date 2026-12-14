@@ -34,13 +34,13 @@ D-320–D-329 were reserved for the single-chain form factor (WP4, `chain_form_f
 
 D-330–D-339 were reserved for the umbrella command `polyequil` (WP11, `wp11-cli`); used: D-331 (D-330 unused).
 
-D-340–D-349 are reserved for fixes the coordinator assigns while PRs are in final review.
+D-340–D-349 are reserved for fixes the coordinator assigns while PRs are in final review. D-345 (the flaky pooled-SIGINT test) went to the process-group stop (`wp4-process-group-stop`), which also used D-346–D-349 for the defects found while fixing D-245 and D-345 and in the review of #74; all ten are used.
 
 Of these, D-341–D-344 went to the Stage 2 science tests and fixes (WP15, `wp15-science-tests`).
 
 D-350–D-359 were reserved for the course map (WP11, `wp11-course-map`, `docs/course.md`); none are used.
 
-D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark table (`wp6-benchmarks`, gap build D7); used: D-360.
+D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark table (`wp6-benchmarks`, gap build D7); used: D-360; D-361 went to the hang of the pool tests on macOS CI (#74).
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -1281,7 +1281,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Repro:** `polyequil-kappa-t <set> --lammps <lmp> &`, then `kill -TERM %1` while a run is going: the `lmp` processes are still in `ps`.
 - **Impact:** wasted core time between the signal and the job's end (at most the 120 s of the template), and LAMMPS still writing files of a run the next invocation starts again; no wrong number found. Outside SLURM, Ctrl-C reaches the whole process group and stops the runs.
 - **Regression test:** tests/test_run.py::test_regression_D125_sigterm_stops_the_running_lammps_and_exits_143 (in-process: the running LAMMPS is terminated, the queued one never starts, its status is recorded) and `test_every_command_stops_its_lammps_runs_on_sigterm`, over the four commands as subprocesses (exit 143, no LAMMPS left)
-- **Fix:** `polyequil._run.stop_on_sigterm` around each command's loop over sets: SIGTERM terminates every LAMMPS process `run_lammps` started, keeps any other from starting, and raises SystemExit(128 + 15) in the main thread; the worker threads record each run's exit status (-15), so the next invocation runs them again. As in `melts.driver._Session`, but SIGINT is left to its default (Ctrl-C reaches the whole process group). Only the started process is signalled: `mpirun` and `srun` pass SIGTERM on, and a wrapper script must `exec` LAMMPS (D-245, open, for a process-group stop).
+- **Fix:** `polyequil._run.stop_on_sigterm` around each command's loop over sets: SIGTERM terminates every LAMMPS process `run_lammps` started, keeps any other from starting, and raises SystemExit(128 + 15) in the main thread; the worker threads record each run's exit status (-15), so the next invocation runs them again. As in `melts.driver._Session`, but SIGINT is left to its default (Ctrl-C reaches the whole process group). Only the started process is signalled: `mpirun` and `srun` pass SIGTERM on, and a wrapper script must `exec` LAMMPS (D-245, open, for a process-group stop). Since D-245's fix (2026-12-14) each run has its own process group, which SIGTERM, SIGINT and SIGHUP reach as a whole, with SIGKILL after a grace period.
 
 ## D-126 — polyequil-kappa-t's main takes no argument list
 - **Found:** 2026-12-12, while checking the commands' parsers for the study driver (WP10); not a regression
@@ -2064,13 +2064,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-245 — SIGTERM terminates only the process a command started, not a wrapper's LAMMPS
 - **Found:** 2026-12-13, review of PR #70 (S4)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/_run.py (`_on_sigterm`, `run_lammps`)
 - **Symptom:** `stop_on_sigterm` sends SIGTERM to the direct child only. With `--lammps "sh wrap.sh"` whose script starts LAMMPS without `exec` (`module load ...; lmp`), the command exits 143 and records -15, but LAMMPS keeps running. `mpirun` and `srun` forward SIGTERM, so they are not affected.
 - **Repro:** a wrapper script that runs `sleep 60` without `exec`: after SIGTERM to the command, the sleep is still in `ps`.
 - **Impact:** D-125's symptom for wrapped commands; outside SLURM a next invocation can start a second LAMMPS in a run directory an orphan still writes.
-- **Regression test:** none yet (open)
-- **Fix:** none yet; documented in `stop_on_sigterm`, docs/api.md and D-125 (a wrapper must `exec` LAMMPS). Proposed follow-up: start each run in its own process group and `killpg` it, with SIGINT handled the same way (Ctrl-C reaches the whole group today).
+- **Regression test:** `test_regression_D245_a_wrappers_lammps_is_stopped_with_it` (a fake LAMMPS, a Python wrapper that starts a sleeping grandchild without `exec`: the grandchild is gone when `stop_on_sigterm` exits, which fails on the code before the fix) and the property test `test_every_stop_signal_ends_the_whole_group_in_bounded_time` over SIGTERM, SIGINT, SIGHUP and SIGQUIT, the delay after the grandchild started, and a wrapper that ignores the signal (killed after the grace period, status -9), with the repro and the escalation pinned by `@example`; `test_an_ignored_stop_signal_stays_ignored` (nohup) and `test_the_grace_period_must_be_positive_and_finite`, tests/test_run.py
+- **Fix:** `run_lammps` starts each run in a session of its own (`start_new_session=True`, so its own process group). The handler (`_on_stop`, was `_on_sigterm`) passes SIGTERM, SIGINT, SIGHUP or SIGQUIT to every running group with `os.killpg`, starts no more runs and raises SystemExit(128 + signal). The first signal records the groups; a later one is only passed on, to the same groups, a group whose leader has ended included (review of #74, S1: `test_a_later_signal_reaches_a_group_whose_leader_has_ended`). The main thread, in `map_runs` before its pool waits for the threads and again in `stop_on_sigterm`, waits for the groups, kills (SIGKILL) those still alive after `grace` (`STOP_GRACE` = 10 s) and waits up to `KILL_WAIT` = 5 s for them to be gone, logging an error for any that is not, so the command exits only once every group is gone; the first version did this in a thread the handler started, D-349. SIGINT, SIGHUP and SIGQUIT are handled because a run in its own session no longer gets Ctrl-C, the terminal's hangup or Ctrl-\ (Ctrl-Z no longer suspends the runs, and SIGKILL of the command leaves them running, as docs/api.md says); a signal ignored before the block (SIGHUP under `nohup`) stays ignored. POSIX only, stated in the module docstring: the module imports fcntl, so the import fails elsewhere, never a silent fallback. Not covered: a process that moves itself to another process group. The melt driver's own copy of the stop has the same gap (D-346, open).
 
 ## D-246 — absolute_command made only the first word absolute and let a bad quote escape as ValueError
 - **Found:** 2026-12-13, review of PR #70 (N6, N7)
@@ -2432,6 +2432,58 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** tests/test_docs.py::test_regression_D344_docs_have_no_control_characters (every docs/**/*.md, read as bytes so a carriage return is seen; failed on the tab at design.md line 249 before the fix)
 - **Fix:** both formulas restored; the test refuses any C0 control character or DEL other than the newline in the Markdown docs.
 
+## D-345 — a pool's stop signal taken by another thread waits for the next result (the pooled-SIGINT test is flaky on macOS)
+- **Found:** 2026-12-14, by CI on PR #70 (head e16dacc, macOS py3.13, CI attempt 1; passed on rerun), reported by the coordinator
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`_execute_pooled`: `pending.pop(index).result()`), seen through tests/test_execution.py::test_sigint_of_a_pooled_run_raises_keyboard_interrupt
+- **Symptom:** `assert run["gone"] and run["closed"]` failed (line 290, spawn): 15 s after SIGINT the pool's workers were alive or the child's output was still open. A Python signal handler runs in the main thread, and only when that thread runs Python again; the C handler in whichever thread the kernel picked only marks it pending. Linux delivers a signal sent to a process to its main thread if that thread does not block it; macOS may deliver it to any thread (here the executor's manager thread or the queue's feeder thread). The main thread was blocked in an untimed `Future.result()`, which a signal to another thread does not wake, so `_EndWorkersOnSignal` ran only when a task ended: after 120 s in the test, after a whole task in a real run. Not a fixed sleep in the test, which already polled with bounded deadlines: the code under test did not handle the signal.
+- **Repro:** deterministic with `signal.pthread_kill` to a thread other than the main one while `execute` waits on two 20 s tasks: KeyboardInterrupt after 19.7 s, expected well under a second. The same in a bare `threading.Condition().wait(timeout=5)`: 0.31 s with the signal sent to the process (main thread on macOS here), 5.01 s with it sent to another thread. The CI failure did not recur in 15 local runs of the test (all 1.35 s, delivered to the main thread).
+- **Impact:** on macOS, SIGINT or SIGTERM of a pooled evaluation could be handled only after the running task; the flaky red CI on PR #70. Linux (Della) is not affected. No wrong number.
+- **Regression test:** `test_regression_D345_sigint_taken_by_another_thread_stops_the_pool_at_once` (SIGINT with the default handler to a non-main thread: handled within 5 s and no worker left; 19.7 s before the fix) and the property test `test_a_stop_signal_reaches_the_pool_whichever_thread_takes_it` over SIGINT and SIGTERM and the main or another thread (`@example(signum=SIGINT, receiver="other")`), tests/test_execution.py
+- **Fix:** `_result` waits for a task's future at most `SIGNAL_POLL` = 0.1 s at a time (`concurrent.futures.wait` with a timeout), so the main thread runs a pending handler within 0.1 s whichever thread took the signal; the untimed wait it replaces was no better bounded. The test itself is unchanged: its bounded deadlines now hold.
+- **Later (D-361, 2026-12-14):** the same mechanism on the workers' side also explains a worker alive after 15 s: in CI every worker carries coverage's SIGTERM handler (`sigterm = true`), which runs only in the worker's main thread. Reproduced under load with `--cov`: `test_regression_D237_a_returning_handler_gets_an_error_naming_the_signal` failed in 2 of 2 runs before D-361's fix. That fix (workers die of SIGTERM) covers it.
+
+## D-346 — the melt driver stops only the processes it started, not their process groups
+- **Found:** 2026-12-14, while fixing D-245 (the melt driver has its own copy of the stop); not a regression
+- **Status:** open
+- **Where:** src/polyequil/melts/driver.py (`_Session.call`, `_Session.on_signal`)
+- **Symptom:** D-245's gap in `polyequil-kg` and the other melt commands: `_Session.call` starts each step (LAMMPS, the converters) in the command's process group, and `on_signal` terminates the direct child only. Ctrl-C reaches the whole terminal group, but SIGTERM passed on by a job script reaches the command alone, so the LAMMPS of a `--lammps` wrapper that does not `exec` keeps running; a child that ignores SIGTERM is never killed. Its main thread also waits in an untimed `Executor.map`, as in D-348.
+- **Repro:** as D-245's, with `polyequil-kg --lammps "sh wrap.sh"` and a wrapper that runs `sleep 60` without `exec`: after SIGTERM to the command the sleep is still in `ps`.
+- **Impact:** an orphaned LAMMPS that may still write a replica the next invocation resumes; SLURM's cgroup ends it at the job's end.
+- **Regression test:** none yet (open)
+- **Fix:** none yet. Proposed: share `polyequil._run`'s stop (a session per child, `os.killpg`, the bounded SIGKILL escalation and `map_runs`) with `_Session`, which keeps its own lock files and stop flag; in its own PR, after D-349's fix.
+- **Also (review of #74, S3, 2026-12-14):** `_Session.on_signal` takes `_Session.guard`, a `threading.Lock` (src/polyequil/melts/driver.py:519-520, 561), and `main`'s `finally` calls `session.unlock()` (line 841), which takes the same lock in the main thread while the handlers are still installed: a SIGTERM or SIGINT in that window deadlocks the command on itself. Not introduced by #74; the shared stop (an RLock, a handler that takes no lock the main thread may hold) removes it.
+
+## D-347 — an Exception raised by a signal handler while a pooled run waits is reported as the task's failure
+- **Found:** 2026-12-14, while writing the D-345 property test; not a regression
+- **Status:** open
+- **Where:** src/polyequil/execution.py (`_execute_pooled`: `except Exception` around the wait for a result)
+- **Symptom:** a handler that raises an `Exception` subclass (the usual SIGALRM timeout idiom, `raise TimeoutError`) while the main thread waits for task i comes out as `EnsembleError("task i failed: ...", task_indices=(i,))`, blaming a task that did not fail. SystemExit and KeyboardInterrupt are not caught, so the package's commands and Ctrl-C are not affected.
+- **Repro:** a SIGTERM handler that raises `RuntimeError("stop")`, then `execute(ExecutionPolicy("outer", total_cpus=2), time.sleep, [20.0, 20.0])` and SIGTERM: `EnsembleError: task 0 failed: stop`.
+- **Impact:** a misleading error message and task index; no wrong number.
+- **Regression test:** none yet (open)
+- **Fix:** none yet. Proposed: wait for the future (`_result`'s loop) outside the `try` that turns a task's exception into `_task_failure`, and take only `future.result()` inside it.
+
+## D-348 — a command's stop signal taken by a thread that runs LAMMPS waits for a run to end
+- **Found:** 2026-12-14, while analysing D-345; not a regression
+- **Status:** fixed
+- **Where:** src/polyequil/{orientational_susceptibility,isothermal_compressibility,power_analysis,artifact_response}/driver.py (`list(pool.map(...))` in the main thread)
+- **Symptom:** D-345's mechanism in the four commands that run LAMMPS: the main thread waits in `Executor.map`'s untimed `Future.result()`, so a SIGTERM the kernel delivered to a worker thread (macOS may) was handled, and the runs stopped, only when a LAMMPS run ended, hours later. `test_every_command_stops_its_lammps_runs_on_sigterm` could have flaked as D-345's test did.
+- **Repro:** `Executor.map` over items that block, `signal.pthread_kill(worker, SIGTERM)` from a worker: the handler runs only when the item ends (20 s in the test), expected well under a second.
+- **Impact:** on macOS the stop of D-125 and D-245 could wait for the end of a run; Linux is not affected.
+- **Regression test:** `test_regression_D348_a_sigterm_a_worker_thread_took_stops_the_command` and the property test `test_a_stop_reaches_the_main_thread_and_cancels_what_is_queued` over the receiving thread, the number of threads and of queued items (`@example(receiver="worker", jobs=1, queued=1)`), tests/test_run.py
+- **Fix:** `polyequil._run.map_runs`, now the one copy of the four commands' thread pool: it submits every item, waits for each result with `polyequil.execution._result` (D-345's bounded wait) and cancels the items not started when the main thread raises, as `Executor.map` does.
+
+## D-349 — the stop handler started a thread, which can hang the command on Python 3.11 and 3.12
+- **Found:** 2026-12-14, review of PR #74 (R1), reproduced by the reviewer with `probe_shutdown_lock.py`
+- **Status:** fixed
+- **Where:** src/polyequil/_run.py (`_on_stop`, as first written in #74: `threading.Thread(...).start()` inside the signal handler)
+- **Symptom:** on 3.11 and 3.12 a new thread's bootstrap takes `threading._shutdown_locks_lock`, and `Thread.start()` waits for it. The main thread holds that plain lock for a few bytecodes in `Thread._stop()`, which every `join()` of an ended thread calls (the end of each `map_runs`, a process pool's shutdown). A stop signal handled in that window hung the command for good, before any SIGKILL escalation. 3.13 is not affected.
+- **Repro:** under 3.11, hold `threading._shutdown_locks_lock` inside `stop_on_sigterm()` and send SIGTERM: the main thread waits in `Thread.start()` forever (expected: exit 143).
+- **Impact:** a command that never exits, its runs stopped but not reaped, on two of the three supported Python versions; the window is microseconds per join, so rare.
+- **Regression test:** `test_regression_D349_a_stop_inside_a_threads_join_does_not_hang` (a child process holds the lock and signals itself; it must exit 143 within 20 s; seen hanging under the py3.11 venv before the fix) and the property test `test_every_stop_signal_exits_while_a_join_holds_the_shutdown_lock` over `STOP_SIGNALS` (`@example(signum=SIGTERM)`), tests/test_run.py
+- **Fix:** the handler starts no thread: it records the stopped runs and raises. The wait for their groups and the SIGKILL after the grace period run inline in the main thread (`_reap_stopped`), from the `finally` of `map_runs` (before its pool waits for the threads) and of `stop_on_sigterm`, once per stop.
+
 ## D-360 — the benchmark smoke test left the package logger configured, hiding later tests' records
 - **Found:** 2026-12-14, CI of PR #73 (ubuntu py3.12 and py3.13)
 - **Status:** fixed
@@ -2441,3 +2493,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** tests and debugging only; no number is affected. A user who calls `main(["--profile"])` from Python also had the package logger reconfigured.
 - **Regression test:** tests/test_benchmarks.py::test_regression_D360_profile_leaves_the_package_logger_as_it_was, plus the property test test_profile_restores_any_package_logger_state (level and propagate drawn, `@example` the default state)
 - **Fix:** `profile_diagnose` saves the level, handlers and propagate flag of the `polyequil` logger and restores them after the command, so the harness leaves its caller's logging as it found it. The repro order now gives 116 passed.
+
+## D-361 — a pool worker with a SIGTERM handler in Python outlives terminate(), and the pool's join hangs
+- **Found:** 2026-12-14, CI on PR #74 (head 60c7455, macOS py3.13): the job printed nothing after `tests/test_examples.py` for 80 min, until it was cancelled; cleanup ended three orphan Python processes. Reported by the coordinator.
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`_initialize_worker`); seen through tests/test_execution.py (`test_worker_death_names_candidate_tasks`, the D-237 and D-345 signal tests) and tests/test_ensemble.py (`fx.exits_at_step`)
+- **Symptom:** the pool and its guard end workers with SIGTERM (`Process.terminate`): a broken pool, when a worker dies, terminates the others and joins them; `_EndWorkersOnSignal` terminates them on a stop signal. CI runs the tests with coverage's `sigterm = true` and `patch = ["subprocess"]`, so every spawned worker has coverage's SIGTERM handler, a Python handler. A Python handler runs only when the main thread runs Python. macOS may deliver the signal to the worker's parent-watch thread, and then a worker whose main thread waits in C (idle on the call queue) never runs the handler and never dies. The executor's manager thread then joins it forever, and so does the main thread in `shutdown(wait=True)`. A busy worker lived until its task ended, so the D-237 test saw it alive after 15 s.
+- **Repro:** deterministic. Install a Python SIGTERM handler through `sitecustomize`, as coverage's start-up does. A task blocks SIGTERM in the worker's main thread (`pthread_sigmask`), as if the kernel had picked another thread, and the last task `os._exit`s. The broken pool hung for more than 60 s (expected: EnsembleError within seconds). Under load with `--hypothesis-profile=ci --cov`, on the efficiency cores with 8 `yes` loops, `tests/test_examples.py tests/test_execution.py` failed the D-237 test in 2 of 2 runs before the fix.
+- **Impact:** a CI job that never ends, and flaky signal tests on macOS. A command whose pool runs a worker with an inherited Python SIGTERM handler could hang on a broken pool or a stop signal. Without such a handler, SIGTERM's default action ends the worker whatever thread gets the signal.
+- **Regression test:** `test_regression_D361_a_broken_pool_ends_a_worker_whose_main_thread_blocks_sigterm` (a child process bounded by a 60 s timeout, killed with its process group). It hung before the fix and passes after it. The property test `test_no_broken_pool_waits_for_a_worker_that_handles_sigterm_in_python` runs over spawn and forkserver and the task that kills its worker (`@example(start_method="spawn", last=7)`). Both are in tests/test_execution.py.
+- **Fix:** `_initialize_worker` gives SIGTERM its default action back, so a worker dies of it whatever thread the kernel picks. A worker ended by SIGTERM no longer saves its coverage data; one that exits normally still does. New guarantee: pytest's `faulthandler_timeout = 300` (pyproject.toml, docs/dev/testing.md §2) dumps every thread's traceback for a test that runs past 300 s, so a future hang shows where it waits.

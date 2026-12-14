@@ -148,8 +148,10 @@ end was not seen (the command killed) is never finished and is run again; a
 non-zero status, or a status.json that cannot be read, is not finished
 either; a run with no status.json was made before the file existed and is
 judged by its log alone. On SIGTERM (what SLURM sends before a time limit)
-the command terminates the LAMMPS runs it started and exits with 143; a
-wrapper given as --lammps must exec LAMMPS for that to reach it
+the command stops the LAMMPS runs it started and exits with 143; the
+signal reaches each run's whole process group, a wrapper's LAMMPS
+included (mpirun passes it on to its ranks), and SIGINT, SIGHUP and SIGQUIT
+stop the runs the same way
 (DEFECTS.md D-125, D-245). Even a re-run that only repeats the analysis
 needs --lammps to name a LAMMPS that is found.
 
@@ -181,7 +183,6 @@ import argparse
 import math
 import sys
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -200,6 +201,7 @@ from polyequil._run import (
     finished_run,
     finite_or_null,
     lammps_command,
+    map_runs,
     output_lock,
     read_json,
     record_options,
@@ -1189,8 +1191,7 @@ def _note_npt_left_out(plan: dict[str, Any]) -> None:
 
 def _run_all(set_dir: Path, todo: list[tuple[Path, list[str]]], jobs: int) -> bool:
     """Run the commands, jobs at a time; report on stderr if any failed."""
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        done = list(pool.map(_run, todo))
+    done = map_runs(_run, todo, jobs)
     if not all(done):
         print(
             f"{set_dir}: {done.count(False)} run(s) FAILED",

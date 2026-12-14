@@ -1,6 +1,7 @@
 """Tests of the helpers the LAMMPS commands share (polyequil._run)."""
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import importlib
@@ -13,13 +14,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import example, given
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil import _run, conventions
@@ -622,7 +625,310 @@ def test_regression_D125_sigterm_stops_the_running_lammps_and_exits_143(
     assert [d.result() for d in done] == [-signal.SIGTERM, None]
     assert _run.read_json(first / STATUS) == {"exit_status": -signal.SIGTERM}
     assert not (second / "pid").exists()
-    assert signal.getsignal(signal.SIGTERM) is not _run._on_sigterm
+    assert signal.getsignal(signal.SIGTERM) is not _run._on_stop
+
+
+# ----- D-245: the stop reaches the run's whole process group -----
+
+# A LAMMPS wrapper that does not exec: it starts the "LAMMPS" (a grandchild
+# of the command that ignores nothing and sleeps), optionally ignores the
+# stop signals itself, writes the grandchild's pid and waits.
+WRAPPER = """import os, signal, subprocess, sys, time
+grandchild = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(60)"], stderr=subprocess.DEVNULL
+)
+if sys.argv[1] == "ignore":
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
+        signal.signal(number, signal.SIG_IGN)
+open("grandchild.tmp", "w").write(str(grandchild.pid))
+os.replace("grandchild.tmp", "grandchild")
+grandchild.wait()
+time.sleep(60)
+"""
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
+
+
+@contextlib.contextmanager
+def _harmless_stop_signals() -> Iterator[None]:
+    """Keep a stop signal the test sends from ending pytest, whatever happens."""
+    before = {s: signal.signal(s, lambda *_: None) for s in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def _signal_once_started(
+    pool: ThreadPoolExecutor,
+    run: Path,
+    wrapper: list[str],
+    signum: int,
+    delay: float,
+    done: list[Future[int | None]],
+) -> None:
+    """Submit the wrapper's run; signal this process once the grandchild runs."""
+    done.append(pool.submit(_run.run_lammps, run, wrapper, STATUS))
+    for _ in range(400):  # until the grandchild has started (20 s)
+        if (run / "grandchild").exists():
+            break
+        time.sleep(0.05)
+    time.sleep(delay)
+    os.kill(os.getpid(), signum)
+    for _ in range(100):  # not ended: the handler raises, whichever thread
+        time.sleep(0.05)  # took the signal (D-348)
+
+
+def _stop_a_wrapped_run(
+    folder: Path, signum: int, delay: float, mode: str, **stop: float
+) -> tuple[object, int | None, int]:
+    """Start the wrapper through run_lammps in a worker, send ``signum`` to
+    this process ``delay`` s after the grandchild started; return the exit
+    code, the run's exit status and the grandchild's pid."""
+    run = folder / "run"
+    wrapper = [*script(folder / "wrap", WRAPPER), mode]
+    done: list[Future[int | None]] = []
+    with _harmless_stop_signals(), ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(SystemExit) as stopped, _run.stop_on_sigterm(**stop):
+            _signal_once_started(pool, run, wrapper, signum, delay, done)
+        status = done[0].result(timeout=30)
+    return stopped.value.code, status, int((run / "grandchild").read_text())
+
+
+def _kill_if_alive(pid: int) -> None:
+    if _alive(pid):
+        os.kill(pid, signal.SIGKILL)
+
+
+def test_regression_D245_a_wrappers_lammps_is_stopped_with_it(tmp_path):
+    """D-245: SIGTERM reached only the process run_lammps started, so the
+    LAMMPS of a wrapper that does not exec kept running. The whole process
+    group is stopped now, and it is gone when the command exits."""
+    grandchild = 0
+    try:
+        code, status, grandchild = _stop_a_wrapped_run(
+            tmp_path, signal.SIGTERM, 0.0, "plain"
+        )
+        assert not _alive(grandchild), "the wrapper's LAMMPS outlived the stop"
+        assert code == 128 + signal.SIGTERM
+        assert status == -signal.SIGTERM
+    finally:
+        if grandchild:
+            _kill_if_alive(grandchild)
+
+
+@settings(max_examples=6, deadline=None)
+@given(
+    st.sampled_from(STOP_SIGNALS),
+    st.floats(0.0, 0.2),
+    st.sampled_from(["plain", "ignore"]),
+)
+@example(signum=signal.SIGTERM, delay=0.0, mode="plain")  # the D-245 repro
+@example(signum=signal.SIGINT, delay=0.0, mode="ignore")  # escalation to SIGKILL
+def test_every_stop_signal_ends_the_whole_group_in_bounded_time(signum, delay, mode):
+    """Generalizes D-245 over the stop signals and the moment they come: the
+    signal reaches every process of the run, a run that ignores it is killed
+    after the grace period, and nothing of the group is left at the exit."""
+    grandchild = 0
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            start = time.monotonic()
+            code, status, grandchild = _stop_a_wrapped_run(
+                Path(folder), signum, delay, mode, grace=0.5
+            )
+            assert not _alive(grandchild)
+            assert code == 128 + signum
+            assert status == (-signal.SIGKILL if mode == "ignore" else -signum)
+            assert time.monotonic() - start < 20
+        finally:
+            if grandchild:
+                _kill_if_alive(grandchild)
+
+
+def test_an_ignored_stop_signal_stays_ignored():
+    """Under nohup SIGHUP is ignored; the stop keeps it so (and SIGINT)."""
+    before = {s: signal.signal(s, signal.SIG_IGN) for s in STOP_SIGNALS[1:]}
+    try:
+        with _run.stop_on_sigterm():
+            assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+            assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+            assert signal.getsignal(signal.SIGTERM) is _run._on_stop
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+# D-349: the handler started the reaper thread. On 3.11 and 3.12 a new
+# thread's bootstrap takes threading._shutdown_locks_lock, which the main
+# thread holds inside Thread._stop() (every join of an ended thread): a
+# signal handled there hung the command for good. The script holds that
+# lock and signals itself; it must exit 128 + signal, not hang.
+SHUTDOWN_LOCK_SIGNAL = """import os, signal, sys, threading, time
+from polyequil import _run
+signum = int(sys.argv[1])
+lock = getattr(threading, "_shutdown_locks_lock", None) or threading.Lock()
+with _run.stop_on_sigterm():
+    with lock:
+        os.kill(os.getpid(), signum)
+        for _ in range(100):
+            time.sleep(0.05)
+print("not stopped")
+"""
+
+
+def _signal_holding_the_shutdown_lock(folder: Path, signum: int) -> int | None:
+    """Run SHUTDOWN_LOCK_SIGNAL; return its exit status, None if it hung."""
+    path = folder / "shutdown_lock.py"
+    path.write_text(SHUTDOWN_LOCK_SIGNAL)
+    child = subprocess.Popen([sys.executable, str(path), str(int(signum))], cwd=REPO)
+    try:
+        return child.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_regression_D349_a_stop_inside_a_threads_join_does_not_hang(tmp_path):
+    """D-349: on 3.11 and 3.12 the handler's Thread.start() waited for the
+    shutdown lock its own thread held, so the command never exited."""
+    status = _signal_holding_the_shutdown_lock(tmp_path, signal.SIGTERM)
+    assert status is not None, "the stop hung on threading._shutdown_locks_lock"
+    assert status == 128 + signal.SIGTERM
+
+
+@settings(max_examples=4, deadline=None)
+@given(st.sampled_from(STOP_SIGNALS))
+@example(signum=signal.SIGTERM)  # the D-349 repro
+def test_every_stop_signal_exits_while_a_join_holds_the_shutdown_lock(signum):
+    """Generalizes D-349 to every stop signal: the handler starts no thread."""
+    with tempfile.TemporaryDirectory() as folder:
+        status = _signal_holding_the_shutdown_lock(Path(folder), signum)
+    assert status == 128 + signum
+
+
+# The review's S1: a later signal reaches the groups of the first one's runs,
+# even a group whose leader has ended (run_lammps no longer lists it).
+LEADER_DIES = """import signal, subprocess, sys, time
+grandchild = subprocess.Popen([sys.executable, "-c",
+    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "open('ready', 'w').close(); time.sleep(60)"])
+open("grandchild", "w").write(str(grandchild.pid))
+time.sleep(60)
+"""
+
+
+def test_a_later_signal_reaches_a_group_whose_leader_has_ended(tmp_path):
+    """The leader dies of SIGTERM, its child ignores SIGTERM; a SIGINT after
+    that ends the child at once, not at the SIGKILL after the grace."""
+    run, grandchild = tmp_path / "run", 0
+    leader = [*script(tmp_path / "leader", LEADER_DIES)]
+    with (
+        ThreadPoolExecutor(max_workers=1) as pool,
+        _harmless_stop_signals(),
+        _run.stop_on_sigterm(grace=15.0),
+    ):
+        try:
+            done = pool.submit(_run.run_lammps, run, leader, STATUS)
+            for _ in range(400):  # until the child has started (20 s)
+                if (run / "ready").exists():
+                    break
+                time.sleep(0.05)
+            grandchild = int((run / "grandchild").read_text())
+            with pytest.raises(SystemExit):
+                signal.raise_signal(signal.SIGTERM)
+            assert done.result(timeout=10) == -signal.SIGTERM
+            start = time.monotonic()
+            signal.raise_signal(signal.SIGINT)  # a later signal: passed on
+            for _ in range(100):
+                if not _alive(grandchild):
+                    break
+                time.sleep(0.05)
+            assert not _alive(grandchild)
+            assert time.monotonic() - start < 5
+        finally:
+            if grandchild:
+                _kill_if_alive(grandchild)
+
+
+def test_the_grace_period_must_be_positive_and_finite():
+    for grace in (0.0, -1.0, float("nan"), float("inf")):
+        with (
+            pytest.raises(ValidationError, match="grace"),
+            _run.stop_on_sigterm(grace=grace),
+        ):
+            pass
+
+
+# ----- D-348: the stop is handled whichever thread the kernel picks -----
+
+
+class _Stop(BaseException):
+    """Raised by the test's SIGTERM handler, as SystemExit would be."""
+
+
+def _stop_map_runs(receiver: str, jobs: int, queued: int) -> tuple[float, int]:
+    """Run blocked items through map_runs; send SIGTERM to a worker thread
+    (``receiver="worker"``, as the macOS kernel may pick) or to the main
+    thread once ``jobs`` of them run. The handler, like the stop, ends the
+    running items and keeps the rest from starting. Return the seconds from
+    the signal to the handler, and how many items started."""
+    started: list[int] = []
+    stopping = threading.Event()
+    guard = threading.Lock()
+    times: list[float] = []
+
+    def handler(signum: int, frame: object) -> None:
+        times.append(time.monotonic())
+        stopping.set()
+        raise _Stop(signum)
+
+    def work(item: int) -> int:
+        with guard:
+            if stopping.is_set():  # as run_lammps starts nothing once stopping
+                return item
+            started.append(item)
+            last = len(started) == jobs
+        if last:
+            main = threading.main_thread().ident
+            target = threading.get_ident() if receiver == "worker" else main
+            assert target is not None
+            time.sleep(0.2)  # the main thread is waiting for the first result
+            times.append(time.monotonic())
+            signal.pthread_kill(target, signal.SIGTERM)
+        stopping.wait(20)  # stands for a LAMMPS run that the stop ends
+        return item
+
+    before = signal.signal(signal.SIGTERM, handler)
+    try:
+        with pytest.raises(_Stop):
+            _run.map_runs(work, list(range(jobs + queued)), jobs)
+    finally:
+        stopping.set()
+        signal.signal(signal.SIGTERM, before)
+    return times[1] - times[0], len(started)
+
+
+def test_regression_D348_a_sigterm_a_worker_thread_took_stops_the_command(tmp_path):
+    """D-348: with SIGTERM delivered to a thread that runs LAMMPS (macOS may
+    pick it), the main thread, blocked in Executor.map, handled it only
+    when a run ended: hours. It is handled within a second now."""
+    took, started = _stop_map_runs("worker", 1, 1)
+    assert took < 5, f"the signal waited {took:.1f} s for the main thread"
+    assert started == 1
+
+
+@settings(max_examples=10, deadline=None)
+@given(st.sampled_from(["worker", "main"]), st.integers(1, 3), st.integers(0, 3))
+@example(receiver="worker", jobs=1, queued=1)  # the D-348 repro
+def test_a_stop_reaches_the_main_thread_and_cancels_what_is_queued(
+    receiver, jobs, queued
+):
+    """Generalizes D-348 over the receiving thread and the queue."""
+    took, started = _stop_map_runs(receiver, jobs, queued)
+    assert took < 5
+    assert started == jobs
 
 
 # The four commands that run LAMMPS for a set, with what a small set needs.

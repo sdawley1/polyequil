@@ -23,7 +23,7 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Generator, Iterable, Sequence
-from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from types import FrameType
@@ -44,6 +44,9 @@ START_METHODS: tuple[str, ...] = ("forkserver", "spawn")
 SUBMISSION_WINDOW_PER_WORKER: int = 2
 # Signals that end a pool's workers before the parent acts on them (D-169).
 POOL_SIGNALS: tuple[signal.Signals, ...] = (signal.SIGTERM, signal.SIGINT)
+# Longest wait for a result before the main thread runs Python again, and with
+# it a handler whose signal another thread took (macOS may pick any; D-345).
+SIGNAL_POLL: float = 0.1  # s
 THREAD_VARIABLES: tuple[str, ...] = (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
@@ -196,7 +199,8 @@ def execute(
     (``contextlib.closing``).
 
     While the pool exists (in the main thread), SIGTERM and SIGINT first end
-    its workers, then act as before: the handler that was installed is
+    its workers, within SIGNAL_POLL s whichever thread the kernel delivered
+    them to (D-345), then act as before: the handler that was installed is
     called (SIGINT raises KeyboardInterrupt), or the default kills the
     process; an ignored signal stays ignored. A worker also exits by itself
     as soon as the process that started the pool dies, so a SIGKILL of the
@@ -298,6 +302,22 @@ def _resolve_workers(mode: str, requested: int | None, total: int, threads: int)
     return _check_count(requested, "ensemble_workers")
 
 
+def _result(future: Future[Any]) -> Any:
+    """Return a task's result, waiting at most SIGNAL_POLL s at a time.
+
+    A Python signal handler runs in the main thread, and only when that
+    thread runs Python. A signal the kernel delivered to another thread
+    (macOS may deliver it to any thread that does not block it; Linux
+    prefers the main one) only marks the handler pending, so an untimed
+    wait would keep the pool's guard from ending the workers until the
+    task ended (D-345). The loop is bounded by the task itself, as the
+    untimed wait was.
+    """
+    while not future.done():
+        wait((future,), timeout=SIGNAL_POLL)
+    return future.result()
+
+
 def _task_failure(index: int, exc: BaseException, label: str) -> EnsembleError:
     """Build the error for one task whose observable raised (both modes)."""
     return EnsembleError(f"{label} failed: {exc}", task_indices=(index,))
@@ -336,11 +356,17 @@ def _start_numba_threads() -> None:
 
 
 def _initialize_worker(threads: int, task_threads: int = 1) -> None:
-    """Pool initializer: limit native thread pools, and exit with the parent.
+    """Pool initializer: die of SIGTERM, limit native pools, exit with the parent.
 
-    With threaded tasks, numba's pool is started first, so the limit holds
-    it too (D-281).
+    SIGTERM, how the pool and its guard end a worker, gets its default
+    action back: a handler in Python that the worker inherited or installed
+    at start-up (coverage's, a sitecustomize) runs only when the worker's
+    main thread runs Python, and a kernel that gives the signal to another
+    thread (macOS may) left an idle worker alive and the pool's join
+    waiting for it for good (D-361). With threaded tasks, numba's pool is
+    started first, so the limit holds it too (D-281).
     """
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     if task_threads > 1:
         _start_numba_threads()
     threadpool_limits(limits=int(threads))
@@ -524,7 +550,7 @@ def _execute_pooled(
                             worker_function, payloads[submitted]
                         )
                         submitted += 1
-                    result = pending.pop(index).result()
+                    result = _result(pending.pop(index))
                 except BrokenProcessPool as exc:
                     raise _pool_failure(index, pending, label, guard) from exc
                 except Exception as exc:
