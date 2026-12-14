@@ -46,6 +46,16 @@ numpy_integers = st.sampled_from([np.int8, np.int16, np.int32, np.int64, np.uint
 numpy_complex = st.builds(
     np.complex128, st.complex_numbers(allow_nan=False, allow_infinity=False)
 )
+# Values equal to an axis (0, 1 or 2), or near one, that are not an int: a
+# float, a bool, a NumPy float, a 0-d or 1-d array (D-368).
+non_integer_axes = st.one_of(
+    st.sampled_from([0.0, 1.0, 2.0]),
+    st.floats(-3.0, 5.0),
+    booleans_of_any_kind,
+    st.builds(np.float64, st.sampled_from([0.0, 1.0, 2.0])),
+    st.builds(np.array, st.integers(0, 2)),
+    st.builds(lambda a: np.array([a]), st.integers(0, 2)),
+)
 # Temperatures of a melt, epsilon / k_B: from deep in the glass to a hot melt.
 temperatures = st.floats(0.05, 5.0)
 # What a positive, finite number read from a record must not be.

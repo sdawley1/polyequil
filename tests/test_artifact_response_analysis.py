@@ -60,6 +60,7 @@ from tests.conftest import (
 from tests.strategies import (
     analysis_option_cases,
     d060_branch_set,
+    non_integer_axes,
     order_samples,
     paired_branch_sets,
 )
@@ -1564,3 +1565,25 @@ def test_ragged_amplitudes_raise_validation_error(extra):
     base = np.zeros((2, 3))
     with pytest.raises(ValidationError, match="amplitudes must be real numbers"):
         paired_detection(base[None], base, base, [[0.5], [0.5] * (extra + 1)])
+
+
+def test_regression_D368_an_analysed_set_and_a_manifest_need_an_int_axis(
+    artifact_set,
+):
+    """D-368: AnalysedSet and the manifest check took axis=1.0."""
+    with pytest.raises(ValidationError, match=r"axis must be 0, 1 or 2, got 1\.0"):
+        analysis.AnalysedSet((0.0, 1.0), 0.01, 6, 1, (6.0, 6.0, 6.0), axis=1.0)
+    out, _ = artifact_set
+    _rewrite(out, lambda manifest: manifest.__setitem__("axis", 1.0))
+    with pytest.raises(
+        ValidationError, match=r"the manifest's axis must be 0, 1 or 2, got 1\.0"
+    ):
+        analyse(out, windows=WINDOWS, k_fit=K_FIT)
+
+
+@given(non_integer_axes)
+@example(1.0)
+@example(np.False_)
+def test_an_analysed_set_refuses_an_axis_that_is_not_an_int(axis):
+    with pytest.raises(ValidationError, match="axis must be 0, 1 or 2"):
+        analysis.AnalysedSet((0.0, 1.0), 0.01, 6, 1, (6.0, 6.0, 6.0), axis=axis)

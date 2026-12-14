@@ -1,3 +1,4 @@
+import dataclasses
 import math
 import re
 
@@ -15,9 +16,18 @@ from polyequil._validation import (
     positive_real,
     real_array,
 )
+from polyequil.artifact_response.analysis import (
+    check_analysis_options,
+    paired_vector_detection,
+)
+from polyequil.artifact_response.driver import largest_admissible
+from polyequil.box import Box
+from polyequil.configuration import ChainConfiguration
 from polyequil.errors import ValidationError
 from polyequil.observables import autocorrelation_time
+from polyequil.observables.extrapolation import fit_small_k
 from polyequil.power_analysis import analysis, estimate, parents
+from polyequil.topology import linear_chains
 from tests.strategies import (
     booleans_of_any_kind,
     finite,
@@ -210,16 +220,44 @@ def test_check_bin_count_refuses_bools_and_floats_naming_the_value(value):
 # ============================================================
 
 SAMPLES = np.arange(64.0).reshape(32, 2) % 5.0
+NOISE = np.random.default_rng(5).normal(size=(256, 4))
+ROD = ChainConfiguration(
+    Box(lo=np.zeros(3), lengths=np.full(3, 4.0)),
+    np.array([[1.0, 1.0, 1.0], [1.0, 1.0, 2.0]]),
+    np.zeros((2, 3), dtype=np.int32),
+    linear_chains([2]),
+    step=0,
+    time=0.0,
+)
+BRANCHES = np.random.default_rng(3).normal(size=(1, 4, 3))
+SHELLS = ([0.5, 1.0, 1.5], [1.0, 1.1, 1.2], [6, 12, 8])
 
 
 def _scalar_entry_points(value):
-    """Call each public function whose scalar check was a copy, with ``value``."""
+    """Call each public function whose scalar check was a copy, with ``value``.
+
+    The D-365 and D-366 sites: power analysis, parents, autocorrelation
+    (spacing, window, and an AutocorrelationTime's spacing), the S0 fit's
+    k_fit, the artifact options (k_fit, z, g(r) r_max), the vector z and
+    the artifact driver's amplitude.
+    """
+    tau = autocorrelation_time(NOISE, allow_unresolved=True)
+    windows = [(0.1, 0.2)]
     return [
         lambda: parents.check_parent_window((value, 20000.0)),
         lambda: estimate.window_variance(1.0, value, 2.0),
         lambda: analysis.production_grid(production=value),
         lambda: autocorrelation_time(SAMPLES, spacing=value),
         lambda: autocorrelation_time(SAMPLES, window=value),
+        lambda: dataclasses.replace(tau, spacing=value),
+        lambda: fit_small_k(*SHELLS, k_fit=value),
+        lambda: check_analysis_options(windows, value, 2, 3.0),
+        lambda: check_analysis_options(windows, 1.5, 2, value),
+        lambda: check_analysis_options(windows, 1.5, 2, 3.0, g_r=(value, 10)),
+        lambda: paired_vector_detection(
+            BRANCHES[None] + 1.0, BRANCHES, BRANCHES + 0.5, [0.1], z=value
+        ),
+        lambda: largest_admissible(ROD, "align", value),
     ]
 
 
