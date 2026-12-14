@@ -502,6 +502,7 @@ def test_regression_D374_max_bond_and_the_speed_cap_beyond_the_float_range():
 
 @given(ints_beyond_floats)
 @example(10**400)
+@example(-(10**400))
 def test_max_bond_and_speed_cap_take_an_int_beyond_floats_as_infinite(value):
     if value > 0:
         np.testing.assert_array_equal(

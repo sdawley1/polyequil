@@ -419,7 +419,7 @@ def _check_production(
             "was redone or extended after polyequil-power-analysis"
         )
     timestep = manifest.get("timestep")
-    if not isinstance(timestep, int | float) or not math.isclose(
+    if not is_real(timestep, numpy=False) or not math.isclose(  # D-372: not True
         production.timestep, timestep, rel_tol=runset.TIMESTEP_TOLERANCE
     ):
         raise ValidationError(

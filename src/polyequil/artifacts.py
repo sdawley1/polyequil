@@ -315,9 +315,13 @@ def _bond_limit(configuration: ChainConfiguration, max_bond: float | None) -> fl
                 f"units; the default is the FENE limit, {FENE_MAX_BOND} sigma"
             )
         return FENE_MAX_BOND
-    if not (isinstance(max_bond, int | float) and max_bond > 0.0):
+    try:
+        limit = float(max_bond) if is_real(max_bond, numpy=False) else math.nan
+    except OverflowError:  # an int beyond the float range is infinite (D-374)
+        limit = math.inf if max_bond > 0 else -math.inf
+    if not limit > 0.0:  # D-372: not True
         raise ValidationError(f"max_bond must be a positive number, got {max_bond!r}")
-    return float(max_bond)
+    return limit
 
 
 def _check_amplitude(amplitude: float) -> None:
