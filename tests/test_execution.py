@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from polyequil.errors import EnsembleError, ValidationError
 from polyequil.execution import ExecutionPolicy, _EndWorkersOnSignal, execute
 from tests import observable_fixtures as fx
-from tests.conftest import NUMBA_THREADS, needs_two_threads
+from tests.conftest import NUMBA_THREADS, needs_two_threads, process_alive
 
 
 def _run(policy, worker, payloads):
@@ -279,20 +279,6 @@ if __name__ == "__main__":
 """
 
 
-def _alive(pid):
-    """Whether a process exists and is not a zombie."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:  # the pid was reused by another user's process
-        return False
-    state = subprocess.run(
-        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
-    ).stdout.strip()
-    return bool(state) and not state.startswith("Z")
-
-
 def _signal_a_pooled_run(tmp_path, signum, start_method, handler="default"):
     """Run a two-worker pool in a child, signal the child once both workers
     run, and report what was left: the workers' pids, whether they all
@@ -322,11 +308,11 @@ def _signal_a_pooled_run(tmp_path, signum, start_method, handler="default"):
         except subprocess.TimeoutExpired:
             stderr, closed = b"", False
         deadline = time.monotonic() + 15
-        while any(_alive(w) for w in workers) and time.monotonic() < deadline:
+        while any(process_alive(w) for w in workers) and time.monotonic() < deadline:
             time.sleep(0.1)
         return {
             "workers": workers,
-            "gone": not any(_alive(w) for w in workers),
+            "gone": not any(process_alive(w) for w in workers),
             "closed": closed,
             "returncode": child.returncode,
             "stderr": stderr.decode(errors="replace"),
@@ -334,7 +320,7 @@ def _signal_a_pooled_run(tmp_path, signum, start_method, handler="default"):
     finally:
         # Workers first: while one lives, the child's output never closes.
         # Only those still alive, so that a reused pid is never killed.
-        for pid in [w for w in workers if _alive(w)]:
+        for pid in [w for w in workers if process_alive(w)]:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
         child.kill()
@@ -406,11 +392,20 @@ def _raise_stopped(signum: int, frame: object) -> None:
     raise _Stopped(signum)
 
 
-def _interrupt_a_pool(folder: Path, signum: int, receiver: str) -> tuple[float, int]:
+def _interrupt_a_pool(
+    folder: Path,
+    signum: int,
+    receiver: str,
+    expected: type[BaseException] | tuple[type[BaseException], ...] = (
+        _Stopped,
+        KeyboardInterrupt,
+    ),
+) -> tuple[float, int, BaseException]:
     """Run two 20 s tasks in an in-process pool; once both run, send ``signum``
     to a thread that is not the main one (``receiver="other"``, as the macOS
     kernel may pick) or to the main thread. Return the seconds from the
-    signal to its exception, and the pid files' workers left alive."""
+    signal to its exception (one of ``expected``), the pid files' workers
+    left alive, and the exception."""
     policy = ExecutionPolicy("outer", total_cpus=2, start_method="spawn")
     sent: list[float] = []
 
@@ -427,16 +422,16 @@ def _interrupt_a_pool(folder: Path, signum: int, receiver: str) -> tuple[float, 
     main = threading.main_thread().ident or 0
     sender = threading.Thread(target=send, name="signal-sender")
     sender.start()
-    with pytest.raises((_Stopped, KeyboardInterrupt)):
+    with pytest.raises(expected) as raised:
         list(execute(policy, fx.mark_and_sleep, [(str(folder), 20.0)] * 2))
     took = time.monotonic() - sent[0]
     sender.join(timeout=70)  # it has sent: at most a loop's 60 s
     assert not sender.is_alive()
     workers = [int(p.stem) for p in folder.iterdir()]
     deadline = time.monotonic() + 15
-    while any(_alive(w) for w in workers) and time.monotonic() < deadline:
+    while any(process_alive(w) for w in workers) and time.monotonic() < deadline:
         time.sleep(0.1)
-    return took, sum(_alive(w) for w in workers)
+    return took, sum(process_alive(w) for w in workers), raised.value
 
 
 def test_regression_D345_sigint_taken_by_another_thread_stops_the_pool_at_once(
@@ -447,7 +442,7 @@ def test_regression_D345_sigint_taken_by_another_thread_stops_the_pool_at_once(
     was blocked in an untimed wait; the pooled-SIGINT test then saw the
     workers alive after 15 s. It is handled within a second now."""
     signal.signal(signal.SIGINT, signal.default_int_handler)
-    took, left = _interrupt_a_pool(tmp_path, signal.SIGINT, "other")
+    took, left, _ = _interrupt_a_pool(tmp_path, signal.SIGINT, "other")
     assert took < 5, f"the signal waited {took:.1f} s for the main thread"
     assert left == 0
 
@@ -465,11 +460,67 @@ def test_a_stop_signal_reaches_the_pool_whichever_thread_takes_it(signum, receiv
     }
     try:
         with tempfile.TemporaryDirectory() as folder:
-            took, left = _interrupt_a_pool(Path(folder), signum, receiver)
+            took, left, _ = _interrupt_a_pool(Path(folder), signum, receiver)
     finally:
         for number, handler in saved.items():
             signal.signal(number, handler)
     assert took < 5, f"{signum!r} to the {receiver} thread waited {took:.1f} s"
+    assert left == 0
+
+
+# ----- D-347: a handler's exception is not a task's failure -----
+
+
+class _HandlerError(Exception):
+    """An Exception (not a BaseException) a test's signal handler raises."""
+
+
+def _raising(error: type[Exception]):
+    def handler(signum: int, frame: object) -> None:
+        raise error("stop")
+
+    return handler
+
+
+def test_regression_D347_a_handlers_exception_is_not_reported_as_a_task_failure(
+    tmp_path, sigterm_restored
+):
+    """D-347: a SIGTERM handler that raised RuntimeError("stop") while the main
+    thread waited for task 0 came out as EnsembleError("task 0 failed: stop"),
+    blaming a task that did not fail. It propagates unchanged now."""
+    signal.signal(signal.SIGTERM, _raising(RuntimeError))
+    _, left, raised = _interrupt_a_pool(
+        tmp_path, signal.SIGTERM, "main", expected=Exception
+    )
+    assert type(raised) is RuntimeError, f"{type(raised).__name__}: {raised}"
+    assert str(raised) == "stop"
+    assert left == 0
+
+
+@settings(max_examples=4, deadline=None)
+@given(
+    st.sampled_from([RuntimeError, TimeoutError, ValueError, _HandlerError]),
+    st.sampled_from([signal.SIGINT, signal.SIGTERM]),
+    st.sampled_from(["other", "main"]),
+)
+@example(error=RuntimeError, signum=signal.SIGTERM, receiver="main")  # the repro
+def test_any_exception_from_a_stop_handler_propagates_unchanged(
+    error, signum, receiver
+):
+    """Generalizes D-347 over the handler's exception, the pool signal and the
+    thread the kernel gives it to: the caller gets the handler's exception,
+    never an EnsembleError naming a task, and no worker is left."""
+    saved = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    signal.signal(signum, _raising(error))
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            _, left, raised = _interrupt_a_pool(
+                Path(folder), signum, receiver, expected=Exception
+            )
+    finally:
+        for number, handler in saved.items():
+            signal.signal(number, handler)
+    assert type(raised) is error, f"{type(raised).__name__}: {raised}"
     assert left == 0
 
 

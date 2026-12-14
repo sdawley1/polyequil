@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 from hypothesis import HealthCheck, settings
 
-from polyequil._run import file_sha256
+from polyequil._run import STOP_SIGNALS, file_sha256
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.errors import ValidationError
@@ -1131,6 +1131,23 @@ def lammps_settings(text: str) -> list[str]:
     return sorted({line for line in lines if line.startswith(keep)})
 
 
+# ----- processes -----
+
+
+def process_alive(pid: int) -> bool:
+    """Whether a process exists and is not a zombie."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # the pid was reused by another user's process
+        return False
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
 # ----- stand-ins for LAMMPS -----
 
 
@@ -1141,6 +1158,36 @@ def fake_lammps(path: Path, body: str) -> Path:
     status 0 and no output.
     """
     path.write_text(f'#!/bin/sh\n[ "$1" = "-h" ] && exit 0\n{body}')
+    path.chmod(0o755)
+    return path
+
+
+# A LAMMPS wrapper that does not exec (D-245, D-346): it answers -h as the
+# melt driver asks, starts the "LAMMPS" (a sleeping grandchild of the
+# command), ignores the stop signals itself if its last argument or
+# $FAKE_LMP_MODE is "ignore", writes "<its pid> <the grandchild's pid>" to
+# `pids` in its working directory, and waits.
+NO_EXEC_WRAPPER = """#!{python}
+import os, signal, subprocess, sys, time
+if "-h" in sys.argv:
+    sys.exit(0)
+grandchild = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(60)"], stderr=subprocess.DEVNULL
+)
+if "ignore" in (sys.argv[-1], os.environ.get("FAKE_LMP_MODE")):
+    for number in {signals!r}:
+        signal.signal(number, signal.SIG_IGN)
+open("pids.tmp", "w").write(f"{{os.getpid()}} {{grandchild.pid}}")
+os.replace("pids.tmp", "pids")
+grandchild.wait()
+time.sleep(60)
+"""
+
+
+def no_exec_wrapper(path: Path) -> Path:
+    """Write NO_EXEC_WRAPPER as an executable at `path`; return the path."""
+    signals = tuple(int(s) for s in STOP_SIGNALS)
+    path.write_text(NO_EXEC_WRAPPER.format(python=sys.executable, signals=signals))
     path.chmod(0o755)
     return path
 

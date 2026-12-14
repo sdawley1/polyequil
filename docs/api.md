@@ -500,12 +500,15 @@ not as two independent groups. A stage counts as done when its record
 delete its record. `plan` prints notes for fewer than 16 replicas with chi
 or the artifacts, and for models whose cost is not measured.
 After a time limit, the job script has passed SIGTERM to the command two
-minutes before, and the melt commands stop cleanly and remove their
+minutes before, and the melt commands stop cleanly, with the processes their
+LAMMPS runs started (D-346), and remove their
 `.lock` files. A melt killed harder leaves them, and the next melt skips
 those replicas: `status` and `submit` name them, to be deleted when no job
 runs there. The other commands lock with `flock`, which leaves nothing
 behind, and on SIGTERM terminate their LAMMPS runs and exit with 143; the
-next invocation runs those again (D-125). Each LAMMPS run is started in a
+next invocation runs those again (D-125). In every command, the melt
+commands included (D-346), each LAMMPS run (and each other child process of
+a melt) is started in a
 session and process group of its own, and SIGTERM, SIGINT (Ctrl-C), SIGHUP
 and SIGQUIT (Ctrl-\) are passed to the whole group, so a wrapper script
 given as `--lammps` stops with the command; `mpirun` passes the signal on
@@ -516,7 +519,14 @@ Ctrl-Z suspends the command but not its runs, and a command killed with
 SIGKILL, which no handler sees, leaves its runs running. A cluster that
 tracks a job's processes by process group (SLURM's `proctrack/pgid`) would
 lose them; Della tracks them by cgroup. These commands run on POSIX systems
-only.
+only. Since D-346 the melt commands also stop on SIGHUP and SIGQUIT (exit
+129 and 131; before, they died of the signal and left their runs to the
+terminal's own signal), kill a run still alive 10 s after the signal, and
+leave a stop signal that was ignored when they started ignored, as the other
+commands do (before, they handled SIGINT and SIGTERM even then). A command
+started with `&` from a script (a job script, for one) has SIGINT and
+SIGQUIT ignored, so it does not stop on them: send it SIGTERM, as the
+study's job script and SLURM do.
 
 ```{eval-rst}
 .. automodule:: polyequil.study

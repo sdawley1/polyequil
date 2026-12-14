@@ -27,7 +27,12 @@ from hypothesis import strategies as st
 
 from polyequil import _run, conventions
 from polyequil.errors import FormatError, ValidationError
-from tests.conftest import make_run_set, strict_json, write_power_parent_logs
+from tests.conftest import (
+    make_run_set,
+    no_exec_wrapper,
+    strict_json,
+    write_power_parent_logs,
+)
 from tests.strategies import json_records as records
 from tests.strategies import temperatures
 
@@ -630,22 +635,7 @@ def test_regression_D125_sigterm_stops_the_running_lammps_and_exits_143(
 
 # ----- D-245: the stop reaches the run's whole process group -----
 
-# A LAMMPS wrapper that does not exec: it starts the "LAMMPS" (a grandchild
-# of the command that ignores nothing and sleeps), optionally ignores the
-# stop signals itself, writes the grandchild's pid and waits.
-WRAPPER = """import os, signal, subprocess, sys, time
-grandchild = subprocess.Popen(
-    [sys.executable, "-c", "import time; time.sleep(60)"], stderr=subprocess.DEVNULL
-)
-if sys.argv[1] == "ignore":
-    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
-        signal.signal(number, signal.SIG_IGN)
-open("grandchild.tmp", "w").write(str(grandchild.pid))
-os.replace("grandchild.tmp", "grandchild")
-grandchild.wait()
-time.sleep(60)
-"""
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
+STOP_SIGNALS = _run.STOP_SIGNALS
 
 
 @contextlib.contextmanager
@@ -670,7 +660,7 @@ def _signal_once_started(
     """Submit the wrapper's run; signal this process once the grandchild runs."""
     done.append(pool.submit(_run.run_lammps, run, wrapper, STATUS))
     for _ in range(400):  # until the grandchild has started (20 s)
-        if (run / "grandchild").exists():
+        if (run / "pids").exists():
             break
         time.sleep(0.05)
     time.sleep(delay)
@@ -680,19 +670,19 @@ def _signal_once_started(
 
 
 def _stop_a_wrapped_run(
-    folder: Path, signum: int, delay: float, mode: str, **stop: float
+    folder: Path, signum: int, delay: float, mode: str, grace: float = _run.STOP_GRACE
 ) -> tuple[object, int | None, int]:
     """Start the wrapper through run_lammps in a worker, send ``signum`` to
     this process ``delay`` s after the grandchild started; return the exit
     code, the run's exit status and the grandchild's pid."""
     run = folder / "run"
-    wrapper = [*script(folder / "wrap", WRAPPER), mode]
+    wrapper = [str(no_exec_wrapper(folder / "wrap")), mode]
     done: list[Future[int | None]] = []
     with _harmless_stop_signals(), ThreadPoolExecutor(max_workers=1) as pool:
-        with pytest.raises(SystemExit) as stopped, _run.stop_on_sigterm(**stop):
+        with pytest.raises(SystemExit) as stopped, _run.stop_on_sigterm(grace):
             _signal_once_started(pool, run, wrapper, signum, delay, done)
         status = done[0].result(timeout=30)
-    return stopped.value.code, status, int((run / "grandchild").read_text())
+    return stopped.value.code, status, int((run / "pids").read_text().split()[1])
 
 
 def _kill_if_alive(pid: int) -> None:
@@ -806,6 +796,218 @@ def test_every_stop_signal_exits_while_a_join_holds_the_shutdown_lock(signum):
     with tempfile.TemporaryDirectory() as folder:
         status = _signal_holding_the_shutdown_lock(Path(folder), signum)
     assert status == 128 + signum
+
+
+# D-362: a stop signal handled while the main thread writes to stderr. The
+# handler's own message re-entered the stream's BufferedWriter, whose
+# RuntimeError replaced the stop. The raw stream below raises the signal
+# from inside such a write; the script must exit 128 + signal, for the
+# commands' handler and for the melt driver's.
+STDERR_SIGNAL = """import io, signal, sys
+from polyequil import _run
+from polyequil.melts import driver
+signum, which = int(sys.argv[1]), sys.argv[2]
+_run.configure_logging(0)  # as every command does: warnings to stderr
+session = driver._Session(None)
+handler = session.on_signal if which == "melt" else _run._on_stop
+class Raw(io.RawIOBase):
+    armed = True
+    def writable(self):
+        return True
+    def write(self, data):
+        if Raw.armed:
+            Raw.armed = False
+            signal.raise_signal(signum)  # handled here, inside the write
+        return len(data)
+with _run.stop_on_sigterm(handler=handler):
+    sys.stderr = io.TextIOWrapper(io.BufferedWriter(Raw()), write_through=True)
+    sys.stderr.write("the main thread writes to stderr\\n")
+    sys.stderr.flush()
+    sys.stderr = sys.__stderr__
+sys.exit(128 + signum if session.signals else 3)
+"""
+
+
+def _signal_inside_a_write(folder: Path, signum: int, which: str) -> int | None:
+    """Run STDERR_SIGNAL; return its exit status, None if it hung."""
+    path = folder / "stderr_signal.py"
+    path.write_text(STDERR_SIGNAL)
+    child = subprocess.Popen(
+        [sys.executable, str(path), str(int(signum)), which], cwd=REPO,
+        stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    try:
+        return child.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        child.kill()
+        child.wait()
+
+
+@pytest.mark.parametrize("which", ["commands", "melt"])
+def test_regression_D362_a_stop_inside_a_write_to_stderr_still_exits(tmp_path, which):
+    """D-362: the handler's message to stderr raised RuntimeError (reentrant
+    call) when the signal came inside the main thread's own write, and the
+    command exited 1 with a traceback instead of 143."""
+    status = _signal_inside_a_write(tmp_path, signal.SIGTERM, which)
+    assert status == 128 + signal.SIGTERM
+
+
+@settings(max_examples=4, deadline=None)
+@given(st.sampled_from(STOP_SIGNALS), st.sampled_from(["commands", "melt"]))
+@example(signum=signal.SIGTERM, which="melt")  # the D-362 repro
+def test_every_stop_signal_inside_a_write_to_stderr_exits(signum, which):
+    """Generalizes D-362 to every stop signal and both handlers."""
+    with tempfile.TemporaryDirectory() as folder:
+        status = _signal_inside_a_write(Path(folder), signum, which)
+    assert status == 128 + signum
+
+
+# D-363: the melt handler's message when stderr is dead: a terminal that
+# hung up (EIO), a pipe without a reader (EPIPE), a closed file
+# (ValueError). Nothing but the stop may reach the main thread. The script
+# reports what came out of the block on stdout and leaves with os._exit,
+# as Python may exit 120 when it cannot flush a dead stderr.
+DEAD_STDERR_SIGNAL = """import errno, io, os, signal, sys
+from polyequil import _run
+from polyequil.melts import driver
+signum, kind = int(sys.argv[1]), sys.argv[2]
+ERRORS = {
+    "eio": lambda: OSError(errno.EIO, "Input/output error"),
+    "epipe": lambda: BrokenPipeError(errno.EPIPE, "Broken pipe"),
+    "closed": lambda: ValueError("I/O operation on closed file."),
+}
+session = driver._Session(None)
+class Dead(io.RawIOBase):
+    def writable(self):
+        return True
+    def write(self, data):
+        raise ERRORS[kind]()
+sys.stderr = io.TextIOWrapper(io.BufferedWriter(Dead()), write_through=True)
+try:
+    with _run.stop_on_sigterm(handler=session.on_signal):
+        signal.raise_signal(signum)
+    outcome = "stopped" if session.signals == [signum] else f"{session.signals}"
+except BaseException as exc:
+    outcome = f"raised {exc!r}"
+os.write(1, outcome.encode())
+os._exit(0)
+"""
+
+
+def _signal_with_a_dead_stderr(folder: Path, signum: int, kind: str) -> str | None:
+    """Run DEAD_STDERR_SIGNAL; return what it reported, None if it hung."""
+    path = folder / "dead_stderr.py"
+    path.write_text(DEAD_STDERR_SIGNAL)
+    child = subprocess.Popen(
+        [sys.executable, str(path), str(int(signum)), kind], cwd=REPO,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    try:
+        out, _ = child.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        child.kill()
+        child.wait()
+    return out.decode()
+
+
+def test_regression_D363_a_hangup_with_a_dead_terminal_is_only_a_stop(tmp_path):
+    """D-363: SIGHUP with stderr a terminal that hung up: the melt handler's
+    message raised OSError(EIO) into the main thread, in place of the stop."""
+    outcome = _signal_with_a_dead_stderr(tmp_path, signal.SIGHUP, "eio")
+    assert outcome == "stopped", outcome
+
+
+@settings(max_examples=4, deadline=None)
+@given(st.sampled_from(STOP_SIGNALS), st.sampled_from(["eio", "epipe", "closed"]))
+@example(signum=signal.SIGHUP, kind="eio")  # the D-363 repro
+def test_every_stop_signal_with_a_dead_stderr_is_only_a_stop(signum, kind):
+    """Generalizes D-363 over the stop signals and the ways stderr is dead."""
+    with tempfile.TemporaryDirectory() as folder:
+        outcome = _signal_with_a_dead_stderr(Path(folder), signum, kind)
+    assert outcome == "stopped", outcome
+
+
+# D-364: with a handler that returns (the melt driver's), a stop that came
+# after a worker raised was handled while the pool waited for its threads,
+# and a run that ignored it was never killed. The script reports the
+# seconds from the signal to the end of the block.
+AFTER_A_RAISE = """import os, signal, sys, threading, time
+from pathlib import Path
+from polyequil import _run
+from polyequil.melts import driver
+folder, signum, which = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+session = driver._Session(None)
+handler = session.on_signal if which == "melt" else _run._on_stop
+IGNORES = ("import os, signal, time\\n"
+           f"for s in {tuple(int(s) for s in _run.STOP_SIGNALS)!r}:\\n"
+           "    signal.signal(s, signal.SIG_IGN)\\n"
+           "open('pid.tmp', 'w').write(str(os.getpid()))\\n"
+           "os.replace('pid.tmp', 'pid')\\ntime.sleep(25)")
+raised = threading.Event()
+def work(item):
+    if item == 0:
+        time.sleep(0.5)
+        raised.set()
+        raise ValueError("a replica failed")
+    return session.call([sys.executable, "-c", IGNORES], cwd=folder)
+sent = []
+def send():
+    for _ in range(400):  # until the child ignores the signal (20 s)
+        if (folder / "pid").exists():
+            break
+        time.sleep(0.05)
+    raised.wait(20)
+    time.sleep(0.5)  # the main thread has left the wait for the results
+    sent.append(time.monotonic())
+    os.kill(os.getpid(), signum)
+threading.Thread(target=send, daemon=True).start()
+try:
+    with _run.stop_on_sigterm(0.5, handler=handler):
+        _run.map_runs(work, [0, 1], 2)
+except (ValueError, SystemExit):
+    pass
+print(f"{time.monotonic() - sent[0]:.2f}", flush=True)
+"""
+
+
+def _signal_after_a_raise(folder: Path, signum: int, which: str) -> float:
+    """Run AFTER_A_RAISE; return the seconds from the signal to the block's end."""
+    path = folder / "after_a_raise.py"
+    path.write_text(AFTER_A_RAISE)
+    child = subprocess.Popen(
+        [sys.executable, str(path), str(folder), str(int(signum)), which],
+        cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    try:
+        out, _ = child.communicate(timeout=40)
+    finally:
+        child.kill()
+        child.wait()
+        if (folder / "pid").exists():
+            _kill_if_alive(int((folder / "pid").read_text()))
+    return float(out)
+
+
+def test_regression_D364_a_stop_after_a_workers_exception_still_kills(tmp_path):
+    """D-364: the block was left 23 s after the signal, when the child that
+    ignored SIGTERM ended by itself, not after the 0.5 s grace period."""
+    took = _signal_after_a_raise(tmp_path, signal.SIGTERM, "melt")
+    assert took < 10, f"left the block {took} s after the signal"
+
+
+@settings(max_examples=2, deadline=None)
+@given(st.sampled_from(STOP_SIGNALS), st.sampled_from(["melt", "commands"]))
+@example(signum=signal.SIGTERM, which="melt")  # the D-364 repro
+def test_every_stop_after_a_workers_exception_is_bounded(signum, which):
+    """Generalizes D-364 over the stop signals and both handlers: a run that
+    ignores the signal is killed after the grace period."""
+    with tempfile.TemporaryDirectory() as folder:
+        took = _signal_after_a_raise(Path(folder), signum, which)
+    assert took < 10, f"left the block {took} s after the signal"
 
 
 # The review's S1: a later signal reaches the groups of the first one's runs,
