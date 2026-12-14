@@ -650,7 +650,7 @@ version and date.
   tests, and T9 goes to B_4 there and in `docs/dev/testing.md`; §2 states
   lambda* as the code computes it; pressure is described as read from the
   thermo log; §8 and §9 gain the risks and departures found since they were
-  written (WP0, #PR).
+  written (WP0, #77).
 - Tests on exactly solvable systems (WP15, Stage 2 science review): S(k),
   g(r) and the small-k fit of Gaussian clusters, an Einstein crystal and
   ideal Gaussian chains (the Debye sum); hard spheres by Monte Carlo against
