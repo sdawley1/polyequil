@@ -24,6 +24,8 @@ D-310–D-319 were reserved for the release workflow and the sdist contents (WP1
 
 D-320–D-329 were reserved for the single-chain form factor (WP4, `chain_form_factor`, test T3); D-320 and D-321 are used, D-322–D-329 unused.
 
+D-350–D-359 were reserved for the course map (WP11, `wp11-course-map`, `docs/course.md`); none are used.
+
 D-340–D-349 are reserved for fixes the coordinator assigns while PRs are in final review.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).

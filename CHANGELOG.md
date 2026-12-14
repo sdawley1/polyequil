@@ -10,6 +10,10 @@ version and date.
 
 ### Added
 
+- `docs/course.md`: a page that maps each week of the APC 524 course to
+  the polyequil feature, files, command and tests that cover it, honest
+  about the partial weeks; `tests/test_docs_course_map.py` checks that every
+  path and name the page cites exists (WP11, #PR).
 - `polyequil.observables.chain_form_factor`: the orientationally averaged
   single-chain form factor P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
   unwrapped chains, normalised to P(0) = 1 and averaged with equal weight
