@@ -91,9 +91,10 @@ a session and process group of its own, so the LAMMPS of a --lammps wrapper
 that does not exec stops too); nothing more starts, a child still running
 10 s later is killed (SIGKILL), the .lock files are removed, and the command
 exits with 128 + the signal once every child is gone. A signal ignored when
-the command starts (SIGHUP under nohup) stays ignored. As the children are in
-sessions of their own, Ctrl-Z does not suspend them, and SIGKILL of the
-command leaves them running.
+the command starts (SIGHUP under nohup) stays ignored: a command started with
+& from a script ignores SIGINT and SIGQUIT, so send it SIGTERM. As the
+children are in sessions of their own, Ctrl-Z does not suspend them, and
+SIGKILL of the command leaves them running.
 A replica being worked on holds a .lock file, so a second invocation into the
 same directory skips it, says so on stderr (NOT RUN) and ends with exit status
 1, since it leaves the set incomplete; delete a .lock left behind by a crash.

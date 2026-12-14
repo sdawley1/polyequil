@@ -876,26 +876,32 @@ version and date.
 
 ### Fixed
 
-- D-346, D-347, D-362: the melt commands (`polyequil-kg`, `polyequil-grest`,
-  `polyequil-hsu-kremer`) share the stop of the commands that run LAMMPS
-  (`polyequil._run`: `start_run`, `wait_run`, `stop_runs`, `map_runs`,
-  `stop_on_sigterm` with the handler to install). Each child process starts
-  in a session of its own and a stop signal reaches its whole process group,
-  so the LAMMPS of a `--lammps` wrapper that does not `exec` stops with the
-  command; a child still alive 10 s after the signal is killed (SIGKILL);
-  the main thread waits with bounded waits, so the signal is handled within
-  0.1 s whichever thread the kernel gives it to. The handler still returns,
-  so the replicas wind down and the `.lock` files are removed, and it no
-  longer takes the lock their removal holds, which could deadlock the
-  command on a signal during that removal. Behaviour changes: SIGHUP and
-  SIGQUIT now stop the melt commands too (exit 129 and 131), and a stop
-  signal ignored when the command starts stays ignored, as in the other
-  commands (D-346). An Exception raised by a signal handler while a pooled
+- D-346, D-347, D-362, D-363, D-364: the melt commands (`polyequil-kg`,
+  `polyequil-grest`, `polyequil-hsu-kremer`) share the stop of the commands
+  that run LAMMPS (`polyequil._run`: `start_run`, `wait_run`, `stop_runs`,
+  `map_runs`, `stop_on_sigterm` with the handler to install). Each child
+  process starts in a session of its own and a stop signal reaches its whole
+  process group, so the LAMMPS of a `--lammps` wrapper that does not `exec`
+  stops with the command; a child still alive 10 s after the signal is
+  killed (SIGKILL), also when the signal comes after a replica raised
+  (D-364); the main thread waits with bounded waits, so the signal is
+  handled within 0.1 s whichever thread the kernel gives it to. The handler
+  still returns, so the replicas wind down and the `.lock` files are
+  removed, and it no longer takes the lock their removal holds, which could
+  deadlock the command on a signal during that removal. Behaviour changes:
+  SIGHUP and SIGQUIT now stop the melt commands too (exit 129 and 131); as
+  the children are in sessions of their own, Ctrl-Z no longer suspends them
+  and SIGKILL of the command leaves them running; and a stop signal ignored
+  when the command starts stays ignored, as in the other commands: a melt
+  started with `&` from a script ignores SIGINT and SIGQUIT, so send it
+  SIGTERM (D-346). An Exception raised by a signal handler while a pooled
   evaluation waits propagates unchanged, no longer reported as
-  "task i failed" (D-347). A stop signal handled while the main thread
-  writes to stderr no longer raises RuntimeError (a reentrant write) out of
-  the handler in place of the stop; the handler's message is dropped then
-  (D-362) (WP4, #75).
+  "task i failed", and so does an Exception other than `BrokenProcessPool`
+  from the pool's `submit()` (D-347). A stop handler's message to stderr no
+  longer raises out of the handler in place of the stop, when the signal
+  comes inside the main thread's own write to stderr (RuntimeError, D-362)
+  or stderr is dead, as after a hangup (OSError, ValueError, D-363); the
+  message is dropped then (WP4, #75).
 - D-240, D-241, D-106, D-107, D-125: the four commands that run LAMMPS for a
   set (`polyequil-chi`, `polyequil-kappa-t`, `polyequil-power-analysis`,
   `polyequil-artifacts`) judge a run by one rule (`polyequil._run.finished_run`):

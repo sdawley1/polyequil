@@ -523,7 +523,10 @@ only. Since D-346 the melt commands also stop on SIGHUP and SIGQUIT (exit
 129 and 131; before, they died of the signal and left their runs to the
 terminal's own signal), kill a run still alive 10 s after the signal, and
 leave a stop signal that was ignored when they started ignored, as the other
-commands do (before, they handled SIGINT and SIGTERM even then).
+commands do (before, they handled SIGINT and SIGTERM even then). A command
+started with `&` from a script (a job script, for one) has SIGINT and
+SIGQUIT ignored, so it does not stop on them: send it SIGTERM, as the
+study's job script and SLURM do.
 
 ```{eval-rst}
 .. automodule:: polyequil.study
