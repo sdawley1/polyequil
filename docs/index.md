@@ -43,6 +43,7 @@ uv run sphinx-build -W docs docs/_build/html
 api
 tutorial
 design
+benchmarks
 dev/style
 dev/testing
 dev/tasks

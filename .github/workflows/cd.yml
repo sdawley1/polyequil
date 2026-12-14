@@ -60,7 +60,7 @@ jobs:
           unzip -Z1 dist/polyequil-*.whl > wheel.txt
           grep -v '\.dist-info/' wheel.txt | sort > have_wheel.txt
           diff want_wheel.txt have_wheel.txt
-          git ls-files src/polyequil tests docs examples README.md CHANGELOG.md LICENSE pyproject.toml | sort > want_sdist.txt
+          git ls-files src/polyequil tests docs examples benchmarks README.md CHANGELOG.md LICENSE pyproject.toml | sort > want_sdist.txt
           tar tzf dist/polyequil-*.tar.gz > sdist.txt
           sed 's|^[^/]*/||' sdist.txt | grep -vE '^(PKG-INFO|\.gitignore)?$' | sort > have_sdist.txt
           diff want_sdist.txt have_sdist.txt

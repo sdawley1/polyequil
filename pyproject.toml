@@ -72,13 +72,15 @@ docs = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/polyequil"]
 
-# The sdist ships the package, its tests, docs and examples; hatchling adds
+# The sdist ships the package, its tests, docs, examples and benchmarks; hatchling adds
 # pyproject.toml, README.md, LICENSE and .gitignore itself. Left out:
 # trajectories/ex (19 MB of HDF5; polyequil.reference finds it in a checkout,
 # through POLYEQUIL_REFERENCE, or downloads it on request with download=True),
 # uv.lock, DEFECTS.md and the agent and CI files.
 [tool.hatch.build.targets.sdist]
-only-include = ["src/polyequil", "tests", "docs", "examples", "README.md", "CHANGELOG.md"]
+only-include = [
+  "src/polyequil", "tests", "docs", "examples", "benchmarks", "README.md", "CHANGELOG.md",
+]
 
 # ============================================================
 # ruff
@@ -116,7 +118,7 @@ known-first-party = ["polyequil"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["src/polyequil", "tests", "examples"]
+files = ["src/polyequil", "tests", "examples", "benchmarks"]
 
 [[tool.mypy.overrides]]
 module = ["h5py", "h5py.*", "numba", "numba.*", "scipy", "scipy.*", "threadpoolctl"]
@@ -134,7 +136,7 @@ check_untyped_defs = false
 # ============================================================
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "src/polyequil", "README.md"]  # docstring and README examples run as doctests
+testpaths = ["tests", "src/polyequil", "benchmarks", "README.md"]  # docstring and README examples run as doctests
 minversion = "8.0"
 addopts = [
   "-ra",                # summarize skips/xfails/errors at the end of the run

@@ -10,6 +10,20 @@ version and date.
 
 ### Added
 
+- `benchmarks/bench_kernels.py`: a benchmark harness that times g(r), S(k)
+  at N_q = 10^2, 10^3 and 10^4 modes, S_Q(k), the order tensor, R_g^2, MSID,
+  P(q), the aligning field in Python and in C++ through ctypes, S(k),
+  S_Q(k) and the order tensor on each GPU backend of `--gpu` (a backend
+  that cannot run is a row marked "not run" with its reason), and a
+  `TrajectoryEnsemble` in serial, inner, outer and hybrid mode, with the
+  strong scaling of g(r) over `--threads` and its Amdahl serial fraction, on
+  random-walk melts of N = 2000 and 20000 beads at density 0.85 built in
+  code; best of N after a warm-up that is reported on its own, the machine
+  and its load average recorded, and a run on a loaded machine refused
+  unless flagged. With `--profile` it adds a cProfile of one
+  `polyequil diagnose`. The tables, g(r) before and after #68 among them,
+  how to profile, and the Della command for the GPU column are in
+  `docs/benchmarks.md` (WP6, #73).
 - `noxfile.py`, a task runner run as `uvx nox` (nox is not a dependency):
   the default sessions `lint`, `mypy`, `tests` (Python 3.11-3.13), `docs`
   and `prek` run CI's exact commands in `uv sync --locked` environments, and
