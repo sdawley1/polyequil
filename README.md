@@ -167,6 +167,7 @@ Re-running a command picks up where it stopped. The code is in
 ```bash
 uv run pytest                              # unit, property (Hypothesis), doctest and example tests
 uv run pytest -m "slow or gpu or lammps"   # extended suite, where available
+uv run --with cupy-cuda12x pytest -m gpu   # CPU/GPU agreement, on a CUDA machine
 uv run ruff format . && uv run ruff check . && uv run mypy
 ```
 
@@ -176,6 +177,9 @@ The same checks run through [nox](https://nox.thea.codes/) with
 CI job on Python 3.11–3.13 (`tests`, `lint`, `mypy`, `docs`, `prek`; about
 an hour), and `uvx nox -s extended` for the marked tests. See
 [`docs/dev/tasks.md`](docs/dev/tasks.md).
+
+The reciprocal-space observables take `backend="cupy"` to run on a GPU
+(`polyequil.backends`); a missing GPU raises, it never falls back to the CPU.
 
 The README's `>>>` examples are tests too. [CI](.github/workflows/ci.yml)
 runs lint, `mypy --strict` and the tests with coverage on Ubuntu

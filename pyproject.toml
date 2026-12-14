@@ -17,7 +17,7 @@ authors = [
 ]
 dependencies = [
   "h5py>=3.10",
-  "numba>=0.60",  # polyequil.melts.cell.prepack (first release that supports numpy 2)
+  "numba>=0.60",  # melts.cell.prepack, observables._pair_kernels (numpy 2 from 0.60)
   "numpy>=2.0",
   "scipy>=1.13",  # polyequil.melts.cell.make_protocol (first release that supports numpy 2)
   "threadpoolctl>=3.0",

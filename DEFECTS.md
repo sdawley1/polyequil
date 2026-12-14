@@ -16,7 +16,11 @@ D-230–D-239 were reserved for the open-defect fixes in core, io, docs and exec
 
 D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
+D-260–D-269 were reserved for the array backend (WP6, `wp6-array-backend`); used: D-260–D-262 and D-264–D-268, unused: D-263 and D-269. D-263 was written for the 70-line `analyse` and withdrawn before merge as a duplicate of D-290 (#65).
+
 D-270–D-279 were reserved for the C++ orient kernel and its ctypes binding (WP7, gap build D2); D-274–D-279 are unused.
+
+D-280–D-289 were reserved for the threaded cell-list g(r) and the inner and hybrid execution modes (WP14, D3); D-280–D-282 are used, D-283–D-289 unused.
 
 D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
@@ -2050,6 +2054,86 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** none yet
 - **Fix:** —
 
+## D-260 — the CPU/GPU tolerance is proposed, not measured on a device
+- **Found:** 2026-12-13, while working on WP6 (array backend)
+- **Status:** open
+- **Where:** src/polyequil/conventions.py (`GPU_ATOL_PER_TERM`, `GPU_TOLERANCE`); tests/test_backends.py (the `gpu`-marked tests)
+- **Symptom:** AGENTS.md rule 4 asks for GPU results that match the CPU "to a documented tolerance, tested". The tolerance is a proposal: no machine with CUDA was available, so the `gpu`-marked agreement tests have never run. Its form (after review of #67): amplitudes within `GPU_ATOL_PER_TERM` = 1e-13 per unit of summed weight, `|dA_c| <= 1e-13 sum_j |w_jc|`; the intensity bounds derived from it (`|dS| <= 2 eps sqrt(N S) + eps^2 N`); Q / N_seg within 1e-13. 1e-13 is about 50 times the coherent worst case estimated for N = 5e4 (one ulp per table entry times N); the first proposal, 1e-10 relative plus 1e-10 per summed term on every value, was about five orders looser than that and was not scaled by the weights. In CI the device path is driven by a NumPy stand-in (`tests/fake_cupy.py`), which proves the code path but not CuPy's rounding.
+- **Repro:** `uv run --with cupy-cuda12x pytest -m gpu tests/test_backends.py` on a GPU node; not yet run.
+- **Impact:** the `cupy` backend is unvalidated on real hardware; WP6 in design.md stays "not accepted" until it is.
+- **Regression test:** tests/test_backends.py::test_gpu_matches_cpu_to_the_documented_tolerance (`gpu`, runs by hand)
+- **Fix:** —. Run the `gpu` tests on Della (Slurm template in docs/dev/testing.md §1), record the largest observed deviation, and tighten or confirm the constant.
+
+## D-261 — collective_amplitudes raises NumPy's ValueError for an empty mode list
+- **Found:** 2026-12-13, while working on WP6 (array backend)
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py (`collective_amplitudes`, `_block_amplitudes`)
+- **Symptom:** `_block_amplitudes` took `np.abs(modes).max(axis=0)` of each particle block, so `modes` of shape (0, 3) with at least one particle raised `ValueError: zero-size array to reduction operation maximum which has no identity` instead of returning the empty (0, c) sum. It is a bare NumPy error (hard rule 5); with no particles the same call returned (0, c).
+- **Repro:** `collective_amplitudes(np.zeros((2, 3)), None, Box(np.zeros(3), np.full(3, 5.0)), np.zeros((0, 3), dtype=np.int64))` raises ValueError; expected an empty (0, 1) complex array.
+- **Impact:** only a direct caller passing no modes; `reciprocal_shells` never returns an empty set, so no observable was affected. heteromorph's `point_patterns.py` was not available to check whether it shares the defect.
+- **Regression test:** tests/test_reciprocal.py::test_regression_D261_no_modes_give_an_empty_sum; property test tests/test_reciprocal.py::test_amplitudes_of_any_mode_count_match_the_naive_sum (the repro pinned by `@example`)
+- **Fix:** `collective_amplitudes` returns the empty (0, c) sum before building any phase table when there are no modes; the table extent `n_max` is computed once per call and passed to the kernel, so the mode columns cross to the device once.
+
+## D-262 — style.md promises a cuda extra that the GPU backend does not add
+- **Found:** 2026-12-13, while working on WP6 (array backend)
+- **Status:** open
+- **Where:** docs/dev/style.md §6 (tooling contract); pyproject.toml (`[project.optional-dependencies]`)
+- **Symptom:** style.md said a `cuda` extra (CuPy) "is added when first used". The first use, `polyequil.backends`, imports CuPy lazily and adds no extra, because an extra changes `uv.lock` and the right wheel (`cupy-cuda12x` or `cupy-cuda13x`) depends on the cluster's CUDA version, which is not known.
+- **Repro:** `uv sync --extra cuda` fails: no such extra.
+- **Impact:** installation only. `backend="cupy"` without CuPy raises `BackendUnavailableError` with an install hint; nothing falls back.
+- **Regression test:** — (documentation and packaging)
+- **Fix:** —. style.md now states the lazy import and points here; add the extra in a one-line PR once the CUDA version on Della is confirmed (maintainer decision).
+
+## D-264 — the stand-in tests could not tell a device run from a silent host run
+- **Found:** 2026-12-13, in review of #67 (WP6, B2)
+- **Status:** fixed
+- **Where:** tests/test_backends.py (`test_device_path_equals_numpy_path_bit_for_bit`, `test_gpu_matches_cpu_to_the_documented_tolerance`); tests/fake_cupy.py (`get` not recorded)
+- **Symptom:** the stand-in's call record was pooled over all four functions, so the direct `collective_amplitudes` call satisfied it alone. A `structure_factor` or `orientational_structure_factor` that dropped `backend=`, or an `order_tensor` that multiplied on the host, returned a NumPy result labelled `cupy` and passed every test: the silent CPU fallback AGENTS.md rule 4 forbids. The `gpu` test could not catch it either, since a host computation agrees with the host.
+- **Repro:** mutants M8 (`structure_factor` does not pass `backend=` on, observables/structure.py), M9 (the same in `orientational_structure_factor`) and M10 (`order_tensor` computes `u.T @ u` on the host): all 45 tests passed.
+- **Impact:** tests only; the code was correct, but a future fallback would have gone unseen.
+- **Regression test:** tests/test_backends.py::test_regression_D264_each_public_function_computes_on_the_device (seen failing against M8, M9 and M10); property test tests/test_backends.py::test_each_function_on_its_own_device_equals_numpy_bit_for_bit (the order_tensor repro pinned by `@example`); the `gpu` test now spies on every host copy (`to_numpy`) and requires a CuPy array, checked in a dry run with the stand-in installed as `cupy` (M8, M9 and M10 fail it)
+- **Fix:** each function runs on a fresh stand-in and must record exactly its own device calls and one `get`; the stand-in records `get`.
+
+## D-265 — the serial-only check missed functools.partial and refused unrelated backend parameters
+- **Found:** 2026-12-13, in review of #67 (WP6, S1)
+- **Status:** fixed
+- **Where:** src/polyequil/ensemble.py (`_check_device_policy`)
+- **Symptom:** the check read only `parameters["backend"]`. `evaluate(functools.partial(structure_factor, backend="cupy"), ..., execution=ExecutionPolicy("outer"))`, and the same partial as `frame_observable` of `window_mean`, passed it and reached the workers, which on a GPU node would share one device. In the other direction, an observable with an unrelated parameter `backend="h5py"` was refused with a message about device contention.
+- **Repro:** `TrajectoryEnsemble(paths).evaluate(functools.partial(structure_factor, backend="cupy"), k_max=2.0, execution=ExecutionPolicy("outer", total_cpus=2))` raised no `ValidationError`.
+- **Impact:** device contention under outer execution through a partial; a valid observable refused.
+- **Regression test:** tests/test_backends.py::test_regression_D265_a_partial_device_observable_is_refused_under_outer, ::test_regression_D265_an_unrelated_backend_parameter_runs_under_outer (both seen failing); property test ::test_device_backends_are_refused_outside_serial_however_they_are_passed (both repros pinned by `@example`)
+- **Fix:** the check also reads the `backend` keyword of a `functools.partial` observable or callable parameter, and refuses only values in `backends.BACKENDS` other than `"numpy"`. An opaque wrapper (lambda, closure) cannot be inspected; the docstring says so.
+
+## D-266 — recording the backend in the convention made CPU and GPU results unaverageable
+- **Found:** 2026-12-13, in review of #67 (WP6, S4)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/structure.py (`structure_factor`, `orientational_structure_factor`, `order_tensor`, `_shell_result`)
+- **Symptom:** `convention["backend"]` put the backend among the fields that must match for averaging (src/polyequil/results.py, `ObservableResult`), so a CPU and a GPU result of the same frame were refused as incompatible, although rule 4 makes them the same estimator to a tolerance; and every NumPy result's convention differed from main's.
+- **Repro:** `structure_factor(frame, k_max=1.5).convention == structure_factor(frame, k_max=1.5, backend="cupy").convention` was False (with the stand-in).
+- **Impact:** results of the two backends could not be combined; convention dicts of existing callers changed. Never released.
+- **Regression test:** tests/test_backends.py::test_regression_D266_cpu_and_device_results_share_one_convention (seen failing); property test ::test_each_function_on_its_own_device_equals_numpy_bit_for_bit (pinned by `@example` on `structure_factor`)
+- **Fix:** the backend is recorded as `provenance["backend"]`, which is task-specific and never compared; the conventions are those of main.
+
+## D-267 — the multi-block and multi-chunk loops of the amplitude sum were never run by a test
+- **Found:** 2026-12-13, in review of #67 (WP6, S3)
+- **Status:** fixed
+- **Where:** tests/test_backends.py; src/polyequil/reciprocal.py (`_amplitude_sum`, `_block_amplitudes`)
+- **Symptom:** every test frame had fewer than `PARTICLE_BLOCK` = 4096 beads and fitted one phase chunk, and the stand-in did not record host copies. Mutant M11 (a host round trip per particle block) and mutant M12 (`stop = n`, which double counts for N > 4096) passed every test on both backends. The gap is older than WP6; #67 rewrote the loop.
+- **Repro:** M11 or M12 applied to src/polyequil/reciprocal.py: all tests passed.
+- **Impact:** tests only; the loops are correct (a 9000-bead probe matches the naive sum to 1.3e-12).
+- **Regression test:** tests/test_backends.py::test_regression_D267_many_blocks_and_chunks_copy_to_the_host_once (block 3, chunk 7 entries; seen failing against M11 and M12); property test ::test_any_block_and_chunk_size_gives_the_naive_sum_on_both_backends (the repro pinned by `@example`)
+- **Fix:** the test shrinks both sizes, compares both backends with the naive sum, and requires one host copy per call.
+
+## D-268 — a device failure after the availability check escaped as CuPy's own exception
+- **Found:** 2026-12-13, in review of #67 (WP6, N2)
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py (`collective_amplitudes`); src/polyequil/observables/structure.py (`order_tensor`); src/polyequil/backends.py (`device_errors`)
+- **Symptom:** `array_namespace` checks only that CuPy imports and sees a device. A later failure, such as out of memory or an NVRTC or cuBLAS library that cannot load, left the public functions as a bare CuPy exception, not one of the package's types (hard rule 5). It still raised, so nothing fell back.
+- **Repro:** a stand-in whose `asarray` raises an out-of-memory error: `structure_factor(frame, k_max=1.5, backend="cupy")` raised that error unwrapped.
+- **Impact:** callers catching `PolyequilError` missed device failures.
+- **Regression test:** tests/test_backends.py::test_regression_D268_a_device_failure_is_a_package_error (all four functions; seen failing); property test ::test_any_failing_device_call_is_wrapped_with_its_cause (the order_tensor repro pinned by `@example`)
+- **Fix:** the device part runs inside `backends.device_errors(backend)`, which re-raises any non-package error on a device backend as `BackendUnavailableError` with the original as its cause; NumPy errors pass unchanged.
+
 ## D-270 — `frame_window_variance` and `frame_paired_sd` drift on long windows (plain running sum)
 - **Found:** 2026-12-13, while working on the C++ orient kernel (WP7, gap build D2): the full suite drew a failing case of `test_required_window_on_a_grid_is_the_shortest_that_detects` at random (dev profile); the cause was located in PR #66's review
 - **Status:** fixed
@@ -2089,6 +2173,36 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a red default suite on a machine without a compiler; a possible silent loss of the C++ check in CI.
 - **Regression test:** tests/test_orient_kernel.py::test_regression_D273_no_compiler_skips_and_ci_fails; `test_the_kernel_doctests_follow_the_same_policy`
 - **Fix:** one policy, `need_cxx` in tests/conftest.py: skip without a compiler, fail instead under `POLYEQUIL_REQUIRE_CXX=1`, which ci.yml sets on the test step; a `pytest_collection_modifyitems` hook gives the `native.py` doctests the same skip (and leaves them to fail under the variable). Running the `native.py` doctests without `tests/` collected bypasses the hook.
+
+## D-280 — g(r) bins an edge pair by an einsum sum, not as the double loop it is checked against
+- **Found:** 2026-12-13, while working on WP14 (threaded cell-list g(r), D3)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/pair.py (`_pair_counts`, now `observables/_pair_kernels.py`)
+- **Symptom:** the squared distance was summed with `np.einsum("ijk,ijk->ij", d, d)`, whose order of addition is not `dx dx + dy dy + dz dz` (on macOS arm64, NumPy 2, 11 of the 36 pairs of the D-024 frame differ in the last bit). A pair whose distance ties a bin edge was then counted where a double loop over the same minimum-image separations does not count it, and the order depends on NumPy's SIMD code, so it can differ between machines. This is why the D-011 tests compare counts through a bracket instead of exactly.
+- **Repro:** the D-024 frame (`random_walk_frame` of chains 2, 5, 2, seed 7, in the 6 x 7 x 8 test box) with `r_max = 0.97, n_bins = 1`: `pair_counts` `[4]` on main 2b6086d, against `[3]` from the double loop; the D-011 permuted frame (chains 2, 2, 3, seed 5): `[3]` against `[2]`.
+- **Impact:** only pairs within rounding of a bin edge, so g(r) itself is unaffected beyond one pair in a bin; the exact-equality oracle of the threaded kernel could not be stated against the old code.
+- **Regression test:** tests/test_pair.py::test_regression_D280_edge_pairs_are_binned_as_a_double_loop_bins_them; property tests tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count (both frames pinned by `@example`) and test_counts_equal_a_brute_force_double_loop_in_any_box, both with exact equality.
+- **Fix:** the cell-list kernel sums the three squares in the fixed order of the double loop, compiled without `fastmath` (no fused multiply-add in the generated code, checked on arm64); the docstring of `pair_correlation` states the order.
+
+## D-281 — numba's OpenMP runtime escapes the one-thread native-pool limit in inner and hybrid modes
+- **Found:** 2026-12-13, in review of WP14 (PR #68, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`execute`, the pool initializer `_initialize_worker`)
+- **Symptom:** `ExecutionPolicy` documents native pools at one thread in every mode, and `execute` applies `threadpool_limits(limits=1)` in the parent and in each worker. numba's omp threading layer loads its OpenMP runtime at the first parallel launch, after that limit, and that runtime comes up with every core: `threadpool_info()` read inside the task after `pair_histogram(..., threads=2)` gave `openmp` with 12 threads (this Mac), in a fresh `inner` process and in every hybrid worker, spawn and forkserver alike.
+- **Repro:** in a fresh interpreter, `execute(ExecutionPolicy("inner", total_cpus=2), fx.pools_after_threaded_g_r, [2, 2])` gives `[12, 12]` (expected `[1, 1]`).
+- **Impact:** a native library sharing that OpenMP runtime (an OpenMP build of OpenBLAS, common on conda-forge and clusters) would run on every core in each worker after the first g(r): oversubscription, and D-001's bit-identity could break. Not seen with Accelerate or pthreads OpenBLAS. The kernel itself still gets its threads.
+- **Regression test:** tests/test_execution.py::test_regression_D281_native_pools_stay_single_after_a_threaded_g_r (inner in a subprocess, hybrid through the pool)
+- **Fix:** `_pair_kernels.start_threads()` launches a trivial parallel kernel; `execute` calls it before the limit in `inner` mode, and the initializer before its limit when tasks are threaded.
+
+## D-282 — `import polyequil.observables` fails where no numba cache directory is writable
+- **Found:** 2026-12-13, in review of WP14 (PR #68, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/_pair_kernels.py (`_jit`, `_jit_parallel`)
+- **Symptom:** `njit(cache=True)` looks for a cache location when the function is decorated; with the package in a read-only directory, a read-only home and no writable `NUMBA_CACHE_DIR`, it raises `RuntimeError: cannot cache function '_tally': no locator available for file ...`, so every import of `polyequil.observables` fails, not only g(r).
+- **Repro:** a module in a read-only directory decorating a function with `_jit`, run with `HOME` and `NUMBA_CACHE_DIR` read-only: RuntimeError at import (expected: it runs).
+- **Impact:** read-only containers and batch nodes without a writable home could not import the observables.
+- **Regression test:** tests/test_pair.py::test_regression_D282_kernels_compile_where_no_cache_is_writable
+- **Fix:** `_compiled` falls back to `njit` without a cache when caching raises RuntimeError; the `pair_correlation` notes name `NUMBA_CACHE_DIR`.
 
 ## D-290 — `analyse` is 70 lines by one count of the 60-line rule and 59 by another: which does style.md mean?
 - **Found:** 2026-12-13, while working on WP11 (logging), by the function-length check of the stage-1 review run on the new main
