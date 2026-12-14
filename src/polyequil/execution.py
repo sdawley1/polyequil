@@ -302,8 +302,10 @@ def _resolve_workers(mode: str, requested: int | None, total: int, threads: int)
     return _check_count(requested, "ensemble_workers")
 
 
-def _result(future: Future[Any]) -> Any:
-    """Return a task's result, waiting at most SIGNAL_POLL s at a time.
+def _wait_done(
+    future: Future[Any], between: Callable[[], object] | None = None
+) -> None:
+    """Wait until a task is done, at most SIGNAL_POLL s at a time.
 
     A Python signal handler runs in the main thread, and only when that
     thread runs Python. A signal the kernel delivered to another thread
@@ -311,10 +313,19 @@ def _result(future: Future[Any]) -> Any:
     prefers the main one) only marks the handler pending, so an untimed
     wait would keep the pool's guard from ending the workers until the
     task ended (D-345). The loop is bounded by the task itself, as the
-    untimed wait was.
+    untimed wait was. ``between``, if given, is called before each wait
+    (polyequil._run.map_runs reaps stopped runs there, D-346). An exception
+    from a handler or from ``between`` propagates unchanged.
     """
     while not future.done():
+        if between is not None:
+            between()
         wait((future,), timeout=SIGNAL_POLL)
+
+
+def _result(future: Future[Any]) -> Any:
+    """Return a task's result once it is done (:func:`_wait_done`)."""
+    _wait_done(future)
     return future.result()
 
 
@@ -550,7 +561,14 @@ def _execute_pooled(
                             worker_function, payloads[submitted]
                         )
                         submitted += 1
-                    result = _result(pending.pop(index))
+                except BrokenProcessPool as exc:
+                    raise _pool_failure(index, pending, label, guard) from exc
+                future = pending.pop(index)
+                # Outside the try: what a signal handler raises during the
+                # wait is not the task's failure (D-347).
+                _wait_done(future)
+                try:
+                    result = future.result()
                 except BrokenProcessPool as exc:
                     raise _pool_failure(index, pending, label, guard) from exc
                 except Exception as exc:

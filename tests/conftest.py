@@ -1131,6 +1131,23 @@ def lammps_settings(text: str) -> list[str]:
     return sorted({line for line in lines if line.startswith(keep)})
 
 
+# ----- processes -----
+
+
+def process_alive(pid: int) -> bool:
+    """Whether a process exists and is not a zombie."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # the pid was reused by another user's process
+        return False
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
 # ----- stand-ins for LAMMPS -----
 
 

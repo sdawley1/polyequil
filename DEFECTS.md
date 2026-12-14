@@ -2456,13 +2456,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-347 — an Exception raised by a signal handler while a pooled run waits is reported as the task's failure
 - **Found:** 2026-12-14, while writing the D-345 property test; not a regression
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/execution.py (`_execute_pooled`: `except Exception` around the wait for a result)
 - **Symptom:** a handler that raises an `Exception` subclass (the usual SIGALRM timeout idiom, `raise TimeoutError`) while the main thread waits for task i comes out as `EnsembleError("task i failed: ...", task_indices=(i,))`, blaming a task that did not fail. SystemExit and KeyboardInterrupt are not caught, so the package's commands and Ctrl-C are not affected.
 - **Repro:** a SIGTERM handler that raises `RuntimeError("stop")`, then `execute(ExecutionPolicy("outer", total_cpus=2), time.sleep, [20.0, 20.0])` and SIGTERM: `EnsembleError: task 0 failed: stop`.
 - **Impact:** a misleading error message and task index; no wrong number.
-- **Regression test:** none yet (open)
-- **Fix:** none yet. Proposed: wait for the future (`_result`'s loop) outside the `try` that turns a task's exception into `_task_failure`, and take only `future.result()` inside it.
+- **Regression test:** `test_regression_D347_a_handlers_exception_is_not_reported_as_a_task_failure` (the repro: RuntimeError("stop") from a SIGTERM handler while two 20 s tasks run; EnsembleError before the fix) and the property test `test_any_exception_from_a_stop_handler_propagates_unchanged` over the handler's exception (RuntimeError, TimeoutError, ValueError, an Exception subclass), SIGINT and SIGTERM, and the main or another thread (`@example(error=RuntimeError, signum=SIGTERM, receiver="main")`), tests/test_execution.py
+- **Fix:** as proposed: `_execute_pooled` waits for the future (`_wait_done`, D-345's bounded loop, factored out of `_result`) outside the `try` that turns a task's exception into `_task_failure`, and takes only `future.result()` inside it; a broken pool raised by `submit()` or `result()` is still reported as before. Fixed in `wp4-melt-driver-stop` (#PR).
 
 ## D-348 — a command's stop signal taken by a thread that runs LAMMPS waits for a run to end
 - **Found:** 2026-12-14, while analysing D-345; not a regression
