@@ -19,6 +19,7 @@ Andrea Aude
 import math
 
 # ----- local -----
+from polyequil._validation import is_real
 from polyequil.errors import ValidationError
 
 # ============================================================
@@ -71,7 +72,9 @@ def branch_name(operator: str, amplitude: float) -> str:
         raise ValidationError(
             f"unknown operator {operator!r}; known: {', '.join(OPERATORS)}"
         )
-    exact = _is_number(amplitude) and (float(f"{amplitude:.{DECIMALS}f}") == amplitude)
+    exact = is_real(amplitude, numpy=False) and (
+        float(f"{amplitude:.{DECIMALS}f}") == amplitude
+    )
     if not (exact and math.isfinite(amplitude) and amplitude > 0.0):
         raise ValidationError(
             f"{operator}: a level must be positive and exact at {DECIMALS} "
@@ -103,18 +106,8 @@ def amplitude_key(amplitude: float) -> int:
     >>> amplitude_key(0.0), amplitude_key(0.025)
     (0, 250)
     """
-    if not (_is_number(amplitude) and 0.0 <= amplitude < math.inf):
+    if not (is_real(amplitude, numpy=False) and 0.0 <= amplitude < math.inf):
         raise ValidationError(
             f"an amplitude must be finite and at least 0, got {amplitude!r}"
         )
     return round(float(amplitude) * 10.0**DECIMALS)
-
-
-# ============================================================
-# PRIVATE HELPERS
-# ============================================================
-
-
-def _is_number(value: object) -> bool:
-    """Return whether value is a real number that is not a bool."""
-    return isinstance(value, float | int) and not isinstance(value, bool)

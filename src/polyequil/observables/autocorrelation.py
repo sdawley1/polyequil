@@ -46,6 +46,7 @@ from scipy import fft
 
 # ----- local -----
 from polyequil._arrays import frozen_array
+from polyequil._validation import is_int, positive_real
 from polyequil.conventions import (
     AUTOCORRELATION_LENGTH_MARGIN,
     AUTOCORRELATION_MIN_LENGTH,
@@ -481,13 +482,8 @@ def _input(
     samples: ArrayLike | TimeResolvedResult, spacing: float | None
 ) -> tuple[FloatArray, tuple[int, ...], float]:
     """Return the raw samples, their value shape and the spacing."""
-    if spacing is not None and not (
-        isinstance(spacing, int | float | np.number)
-        and not isinstance(spacing, bool | np.bool_)
-        and np.isfinite(spacing)
-        and spacing > 0
-    ):
-        raise ValidationError(f"spacing must be positive and finite, got {spacing!r}")
+    if spacing is not None:
+        positive_real(spacing, "spacing")
     if not isinstance(samples, TimeResolvedResult):
         x, shape = _samples(samples, normalise=False)
         return x, shape, 1.0 if spacing is None else float(spacing)
@@ -511,11 +507,7 @@ def _input(
 
 def _lag(max_lag: object, n: int) -> int:
     """Return ``max_lag`` as an int; raise unless an integer in [0, n - 1]."""
-    if (
-        isinstance(max_lag, bool)
-        or not isinstance(max_lag, int | np.integer)
-        or not 0 <= max_lag <= n - 1
-    ):
+    if not is_int(max_lag) or not 0 <= max_lag <= n - 1:
         raise ValidationError(
             f"max_lag must be an integer in [0, {n - 1}], got {max_lag!r}"
         )
@@ -524,7 +516,7 @@ def _lag(max_lag: object, n: int) -> int:
 
 def _positive_int(value: object, name: str) -> int:
     """Return ``value`` as an int; raise unless a positive integer."""
-    if isinstance(value, bool) or not isinstance(value, int | np.integer) or value < 1:
+    if not is_int(value) or value < 1:
         raise ValidationError(f"{name} must be a positive integer, got {value!r}")
     return int(value)
 
@@ -621,13 +613,7 @@ def _require_resolved(
 
 def _window_factor(window: object) -> float:
     """Return Sokal's factor as a float; raise unless a positive finite number."""
-    if (
-        isinstance(window, bool | np.bool_)
-        or not isinstance(window, int | float | np.number)
-        or not (np.isfinite(window) and window > 0.0)
-    ):
-        raise ValidationError(f"window must be positive and finite, got {window!r}")
-    return float(window)
+    return positive_real(window, "window")
 
 
 def _normalised(x: FloatArray) -> FloatArray:
@@ -676,18 +662,9 @@ def _check_scalars(
     spacing: object, length: object, replicas: object, convention: object
 ) -> None:
     """Raise unless the scalar fields of :class:`AutocorrelationTime` are valid."""
-    if (
-        isinstance(spacing, bool)
-        or not isinstance(spacing, int | float | np.number)
-        or not (np.isfinite(spacing) and spacing > 0)
-    ):
-        raise ValidationError(f"spacing must be positive and finite, got {spacing!r}")
+    positive_real(spacing, "spacing")
     for name, value, low in (("length", length, 2), ("replica_count", replicas, 1)):
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, int | np.integer)
-            or value < low
-        ):
+        if not is_int(value) or value < low:
             raise ValidationError(f"{name} must be an integer >= {low}, got {value!r}")
     if not isinstance(convention, str):
         raise ValidationError(f"convention must be a string, got {convention!r}")

@@ -24,6 +24,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 # ----- local -----
+from polyequil._validation import check_threads, is_int
 from polyequil.backends import array_namespace, device_errors, to_numpy
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
@@ -38,7 +39,6 @@ from polyequil.conventions import (
     SHELLS,
 )
 from polyequil.errors import ValidationError
-from polyequil.observables._validation import check_threads
 from polyequil.reciprocal import (
     ReciprocalShells,
     collective_amplitudes,
@@ -339,7 +339,7 @@ def segments(
     >>> segments(config, 2)[1][:, 0].tolist()  # one two-bond segment
     [1.5]
     """
-    if isinstance(segment_bonds, bool) or not isinstance(segment_bonds, int):
+    if not is_int(segment_bonds, numpy=False):
         raise ValidationError(f"segment_bonds must be an int, got {segment_bonds!r}")
     if segment_bonds < 1:
         raise ValidationError(f"segment_bonds must be >= 1, got {segment_bonds}")

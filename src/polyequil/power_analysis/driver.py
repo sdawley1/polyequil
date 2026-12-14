@@ -146,6 +146,7 @@ from polyequil._run import (
     temperature_warning,
     write_json,
 )
+from polyequil._validation import is_int
 from polyequil.conventions import POWER_ANALYSIS_STAGE, POWER_ANALYSIS_TIME_ORIGIN
 from polyequil.errors import FormatError, PolyequilError, ValidationError
 from polyequil.io.lammps import convert_lammps, read_log
@@ -661,7 +662,7 @@ def _root_seed(production: runset.Production) -> int:
     """
     path = production.replica / "seeds.json"
     seed = (read_json(path) or {}).get("root_seed")
-    if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
+    if not is_int(seed, numpy=False) or seed < 0:
         raise ValidationError(
             f"{path}: no root_seed (an integer >= 0), which the continuation's "
             f"trajectory must keep; got {seed!r}"

@@ -36,6 +36,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.stats import t as student_t
 
 # ----- local -----
+from polyequil._validation import is_int, is_real, real_array
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
 from polyequil.isothermal_compressibility.estimate import (  # _paired_t: one rule
@@ -277,8 +278,8 @@ def compare_with_response(
     Raises
     ------
     ValidationError
-        If either is not 1-D, the shapes differ, there are fewer than two
-        parents, or a value is not positive and finite.
+        If either is not real numbers or not 1-D, the shapes differ, there
+        are fewer than two parents, or a value is not positive and finite.
 
     Examples
     --------
@@ -342,25 +343,19 @@ def _check_arguments(temperature: object, n_blocks: object) -> None:
 
     NumPy numbers are accepted, booleans are not (D-227).
     """
-    if isinstance(temperature, (bool, np.bool_)) or not isinstance(
-        temperature, (int, float, np.integer, np.floating)
-    ):
+    if not is_real(temperature):
         raise ValidationError(f"temperature must be a number, got {temperature!r}")
     if not (math.isfinite(float(temperature)) and float(temperature) > 0.0):
         raise ValidationError(
             f"temperature must be positive and finite, got {temperature}"
         )
-    if (
-        isinstance(n_blocks, (bool, np.bool_))
-        or not isinstance(n_blocks, (int, np.integer))
-        or int(n_blocks) < 2
-    ):
+    if not is_int(n_blocks) or int(n_blocks) < 2:
         raise ValidationError(f"n_blocks must be an integer >= 2, got {n_blocks!r}")
 
 
 def _positive(values: ArrayLike, name: str) -> FloatArray:
     """Return ``values`` as a 1-D float array; raise unless positive and finite."""
-    array = np.asarray(values, dtype=np.float64)
+    array = real_array(values, name)  # D-367: no True as 1.0, no bare ValueError
     if array.ndim != 1:
         raise ValidationError(f"{name} must be 1-D, got shape {array.shape}")
     if not np.all(np.isfinite(array)):

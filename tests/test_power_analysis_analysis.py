@@ -75,6 +75,7 @@ from tests.conftest import (
     write_power_set,
     write_trajectory,
 )
+from tests.strategies import non_integer_axes
 
 WINDOWS = ((1.0, 10.0), (10.0, 100.0))
 GRID = (4, 16)
@@ -1198,3 +1199,17 @@ def test_numpy_separations_are_read():
     assert options["separations"] == [2, 5]
     with pytest.raises(ValidationError, match="separations"):
         analysis.check_options(separations=np.array([], dtype=int))
+
+
+def test_regression_D368_check_options_axis_must_be_an_int():
+    """D-368: check_options took axis=1.0, since 1.0 in (0, 1, 2)."""
+    with pytest.raises(ValidationError, match=r"axis must be 0, 1 or 2, got 1\.0"):
+        analysis.check_options(windows=[(1, 10)], replicas=[8, 16], axis=1.0)
+
+
+@given(non_integer_axes)
+@example(1.0)
+@example(np.array(1))
+def test_check_options_refuses_an_axis_that_is_not_an_int(axis):
+    with pytest.raises(ValidationError, match="axis must be 0, 1 or 2"):
+        analysis.check_options(windows=[(1, 10)], replicas=[8, 16], axis=axis)

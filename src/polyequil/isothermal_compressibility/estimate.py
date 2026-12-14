@@ -38,6 +38,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.stats import t as student_t
 
 # ----- local -----
+from polyequil._validation import is_int, real_array
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
 
@@ -209,8 +210,8 @@ def run_average(
     >>> run_average([0.0, 1.0, 2.0, 3.0], [9.0, 5.0, 4.0, 6.0], discard=1.0, until=3.0)
     4.5
     """
-    t = _real(time, "time")
-    x = _real(values, "values")
+    t = real_array(time, "time", finite=True)
+    x = real_array(values, "values", finite=True)
     if t.ndim != 1 or x.shape != t.shape:
         raise ValidationError(
             f"time and values need one equal 1-D shape, got {t.shape}, {x.shape}"
@@ -281,13 +282,13 @@ def bulk_modulus(
     >>> round(bulk_modulus(density, density, reference_density=0.85), 4)
     0.85
     """
-    rho = _real(density, "density")
-    p = _real(pressure, "pressure")
+    rho = real_array(density, "density", finite=True)
+    p = real_array(pressure, "pressure", finite=True)
     if rho.ndim != 1 or p.shape != rho.shape:
         raise ValidationError(
             f"density and pressure need one equal 1-D shape, got {rho.shape}, {p.shape}"
         )
-    if isinstance(degree, bool) or not isinstance(degree, int) or degree < 1:
+    if not is_int(degree, numpy=False) or degree < 1:
         raise ValidationError(f"degree must be an integer >= 1, got {degree!r}")
     if not np.isfinite(reference_density) or reference_density <= 0.0:
         raise ValidationError(
@@ -340,7 +341,7 @@ def pool_ages(kappa_t: ArrayLike) -> PooledCompressibility:
     >>> result.age_t, result.consistent
     ((0.0, 0.0), True)
     """
-    kappa = _real(kappa_t, "kappa_t")
+    kappa = real_array(kappa_t, "kappa_t", finite=True)
     if kappa.ndim != 2 or kappa.shape[0] < 2 or kappa.shape[1] < 1:
         raise ValidationError(
             f"kappa_t must have shape (parents >= 2, ages >= 1), got {kappa.shape}"
@@ -510,9 +511,9 @@ def kappa_T_windows(  # noqa: N802 (kappa_T is the quantity's name)
     >>> result.relaxation_status, result.window_t, result.drift_t
     ('no_relaxation_detected', 0.0, 0.0)
     """
-    late = _real(pressure_late, "pressure_late")
-    early = _real(pressure_early, "pressure_early")
-    halves = _real(pressure_late_halves, "pressure_late_halves")
+    late = real_array(pressure_late, "pressure_late", finite=True)
+    early = real_array(pressure_early, "pressure_early", finite=True)
+    halves = real_array(pressure_late_halves, "pressure_late_halves", finite=True)
     if early.shape != late.shape:
         raise ValidationError(
             f"pressure_early {early.shape} must have the shape of pressure_late "
@@ -556,8 +557,9 @@ def _moduli(
     degree: int = FIT_DEGREE,
 ) -> FloatArray:
     """Return the (M, A) bulk moduli of :func:`kappa_T_from_response`, any sign."""
-    eps = _real(strains, "strains")
-    rho, p = _real(density, "density"), _real(pressure, "pressure")
+    eps = real_array(strains, "strains", finite=True)
+    rho = real_array(density, "density", finite=True)
+    p = real_array(pressure, "pressure", finite=True)
     if eps.ndim != 1 or rho.ndim != 3 or rho.shape[2] != eps.size:
         raise ValidationError(
             f"density {rho.shape} must have shape (parents, ages, {eps.size}) "
@@ -627,20 +629,6 @@ def _relaxation_status(window_t: float, drift_t: float, parents: int) -> str:
         + f", beyond {critical:.3g} (two-sided level {AGE_SIGNIFICANCE}, "
         f"{parents - 1} degrees of freedom); the pooled value is a late-window value"
     )
-
-
-def _real(values: ArrayLike, name: str) -> FloatArray:
-    """Return ``values`` as a float array; raise unless finite real numbers."""
-    try:
-        array = np.asarray(values)
-    except (TypeError, ValueError):
-        array = np.asarray(None)
-    if array.dtype.kind not in "iuf":
-        raise ValidationError(f"{name} must be real numbers, got {values!r}")
-    result = np.asarray(array, dtype=np.float64)
-    if not np.all(np.isfinite(result)):
-        raise ValidationError(f"every value of {name} must be finite")
-    return result
 
 
 def _paired_t(mean: FloatArray, error: FloatArray, floor: float) -> FloatArray:
