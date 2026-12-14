@@ -818,14 +818,18 @@ def stop_runs(signum: int) -> bool:
 
 
 def stop_message(say: Callable[[], object]) -> None:
-    """Write a stop handler's message (``say``); drop it if stderr is busy.
+    """Write a stop handler's message (``say``); drop it if the write fails.
 
     A handler runs in the main thread, also inside that thread's own write
     to stderr, whose buffer then refuses the handler's write with
-    RuntimeError (a reentrant call; logging's error report raises it again).
-    The message is dropped then, so that the stop goes on (D-362).
+    RuntimeError (a reentrant call; logging's error report raises it again,
+    D-362). And stderr may be dead: a terminal that hung up (OSError, EIO:
+    the usual case of SIGHUP), a pipe without a reader (BrokenPipeError) or a
+    closed file (ValueError, D-363). An exception of these types from
+    ``say`` is dropped with the message, so that only the stop reaches the
+    main thread; ``say`` should do nothing but the write.
     """
-    with contextlib.suppress(RuntimeError):
+    with contextlib.suppress(RuntimeError, OSError, ValueError):
         say()
 
 
@@ -875,7 +879,14 @@ def map_runs(
         finally:  # nothing more starts once the main thread raised
             for future in futures:
                 future.cancel()
-            _reap_stopped()  # before the pool waits for the runs' threads
+            # The running items, as the pool's exit would wait for them, but
+            # with the reap: a stop may come now, after an item raised, and a
+            # handler that raises leaves the wait, never the reap (D-364).
+            try:
+                for future in futures:
+                    wait_done(future, _reap_stopped)
+            finally:
+                _reap_stopped()  # before the pool waits for the runs' threads
 
 
 @contextmanager

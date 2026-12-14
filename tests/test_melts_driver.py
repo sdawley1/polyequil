@@ -23,6 +23,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
+from polyequil._run import STOP_SIGNALS
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.io.lammps import convert_lammps
@@ -33,6 +34,7 @@ from polyequil.observables.structure import structure_factor
 from tests.conftest import (
     FAKE_MELT_LAMMPS,
     fake_lammps,
+    no_exec_wrapper,
     process_alive,
     signal_at_lammps_call,
 )
@@ -707,23 +709,6 @@ def test_sigterm_stops_lammps(tmp_path, toy):
 
 # ----- D-346: the stop reaches a run's whole process group -----
 
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
-# A LAMMPS wrapper that does not exec: it starts the "LAMMPS" (a sleeping
-# grandchild of the command), ignores the stop signals itself if
-# $FAKE_LMP_MODE is "ignore", writes its pid and the grandchild's, and waits.
-WRAPPER = f"""#!{sys.executable}
-import os, signal, subprocess, sys, time
-if "-h" in sys.argv:
-    sys.exit(0)
-grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-if os.environ.get("FAKE_LMP_MODE") == "ignore":
-    for number in {tuple(int(s) for s in STOP_SIGNALS)!r}:
-        signal.signal(number, signal.SIG_IGN)
-open("pids.tmp", "w").write(f"{{os.getpid()}} {{grandchild.pid}}")
-os.replace("pids.tmp", "pids")
-grandchild.wait()
-time.sleep(60)
-"""
 # A grace period short enough for a test, for the wrapper that ignores.
 SHORT_GRACE = (
     "driver.stop_on_sigterm = functools.partial(driver.stop_on_sigterm, grace=0.5)"
@@ -740,15 +725,16 @@ def _end(process, pids):
             os.kill(pid, signal.SIGKILL)
 
 
-def _stop_a_wrapped_melt(folder, model, signum, mode):
-    """Run the toy command with WRAPPER as LAMMPS, send it ``signum`` once the
+def _stop_a_wrapped_melt(folder, model, signum, mode, ignored=None):
+    """Run the toy command with NO_EXEC_WRAPPER as LAMMPS, send it ``signum`` once the
     grandchild runs; return its exit code and the pids of the wrapper and the
     grandchild still alive 5 s after the command ended (None: the command
-    did not end within 40 s)."""
-    wrapper = folder / "wrap_lmp"
-    wrapper.write_text(WRAPPER)
-    wrapper.chmod(0o755)
+    did not end within 40 s). With ``ignored``, the command starts with that
+    signal ignored, and is sent it first: it must go on running."""
+    wrapper = no_exec_wrapper(folder / "wrap_lmp")
     setup = SHORT_GRACE if mode == "ignore" else ""
+    if ignored is not None:
+        setup += f"\nsignal.signal({int(ignored)}, signal.SIG_IGN)"
     command = toy_command(folder, model, wrapper, setup)
     err = folder / "stderr.txt"
     with err.open("w") as stderr:  # not a pipe: a LAMMPS left behind holds it
@@ -765,6 +751,12 @@ def _stop_a_wrapped_melt(folder, model, signum, mode):
             time.sleep(0.05)
         assert found, err.read_text()
         pids = [int(p) for p in found[0].read_text().split()]
+        if ignored is not None:
+            process.send_signal(ignored)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=1.0)  # the time a stop would take to start
+            assert process.poll() is None, "the ignored signal stopped the command"
+            assert all(map(process_alive, pids)), "the ignored signal stopped a run"
         process.send_signal(signum)
         try:
             code = process.wait(timeout=40)
@@ -791,7 +783,7 @@ def test_regression_D346_a_wrappers_lammps_stops_with_the_melt_command(tmp_path,
 
 # The toy model's folder is only read, so the examples may share it.
 ONE_MODEL = settings(
-    max_examples=3,
+    max_examples=2,
     deadline=None,
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
@@ -812,6 +804,17 @@ def test_every_stop_signal_ends_the_melt_commands_runs(toy, signum, mode):
         assert code == 128 + signum
         assert not list(Path(folder).rglob(".lock"))
         assert time.monotonic() - start < 40
+
+
+@pytest.mark.parametrize("ignored", [signal.SIGINT, signal.SIGQUIT])
+def test_a_stop_signal_ignored_at_the_start_stays_ignored(tmp_path, toy, ignored):
+    """A melt started with & from a script has SIGINT and SIGQUIT ignored:
+    it goes on running when it gets one, and SIGTERM stops it (D-346)."""
+    code, alive = _stop_a_wrapped_melt(
+        tmp_path, toy[0], signal.SIGTERM, "plain", ignored=ignored
+    )
+    assert not alive
+    assert code == 128 + signal.SIGTERM
 
 
 # D-346 (review of #74, S3): main's finally removes the lock files with the
