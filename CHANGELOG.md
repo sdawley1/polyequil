@@ -642,6 +642,15 @@ version and date.
 
 ### Changed
 
+- `polyequil._validation` holds the package's argument checks: `is_int` and
+  `is_real` (a bool is neither; `numpy=` keeps each caller's rule on NumPy
+  scalars), `check_int`, `positive_real`, `real_array`, and `check_threads`
+  and `check_bin_count`, moved from `polyequil.observables._validation`,
+  which is removed. The four copies of `_real`, one `_positive`, two
+  `_replicas`, three number predicates and about 70 inline int-not-bool and
+  real-not-bool checks in 33 modules call them; every error type and
+  message is unchanged (WP0, #PR).
+
 - Tests on exactly solvable systems (WP15, Stage 2 science review): S(k),
   g(r) and the small-k fit of Gaussian clusters, an Einstein crystal and
   ideal Gaussian chains (the Debye sum); hard spheres by Monte Carlo against
@@ -875,6 +884,14 @@ version and date.
   error 2), which a test checks for every command (D-126) (WP11, #50).
 
 ### Fixed
+
+- D-365–D-369: the argument checks refuse complex NumPy scalars (which
+  `np.number` admitted, dropping the imaginary part), treat an int beyond
+  the float range as not finite rather than raising a bare OverflowError,
+  refuse booleans, strings and ragged lists in `compare_with_response`,
+  `paired_detection`, `max_abs_t` and `sign_flip_critical` with
+  ValidationError, refuse an axis of 1.0, and require an int
+  `TimeResolvedResult.replica_count` (WP0, #PR).
 
 - D-240, D-241, D-106, D-107, D-125: the four commands that run LAMMPS for a
   set (`polyequil-chi`, `polyequil-kappa-t`, `polyequil-power-analysis`,

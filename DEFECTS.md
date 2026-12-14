@@ -2508,50 +2508,50 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-365 — complex NumPy scalars pass the real-number checks that test `np.number`
 - **Found:** 2026-12-14, while consolidating the validation helpers (D12, `wp0-validation-helpers`)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/power_analysis/analysis.py (`_positive`), src/polyequil/power_analysis/estimate.py (`_number`), src/polyequil/power_analysis/parents.py (`check_parent_window`), src/polyequil/observables/autocorrelation.py (`_input`, `_window_factor`, `_check_scalars`)
 - **Symptom:** these checks accept `isinstance(value, int | float | np.number)`, and `np.number` includes `np.complexfloating`. `float()` then drops the imaginary part with only a ComplexWarning, or a later `> 0` raises a bare TypeError.
 - **Repro:** `check_parent_window((np.complex128(2+5j), 20000))` returns `(2.0, 20000.0)`; `estimate.window_variance(1.0, np.complex128(2+5j), 2.0)` uses tau = 2; `autocorrelation_time(x, window=np.complex128(5+1j))` uses W = 5; `autocorrelation_time(x, spacing=np.complex128(2+5j))` raises TypeError. Expected: ValidationError naming the value.
 - **Impact:** inputs only; a complex number from a NumPy computation would be used as its real part without an error. No stored result is affected.
 - **Regression test:** tests/test_validation.py::test_regression_D365_complex_numpy_scalars_are_not_real_numbers, plus the property test test_no_complex_numpy_scalar_passes_a_real_number_check (`@example(np.complex128(2 + 5j))`)
-- **Fix:** pending
+- **Fix:** `polyequil._validation.is_real` accepts NumPy integer and floating scalars only, not `np.number`; the five checks call it (directly or through `positive_real`), so a complex scalar gets the check's own ValidationError.
 
 ## D-366 — an int beyond the float range raises a bare OverflowError or TypeError in the positive-number checks
 - **Found:** 2026-12-14, while consolidating the validation helpers (D12)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/power_analysis/analysis.py (`_positive`), src/polyequil/power_analysis/estimate.py (`_number`), src/polyequil/observables/autocorrelation.py (`_input`, `_window_factor`, `_check_scalars`), src/polyequil/observables/extrapolation.py (k_fit), src/polyequil/artifact_response/analysis.py (`z`, `r_max`, `k_fit`), src/polyequil/artifact_response/driver.py (amplitude)
 - **Symptom:** `float(10**400)` raises OverflowError and `np.isfinite(10**400)` raises TypeError, so these checks end in a bare exception rather than ValidationError (the D-205 rule: an int beyond the float range is not finite). `0 < 10**400 < math.inf` is True, so the artifact z and amplitude checks pass it and fail later.
 - **Repro:** `estimate.window_variance(1.0, 10**400, 2.0)` and `analysis.production_grid(production=10**400)` raise OverflowError; `autocorrelation_time(x, spacing=10**400)` raises TypeError. Expected: ValidationError saying the value must be finite.
 - **Impact:** error type only; no number is affected.
 - **Regression test:** tests/test_validation.py::test_regression_D366_an_int_beyond_the_float_range_is_not_finite, plus the property test test_every_int_beyond_the_float_range_is_refused_as_not_finite (`@example(10**400)`)
-- **Fix:** pending
+- **Fix:** `polyequil._validation.positive_real` treats an OverflowError from `float()` as infinity (the D-205 rule), and the remaining checks that convert themselves (`estimate._number`, `check_parent_window`) do the same; every listed site raises ValidationError.
 
-## D-367 — two array checks let NumPy coerce or refuse the input itself
+## D-367 — three array checks let NumPy coerce or refuse the input itself
 - **Found:** 2026-12-14, while consolidating the validation helpers (D12)
-- **Status:** open
-- **Where:** src/polyequil/isothermal_compressibility/fluctuation.py (`_positive`, used by `compare_with_response`); src/polyequil/artifact_response/analysis.py (`_real`, used by `paired_detection` and `paired_vector_detection`)
-- **Symptom:** `fluctuation._positive` converts with `np.asarray(values, dtype=np.float64)`: booleans become 1.0 and are accepted, numeric strings are parsed, other strings and ragged lists raise NumPy's bare ValueError. The artifact `_real` calls `np.asarray` without the guard the other copies of `_real` have (D-007), so a ragged branch raises a bare ValueError.
-- **Repro:** `compare_with_response([True, True], [0.05, 0.06])` returns a check; `compare_with_response(["a", "b"], [0.05, 0.06])` raises ValueError; `paired_detection([[[1.0]]], [[1.0], [1.0, 2.0]], [[1.0]], [0.5])` raises ValueError. Expected: ValidationError ("... must be real numbers").
+- **Status:** fixed
+- **Where:** src/polyequil/isothermal_compressibility/fluctuation.py (`_positive`, used by `compare_with_response`); src/polyequil/artifact_response/analysis.py (`_real`, used by `paired_detection` and `paired_vector_detection`); src/polyequil/artifact_response/vector.py (`_differences`, used by `max_abs_t` and `sign_flip_critical`)
+- **Symptom:** `fluctuation._positive` converts with `np.asarray(values, dtype=np.float64)`: booleans become 1.0 and are accepted, numeric strings are parsed, other strings and ragged lists raise NumPy's bare ValueError. The artifact `_real` and `_differences` call `np.asarray` without the guard the other copies of `_real` have (D-007), so a ragged branch or difference array raises a bare ValueError.
+- **Repro:** `compare_with_response([True, True], [0.05, 0.06])` returns a check; `compare_with_response(["a", "b"], [0.05, 0.06])` raises ValueError; `paired_detection([[[1.0]]], [[1.0], [1.0, 2.0]], [[1.0]], [0.5])` and `max_abs_t([[[1.0], [2.0]], [[1.0]]])` raise ValueError. Expected: ValidationError ("... must be real numbers").
 - **Impact:** inputs only; a list of booleans was compared as kappa values of 1.
-- **Regression test:** tests/test_isothermal_compressibility_fluctuation.py::test_regression_D367_kappa_values_must_be_real_numbers and tests/test_artifact_response_analysis.py::test_regression_D367_ragged_branches_raise_validation_error, plus the property tests test_compare_with_response_refuses_what_is_not_real_numbers (`@example([True, True])`) and test_ragged_amplitudes_raise_validation_error (`@example(1)`)
-- **Fix:** pending
+- **Regression test:** tests/test_isothermal_compressibility_fluctuation.py::test_regression_D367_kappa_values_must_be_real_numbers and tests/test_artifact_response_analysis.py::test_regression_D367_ragged_branches_raise_validation_error and tests/test_artifact_response_vector.py::test_regression_D367_ragged_differences_raise_validation_error, plus the property tests test_compare_with_response_refuses_what_is_not_real_numbers (`@example([True, True])`) test_ragged_amplitudes_raise_validation_error and test_ragged_differences_are_refused_by_both_entry_points (each `@example(1)`)
+- **Fix:** `fluctuation._positive` converts through `polyequil._validation.real_array`; the artifact `_real` and `_differences` catch NumPy's conversion error and refuse the input as dtype object, with their own messages.
 
 ## D-368 — the axis checks accept a float equal to 0, 1 or 2
 - **Found:** 2026-12-14, while consolidating the validation helpers (D12)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/cell/affine.py (`_check_axis`), src/polyequil/power_analysis/analysis.py (`check_options`), src/polyequil/artifact_response/analysis.py (`AnalysedSet.__post_init__`, `_check_sizes`)
 - **Symptom:** `isinstance(axis, bool) or axis not in (0, 1, 2)` refuses bools but lets `1.0` through, since `1.0 in (0, 1, 2)`. In affine the axis then indexes an array and NumPy raises a bare IndexError.
 - **Repro:** `affine.stretch_factors(0.1, axis=1.0)` raises IndexError; `check_options(windows=[(1, 10)], replicas=[8, 16], axis=1.0)` and `AnalysedSet(..., axis=1.0)` accept it. Expected: ValidationError "axis must be 0, 1 or 2, got 1.0".
 - **Impact:** inputs only.
 - **Regression test:** tests/test_melts_affine.py::test_regression_D368_axis_must_be_an_int, plus the property test test_stretch_factors_refuse_an_axis_that_is_not_an_int (`@example(1.0)`)
-- **Fix:** pending
+- **Fix:** each axis check calls `is_int(axis)` before the membership test, keeping its message.
 
 ## D-369 — `TimeResolvedResult` does not check that `replica_count` is an int
 - **Found:** 2026-12-14, while consolidating the validation helpers (D12)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/ensemble.py (`TimeResolvedResult.__post_init__`)
 - **Symptom:** the check `isinstance(self.replica_count, bool) or self.replica_count < 1` refuses bools only. A float count passes it (and reaches the later error checks), and a string or None raises a bare TypeError from `<`.
 - **Repro:** `TimeResolvedResult(..., replica_count="2")` raises TypeError; `replica_count=2.0` with matching errors is accepted. Expected: ValidationError "replica_count must be a positive int".
 - **Impact:** the public result type; results built by `TrajectoryEnsemble` always carry an int.
 - **Regression test:** tests/test_ensemble.py::test_regression_D369_replica_count_must_be_an_int, plus the property test test_replica_count_refuses_every_non_integer (`@example(2.5)`, `@example(2.0)`)
-- **Fix:** pending
+- **Fix:** the check is `not is_int(self.replica_count) or self.replica_count < 1` (NumPy integers still accepted), keeping its message.
