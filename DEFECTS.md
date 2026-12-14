@@ -2244,6 +2244,16 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** none yet (needs the AGENTS.md wording decided first).
 - **Fix:** proposed for the maintainer: change the AGENTS.md sentence to "CI runs these checks; `uvx nox` runs CI's exact commands (`docs/dev/tasks.md`)", or list CI's flags.
 
+## D-301 — the noxfile sync test misreads a CI step that starts with `env:`
+- **Found:** 2026-12-13, when #66 gave the pytest step of `ci.yml` `env: POLYEQUIL_REQUIRE_CXX: "1"` and #64's CI failed after merging main (head 3017b42)
+- **Status:** fixed
+- **Where:** tests/test_noxfile.py (`run_steps`), noxfile.py (`tests`)
+- **Symptom:** the step parser found `run:` by its own line and took the block below it to be indented two more than `- run:`. In a step written `- env:` / `run: >-` the `run:` line is two columns deeper, so the folded command came out empty and `test_check_job_runs_the_noxfile_commands_in_order` raised "not enough values to unpack". The test also refused any `env:` at all, so the noxfile could not mirror the new step.
+- **Repro:** `run_steps("check")[4]` on `ci.yml` after #66: the pytest argv is empty.
+- **Impact:** test only: CI went red on a real drift (the noxfile lacked the variable) but for a parser reason. No library code affected.
+- **Regression test:** tests/test_noxfile.py::test_regression_D301_a_step_that_starts_with_env_is_read_with_its_env; property test tests/test_noxfile.py::test_step_parser_reads_run_and_env_in_any_order (the D-301 shape pinned by `@example`)
+- **Fix:** parse each `steps:` item into its keys (`run`, `env`, ...) whatever their order or the item's first key, return each command with its step's env, and require the noxfile to pass the same env (`TESTS_ENV` in the `tests` session, whose body is pinned); a job-level env or one on a non-run step still fails.
+
 ## D-310 — tests, doctests and examples that read trajectories/ex fail in an unpacked sdist
 - **Found:** 2026-12-13, while working on WP11 (release workflow, sdist contents); never released
 - **Status:** fixed
@@ -2303,13 +2313,3 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** test only: a flaky red CI on PR #61; the reader was correct.
 - **Regression test:** tests/test_lammps.py::test_regression_D340_the_int32_minimum_is_a_valid_image_flag (property over every int32 flag, with -2^31 and 2^31 - 1 pinned by `@example`; it also checks the strategy's helper never returns an int32), seen failing against the old `sign * (2^31 + excess)`
 - **Fix:** the out-of-range values come from `_beyond_int32`: at least 2^31 above, at most -2^31 - 1 below; the non-finite and fractional cases are unchanged.
-
-## D-301 — the noxfile sync test misreads a CI step that starts with `env:`
-- **Found:** 2026-12-13, when #66 gave the pytest step of `ci.yml` `env: POLYEQUIL_REQUIRE_CXX: "1"` and #64's CI failed after merging main (head 3017b42)
-- **Status:** fixed
-- **Where:** tests/test_noxfile.py (`run_steps`), noxfile.py (`tests`)
-- **Symptom:** the step parser found `run:` by its own line and took the block below it to be indented two more than `- run:`. In a step written `- env:` / `run: >-` the `run:` line is two columns deeper, so the folded command came out empty and `test_check_job_runs_the_noxfile_commands_in_order` raised "not enough values to unpack". The test also refused any `env:` at all, so the noxfile could not mirror the new step.
-- **Repro:** `run_steps("check")[4]` on `ci.yml` after #66: the pytest argv is empty.
-- **Impact:** test only: CI went red on a real drift (the noxfile lacked the variable) but for a parser reason. No library code affected.
-- **Regression test:** tests/test_noxfile.py::test_regression_D301_a_step_that_starts_with_env_is_read_with_its_env; property test tests/test_noxfile.py::test_step_parser_reads_run_and_env_in_any_order (the D-301 shape pinned by `@example`)
-- **Fix:** parse each `steps:` item into its keys (`run`, `env`, ...) whatever their order or the item's first key, return each command with its step's env, and require the noxfile to pass the same env (`TESTS_ENV` in the `tests` session, whose body is pinned); a job-level env or one on a non-run step still fails.
