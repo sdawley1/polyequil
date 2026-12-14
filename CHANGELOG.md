@@ -10,6 +10,13 @@ version and date.
 
 ### Added
 
+- `noxfile.py`, a task runner run as `uvx nox` (nox is not a dependency):
+  the default sessions `lint`, `mypy`, `tests` (Python 3.11-3.13), `docs`
+  and `prek` run CI's exact commands in `uv sync --locked` environments, and
+  `slow`, `gpu`, `lammps` and `extended` run the marked tests on request.
+  `tests/test_noxfile.py` keeps the sessions in step with the CI workflow,
+  the pytest markers, AGENTS.md and the docs; usage in `docs/dev/tasks.md`
+  (WP11, #64).
 - `polyequil.backends`: the array-namespace switch (`BACKENDS`,
   `array_namespace`, `to_numpy`, the `ArrayNamespace` protocol) and
   `backend="numpy" | "cupy"` on `structure_factor`,
@@ -851,6 +858,24 @@ version and date.
 
 ### Fixed
 
+- D-240, D-241, D-106, D-107, D-125: the four commands that run LAMMPS for a
+  set (`polyequil-chi`, `polyequil-kappa-t`, `polyequil-power-analysis`,
+  `polyequil-artifacts`) judge a run by one rule (`polyequil._run.finished_run`):
+  the log ends with LAMMPS's closing line, the last files are written, and
+  exit status 0 is recorded (in each run's new `status.json` for chi and
+  kappa-t, in `seeds.json` for the other two; null while LAMMPS runs, so a
+  run whose end was not seen is redone). Chi and kappa-t no longer analyse
+  a run that LAMMPS reported as failed, and artifacts no longer take one as
+  finished on the next invocation; kappa-t no longer stops on a log that is not UTF-8.
+  A relative `--lammps ./lmp` is made absolute in every command, and
+  kappa-t refuses a LAMMPS that is not found before writing anything. On
+  SIGTERM (SLURM's warning before a time limit) each command terminates the
+  LAMMPS runs it started and exits with 143. `tests.conftest.make_set` makes
+  a Kremer-Grest set (D-105). Review fixes: a `status.json` that cannot be
+  read is not finished (D-243); `--lammps` keeps a symlinked program's own
+  path (D-244), makes `mpirun -np 4 ./lmp` absolute and refuses an
+  unbalanced quote (D-246); a wrapper must `exec` LAMMPS for SIGTERM to
+  reach it (D-245, open) (WP4, #70).
 - D-261: `collective_amplitudes` returns the empty (0, c) sum for no modes
   instead of raising NumPy's ValueError (WP6, #67).
 - D-331: `reciprocal_shells` counts the modes of a `k_max` in floats, so a

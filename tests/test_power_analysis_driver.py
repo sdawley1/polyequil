@@ -23,7 +23,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from polyequil._run import MAX_SEED, output_lock
+from polyequil._run import MAX_SEED, output_lock, reuse_mismatch
 from polyequil.conventions import (
     IMAGES_FROM_DUMP,
     POWER_ANALYSIS_STAGE,
@@ -41,10 +41,10 @@ from polyequil.power_analysis import driver
 from polyequil.trajectory import Trajectory
 from tests.conftest import (
     MELT_MODELS,
-    SMALL_MELT,
     STAGES,
     lammps_settings,
     make_run_set,
+    make_set,
     passed_variables,
     with_kg_forcefield,
     with_model_forcefield,
@@ -681,7 +681,7 @@ def test_reuse_compares_every_expected_field(recorded, expected):
     recorded value is another, a missing one included."""
     with tempfile.TemporaryDirectory() as folder:
         (Path(folder) / "seeds.json").write_text(json.dumps(recorded))
-        mismatch = driver._reuse_mismatch(Path(folder), expected)
+        mismatch = reuse_mismatch(Path(folder), expected)
     assert set(mismatch) == {k for k in expected if recorded.get(k) != expected[k]}
     assert all(mismatch[k] == (recorded.get(k), expected[k]) for k in mismatch)
 
@@ -855,29 +855,6 @@ def test_regression_D107_a_relative_lammps_path_is_made_absolute(tmp_path):
     assert done.returncode == 0, done.stderr
 
 
-@example(name="./lmp")
-@given(st.sampled_from(["./lmp", "bin/lmp", "lmp", "../x/lmp"]))
-def test_a_lammps_command_with_a_directory_becomes_absolute(name):
-    """Generalizes D-107: a command with a directory part is resolved; a bare
-    name is left to PATH, as the shell would."""
-    with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder) / "a" / "b"
-        executable = (root / name).resolve()
-        executable.parent.mkdir(parents=True, exist_ok=True)
-        root.mkdir(parents=True, exist_ok=True)
-        executable.write_text("#!/bin/sh\n")
-        executable.chmod(0o755)
-        before = Path.cwd()
-        os.chdir(root)
-        try:
-            command = driver._absolute_command(f"{name} -sf opt")
-        finally:
-            os.chdir(before)
-    words = command.split()
-    assert words[1:] == ["-sf", "opt"]
-    assert words[0] == (str(executable) if "/" in name else name)
-
-
 def test_regression_D112_a_run_that_exited_non_zero_is_run_again(tmp_path):
     """D-112: a run that wrote everything and then exited 3 was failed once,
     then taken as finished by the next invocation."""
@@ -950,26 +927,13 @@ def test_the_manifest_lists_the_unfinished_replicas(tmp_path):
 # ============================================================
 
 
-def small_kg_set(runs, *arguments):
-    """Make one small Kremer-Grest set in LAMMPS (SMALL_MELT without the
-    switch-on, which polyequil-kg does not take: DEFECTS.md D-105)."""
-    if shutil.which("lmp") is None:
-        pytest.skip("no lmp on PATH")
-    at = SMALL_MELT.index("--switch-time")
-    small = SMALL_MELT[:at] + SMALL_MELT[at + 2 :]
-    command = [sys.executable, "-m", "polyequil.melts.models.kg", "--runs", str(runs)]
-    subprocess.run([*command, *small, *arguments], check=True, capture_output=True)
-    (set_dir,) = runs.iterdir()
-    return set_dir
-
-
 @pytest.mark.lammps
 @pytest.mark.slow
 def test_polyequil_power_analysis_continues_a_small_kremer_grest_set(tmp_path):
     """polyequil-kg makes two short replicas; the continuation starts exactly
     at their last state and keeps their temperature."""
     small = ["--replicas", "2", "--production-steps", "2000", "--kappa", "1.5"]
-    set_dir = small_kg_set(tmp_path, *small, "--jobs", "1")  # one LAMMPS at a time
+    set_dir = make_set("kg", tmp_path, *small, "--jobs", "1")  # one LAMMPS at a time
     command = [sys.executable, "-m", "polyequil.power_analysis.driver", str(set_dir)]
     command += ["--run-time", "5", "--ktheta", "1.5", "--jobs", "1"]
     done = subprocess.run(command, capture_output=True, text=True)
@@ -992,3 +956,19 @@ def test_polyequil_power_analysis_continues_a_small_kremer_grest_set(tmp_path):
         assert {"pxy", "poteng", "density"} <= set(thermo)
         assert thermo["step"][-1] == 500
     assert TrajectoryEnsemble([set_dir / n for n in record["trajectories"]])
+
+
+@example(closed=False)
+@given(st.booleans())
+def test_a_run_is_finished_only_with_lammps_closing_line(closed):
+    """D-240's rule here: status 0 and final.restart are not enough; the log
+    must end with LAMMPS's closing line."""
+    with tempfile.TemporaryDirectory() as folder:
+        run_dir = Path(folder)
+        (run_dir / runset.RESTART).write_text("restart")
+        text = "Loop time of 1 on 1 procs\n"
+        (run_dir / "log.lammps").write_text(
+            text + "Total wall time: 0:00:01\n" * closed
+        )
+        (run_dir / "seeds.json").write_text(json.dumps({"exit_status": 0}))
+        assert driver._finished(run_dir) is closed

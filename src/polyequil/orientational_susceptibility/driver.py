@@ -107,6 +107,17 @@ the first run, with the model and the temperature; the timestep is its dt),
 and other options are refused. One invocation at a
 time works in OUT (OUT/.lock); a second one is refused.
 
+A run is finished when its log.lammps ends with LAMMPS's closing line
+("Total wall time") and its status.json records exit status 0. status.json
+holds {"exit_status": null} from just before LAMMPS starts, so a run whose
+end was not seen (the command killed) is never finished and is run again; a
+non-zero status, or a status.json that cannot be read, is not finished
+either; a run with no status.json was made before the file existed and is
+judged by its log alone. On SIGTERM (what SLURM sends before a time limit)
+the command terminates the LAMMPS runs it started and exits with 143; a
+wrapper given as --lammps must exec LAMMPS for that to reach it
+(DEFECTS.md D-125, D-245).
+
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
 number and the index of the field (SEED_SCHEME), and for a production of a
 thermal history from the index of its stage as well.
@@ -129,8 +140,6 @@ Andrea Aude
 import argparse
 import math
 import shlex
-import shutil
-import subprocess
 import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -145,8 +154,10 @@ from numpy.typing import NDArray
 from polyequil._run import (
     SEED_STAGE,
     add_verbose_argument,
+    checked_lammps,
     configure_logging,
     default_jobs,
+    finished_run,
     finite_or_null,
     from_finite_or_null,
     lammps_command,
@@ -154,6 +165,8 @@ from polyequil._run import (
     output_lock,
     record_options,
     response_seed,
+    run_lammps,
+    stop_on_sigterm,
     temperature_check,
     temperature_warning,
     write_json,
@@ -201,7 +214,6 @@ MIN_PARENTS: int = 2  # per direction: the fewest that give an error bar
 # another version (PLUGIN/plugin.cpp): the run goes on with an unsafe fix.
 PLUGIN_MISMATCH = "compiled for LAMMPS version"
 LOG_HEAD: int = 20_000  # bytes of a log that surely hold the plugin message
-LOG_TAIL: int = 500  # bytes that hold LAMMPS's closing line
 # The -var names the driver passes to response.in besides those of the
 # model's force field (polyequil.melts.runset.forcefield_variables).
 LAMMPS_VARIABLES: tuple[str, ...] = (
@@ -506,12 +518,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     configure_logging(a.verbose)
     _check_values(ap, a)
     failed = False
-    for set_dir in a.sets:
-        try:
-            _run_set(a, set_dir)
-        except (PolyequilError, OSError) as exc:  # D-150
-            print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
-            failed = True
+    with stop_on_sigterm():  # SLURM's warning stops the runs too (D-125)
+        for set_dir in a.sets:
+            try:
+                _run_set(a, set_dir)
+            except (PolyequilError, OSError) as exc:  # D-150
+                print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
+                failed = True
     if failed:
         raise SystemExit(1)
 
@@ -744,10 +757,8 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         )
     if a.plugin is not None and not a.plugin.is_file():
         ap.error(f"--plugin: no such file: {a.plugin}")
-    command = shlex.split(a.lammps)
-    if not command or shutil.which(command[0]) is None:
-        ap.error(f"LAMMPS not found: {a.lammps!r} (set --lammps)")
-    _, words = lammps_info(command)
+    a.lammps = checked_lammps(ap, a.lammps)  # runs start in their own dirs (D-107)
+    _, words = lammps_info(shlex.split(a.lammps))
     # No package list: not checked (a wrapper script, say); LAMMPS will report.
     missing = {"MOLECULE", "PLUGIN" if a.plugin else "PYTHON"} - words
     if words and missing:
@@ -846,30 +857,28 @@ def _record_options(path: Path, options: dict[str, Any]) -> None:
     record_options(path, options, defaults=OPTIONS_ADDED_LATER, normalise=rounded)
 
 
-def _log_ends(run: Path) -> tuple[str, str]:
-    """Return the start and the end of a run's log (empty if there is none).
+def _log_head(run: Path) -> str:
+    """Return the start of a run's log (empty if there is none).
 
     A production log has some 1e5 thermo rows; the plugin message is near its
-    top and the closing line at its bottom.
+    top.
     """
     log = run / "log.lammps"
     if not log.exists():
-        return "", ""
+        return ""
     with log.open("rb") as stream:
-        head = stream.read(LOG_HEAD)
-        stream.seek(max(0, log.stat().st_size - LOG_TAIL))
-        tail = stream.read()
-    return head.decode(errors="replace"), tail.decode(errors="replace")
+        return stream.read(LOG_HEAD).decode(errors="replace")
 
 
 def _finished(run: Path) -> bool:
     """Return whether a run completed with a field that can be trusted.
 
-    A run whose plugin was built for another LAMMPS version is never
+    The shared rule (polyequil._run.finished_run: the closing line, and exit
+    status 0 recorded, or none for a run made before it was kept; D-240),
+    and a run whose plugin was built for another LAMMPS version is never
     finished: it is not analysed and is run again (DEFECTS.md D-015).
     """
-    head, tail = _log_ends(run)
-    return "Total wall time" in tail and PLUGIN_MISMATCH not in head
+    return finished_run(run) and PLUGIN_MISMATCH not in _log_head(run)
 
 
 def _commands(
@@ -911,13 +920,9 @@ def _commands(
 def _run(task: tuple[Path, list[str]]) -> bool:
     """Run one LAMMPS command in its directory; return whether it finished."""
     run, command = task
-    run.mkdir(parents=True, exist_ok=True)
-    try:
-        subprocess.run(command, cwd=run, check=False)
-    except OSError as exc:
-        print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
+    if run_lammps(run, command) is None:
         return False
-    if PLUGIN_MISMATCH in _log_ends(run)[0]:
+    if PLUGIN_MISMATCH in _log_head(run):
         print(
             f"{run}: the plugin was built for another LAMMPS version than the one "
             "that loaded it; rebuild it against this version's source",

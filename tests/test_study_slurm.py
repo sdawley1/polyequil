@@ -62,8 +62,8 @@ export NUMBA_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 # ----- the command -----
 # Run in the background so that the TERM sbatch --signal sends two minutes
 # before the time limit reaches the command: the melt commands stop their
-# LAMMPS runs and remove their locks; the other commands exit (their flock
-# locks go with them, DEFECTS.md D-125). The next `polyequil-study submit`
+# LAMMPS runs and remove their locks; the other commands stop theirs and
+# exit (their flock locks go with them; D-125). The next `polyequil-study submit`
 # resumes: finished runs are kept, melts continue from their checkpoints.
 mkdir -p {runs}
 cd {runs}

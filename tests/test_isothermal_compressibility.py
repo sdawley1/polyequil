@@ -56,6 +56,8 @@ pressures = st.floats(-10.0, 10.0)
 compressibilities = st.lists(
     st.lists(st.floats(0.01, 0.1), min_size=3, max_size=3), min_size=2, max_size=6
 )
+# How a log LAMMPS finished ends: the closing line the driver looks for.
+CLOSED = "Loop time of 1 on 1 procs\nTotal wall time: 0:00:01\n"
 
 
 # ============================================================
@@ -806,7 +808,7 @@ def test_the_driver_reads_an_npt_log_only_under_the_headers_lammps_writes(keywor
         run = Path(tmp)
         heads = [LAMMPS_THERMO_HEADERS[k].capitalize() for k in NPT_KEYWORDS]
         row = " ".join("1.0" for _ in heads)
-        log = "\n".join([" ".join(heads), row, row, "Loop time of 1 s\n"])
+        log = "\n".join([" ".join(heads), row, row, CLOSED])
         (run / "log.lammps").write_text(log)
         thermo = driver._thermo(run, driver.NPT_THERMO_COLUMNS)
         assert set(driver.NPT_THERMO_COLUMNS) <= set(thermo)
@@ -893,7 +895,7 @@ def write_log(path, density, pressure, rows=40):
     for i in range(rows):
         value = float(pressure) + (5.0 if i == 0 else 0.0)
         lines.append(f"{i * 10} {i * 0.1} 1.0 {value!r} {float(density)!r}")
-    lines.append("Loop time of 1.0 on 1 procs")
+    lines.append(CLOSED.rstrip())
     path.parent.mkdir(parents=True)
     path.write_text("\n".join(lines) + "\n")
 
@@ -990,6 +992,7 @@ def test_the_command_refuses_a_set_with_one_replica(tmp_path, finished):
 # Volume column; $FAKE_NPT_NAN_TEMP: the last temperature is nan;
 # $FAKE_NPT_DRIFT_IN: in a run whose datafile path holds it, the volume
 # jumps by 40 halfway (a bias the correction flags).
+# $FAKE_EXIT: a response run then exits with that status (default 0).
 FAKE_LAMMPS = """#!{python}
 import math, os, random, sys
 start = sys.argv.index("-var")
@@ -1014,7 +1017,7 @@ if "eps" not in v:  # npt.in
         if os.environ.get("FAKE_NPT_NAN_TEMP") and k == nsteps:
             now = math.nan
         lines.append(f"{{k}} {{k * dt}} {{now}} {{press}} 0.85 {{volume}}")
-    lines += ["Loop time of 1", ""]
+    lines += ["Loop time of 1", "Total wall time: 0:00:00", ""]
     open("log.lammps", "w").write("\\n".join(lines))
     sys.exit(0)
 eps = float(v["eps"])
@@ -1027,8 +1030,9 @@ for k in range(0, int(v["nsteps"]) + 1, every):
     now = modulus + excess * math.exp(-k * dt / relaxation)
     press, density = 5 + now * math.log(1 + eps), 0.85 * (1 + eps)
     rows.append(f"{{k}} {{k * dt}} {{temp}} {{press}} {{density}}")
-rows += ["Loop time of 1", ""]
+rows += ["Loop time of 1", "Total wall time: 0:00:00", ""]
 open("log.lammps", "w").write("\\n".join(rows))
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
 
 
@@ -1568,7 +1572,7 @@ def response_logs(out, modulus, columns=THERMO):
         for k in range(0, 300, 10):
             value = dict(zip(THERMO, (k, k * 0.01, 1.0, press, density), strict=True))
             rows.append(" ".join(repr(value[name]) for name in columns))
-        (run / "log.lammps").write_text("\n".join([*rows, "Loop time of 1", ""]))
+        (run / "log.lammps").write_text("\n".join([*rows, CLOSED]))
     return runs, strains
 
 
@@ -1666,11 +1670,13 @@ def test_every_free_set_is_measured_whichever_are_in_use(tmp_path_factory, busy)
         held.enter_context(mock.patch.object(driver, "_commands", return_value=[]))
         held.enter_context(mock.patch.object(driver, "_run_set", run_set))
         held.enter_context(contextlib.redirect_stderr(stderr))
+        # a program that is found: the LAMMPS is checked first (D-107)
+        argv = [*map(str, sets), "--lammps", sys.executable]
         if any(busy):
             with pytest.raises(SystemExit, match="1"):
-                driver.main([*map(str, sets), "--lammps", "lmp"])
+                driver.main(argv)
         else:
-            driver.main([*map(str, sets), "--lammps", "lmp"])
+            driver.main(argv)
     assert measured == [s for s, locked in zip(sets, busy, strict=True) if not locked]
     for set_dir, locked in zip(sets, busy, strict=True):
         assert (f"{set_dir}: " in stderr.getvalue()) is locked
@@ -2200,7 +2206,7 @@ def npt_parent_with_nan_temperature(row):
         rows = [f"{k} {k * 0.1} {'nan' if k == row else 1.0} 5.0 0.85 {1000 + k % 3}"
                 for k in range(31)]  # fmt: skip
         text = "Step Time Temp Press Density Volume\n" + "\n".join(rows)
-        (run / "log.lammps").write_text(text + "\nLoop time of 1\n")
+        (run / "log.lammps").write_text(text + "\n" + CLOSED)
         (run / driver.TARGET_PRESSURE).write_text("5.0\n")
         plan = {"out": Path(tmp), "steps": [0], "temperature": 1.0}
         plan["npt"] = {"npt_time": 2.0, "npt_damping": 0.1, "discard": 1.0}
@@ -2511,3 +2517,63 @@ def test_pooled_kappa_t_bias_is_the_relative_variance_of_one_parent(noise, seed)
     error = float(result.pooled.error) * modulus
     assert abs(bias - relative_variance) < 5.0 * error + 3.0 * relative_variance**2
     assert bias < 0.01  # under 1 % of kappa_T even at 5 % noise in every pressure
+
+
+# ============================================================
+# the finished-run rule, the LAMMPS path (D-240, D-241, D-107)
+# ============================================================
+
+
+def test_regression_D240_a_response_run_that_exited_non_zero_is_not_analysed(
+    tmp_path, fake
+):
+    """D-240: a run that wrote its whole log, then exited 3, was analysed with
+    no message, as "Loop time of" was all the check read. It fails the set,
+    is named, and is run again by the next invocation."""
+    set_dir = make_run_set(tmp_path / "N20_k1.5_fjc", replicas=(0, 1))
+    env = {**os.environ, "FAKE_EXIT": "3"}
+    failed = run_kappa(set_dir, fake, "--ages", "first", env=env)
+    assert failed.returncode == 1
+    assert "LAMMPS exited with status 3" in failed.stderr
+    assert not (set_dir / "kappa_T" / "kappa_T.json").exists()
+    again = run_kappa(set_dir, fake, "--ages", "first")
+    assert again.returncode == 0, again.stderr
+    assert "10 to run" in again.stdout
+
+
+def test_regression_D241_a_log_that_is_not_utf8_is_judged_not_raised(tmp_path):
+    """D-241: one byte that is not UTF-8 raised UnicodeDecodeError out of the
+    check; the nearby edge: the same log with the closing line is finished."""
+    (tmp_path / "log.lammps").write_bytes(b"Loop time of 1\n\xff\n")
+    assert not driver._finished(tmp_path)
+    (tmp_path / "log.lammps").write_bytes(b"\xff\nTotal wall time: 0:00:01\n")
+    assert driver._finished(tmp_path)
+
+
+def test_regression_D107_a_relative_lammps_path_is_made_absolute(tmp_path, fake):
+    """D-107: --lammps ./fake_lammps from its directory was not checked, and
+    every run, started in its own directory, could not find it."""
+    set_dir = make_run_set(tmp_path / "N20_k1.5_fjc", replicas=(0, 1))
+    command = [*COMMAND, str(set_dir), "--lammps", "./fake_lammps", "--discard"]
+    command += ["1", "--run-time", "2", "--ages", "first"]
+    done = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_lammps_that_is_not_found_is_a_usage_error(tmp_path):
+    set_dir = make_run_set(tmp_path / "N20_k1.5_fjc", replicas=(0, 1))
+    command = [*COMMAND, str(set_dir), "--lammps", str(tmp_path / "no_lmp")]
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 2 and "LAMMPS not found" in done.stderr
+    assert not (set_dir / "kappa_T").exists()
+
+
+def test_a_run_whose_end_was_not_seen_is_not_finished(tmp_path):
+    """status.json says None from just before LAMMPS starts: a run whose
+    driver was killed is never analysed, even with a complete log (D-240);
+    the nearby edges: status 0, and no record (a run made before it)."""
+    (tmp_path / "log.lammps").write_text(CLOSED)
+    assert driver._finished(tmp_path)
+    for status, finished in ((None, False), (0, True)):
+        (tmp_path / "status.json").write_text(json.dumps({"exit_status": status}))
+        assert driver._finished(tmp_path) is finished
