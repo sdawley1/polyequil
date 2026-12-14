@@ -895,7 +895,7 @@ version and date.
   "task i failed" (D-347). A stop signal handled while the main thread
   writes to stderr no longer raises RuntimeError (a reentrant write) out of
   the handler in place of the stop; the handler's message is dropped then
-  (D-362) (WP4, #PR).
+  (D-362) (WP4, #75).
 - D-240, D-241, D-106, D-107, D-125: the four commands that run LAMMPS for a
   set (`polyequil-chi`, `polyequil-kappa-t`, `polyequil-power-analysis`,
   `polyequil-artifacts`) judge a run by one rule (`polyequil._run.finished_run`):
