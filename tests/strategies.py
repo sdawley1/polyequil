@@ -88,6 +88,23 @@ def frames(draw: st.DrawFn, box: Box) -> ChainConfiguration:
 
 
 @st.composite
+def uniform_frames(draw: st.DrawFn, max_beads: int = 60) -> ChainConfiguration:
+    """Unbonded points, uniform in a box of drawn corner and unequal sides
+    (1 to 12), some stored outside the box by up to two periods."""
+    lo = draw(hnp.arrays(np.float64, 3, elements=st.floats(-10, 10)))
+    size = draw(hnp.arrays(np.float64, 3, elements=st.floats(1.0, 12.0)))
+    n = draw(st.integers(2, max_beads))
+    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    shifts = rng.integers(-2, 3, size=(n, 3))
+    x = lo + (rng.uniform(size=(n, 3)) + shifts) * size
+    box = Box(lo=lo, lengths=size)
+    topology = linear_chains(np.ones(n, dtype=np.int64))
+    return ChainConfiguration(
+        box, x, np.zeros((n, 3), dtype=np.int32), topology, 0, 0.0
+    )
+
+
+@st.composite
 def frames_with_separations(
     draw: st.DrawFn, box: Box
 ) -> tuple[ChainConfiguration, list[int]]:
@@ -254,6 +271,11 @@ def order_samples(draw: st.DrawFn, min_parents: int = 2) -> np.ndarray:
     shape = (draw(st.integers(1, 3)), draw(st.integers(min_parents, 6)), 3, 3)
     entry = st.floats(-1.0, 1.0, allow_nan=False, allow_subnormal=False)
     return draw(hnp.arrays(np.float64, shape, elements=entry))
+
+
+def wavenumbers() -> st.SearchStrategy[list[float]]:
+    """One to five wavenumbers q in [0, 20], 1/length, for the form factor."""
+    return st.lists(st.floats(0.0, 20.0, allow_subnormal=False), min_size=1, max_size=5)
 
 
 @st.composite

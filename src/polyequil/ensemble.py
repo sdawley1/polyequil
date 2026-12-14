@@ -109,6 +109,34 @@ class TimeResolvedResult:
     samples : numpy.ndarray or None
         Every replica's value, shape ``(T, M, *value_shape)``; kept only with
         ``retain_samples=True``.
+
+    Raises
+    ------
+    ValidationError
+        If ``kind`` is not ``"frame"`` or ``"window"``, ``replica_count`` is
+        not a positive int, ``times`` does not fit ``kind``, ``mean`` does not
+        have one row per time slice, the coordinates do not fit the value
+        shape, the deviations are given for one replica or missing for more
+        (or negative, of the wrong shape, or with ``standard_error`` not
+        ``standard_deviation / sqrt(M)``), ``samples`` is not of shape
+        ``(T, M, *value_shape)``, or ``metadata`` is not a mapping.
+
+    Examples
+    --------
+    A scalar observable from one replica at two frame times:
+
+    >>> from polyequil.results import SeparableAxes
+    >>> result = TimeResolvedResult(
+    ...     "frame", [0.0, 1.0], [2.0, 3.0], None, None, 1, SeparableAxes(), {}
+    ... )
+    >>> result.mean.tolist(), result.has_uncertainty
+    ([2.0, 3.0], False)
+    >>> TimeResolvedResult(
+    ...     "frame", [0.0, 1.0], [2.0], None, None, 1, SeparableAxes(), {}
+    ... )
+    Traceback (most recent call last):
+    ...
+    polyequil.errors.ValidationError: mean must have one row per time slice
     """
 
     kind: str
@@ -202,6 +230,17 @@ class TrajectoryEnsemble:
         One file per independent replica. Paths must be distinct, topologies
         identical, and any ``root_seed`` attributes distinct.
 
+    Raises
+    ------
+    ValidationError
+        If there is no trajectory, a file appears twice, two topologies or
+        unit systems differ, or two replicas share a ``root_seed``.
+    FileNotFoundError
+        If a path does not exist (from :class:`~polyequil.trajectory.Trajectory`).
+    FormatError
+        If a file lacks the ``polyequil-1`` schema or its datasets (from
+        :class:`~polyequil.trajectory.Trajectory`).
+
     Examples
     --------
     Two one-frame replicas of a three-bead rod, with bonds of length 1
@@ -279,7 +318,8 @@ class TrajectoryEnsemble:
         Parameters
         ----------
         observable : Callable[..., ObservableResult]
-            Called as ``observable(frame, *, threads=1, **parameters)`` on one
+            Called as ``observable(frame, *, threads=k, **parameters)``, with k
+            the policy's ``threads_per_worker`` (1 unless asked for), on one
             :class:`~polyequil.configuration.ChainConfiguration`, e.g.
             :func:`~polyequil.observables.chain.radius_of_gyration`.
         times : Sequence[float] or None, optional
@@ -385,7 +425,8 @@ class TrajectoryEnsemble:
         Parameters
         ----------
         observable : Callable[..., ObservableResult]
-            Called as ``observable(window, *, threads=1, **parameters)`` on one
+            Called as ``observable(window, *, threads=k, **parameters)``, with k
+            the policy's ``threads_per_worker`` (1 unless asked for), on one
             :class:`~polyequil.trajectory.WindowData`, e.g.
             :func:`~polyequil.observables.window.window_mean` or
             :func:`~polyequil.observables.extrapolation.small_k_limit`.
@@ -497,9 +538,10 @@ class TrajectoryEnsemble:
         if random_seed is not None and not accepts_rng:
             raise ValidationError("random_seed given but the observable takes no rng")
         root, randomness = root_stream(random_seed) if accepts_rng else (None, None)
-        m = len(self)
+        m, threads = len(self), policy.threads_per_worker
+        assert threads is not None, "resolved at construction"
         payloads: list[Payload] = [
-            (handle, observable, parameters, 1, root, (r, t))
+            (handle, observable, parameters, threads, root, (r, t))
             for t, row in enumerate(grid)
             for r, handle in enumerate(row)
         ]

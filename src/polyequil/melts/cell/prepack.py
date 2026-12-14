@@ -140,23 +140,23 @@ initial and final configuration at every d of the schedule, for gamers_style
 the variance of the probe counts), for auhl "stages"
 (E at the start and end of each stage), and "structure_factor_before" /
 "structure_factor_after": the bead-density structure factor
-S(q) = |sum_j exp(-i q.r_j)|^2 / n_beads at the lowest wavevectors
+S(q) = ``|sum_j exp(-i q.r_j)|^2`` / n_beads at the lowest wavevectors
 q = 2 pi (n_x / L_x, n_y / L_y, n_z / L_z), every n_a in {-1, 0, 1}, averaged
-over groups of wavevectors of equal |q| (shell_structure_factor). In a cubic
-box these are the three shells |n|^2 = 1, 2, 3, each with "n_squared", "q"
+over groups of wavevectors of equal ``|q|`` (shell_structure_factor). In a cubic
+box these are the three shells ``|n|^2`` = 1, 2, 3, each with "n_squared", "q"
 and "S"; the first entry is the lowest shell. In any other box (build_melt
---alignment) one |n|^2 holds wavevectors of different length, and S differs
+--alignment) one ``|n|^2`` holds wavevectors of different length, and S differs
 along z, the alignment axis, and across it, so the groups are also split by
-|n_z| and each entry adds "q_axial" (|q_z|), "q_transverse"
+``|n_z|`` and each entry adds "q_axial" (``|q_z|``), "q_transverse"
 (sqrt(q_x^2 + q_y^2)) and "n_modes" (the number of modes averaged, q and -q
 counted once). Entries with q_axial = 0 (across z) come first, then those
-with |n_z| = 1, each by increasing q; S along z is the entry with
+with ``|n_z|`` = 1, each by increasing q; S along z is the entry with
 q_transverse = 0. The line printed at the end gives S of the first entry
 before and after: the lowest shell of a cubic box, otherwise the longest
 wavelength across z. The lowest wavevector along z is not the one printed
 because chains that span L_z, as straight aligned chains do, have almost no
 density wave along z wherever they are placed. (Before 12/2026 a box that is
-not cubic was also recorded by |n|^2, with "q" the mean |q| of wavevectors of
+not cubic was also recorded by ``|n|^2``, with "q" the mean ``|q|`` of wavevectors of
 different length; those entries have no "q_axial".)
 
 Andrea Aude
@@ -233,10 +233,10 @@ def shell_structure_factor(
     """Return the bead structure factor S(q) of the lowest wavevectors, by group.
 
     The wavevectors are q = 2 pi (n_x / L_x, n_y / L_y, n_z / L_z) with every
-    n_a in {-1, 0, 1} (not all 0), and S(q) = |sum_j exp(-i q.r_j)|^2 / n_beads
+    n_a in {-1, 0, 1} (not all 0), and S(q) = ``|sum_j exp(-i q.r_j)|^2`` / n_beads
     (polyequil.conventions.S_K_NORMALIZATION). S is averaged over groups of
-    wavevectors of equal |q|, the shells of polyequil.reciprocal (SHELLS). In
-    a box that is not cubic a shell is split further by |n_z|, so that a
+    wavevectors of equal ``|q|``, the shells of polyequil.reciprocal (SHELLS). In
+    a box that is not cubic a shell is split further by ``|n_z|``, so that a
     group never mixes wavevectors along z, the axis of build_melt
     --alignment, with wavevectors across it, even where their lengths agree.
 
@@ -250,14 +250,14 @@ def shell_structure_factor(
     Returns
     -------
     list[dict[str, float]]
-        One entry per group. Cubic box: the three shells |n|^2 = 1, 2, 3 in
-        this order, each with "n_squared", "q" (the common |q|, sigma^-1) and
+        One entry per group. Cubic box: the three shells ``|n|^2`` = 1, 2, 3 in
+        this order, each with "n_squared", "q" (the common ``|q|``, sigma^-1) and
         "S" (the mean over the group); they hold 3, 6 and 4 modes. Any other
-        box: the same keys and "q_axial" (|q_z|), "q_transverse"
+        box: the same keys and "q_axial" (``|q_z|``), "q_transverse"
         (sqrt(q_x^2 + q_y^2)), both sigma^-1, and "n_modes", the number of
         modes averaged (q and -q are one mode; the S of a single mode
         scatters by about its own size). The groups with q_axial = 0 come
-        first, then those with |n_z| = 1, each block by increasing q: five
+        first, then those with ``|n_z|`` = 1, each block by increasing q: five
         groups if L_x = L_y, seven otherwise. S along z is the entry with
         q_transverse = 0. In every box the first entry is the one
         prepack prints: the lowest shell of a cubic box, otherwise the
@@ -278,7 +278,7 @@ def shell_structure_factor(
     [1.333333, 0.666667, 0.0]
 
     In a box twice as long along z, two beads half a box apart along z cancel
-    in every group with n_z = +-1 and add up across z, which the |n|^2 = 1
+    in every group with n_z = +-1 and add up across z, which the ``|n|^2`` = 1
     shell of a cubic box would average into one number:
 
     >>> x = np.array([[[0.0, 0.0, 0.0], [0.0, 0.0, 4.0]]])

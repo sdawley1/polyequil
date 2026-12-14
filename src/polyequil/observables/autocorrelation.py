@@ -158,6 +158,16 @@ class AutocorrelationTime:
     convention : str
         ``conventions.AUTOCORRELATION_TIME``.
 
+    Raises
+    ------
+    ValidationError
+        If ``tau`` (or a ``block`` that is not None) is not an Estimate, an
+        array field does not have the shape of ``tau`` (with a leading lag
+        axis for ``autocorrelation``) or its dtype, ``status`` holds a value
+        not in :data:`STATUSES`, ``spacing`` is not positive and finite,
+        ``length`` (>= 2) or ``replica_count`` (>= 1) is not such an integer,
+        or ``convention`` is not a string.
+
     Examples
     --------
     Built by :func:`autocorrelation_time`:

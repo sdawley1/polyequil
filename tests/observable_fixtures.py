@@ -20,6 +20,10 @@ def bead_count(config: ChainConfiguration, *, threads: int = 1) -> ObservableRes
     return ObservableResult(np.asarray(float(config.n_beads)))
 
 
+def thread_count(config: ChainConfiguration, *, threads: int = 1) -> ObservableResult:
+    return ObservableResult(np.asarray(float(threads)))
+
+
 def mean_unwrapped(config: ChainConfiguration, *, threads: int = 1) -> ObservableResult:
     return ObservableResult(
         config.unwrapped().mean(axis=0), axes(component=[0.0, 1.0, 2.0])
@@ -51,6 +55,10 @@ def gaussian(
     config: ChainConfiguration, *, rng: np.random.Generator, threads: int = 1
 ) -> ObservableResult:
     return ObservableResult(np.asarray(rng.normal()))
+
+
+def window_threads(window: WindowData, *, threads: int = 1) -> ObservableResult:
+    return ObservableResult(np.asarray(float(threads)))
 
 
 def window_span(window: WindowData, *, threads: int = 1) -> ObservableResult:
@@ -87,6 +95,17 @@ def blas_thread_count(value: int) -> int:
     from threadpoolctl import threadpool_info
 
     return max((pool["num_threads"] for pool in threadpool_info()), default=1)
+
+
+def pools_after_threaded_g_r(threads: int) -> int:
+    """Run a threaded g(r) histogram, then return the largest native pool."""
+    from polyequil.box import Box
+    from polyequil.observables._pair_kernels import pair_histogram
+
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    x = np.random.default_rng(0).uniform(size=(500, 3)) * 10.0
+    pair_histogram(x, box, np.linspace(0.0, 3.0, 31), threads)
+    return blas_thread_count(threads)
 
 
 def quadratic_shells(
