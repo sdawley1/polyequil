@@ -9,8 +9,9 @@ rot silently when a file is moved or renamed.
 
 An entry whose pull request is still open carries a MyST inline attribute,
 ``{pending="#N"}``, and is skipped with that reason until the attribute is
-removed after the merge. In an unpacked sdist, paths outside the sdist's
-include list are skipped.
+removed after the merge. Until then a guard fails as soon as the
+changelog shows that PR as merged, so no stale marker can survive a merge.
+In an unpacked sdist, paths outside the sdist's include list are skipped.
 
 Andrea Aude
 12/2026
@@ -113,9 +114,12 @@ def _name_reason(text: str) -> str | None:
     """Import the longest module prefix of ``text``, then look up the rest."""
     parts = text.split(".")
     for cut in range(len(parts), 0, -1):
+        module = ".".join(parts[:cut])
         try:
-            obj = importlib.import_module(".".join(parts[:cut]))
-        except ModuleNotFoundError:
+            obj = importlib.import_module(module)
+        except ModuleNotFoundError as error:
+            if error.name is None or not module.startswith(error.name):
+                raise  # a missing dependency inside an existing module
             continue
         for attr in parts[cut:]:
             if not hasattr(obj, attr):
@@ -149,18 +153,46 @@ def test_every_cited_path_and_name_exists(citation):
     assert missing_reason(citation.text, REPO) is None
 
 
-def test_every_week_has_a_section_with_citations_and_a_command():
-    """Weeks 0-12 each get a heading, at least one citation and a command."""
-    sections = re.split(r"^## ", TEXT, flags=re.MULTILINE)
+def week_sections(markdown: str) -> dict[int, tuple[str, str]]:
+    """Week number -> (heading title, section text) of each ``## Week N:``."""
     weeks = {}
-    for section in sections:
-        match = re.match(r"Week (\d+):", section)
+    for section in re.split(r"^## ", markdown, flags=re.MULTILINE):
+        match = re.match(r"Week (\d+): (.+)", section)
         if match:
-            weeks[int(match.group(1))] = section
+            weeks[int(match.group(1))] = (match.group(2).strip(), section)
+    return weeks
+
+
+def test_every_week_has_a_section_with_citations_and_a_command():
+    """Weeks 0-12 each get a heading, a citation that exists now (not only
+    pending ones) and a command."""
+    weeks = week_sections(TEXT)
     assert sorted(weeks) == list(WEEKS)
-    for week, section in weeks.items():
-        assert citations(section), f"week {week} cites no path or name"
+    for week, (_, section) in weeks.items():
+        present = [c for c in citations(section) if c.pending is None]
+        assert present, f"week {week} cites nothing that is merged"
         assert "```bash" in section, f"week {week} gives no command to try"
+
+
+def test_the_status_table_has_one_row_per_week_section():
+    """The table a reader sees first names the same weeks and topics as the
+    section headings."""
+    rows = {
+        int(week): topic.strip()
+        for week, topic in re.findall(r"^\| (\d+) \| ([^|]+) \|", TEXT, re.MULTILINE)
+    }
+    titles = {week: title for week, (title, _) in week_sections(TEXT).items()}
+    assert rows == titles
+
+
+def test_no_pending_marker_names_a_pull_request_in_the_changelog():
+    """Temporary guard: every changelog entry ends with its PR number, so a
+    marker whose PR is listed there has merged and must be removed."""
+    changelog = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+    stale = sorted(
+        {c.pending for c in CITED if c.pending and f"{c.pending})" in changelog}
+    )
+    assert not stale, f"merged, remove the pending markers: {stale}"
 
 
 def test_the_page_is_in_the_toctree_and_linked_from_the_readme():
