@@ -3,12 +3,18 @@
 import argparse
 import errno
 import fcntl
+import importlib
 import json
 import os
 import re
+import shlex
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +24,7 @@ from hypothesis import strategies as st
 
 from polyequil import _run, conventions
 from polyequil.errors import FormatError, ValidationError
-from tests.conftest import strict_json
+from tests.conftest import make_run_set, strict_json, write_power_parent_logs
 from tests.strategies import json_records as records
 from tests.strategies import temperatures
 
@@ -462,3 +468,359 @@ def test_usage_errors_parses_or_refuses_as_argparse_does(argv):
     else:
         with _run.usage_errors("where"):
             assert ap.parse_args(argv) == expected
+
+
+# ============================================================
+# running LAMMPS: one finished-run rule, the exit status, SIGTERM
+# ============================================================
+
+STATUS = "status.json"
+CLOSED = "Loop time of 1 on 1 procs\nTotal wall time: 0:00:01\n"
+
+
+@example(prefix=b"", closed=True, output=True, status=3, required=False)  # D-240
+@example(  # D-242: the closing line drawn as the prefix
+    prefix=b"Total wall time",
+    closed=False,
+    output=True,
+    status="absent",
+    required=False,
+)
+@example(prefix=b"\xff" * 2000, closed=True, output=True, status=0, required=True)
+@given(
+    prefix=st.binary(max_size=3000),
+    closed=st.booleans(),
+    output=st.booleans(),
+    status=st.sampled_from(["absent", None, 0, 1, 3, -15]),
+    required=st.booleans(),
+)
+def test_a_run_is_finished_exactly_by_the_one_rule(
+    tmp_path_factory, prefix, closed, output, status, required
+):
+    """Generalizes D-240 and D-241: LAMMPS's closing line at the end of the
+    log, every output non-empty, and exit status 0 recorded (or, where the
+    command allows runs made before the status was kept, none recorded); a
+    log that is not UTF-8 is judged, not raised on."""
+    run = tmp_path_factory.mktemp("run")
+    data = prefix + (CLOSED.encode() if closed else b"")
+    (run / "log.lammps").write_bytes(data)
+    closed = _run.CLOSING_LINE in data[-_run.LOG_TAIL :]  # D-242: the bytes decide
+    (run / "final.restart").write_text("restart" if output else "")
+    if status != "absent":
+        _run.write_json(run / STATUS, {"exit_status": status, "seed": 4})
+    expected = (
+        closed and output and (status == 0 or (status == "absent" and not required))
+    )
+    finished = _run.finished_run(
+        run, STATUS, outputs=("final.restart",), status_required=required
+    )
+    assert finished is expected
+
+
+def test_a_run_without_a_log_or_with_a_closing_line_far_from_its_end_is_unfinished(
+    tmp_path,
+):
+    assert not _run.finished_run(tmp_path, STATUS)
+    (tmp_path / "log.lammps").write_text(CLOSED + "x" * _run.LOG_TAIL)
+    assert not _run.finished_run(tmp_path, STATUS)
+    (tmp_path / "log.lammps").write_text("x" * _run.LOG_TAIL + CLOSED)
+    assert _run.finished_run(tmp_path, STATUS)
+
+
+def test_run_lammps_records_the_exit_status_and_keeps_the_record(tmp_path, caplog):
+    """The record says None while LAMMPS runs, then its exit status."""
+    _run.write_json(tmp_path / "seeds.json", {"seed": 4})
+    seen = (
+        "open('seen.json', 'w').write(open('seeds.json').read()); raise SystemExit(3)"
+    )
+    status = _run.run_lammps(tmp_path, [sys.executable, "-c", seen], "seeds.json")
+    assert status == 3
+    assert json.loads((tmp_path / "seen.json").read_text()) == {
+        "seed": 4, "exit_status": None,
+    }  # fmt: skip
+    assert _run.read_json(tmp_path / "seeds.json") == {"seed": 4, "exit_status": 3}
+    assert f"{tmp_path}: LAMMPS exited with status 3" in caplog.text
+
+
+def test_run_lammps_that_cannot_start_records_no_success(tmp_path, caplog):
+    run = tmp_path / "run"
+    assert _run.run_lammps(run, [str(tmp_path / "no_such_lmp")], STATUS) is None
+    assert "cannot start LAMMPS" in caplog.text
+    assert _run.read_json(run / STATUS) == {"exit_status": None}
+
+
+@example(name="./lmp")
+@given(st.sampled_from(["./lmp", "bin/lmp", "lmp", "../x/lmp"]))
+def test_a_lammps_command_with_a_directory_becomes_absolute(name):
+    """Generalizes D-107 (moved here from tests/test_power_analysis_driver.py
+    with the function): a command with a directory part is resolved; a bare
+    name is left to PATH, as the shell would."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder) / "a" / "b"
+        executable = (root / name).resolve()
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        root.mkdir(parents=True, exist_ok=True)
+        executable.write_text("#!/bin/sh\n")
+        executable.chmod(0o755)
+        before = Path.cwd()
+        os.environ["PATH"] = f"{executable.parent}{os.pathsep}{os.environ['PATH']}"
+        os.chdir(root)
+        try:
+            command = _run.absolute_command(f"{name} -sf opt")
+        finally:
+            os.chdir(before)
+            os.environ["PATH"] = os.environ["PATH"].split(os.pathsep, 1)[1]
+    words = command.split()
+    assert words[1:] == ["-sf", "opt"]
+    assert words[0] == (str(executable) if "/" in name else name)
+
+
+@pytest.mark.parametrize("lammps", ["", "  ", "./no_such_lmp", "no_such_lmp_x"])
+def test_absolute_command_refuses_a_lammps_that_is_not_found(lammps):
+    with pytest.raises(ValidationError, match="LAMMPS not found"):
+        _run.absolute_command(lammps)
+
+
+@pytest.fixture
+def harmless_sigterm():
+    """Keep a SIGTERM sent by the test from ending pytest, whatever happens."""
+    before = signal.signal(signal.SIGTERM, lambda *_: None)
+    yield before
+    signal.signal(signal.SIGTERM, before)
+
+
+SLEEPER = "import os, time; open('pid', 'w').write(str(os.getpid())); time.sleep(60)"
+
+
+def _signal_while_running(
+    first: Path, second: Path, done: list[Future[int | None]]
+) -> None:
+    """Queue two sleeping runs on one worker; SIGTERM once the first started."""
+    sleeper = [sys.executable, "-c", SLEEPER]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        done += [pool.submit(_run.run_lammps, r, sleeper, STATUS)
+                 for r in (first, second)]  # fmt: skip
+        for _ in range(400):  # until the first LAMMPS has started (20 s)
+            if (first / "pid").exists() and (first / "pid").read_text():
+                break
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(5)  # not reached: the handler raises
+
+
+def test_regression_D125_sigterm_stops_the_running_lammps_and_exits_143(
+    tmp_path, harmless_sigterm
+):
+    """D-125: SIGTERM ended the command at once and left its LAMMPS runs
+    running. Under stop_on_sigterm the running ones are terminated, the
+    queued ones never start, and the command exits with 128 + 15."""
+    first, second = tmp_path / "a", tmp_path / "b"
+    done: list[Future[int | None]] = []
+    with pytest.raises(SystemExit) as stopped, _run.stop_on_sigterm():
+        _signal_while_running(first, second, done)
+    assert stopped.value.code == 128 + signal.SIGTERM
+    assert [d.result() for d in done] == [-signal.SIGTERM, None]
+    assert _run.read_json(first / STATUS) == {"exit_status": -signal.SIGTERM}
+    assert not (second / "pid").exists()
+    assert signal.getsignal(signal.SIGTERM) is not _run._on_sigterm
+
+
+# The four commands that run LAMMPS for a set, with what a small set needs.
+COMMANDS = {
+    "polyequil.orientational_susceptibility.driver": [],
+    "polyequil.isothermal_compressibility.driver": [
+        "--discard",
+        "1",
+        "--run-time",
+        "2",
+    ],
+    "polyequil.power_analysis.driver": [],
+    "polyequil.artifact_response.driver": [],
+}
+SLEEPING_LAMMPS = """import os, sys, time
+if "-h" in sys.argv:
+    sys.exit(0)
+open(os.path.join(os.environ["FAKE_PIDS"], str(os.getpid())), "w").close()
+time.sleep(60)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("module", COMMANDS)
+def test_every_command_stops_its_lammps_runs_on_sigterm(tmp_path, module):
+    """Generalizes D-125 to the four commands, as SLURM's signal reaches them."""
+    set_dir = make_run_set(tmp_path / "set")
+    write_power_parent_logs(set_dir)
+    pids = tmp_path / "pids"
+    pids.mkdir()
+    fake = script(tmp_path / "fake_lammps", SLEEPING_LAMMPS)
+    command = [sys.executable, "-m", module, str(set_dir), "--lammps", fake[0]]
+    command += ["--jobs", "2", *COMMANDS[module]]
+    err = tmp_path / "stderr.txt"
+    with err.open("w") as stderr:  # not a pipe: a LAMMPS left behind holds it
+        driver = subprocess.Popen(
+            command, env={**os.environ, "FAKE_PIDS": str(pids)},
+            stdout=subprocess.DEVNULL, stderr=stderr,
+        )  # fmt: skip
+    started: list[int] = []
+    try:
+        for _ in range(600):  # until two runs have started (30 s)
+            started = [int(p.name) for p in pids.iterdir()]
+            if len(started) == 2 or driver.poll() is not None:
+                break
+            time.sleep(0.05)
+        assert len(started) == 2, err.read_text()
+        driver.send_signal(signal.SIGTERM)
+        assert driver.wait(timeout=30) == 128 + signal.SIGTERM, err.read_text()
+        for _ in range(100):
+            if not any(map(_alive, started)):
+                break
+            time.sleep(0.05)
+        assert not any(map(_alive, started))
+    finally:
+        driver.kill()
+        for pid in started:
+            if _alive(pid):
+                os.kill(pid, signal.SIGKILL)
+
+
+# What each command needs of a run besides the shared rule, where its runs
+# record the exit status, and whether a run with no record (made before the
+# status was kept) is finished: not for power-analysis, whose runs always
+# recorded it (D-112).
+DRIVER_RUNS = {
+    "orientational_susceptibility": (STATUS, True, {}),
+    "isothermal_compressibility": (STATUS, True, {}),
+    "power_analysis": ("seeds.json", False, {"final.restart": "restart"}),
+    "artifact_response": ("seeds.json", True, {
+        "final.restart": "restart", "final.data": "data",
+        "log.lammps": "".join(f"polyequil-artifacts: {s}\n"
+                              for s in ("capped stage", "free stage", "production")),
+    }),
+}  # fmt: skip
+
+
+@example(command="isothermal_compressibility", status=3)  # D-106: "Loop time of"
+@example(command="orientational_susceptibility", status="absent")
+@given(st.sampled_from(sorted(DRIVER_RUNS)), st.sampled_from([0, 3, None, "absent"]))
+def test_regression_D106_every_command_judges_a_run_by_the_one_rule(command, status):
+    """D-106: the finished-run check was written four times with four rules
+    (log tail; files and stage marks; exit status; "Loop time of"). Each
+    command's run, otherwise complete, is finished exactly with status 0, or
+    with no record where the command keeps runs made before it."""
+    driver = importlib.import_module(f"polyequil.{command}.driver")
+    record, legacy_kept, files = DRIVER_RUNS[command]
+    with tempfile.TemporaryDirectory() as folder:
+        run = Path(folder)
+        for name, text in files.items():
+            (run / name).write_text(text)
+        with (run / "log.lammps").open("a") as log:
+            log.write("Loop time of 1 on 1 procs\nTotal wall time: 0:00:01\n")
+        if status != "absent":
+            _run.write_json(run / record, {"exit_status": status})
+        expected = status == 0 or (status == "absent" and legacy_kept)
+        assert driver._finished(run) is expected
+
+
+# ----- the record and the command line (D-243, D-244, D-246) -----
+
+UNREADABLE = ['{"exit_sta', "", "[0]", '"0"', '{"exit_status": false}',
+              '{"exit_status": 0.0}', '{"exit_status": "0"}']  # fmt: skip
+
+
+@pytest.mark.parametrize("text", UNREADABLE)
+def test_regression_D243_a_record_that_cannot_be_read_is_not_finished(
+    tmp_path, caplog, text
+):
+    """D-243: a status.json that exists but holds no integer status was read
+    as a missing one, and the run, with a complete log, taken as finished.
+    Only a missing record is a run made before the status was kept; the
+    file is named in the log."""
+    (tmp_path / "log.lammps").write_text(CLOSED)
+    (tmp_path / STATUS).write_text(text)
+    assert not _run.finished_run(tmp_path, STATUS)
+    assert str(tmp_path / STATUS) in caplog.text
+    (tmp_path / STATUS).unlink()
+    assert _run.finished_run(tmp_path, STATUS)  # the nearby edge: missing
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file of mode 000")
+def test_regression_D243_a_record_that_cannot_be_opened_is_not_finished(tmp_path):
+    (tmp_path / "log.lammps").write_text(CLOSED)
+    _run.write_json(tmp_path / STATUS, {"exit_status": 3})
+    (tmp_path / STATUS).chmod(0)
+    try:
+        assert not _run.finished_run(tmp_path, STATUS)
+    finally:
+        (tmp_path / STATUS).chmod(0o644)
+
+
+@example(value=False)
+@example(value=0.0)
+@given(
+    st.one_of(
+        st.integers(-300, 300), st.booleans(), st.floats(allow_nan=False),
+        st.text(max_size=3), st.none(), st.lists(st.integers(), max_size=2),
+    )
+)  # fmt: skip
+def test_a_recorded_status_is_finished_exactly_when_it_is_the_integer_0(value):
+    """Generalizes D-243: a JSON false or 0.0 is not exit status 0."""
+    with tempfile.TemporaryDirectory() as folder:
+        run = Path(folder)
+        (run / "log.lammps").write_text(CLOSED)
+        _run.write_json(run / STATUS, {"exit_status": value})
+        expected = type(value) is int and value == 0
+        assert _run.finished_run(run, STATUS) is expected
+
+
+def test_regression_D244_a_symlinked_program_keeps_its_own_path(tmp_path):
+    """D-244: ./lmp, a link to ./real, became <dir>/real, another program
+    for one that reads its own path (a venv's python). The path is made
+    absolute without following the link."""
+    (tmp_path / "real").write_text("#!/bin/sh\n")
+    (tmp_path / "real").chmod(0o755)
+    (tmp_path / "lmp").symlink_to(tmp_path / "real")
+    before = Path.cwd()
+    os.chdir(tmp_path)
+    try:
+        command = _run.absolute_command("./lmp -sf opt")
+    finally:
+        os.chdir(before)
+    assert command.split() == [os.path.abspath(tmp_path / "lmp"), "-sf", "opt"]
+
+
+@example(launcher=["mpirun", "-np", "4"])
+@given(st.sampled_from([[], ["mpirun", "-np", "4"], ["env"], ["srun", "-n", "2"]]))
+def test_regression_D246_a_launched_program_is_made_absolute(launcher):
+    """D-246: in "mpirun -np 4 ./lmp" only mpirun was checked, and ./lmp
+    stayed relative to the caller's directory. Every word that names an
+    executable by a path is made absolute; the launcher and its options
+    are kept as they are."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        for name in ("lmp", "mpirun", "srun"):
+            (root / name).write_text("#!/bin/sh\n")
+            (root / name).chmod(0o755)
+        before, path = Path.cwd(), os.environ["PATH"]
+        os.environ["PATH"] = f"{root}{os.pathsep}{path}"
+        os.chdir(root)
+        try:
+            words = [*launcher, "./lmp", "-k", "on"]
+            command = _run.absolute_command(shlex.join(words))
+            program = os.path.join(os.getcwd(), "lmp")  # the caller's directory
+        finally:
+            os.chdir(before)
+            os.environ["PATH"] = path
+    assert shlex.split(command) == [*launcher, program, "-k", "on"]
+
+
+def test_regression_D246_a_bad_quote_is_a_validation_error():
+    with pytest.raises(ValidationError, match="--lammps"):
+        _run.absolute_command("lmp 'x")

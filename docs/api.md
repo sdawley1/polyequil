@@ -25,6 +25,8 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.reciprocal
 
+.. automodule:: polyequil.backends
+
 .. automodule:: polyequil.indices
 
 .. automodule:: polyequil.artifacts
@@ -75,6 +77,8 @@ package are documented in the module that defines them.
 .. automodule:: polyequil.plotting
 
 .. automodule:: polyequil.reference
+
+.. automodule:: polyequil.cli
 ```
 
 ## Logging
@@ -500,7 +504,10 @@ minutes before, and the melt commands stop cleanly and remove their
 `.lock` files. A melt killed harder leaves them, and the next melt skips
 those replicas: `status` and `submit` name them, to be deleted when no job
 runs there. The other commands lock with `flock`, which leaves nothing
-behind (their LAMMPS runs outlive the signal: DEFECTS.md D-125).
+behind, and on SIGTERM terminate their LAMMPS runs and exit with 143; the
+next invocation runs those again (D-125). Only the process a command
+started is signalled: `mpirun` and `srun` pass the signal on, and a wrapper
+script given as `--lammps` must `exec` LAMMPS (D-245).
 
 ```{eval-rst}
 .. automodule:: polyequil.study

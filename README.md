@@ -42,8 +42,23 @@ Optional extras: `plot` (matplotlib) and `atomistic` (RDKit), e.g.
 
 Three reference replicas, the set `kg_N20_k0`, come with a clone in
 `trajectories/ex/`; elsewhere, point `POLYEQUIL_REFERENCE` at a copy or call
-`reference_paths(download=True)` (`polyequil.reference`). $R_g^2$ at every
-time, averaged across replicas:
+`reference_paths(download=True)` (`polyequil.reference`). From the shell:
+
+```bash
+uv run polyequil info trajectories/ex/kg_N20_k0_rep000.h5   # frames, chains, box, units
+uv run polyequil diagnose trajectories/ex --window 4000 5000 --k-fit 1.5
+```
+
+`diagnose` treats each file as one independent replica and prints, per
+window, $R_g^2$, the end-to-end MSID, the density, $S_Q(0)$ and (with
+`--k-fit`) $S_0$, averaged across replicas with standard errors. Given the
+measured response (`--kappa-t VALUE ERROR`, `--chi VALUE ERROR`) it adds
+$X_\rho$ and $X_Q$; `--json OUT` writes the same as strict JSON. One file
+gives values without error bars, because its frames are not independent. An index
+of zero is necessary for equilibrium, not sufficient.
+`polyequil --help` lists every command; `python -m polyequil` is the same.
+
+In Python, $R_g^2$ at every time, averaged across replicas:
 
 ```python
 >>> from polyequil import ExecutionPolicy
@@ -96,8 +111,9 @@ A full script with a figure: `uv run python examples/check_equilibration.py`.
 
 ## Your own trajectories
 
-- **LAMMPS**: `polyequil.io.lammps.convert_lammps(data, dump, out, log=log)`
-  writes the package's HDF5 format.
+- **LAMMPS**: `polyequil convert DATA DUMP OUT.h5 --log LOG` (or
+  `polyequil.io.lammps.convert_lammps(data, dump, out, log=log)`) writes the
+  package's HDF5 format.
 - **All-atom** (OpenMM DCD + PDB, or LAMMPS `full`): `polyequil.io.atomistic`
   maps atoms to one bead per monomer from a repeat-unit SMILES (needs the
   `atomistic` extra):
@@ -152,8 +168,19 @@ Re-running a command picks up where it stopped. The code is in
 ```bash
 uv run pytest                              # unit, property (Hypothesis), doctest and example tests
 uv run pytest -m "slow or gpu or lammps"   # extended suite, where available
+uv run --with cupy-cuda12x pytest -m gpu   # CPU/GPU agreement, on a CUDA machine
 uv run ruff format . && uv run ruff check . && uv run mypy
 ```
+
+The same checks run through [nox](https://nox.thea.codes/) with
+`uvx nox` (no install needed), with CI's exact commands:
+`uvx nox -s lint mypy-3.13 tests-3.13` for everyday use, `uvx nox` for every
+CI job on Python 3.11–3.13 (`tests`, `lint`, `mypy`, `docs`, `prek`; about
+an hour), and `uvx nox -s extended` for the marked tests. See
+[`docs/dev/tasks.md`](docs/dev/tasks.md).
+
+The reciprocal-space observables take `backend="cupy"` to run on a GPU
+(`polyequil.backends`); a missing GPU raises, it never falls back to the CPU.
 
 The README's `>>>` examples are tests too. [CI](.github/workflows/ci.yml)
 runs lint, `mypy --strict` and the tests with coverage on Ubuntu

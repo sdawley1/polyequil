@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numba
 import numpy as np
 import pytest
 from hypothesis import HealthCheck, settings
@@ -116,6 +117,14 @@ def _skip_set_doctests(items: list[pytest.Item]) -> None:
         if isinstance(item, pytest.DoctestItem) and item.name in SET_DOCTESTS:
             item.add_marker(pytest.mark.skip(reason=SDIST_WITHOUT_SET))
 
+
+# Threads numba can start here: the CPU count, or NUMBA_NUM_THREADS (often 1
+# in cluster job scripts). Tests that thread more skip below two.
+NUMBA_THREADS: int = numba.config.NUMBA_NUM_THREADS  # type: ignore[attr-defined]
+THREAD_COUNTS: tuple[int, ...] = tuple(t for t in (1, 2, 4) if t <= NUMBA_THREADS)
+needs_two_threads = pytest.mark.skipif(
+    NUMBA_THREADS < 2, reason="numba's thread pool has one thread"
+)
 
 # ----- the C++ compiler of the orient kernel (polyequil...native) -----
 NO_CXX = "no C++ compiler: set CXX or put c++, clang++ or g++ on PATH"
@@ -304,12 +313,18 @@ def write_trajectory(
     stride: int = 10,
     velocities: bool = True,
     units: str = "lj",
+    temperature: float | None = None,
+    first_step: int = 0,
 ) -> Path:
     """Write a small synthetic trajectory and return its path."""
     rng = np.random.default_rng(seed)
     topology = linear_chains(chain_lengths)
     box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
-    attrs = {"dt": 0.01} if root_seed is None else {"dt": 0.01, "root_seed": root_seed}
+    attrs: dict[str, float] = {"dt": 0.01}
+    if root_seed is not None:
+        attrs["root_seed"] = root_seed
+    if temperature is not None:
+        attrs["temperature"] = temperature
     with TrajectoryWriter(path, topology, attrs, units=units) as writer:
         for k in range(n_frames):
             writer.append(
@@ -317,7 +332,7 @@ def write_trajectory(
                     topology,
                     box,
                     rng,
-                    step=k * stride,
+                    step=first_step + k * stride,
                     velocities=velocities,
                     units=units,
                 )
@@ -329,6 +344,15 @@ def write_trajectory(
 def synthetic(tmp_path: Path) -> Path:
     """One small synthetic trajectory."""
     return write_trajectory(tmp_path / "synthetic.h5")
+
+
+def naive_amplitudes(
+    positions: np.ndarray, weights: np.ndarray, box: Box, modes: np.ndarray
+) -> np.ndarray:
+    """Return ``sum_j w_j exp(-i k.r_j)`` (M, c) by one dense exponential (oracle)."""
+    k = 2 * np.pi * modes / box.lengths
+    amplitudes: np.ndarray = np.exp(-1j * k @ positions.T) @ weights
+    return amplitudes
 
 
 def point_configuration(positions: np.ndarray, box: Box) -> ChainConfiguration:
@@ -1131,6 +1155,24 @@ def signal_at_lammps_call(patch: pytest.MonkeyPatch, number: int) -> list[str]:
 # Short times of polyequil-power-analysis for the stand-in below (WP7).
 POWER_SHORT = ["--run-time", "2", "--dump-every", "0.5", "--thermo-every", "0.1"]
 
+# The frame writer of the stand-ins for LAMMPS that dump a run (the
+# power-analysis and artifact commands; DEFECTS.md D-106): one frame of a
+# velocity-free dump of a data file's beads, as LAMMPS writes it after
+# read_restart. Plain Python, without braces, to go into a .format template.
+FAKE_DUMP_FRAME = r"""
+def dump_frame(data, step, positions, images):
+    box = "".join("%r %r\n" % (float(a), float(b))
+                  for a, b in zip(data.box.lo, data.box.hi))
+    atoms = "".join(
+        "%d %d 1 " % (i + 1, data.topology.chain_id[i] + 1)
+        + " ".join(repr(float(c)) for c in positions[i]) + " "
+        + " ".join(str(int(c)) for c in images[i]) + "\n"
+        for i in range(len(positions)))
+    return ("ITEM: TIMESTEP\n%d\nITEM: NUMBER OF ATOMS\n%d\n" % (step, len(positions))
+            + "ITEM: BOX BOUNDS pp pp pp\n" + box
+            + "ITEM: ATOMS id mol type x y z ix iy iz\n" + atoms)
+"""
+
 # Stands in for LAMMPS under power_analysis.in: records its variables (and
 # its working directory in $FAKE_CALLS), fails where $FAKE_FAIL names a part
 # of its directory, and otherwise logs the parent's step ($FAKE_PARENT_STEP,
@@ -1144,11 +1186,14 @@ POWER_SHORT = ["--run-time", "2", "--dump-every", "0.5", "--thermo-every", "0.1"
 # of the directory its E_angle is 0 instead (another k_theta). Where
 # $FAKE_NO_TEMP does, the log has no Temp column; where $FAKE_TRUNCATE does,
 # the dump ends inside its last frame.
-POWER_FAKE_LAMMPS = """#!{python}
+POWER_FAKE_LAMMPS = (
+    """#!{python}
 import os, sys
 from pathlib import Path
 from polyequil.io.lammps import read_data, read_log
-def here(name):
+"""
+    + FAKE_DUMP_FRAME
+    + """def here(name):
     return bool(os.environ.get(name)) and os.environ[name] in str(Path.cwd())
 args = sys.argv[1:]
 if "-h" in args:
@@ -1188,23 +1233,16 @@ for step in range(0, nsteps + 1, int(v["thermoevery"])):
                + " ".join(repr(float(values[k])) for k in row))
 log += ["Loop time of 1 on 1 procs", "Total wall time: 0:00:00", ""]
 Path("log.lammps").write_text("\\n".join(log))
-lo, hi = data.box.lo, data.box.hi
-head = "ITEM: BOX BOUNDS pp pp pp\\n" + "".join(
-    f"{{float(a)!r}} {{float(b)!r}}\\n" for a, b in zip(lo, hi))
-rows = "".join(
-    f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
-    + " ".join(repr(float(c)) for c in data.positions[i]) + " "
-    + " ".join(str(int(c)) for c in data.images[i]) + "\\n" for i in range(n))
 with open("traj.lammpstrj", "w") as dump:
     for step in range(0, nsteps + 1, every):
-        dump.write(f"ITEM: TIMESTEP\\n{{step}}\\nITEM: NUMBER OF ATOMS\\n{{n}}\\n"
-                   + head + "ITEM: ATOMS id mol type x y z ix iy iz\\n" + rows)
+        dump.write(dump_frame(data, step, data.positions, data.images))
     if here("FAKE_TRUNCATE"):
         dump.write("ITEM: TIMESTEP\\n")
 Path("final.data").write_text("data")
 Path("final.restart").write_text("restart")
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
+)
 
 # The last thermo line of every parent production (its log.production.lammps):
 # the state of final.restart, which the continuation's step 0 must repeat.
@@ -1357,12 +1395,18 @@ def make_set(module: str, runs: Path, *arguments: str) -> Path:
     """Run a model's command (polyequil.melts.models.<module>) on SMALL_MELT
     with the arguments given, in LAMMPS; return its one run set under `runs`.
 
-    Skips the test if there is no ``lmp`` on PATH.
+    polyequil-kg takes no switch-on, so it gets SMALL_MELT without
+    --switch-time (DEFECTS.md D-105). Skips the test if there is no ``lmp``
+    on PATH.
     """
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
+    small = list(SMALL_MELT)
+    if module == "kg":
+        at = small.index("--switch-time")
+        del small[at : at + 2]
     command = [sys.executable, "-m", f"polyequil.melts.models.{module}"]
-    command += ["--runs", str(runs), *SMALL_MELT, *arguments]
+    command += ["--runs", str(runs), *small, *arguments]
     subprocess.run(command, check=True, capture_output=True)
     (set_dir,) = runs.iterdir()
     return set_dir
