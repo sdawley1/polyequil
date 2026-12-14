@@ -101,7 +101,8 @@ from polyequil.execution import ExecutionPolicy
 from polyequil.indices import (
     Detection,
     Estimate,
-    centred_orientational_fluctuation,
+    _centred_contributions,
+    _centred_error_factor,
     detection_threshold,
     onset_amplitude,
     paired_estimate,
@@ -1242,13 +1243,15 @@ def _branch_samples(
         segment_bonds=options["segment_bonds"],
     )
     n_segments = ensemble.topology.pairs_at_separation(options["segment_bonds"])[0]
-    centred = centred_orientational_fluctuation(order, n_segments=n_segments.size)
+    # the contributions alone: the paired score corrects its own error, and
+    # M = 2 must reach _score_diagnostic to be reported as not scored
+    centred = _centred_contributions(order, n_segments.size)
     rows = np.cumsum([0, *(b - a for a, b in frames)])
     q = _per_window(_samples(order), rows)
     axis = options["axis"]
     samples = {
         "s0": _samples(s0)[..., 0],
-        "centred_s_q0": _per_window(_samples(centred), rows),
+        "centred_s_q0": _per_window(centred, rows),
         "axial_order": q[..., axis, axis],
         "msid_short": _samples(chain)[..., 0],
         "msid_long": _samples(chain)[..., 1],
@@ -1423,7 +1426,7 @@ def _score_diagnostic(
         }
     estimates = _paired_estimates(levels, base, control)
     if key == "centred_s_q0":
-        factor = math.sqrt((parents - 1) / (parents - 2))
+        factor = _centred_error_factor(parents)
         estimates = [Estimate(e.value, factor * e.error) for e in estimates]
     flat = _no_spread(estimates, amplitudes)
     if flat is not None:
