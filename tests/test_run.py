@@ -680,7 +680,7 @@ def _signal_once_started(
 
 
 def _stop_a_wrapped_run(
-    folder: Path, signum: int, delay: float, mode: str, **stop: float
+    folder: Path, signum: int, delay: float, mode: str, grace: float = _run.STOP_GRACE
 ) -> tuple[object, int | None, int]:
     """Start the wrapper through run_lammps in a worker, send ``signum`` to
     this process ``delay`` s after the grandchild started; return the exit
@@ -689,7 +689,7 @@ def _stop_a_wrapped_run(
     wrapper = [*script(folder / "wrap", WRAPPER), mode]
     done: list[Future[int | None]] = []
     with _harmless_stop_signals(), ThreadPoolExecutor(max_workers=1) as pool:
-        with pytest.raises(SystemExit) as stopped, _run.stop_on_sigterm(**stop):
+        with pytest.raises(SystemExit) as stopped, _run.stop_on_sigterm(grace):
             _signal_once_started(pool, run, wrapper, signum, delay, done)
         status = done[0].result(timeout=30)
     return stopped.value.code, status, int((run / "grandchild").read_text())
@@ -805,6 +805,72 @@ def test_every_stop_signal_exits_while_a_join_holds_the_shutdown_lock(signum):
     """Generalizes D-349 to every stop signal: the handler starts no thread."""
     with tempfile.TemporaryDirectory() as folder:
         status = _signal_holding_the_shutdown_lock(Path(folder), signum)
+    assert status == 128 + signum
+
+
+# D-362: a stop signal handled while the main thread writes to stderr. The
+# handler's own message re-entered the stream's BufferedWriter, whose
+# RuntimeError replaced the stop. The raw stream below raises the signal
+# from inside such a write; the script must exit 128 + signal, for the
+# commands' handler and for the melt driver's.
+STDERR_SIGNAL = """import io, signal, sys
+from polyequil import _run
+from polyequil.melts import driver
+signum, which = int(sys.argv[1]), sys.argv[2]
+_run.configure_logging(0)  # as every command does: warnings to stderr
+session = driver._Session(None)
+handler = session.on_signal if which == "melt" else _run._on_stop
+class Raw(io.RawIOBase):
+    armed = True
+    def writable(self):
+        return True
+    def write(self, data):
+        if Raw.armed:
+            Raw.armed = False
+            signal.raise_signal(signum)  # handled here, inside the write
+        return len(data)
+with _run.stop_on_sigterm(handler=handler):
+    sys.stderr = io.TextIOWrapper(io.BufferedWriter(Raw()), write_through=True)
+    sys.stderr.write("the main thread writes to stderr\\n")
+    sys.stderr.flush()
+    sys.stderr = sys.__stderr__
+sys.exit(128 + signum if session.signals else 3)
+"""
+
+
+def _signal_inside_a_write(folder: Path, signum: int, which: str) -> int | None:
+    """Run STDERR_SIGNAL; return its exit status, None if it hung."""
+    path = folder / "stderr_signal.py"
+    path.write_text(STDERR_SIGNAL)
+    child = subprocess.Popen(
+        [sys.executable, str(path), str(int(signum)), which], cwd=REPO,
+        stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    try:
+        return child.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        child.kill()
+        child.wait()
+
+
+@pytest.mark.parametrize("which", ["commands", "melt"])
+def test_regression_D362_a_stop_inside_a_write_to_stderr_still_exits(tmp_path, which):
+    """D-362: the handler's message to stderr raised RuntimeError (reentrant
+    call) when the signal came inside the main thread's own write, and the
+    command exited 1 with a traceback instead of 143."""
+    status = _signal_inside_a_write(tmp_path, signal.SIGTERM, which)
+    assert status == 128 + signal.SIGTERM
+
+
+@settings(max_examples=4, deadline=None)
+@given(st.sampled_from(STOP_SIGNALS), st.sampled_from(["commands", "melt"]))
+@example(signum=signal.SIGTERM, which="melt")  # the D-362 repro
+def test_every_stop_signal_inside_a_write_to_stderr_exits(signum, which):
+    """Generalizes D-362 to every stop signal and both handlers."""
+    with tempfile.TemporaryDirectory() as folder:
+        status = _signal_inside_a_write(Path(folder), signum, which)
     assert status == 128 + signum
 
 

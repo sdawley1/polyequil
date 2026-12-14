@@ -5,21 +5,22 @@ files the real stages would, so the driver is tested without LAMMPS; the model
 is a stand-in defined here.
 """
 
+import contextlib
 import hashlib
 import json
+import os
 import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import example, given
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from polyequil.ensemble import TrajectoryEnsemble
@@ -29,7 +30,12 @@ from polyequil.melts import driver
 from polyequil.melts.model import Model
 from polyequil.melts.volume import box_edges
 from polyequil.observables.structure import structure_factor
-from tests.conftest import FAKE_MELT_LAMMPS, fake_lammps, signal_at_lammps_call
+from tests.conftest import (
+    FAKE_MELT_LAMMPS,
+    fake_lammps,
+    process_alive,
+    signal_at_lammps_call,
+)
 
 SET = "toy_N20_k0.0_fjc_isothermal_T0.5_P0"
 ISOTHERMAL = ("--history", "isothermal", "--temperature", "0.5", "--hold-time", "10")
@@ -653,22 +659,38 @@ def test_a_model_variable_may_not_shadow_the_drivers(tmp_path, toy, lmp):
     assert not list(tmp_path.rglob(".lock"))
 
 
+# The toy model's command, run as a process. The stop signals are given their
+# default action if they were ignored (a test run from a background shell),
+# and {setup} may change the driver before main runs.
+TOY_COMMAND = """\
+import functools, signal
+from pathlib import Path
+from polyequil.melts import driver
+from polyequil.melts.model import Model
+for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
+    if signal.getsignal(number) is signal.SIG_IGN:
+        signal.signal(number, signal.SIG_DFL)
+{setup}
+driver.main(Model("toy", Path({folder!r}), (), "none",
+                  lambda kappa: None, lambda tables, kappa: ({{}}, {{}})))
+"""
+
+
+def toy_command(folder, model, lammps, setup=""):
+    """The command line of the toy model's command on two tiny replicas."""
+    script = folder / "toy_command.py"
+    script.write_text(TOY_COMMAND.format(setup=setup, folder=str(model.directory)))
+    command = [sys.executable, str(script), "--runs", str(folder / "runs")]
+    command += ["--n-chains", "40", "--n-beads", "20", "--lammps", str(lammps)]
+    command += ["--kappa", "0", "--replicas", "2", "--jobs", "1", *ISOTHERMAL]
+    return [*command, "--switch-time", "5"]
+
+
 def test_sigterm_stops_lammps(tmp_path, toy):
     """SIGTERM ends the running stand-in for LAMMPS and frees the lock."""
     model, _ = toy
     fake = fake_lammps(tmp_path / "slow_lmp", "touch started\nexec sleep 60\n")
-    script = tmp_path / "toy_command.py"
-    script.write_text(textwrap.dedent(f"""\
-        from pathlib import Path
-        from polyequil.melts import driver
-        from polyequil.melts.model import Model
-        driver.main(Model("toy", Path({str(model.directory)!r}), (), "none",
-                          lambda kappa: None, lambda tables, kappa: ({{}}, {{}})))
-        """))  # fmt: skip
-    command = [sys.executable, str(script), "--runs", str(tmp_path / "runs")]
-    command += ["--n-chains", "40", "--n-beads", "20", "--lammps", str(fake)]
-    command += ["--kappa", "0", "--replicas", "2", "--jobs", "1", *ISOTHERMAL]
-    command += ["--switch-time", "5"]
+    command = toy_command(tmp_path, model, fake)
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     started = tmp_path / "runs" / SET / "rep000/started"
     for _ in range(300):
@@ -681,6 +703,170 @@ def test_sigterm_stops_lammps(tmp_path, toy):
     assert not list(tmp_path.rglob(".lock"))
     assert not (tmp_path / "runs" / SET / "rep001/started").exists()
     assert b"NO MEAN VOLUME" not in err  # stopped, not failed
+
+
+# ----- D-346: the stop reaches a run's whole process group -----
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
+# A LAMMPS wrapper that does not exec: it starts the "LAMMPS" (a sleeping
+# grandchild of the command), ignores the stop signals itself if
+# $FAKE_LMP_MODE is "ignore", writes its pid and the grandchild's, and waits.
+WRAPPER = f"""#!{sys.executable}
+import os, signal, subprocess, sys, time
+if "-h" in sys.argv:
+    sys.exit(0)
+grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+if os.environ.get("FAKE_LMP_MODE") == "ignore":
+    for number in {tuple(int(s) for s in STOP_SIGNALS)!r}:
+        signal.signal(number, signal.SIG_IGN)
+open("pids.tmp", "w").write(f"{{os.getpid()}} {{grandchild.pid}}")
+os.replace("pids.tmp", "pids")
+grandchild.wait()
+time.sleep(60)
+"""
+# A grace period short enough for a test, for the wrapper that ignores.
+SHORT_GRACE = (
+    "driver.stop_on_sigterm = functools.partial(driver.stop_on_sigterm, grace=0.5)"
+)
+
+
+def _end(process, pids):
+    """Kill the command, its process group and the given processes."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait(timeout=10)
+    for pid in pids:
+        if process_alive(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+def _stop_a_wrapped_melt(folder, model, signum, mode):
+    """Run the toy command with WRAPPER as LAMMPS, send it ``signum`` once the
+    grandchild runs; return its exit code and the pids of the wrapper and the
+    grandchild still alive 5 s after the command ended (None: the command
+    did not end within 40 s)."""
+    wrapper = folder / "wrap_lmp"
+    wrapper.write_text(WRAPPER)
+    wrapper.chmod(0o755)
+    setup = SHORT_GRACE if mode == "ignore" else ""
+    command = toy_command(folder, model, wrapper, setup)
+    err = folder / "stderr.txt"
+    with err.open("w") as stderr:  # not a pipe: a LAMMPS left behind holds it
+        process = subprocess.Popen(
+            command, env={**os.environ, "FAKE_LMP_MODE": mode},
+            stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True,
+        )  # fmt: skip
+    pids: list[int] = []
+    try:
+        for _ in range(600):  # until the grandchild has started (30 s)
+            found = list((folder / "runs").rglob("pids"))
+            if found or process.poll() is not None:
+                break
+            time.sleep(0.05)
+        assert found, err.read_text()
+        pids = [int(p) for p in found[0].read_text().split()]
+        process.send_signal(signum)
+        try:
+            code = process.wait(timeout=40)
+        except subprocess.TimeoutExpired:
+            return None, pids
+        for _ in range(100):  # an orphan's zombie waits for its new parent
+            if not any(map(process_alive, pids)):
+                break
+            time.sleep(0.05)
+        return code, [pid for pid in pids if process_alive(pid)]
+    finally:
+        _end(process, pids)
+
+
+def test_regression_D346_a_wrappers_lammps_stops_with_the_melt_command(tmp_path, toy):
+    """D-346: SIGTERM reached only the process the melt driver started, so the
+    LAMMPS of a wrapper that does not exec kept running. The run's whole
+    process group is stopped now, and it is gone when the command exits."""
+    code, alive = _stop_a_wrapped_melt(tmp_path, toy[0], signal.SIGTERM, "plain")
+    assert not alive, "the wrapper's LAMMPS outlived the stop"
+    assert code == 128 + signal.SIGTERM
+    assert not list(tmp_path.rglob(".lock"))
+
+
+# The toy model's folder is only read, so the examples may share it.
+ONE_MODEL = settings(
+    max_examples=3,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+
+
+@ONE_MODEL
+@given(st.sampled_from(STOP_SIGNALS), st.sampled_from(["plain", "ignore"]))
+@example(signum=signal.SIGTERM, mode="plain")  # the D-346 repro
+@example(signum=signal.SIGINT, mode="ignore")  # escalation to SIGKILL
+def test_every_stop_signal_ends_the_melt_commands_runs(toy, signum, mode):
+    """Generalizes D-346 over the stop signals: the signal reaches every
+    process of the run, a run that ignores it is killed after the grace
+    period, the lock files are removed, and the command exits 128 + signal."""
+    with tempfile.TemporaryDirectory() as folder:
+        start = time.monotonic()
+        code, alive = _stop_a_wrapped_melt(Path(folder), toy[0], signum, mode)
+        assert not alive
+        assert code == 128 + signum
+        assert not list(Path(folder).rglob(".lock"))
+        assert time.monotonic() - start < 40
+
+
+# D-346 (review of #74, S3): main's finally removes the lock files with the
+# handlers installed; the handler took the session's lock unlock holds, so a
+# stop signal there deadlocked the command on itself. The script signals the
+# command inside unlock, with the lock held.
+SIGNAL_IN_UNLOCK = """\
+unlocked = driver._Session.unlock
+def unlock(self, replica=None):
+    if replica is None:  # the last one, in main's finally
+        with self.guard:
+            signal.raise_signal({signum})
+    unlocked(self, replica)
+driver._Session.unlock = unlock
+"""
+
+
+def _signal_in_unlock(folder, model, signum):
+    """Run the toy command with a LAMMPS that fails and SIGNAL_IN_UNLOCK;
+    return its exit status, None if it hung for 30 s."""
+    fake = fake_lammps(folder / "failing_lmp", "exit 1\n")
+    setup = SIGNAL_IN_UNLOCK.format(signum=int(signum))
+    process = subprocess.Popen(
+        toy_command(folder, model, fake, setup), stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True,
+    )  # fmt: skip
+    try:
+        return process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        _end(process, [])
+
+
+def test_regression_D346_a_stop_while_the_locks_are_removed_does_not_hang(
+    tmp_path, toy
+):
+    """D-346: SIGTERM while main's finally removed the lock files hung the
+    command for good: the handler waited for the lock unlock held."""
+    status = _signal_in_unlock(tmp_path, toy[0], signal.SIGTERM)
+    assert status is not None, "the stop hung on the session's lock"
+    assert status == 128 + signal.SIGTERM
+    assert not list(tmp_path.rglob(".lock"))
+
+
+@ONE_MODEL
+@given(st.sampled_from(STOP_SIGNALS))
+@example(signum=signal.SIGTERM)  # the D-346 repro
+def test_every_stop_signal_in_unlock_exits(toy, signum):
+    """Generalizes the deadlock to every stop signal: the handler takes no
+    lock the main thread may hold."""
+    with tempfile.TemporaryDirectory() as folder:
+        status = _signal_in_unlock(Path(folder), toy[0], signum)
+        assert status == 128 + signum
+        assert not list(Path(folder).rglob(".lock"))
 
 
 def test_tables_and_the_models_variables_reach_every_run(
