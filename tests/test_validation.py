@@ -245,7 +245,7 @@ def test_no_complex_numpy_scalar_passes_a_real_number_check(value):
 
 def test_regression_D366_an_int_beyond_the_float_range_is_not_finite():
     """D-366: 10**400 raised a bare OverflowError or TypeError, not ValidationError."""
-    for call in _scalar_entry_points(10**400)[1:]:
+    for call in _scalar_entry_points(10**400):
         with pytest.raises(ValidationError, match="finite"):
             call()
 
@@ -253,6 +253,6 @@ def test_regression_D366_an_int_beyond_the_float_range_is_not_finite():
 @given(st.integers(2**1024, 2**1100))
 @example(10**400)
 def test_every_int_beyond_the_float_range_is_refused_as_not_finite(value):
-    for call in _scalar_entry_points(value)[1:]:
+    for call in _scalar_entry_points(value):
         with pytest.raises(ValidationError, match="finite"):
             call()

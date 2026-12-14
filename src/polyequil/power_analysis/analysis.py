@@ -112,7 +112,6 @@ from typing import Any, NoReturn
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-# ----- local -----
 from polyequil._run import (
     add_verbose_argument,
     check_finite,
@@ -122,6 +121,9 @@ from polyequil._run import (
     read_json,
     write_json,
 )
+
+# ----- local -----
+from polyequil._validation import is_int, is_real, positive_real
 from polyequil.artifact_response.analysis import DETECTION_SCHEMA
 from polyequil.artifact_response.driver import (
     FAST_EVERY,
@@ -341,12 +343,12 @@ def production_grid(
     >>> grid.size, float(grid[100]), float(grid[101]), float(grid[-1])
     (391, 100.0, 110.0, 3000.0)
     """
-    end = _positive(production, "production")
+    end = positive_real(production, "production")
     fast, slow = (
-        _positive(fast_every, "fast_every"),
-        _positive(slow_every, "slow_every"),
+        positive_real(fast_every, "fast_every"),
+        positive_real(slow_every, "slow_every"),
     )
-    until = 0.0 if fast_until == 0 else _positive(fast_until, "fast_until")
+    until = 0.0 if fast_until == 0 else positive_real(fast_until, "fast_until")
     counts = (math.floor(min(until, end) / fast + 1e-9), math.floor(end / slow + 1e-9))
     if sum(counts) > 10**7:
         raise ValidationError(f"the production grid would hold {sum(counts)} frames")
@@ -439,10 +441,10 @@ def diagnostic_power(
     >>> entry["model"]["status"], entry["model"]["sigma_d"]
     ('bracket', None)
     """
-    step = _positive(spacing, "spacing")
+    step = positive_real(spacing, "spacing")
     table = _check_table(windows, replicas, z, power)
     frames = _window_frames(production_grid() if grid is None else grid, table[0])
-    delta = None if effect is None else _positive(effect, "effect")
+    delta = None if effect is None else positive_real(effect, "effect")
     x = np.asarray(samples, dtype=np.float64)
     if x.ndim != 2 or x.shape[1] < 2:
         raise ValidationError(
@@ -514,7 +516,7 @@ def check_options(
     """
     table = _check_table(windows, replicas, z, power)
     if temperature is not None:
-        _positive(temperature, "temperature")
+        positive_real(temperature, "temperature")
     if separations is not None and (
         len(separations) == 0 or not all(_is_count(n, 1) for n in separations)
     ):
@@ -522,8 +524,8 @@ def check_options(
             f"separations must be ints of at least 1, got {separations!r}"
         )
     if k_fit is not None:
-        _positive(k_fit, "k_fit")
-    if isinstance(axis, bool) or axis not in (0, 1, 2):
+        positive_real(k_fit, "k_fit")
+    if not is_int(axis) or axis not in (0, 1, 2):
         raise ValidationError(f"axis must be 0, 1 or 2, got {axis!r}")
     if not _is_count(segment_bonds, 1):
         raise ValidationError(
@@ -531,7 +533,7 @@ def check_options(
         )
     named = dict(effects or {})
     for name, value in named.items():
-        _positive(value, f"effect {name!r}")
+        positive_real(value, f"effect {name!r}")
     window = _parent_options(parents_from, parent_window)
     return {
         "temperature": None if temperature is None else float(temperature),
@@ -848,18 +850,9 @@ def _effect(text: str) -> tuple[str, float]:
     return name, delta
 
 
-def _positive(value: object, name: str) -> float:
-    """Return ``value`` as a float; raise unless a positive, finite number."""
-    number = isinstance(value, int | float | np.number) and not isinstance(value, bool)
-    if not number or not (math.isfinite(float(value)) and float(value) > 0.0):  # type: ignore[arg-type]
-        raise ValidationError(f"{name} must be positive and finite, got {value!r}")
-    return float(value)  # type: ignore[arg-type]
-
-
 def _is_count(value: object, least: int) -> bool:
     """Return whether ``value`` is an int (not a bool) of at least ``least``."""
-    integer = isinstance(value, int | np.integer) and not isinstance(value, bool)
-    return integer and int(value) >= least  # type: ignore[call-overload]
+    return is_int(value) and int(value) >= least
 
 
 def _parent_options(
@@ -907,7 +900,7 @@ def _check_table(
     counts = tuple(replicas)
     if not counts or not all(_is_count(m, 2) for m in counts):
         raise ValidationError(f"replicas must be ints of at least 2, got {replicas!r}")
-    _positive(z, "z")
+    positive_real(z, "z")
     alpha = math.erfc(float(z) / math.sqrt(2.0))
     if not (isinstance(power, int | float) and alpha < power < 1.0):
         raise ValidationError(
@@ -1176,7 +1169,7 @@ def _manifest_directory(root: Path, temperature: float | None) -> Path:
         )
     match = [
         path for path, t in labels.items()
-        if isinstance(t, int | float) and not isinstance(t, bool)
+        if is_real(t, numpy=False)
         and abs(t - temperature) <= 1e-9 * max(1.0, abs(temperature))
     ]  # fmt: skip
     if len(match) != 1:
@@ -1215,7 +1208,7 @@ def _read_manifest(out: Path) -> tuple[dict[str, Any], str]:
         ("manifest", manifest, "timestep"),
     ):  # fmt: skip
         value = record.get(key) if isinstance(record, dict) else None
-        _positive(value, f"{path}: {where} {key}")
+        positive_real(value, f"{path}: {where} {key}")
     if not _is_count(frames.get("count"), 2) or not isinstance(
         frames.get("first"), int | float
     ):
@@ -1493,7 +1486,7 @@ def _read_detection(path: Path) -> dict[str, Any]:
             raise ValidationError(f"{where}: options has no int {key!r} >= {least}")
     k_fit = options.get("k_fit")
     if k_fit is not None:
-        _positive(k_fit, f"{where}: options k_fit")
+        positive_real(k_fit, f"{where}: options k_fit")
     operators = record["operators"]
     if not isinstance(operators, dict) or not all(
         isinstance(o, dict) and isinstance(o.get("diagnostics"), dict)
@@ -1532,10 +1525,7 @@ def _check_detection(
     if options["k_fit"] is not None:
         pairs["k_fit"] = (found.get("k_fit"), options["k_fit"])
     for key, (theirs, ours) in pairs.items():
-        numbers = all(
-            isinstance(v, int | float) and not isinstance(v, bool)
-            for v in (theirs, ours)
-        )
+        numbers = all(is_real(v, numpy=False) for v in (theirs, ours))
         same = (
             abs(float(theirs) - float(ours)) <= TIME_MATCH * max(1.0, abs(float(ours)))
             if numbers
@@ -1611,7 +1601,7 @@ def _control_errors(record: Mapping[str, Any], key: str) -> list[float] | None:
                 f"{where} has {count} control errors for {len(record['windows'])} "
                 f"windows (its difference's error must hold one per window)"
             )
-        return [_positive(e, f"{where} control error") for e in errors]
+        return [positive_real(e, f"{where} control error") for e in errors]
     return None
 
 

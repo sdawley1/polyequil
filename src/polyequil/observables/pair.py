@@ -22,13 +22,14 @@ Andrea Aude
 import numpy as np
 from numpy.typing import NDArray
 
+from polyequil._validation import check_bin_count, check_threads, is_real
+
 # ----- local -----
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import PAIR_CORRELATION_NORMALIZATION, UNIT_SYSTEMS
 from polyequil.errors import ValidationError
 from polyequil.observables._pair_kernels import pair_histogram
-from polyequil.observables._validation import check_bin_count, check_threads
 from polyequil.results import ObservableResult, SeparableAxes
 
 # ============================================================
@@ -160,9 +161,7 @@ def pair_correlation(
 def _checked_edges(r_max: float, n_bins: int, box: Box) -> NDArray[np.float64]:
     """Return the bin edges after checking ``r_max`` and ``n_bins`` against ``box``."""
     check_bin_count(n_bins)
-    if isinstance(r_max, (bool, np.bool_)) or not isinstance(
-        r_max, (int, float, np.integer, np.floating)
-    ):
+    if not is_real(r_max):
         raise ValidationError(f"r_max must be a number, got {r_max!r}")
     if not (np.isfinite(r_max) and r_max > 0.0):
         raise ValidationError(f"r_max must be positive and finite, got {r_max}")

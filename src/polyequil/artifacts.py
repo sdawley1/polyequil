@@ -68,6 +68,7 @@ from numpy.typing import NDArray
 from scipy.optimize import brentq
 
 # ----- local -----
+from polyequil._validation import is_real
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.errors import ValidationError
@@ -325,8 +326,7 @@ def _check_amplitude(amplitude: float) -> None:
     The same rule as ``melts.cell.affine`` applies to a stretch, with this
     parameter's name in the message.
     """
-    real = isinstance(amplitude, int | float | np.integer | np.floating)
-    if not real or isinstance(amplitude, bool | np.bool_):
+    if not is_real(amplitude):
         raise ValidationError(f"amplitude must be a real number, got {amplitude!r}")
     if not abs(amplitude) <= MAX_STRETCH:  # also refuses NaN
         raise ValidationError(

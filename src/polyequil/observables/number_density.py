@@ -17,11 +17,12 @@ Andrea Aude
 # ----- third party -----
 import numpy as np
 
+from polyequil._validation import check_bin_count, check_threads, is_int
+
 # ----- local -----
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import DENSITY, UNIT_SYSTEMS
 from polyequil.errors import ValidationError
-from polyequil.observables._validation import check_bin_count, check_threads
 from polyequil.results import ObservableResult, SeparableAxes
 
 # ============================================================
@@ -98,11 +99,7 @@ def density(
         )
     if axis is None:
         raise ValidationError(f"n_bins = {n_bins!r} was given without an axis")
-    if (
-        isinstance(axis, (bool, np.bool_))
-        or not isinstance(axis, (int, np.integer))
-        or axis not in (0, 1, 2)
-    ):
+    if not is_int(axis) or axis not in (0, 1, 2):
         raise ValidationError(f"axis must be None, 0, 1 or 2, got {axis!r}")
     if n_bins is None:
         raise ValidationError("a profile along an axis needs n_bins")

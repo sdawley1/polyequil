@@ -34,8 +34,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-# ----- local -----
 from polyequil._arrays import frozen_array
+
+# ----- local -----
+from polyequil._validation import is_int, positive_real
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     SMALL_K_FORM,
@@ -589,11 +591,7 @@ def _fit_mask(
 ) -> NDArray[np.bool_]:
     """Return the shells with 0 < k <= k_fit; validate k_fit and the count."""
     # D-200: NumPy scalars (from an array of k_fit) are real numbers too.
-    valid = isinstance(k_fit, (int, float, np.integer, np.floating)) and not (
-        isinstance(k_fit, (bool, np.bool_))
-    )
-    if not valid or not np.isfinite(k_fit) or k_fit <= 0:
-        raise ValidationError(f"k_fit must be positive and finite, got {k_fit!r}")
+    positive_real(k_fit, "k_fit")
     inside: NDArray[np.bool_] = (k > 0.0) & (k <= k_fit * (1.0 + K_FIT_RELATIVE_SLACK))
     if require_two and inside.sum() < 2:
         raise ValidationError(
@@ -704,7 +702,7 @@ def _check_sensitivity_scalars(
 ) -> None:
     """Refuse a bad reference, replica count, or critical value."""
     _check_reference(reference, count)
-    if isinstance(replica_count, bool) or not isinstance(replica_count, int):
+    if not is_int(replica_count, numpy=False):
         raise ValidationError(f"replica_count must be an int, got {replica_count!r}")
     if replica_count < 2:
         raise ValidationError(f"replica_count must be at least 2, got {replica_count}")
@@ -716,7 +714,7 @@ def _check_sensitivity_scalars(
 
 def _check_reference(reference: int, count: int) -> None:
     """Refuse a reference that is not an int in [0, count)."""
-    if isinstance(reference, bool) or not isinstance(reference, int | np.integer):
+    if not is_int(reference):
         raise ValidationError(f"reference must be an int, got {reference!r}")
     if not 0 <= reference < count:
         raise ValidationError(f"reference {reference} is not in [0, {count})")

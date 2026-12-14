@@ -39,8 +39,10 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.stats import t as student_t
 
-# ----- local -----
 from polyequil._arrays import frozen_array
+
+# ----- local -----
+from polyequil._validation import check_int, is_int, real_array
 from polyequil.conventions import (
     DETECTION_Z,
     S_Q_CENTRED,
@@ -111,9 +113,9 @@ class Estimate:
     error: FloatArray
 
     def __post_init__(self) -> None:
-        # D-068: through _numeric, so True is not 1.0 and "x" is not a bare error.
-        value = np.array(_numeric(self.value, "value"))
-        error = np.array(_numeric(self.error, "error"))
+        # D-068: through real_array, so True is not 1.0 and "x" is not a bare error.
+        value = np.array(real_array(self.value, "value"))
+        error = np.array(real_array(self.error, "error"))
         try:
             np.broadcast_shapes(value.shape, error.shape)
         except ValueError as exc:
@@ -476,13 +478,13 @@ def normalized_msid(
     """
     length = _positive(contour_per_bond, "contour_per_bond")
     kuhn = _positive(kuhn_length, "kuhn_length")
-    n = _numeric(separations, "separations")
+    n = real_array(separations, "separations")
     if n.ndim != 1 or n.size == 0 or not np.all(np.isfinite(n)) or np.any(n <= 0):
         raise ValidationError(
             f"separations must be a non-empty 1-D array of positive, finite n "
             f"(duplicates allowed), got shape {n.shape}"
         )
-    values = _numeric(r2, "r2")
+    values = real_array(r2, "r2")
     if values.ndim == 0 or values.shape[-1] != n.size:
         raise ValidationError(
             f"r2 has shape {values.shape}; its last axis must hold {n.size} values"
@@ -521,7 +523,7 @@ def wlc_normalized_msid(x: ArrayLike) -> FloatArray:
     >>> [round(float(y), 4) for y in wlc_normalized_msid(np.array([0.1, 1.0, 10.0]))]
     [0.0937, 0.5677, 0.95]
     """
-    contour = _numeric(x, "x")
+    contour = real_array(x, "x")
     if np.any(np.isnan(contour)) or np.any(contour < 0.0):
         raise ValidationError(f"x must be non-negative and not NaN, got {x!r}")
     y = np.empty_like(contour)
@@ -682,8 +684,8 @@ def paired_estimate(samples: ArrayLike, control: ArrayLike) -> Estimate:
     >>> d.value.tolist(), round(float(d.error[0]) ** 2, 12)
     ([2.0], 0.333333333333)
     """
-    first = _numeric(samples, "samples")
-    second = _numeric(control, "control")
+    first = real_array(samples, "samples")
+    second = real_array(control, "control")
     if first.ndim < 2:
         raise ValidationError(
             f"samples must be at least 2-D (time, parent, ...), got shape {first.shape}"
@@ -800,8 +802,8 @@ def detection_threshold(
             f"{len(estimates)} diagnostics for {levels.size} amplitudes"
         )
     counts = (
-        _replica_count(replicas, "replicas"),
-        _replica_count(reference_replicas, "reference_replicas"),
+        check_int(replicas, "replicas", least=2),
+        check_int(reference_replicas, "reference_replicas", least=2),
     )
     alpha = math.erfc(_positive(z, "z") / math.sqrt(2.0))
     if alpha == 0.0:
@@ -864,7 +866,7 @@ def onset_amplitude(amplitudes: ArrayLike, detected: ArrayLike) -> FloatArray:
     ... ).tolist()
     [0.2, inf, nan]
     """
-    levels = _numeric(amplitudes, "amplitudes")
+    levels = real_array(amplitudes, "amplitudes")
     if levels.ndim != 1:
         raise ValidationError(f"amplitudes must be 1-D, got shape {levels.shape}")
     if not np.all(np.isfinite(levels)):
@@ -900,29 +902,13 @@ def onset_amplitude(amplitudes: ArrayLike, detected: ArrayLike) -> FloatArray:
 
 def _positive(value: ArrayLike, name: str) -> float:
     """Return ``value`` as a float; raise unless a positive, finite real number."""
-    array = _numeric(value, name)  # D-007: never a bare ValueError/TypeError
+    array = real_array(value, name)  # D-007: never a bare ValueError/TypeError
     if array.ndim != 0:
         raise ValidationError(f"{name} must be a single number, got {value!r}")
     number = float(array)
     if not np.isfinite(number) or number <= 0.0:
         raise ValidationError(f"{name} must be positive and finite, got {value!r}")
     return number
-
-
-def _numeric(values: ArrayLike, name: str) -> FloatArray:
-    """Return ``values`` as a float array; raise unless they are real numbers.
-
-    Booleans, complex numbers, strings, ``None``, and ragged nesting are
-    refused rather than coerced (NumPy would turn ``"1"`` into 1.0 and drop an
-    imaginary part with only a warning).
-    """
-    try:
-        array = np.asarray(values)
-    except (TypeError, ValueError):
-        array = np.asarray(None)
-    if array.dtype.kind not in "iuf":
-        raise ValidationError(f"{name} must be real numbers, got {values!r}")
-    return np.asarray(array, dtype=np.float64)
 
 
 def _centred_contributions(order: object, n_segments: object) -> FloatArray:
@@ -933,7 +919,7 @@ def _centred_contributions(order: object, n_segments: object) -> FloatArray:
     own error (``conventions.S_Q_CENTRED_PAIRED``).
     """
     q = _order_samples(order)
-    if isinstance(n_segments, bool) or not isinstance(n_segments, int | np.integer):
+    if not is_int(n_segments):
         raise ValidationError(f"n_segments must be an int, got {n_segments!r}")
     if n_segments < 1:
         raise ValidationError(f"n_segments must be positive, got {n_segments}")
@@ -993,7 +979,7 @@ def _ratio_index(
 
 def _amplitudes(amplitudes: ArrayLike) -> FloatArray:
     """Return the artifact amplitudes; raise unless valid for detection."""
-    levels = _numeric(amplitudes, "amplitudes")
+    levels = real_array(amplitudes, "amplitudes")
     if levels.ndim != 1:
         raise ValidationError(f"amplitudes must be 1-D, got shape {levels.shape}")
     if not np.all(np.isfinite(levels)):
@@ -1009,13 +995,6 @@ def _amplitudes(amplitudes: ArrayLike) -> FloatArray:
     if levels.size < 2:
         raise ValidationError("amplitudes need a level above 0, not the control alone")
     return levels + 0.0  # a -0.0 control becomes 0.0
-
-
-def _replica_count(count: object, name: str) -> int:
-    """Return ``count`` as an int; raise unless an integer of at least 2."""
-    if isinstance(count, bool) or not isinstance(count, int | np.integer) or count < 2:
-        raise ValidationError(f"{name} must be an integer of at least 2, got {count!r}")
-    return int(count)
 
 
 def _detection_shape(

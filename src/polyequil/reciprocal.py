@@ -23,8 +23,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-# ----- local -----
 from polyequil._arrays import frozen_array
+
+# ----- local -----
+from polyequil._validation import is_real
 from polyequil.backends import (
     ArrayNamespace,
     array_namespace,
@@ -148,8 +150,7 @@ def reciprocal_shells(
     [3, 6]
     """
     # D-201: NumPy real scalars are accepted, booleans (True is 1) are not.
-    real = isinstance(k_max, (int, float, np.integer, np.floating))
-    valid = real and not isinstance(k_max, (bool, np.bool_)) and np.isfinite(k_max)
+    valid = is_real(k_max) and np.isfinite(k_max)
     if not valid or k_max < 0 or (k_max == 0 and not include_zero):
         raise ValidationError(f"k_max must be positive and finite, got {k_max!r}")
     k_max = float(k_max)

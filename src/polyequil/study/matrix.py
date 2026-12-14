@@ -56,8 +56,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# ----- local -----
 from polyequil._run import usage_errors
+
+# ----- local -----
+from polyequil._validation import is_real
 from polyequil.artifact_response import analysis as artifacts_analysis
 from polyequil.artifact_response import driver as artifacts_driver
 from polyequil.artifact_response._manifest import MANIFEST as ARTIFACTS_MANIFEST
@@ -807,8 +809,7 @@ def _numbers(table: Mapping[str, Any], key: str, where: str) -> tuple[float, ...
     """Return a list of finite numbers (not bools) of a cell."""
     value = table.get(key, [])
     good = isinstance(value, list) and all(
-        isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
-        for v in value
+        is_real(v, numpy=False) and math.isfinite(v) for v in value
     )
     if not good:
         raise ValidationError(

@@ -31,6 +31,8 @@ from collections.abc import Callable, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
+from polyequil._validation import check_threads, is_int, is_real
+
 # ----- local -----
 from polyequil.conventions import (
     END_TO_END_AUTOCORRELATION,
@@ -42,7 +44,6 @@ from polyequil.conventions import (
     UNIT_SYSTEMS,
 )
 from polyequil.errors import ValidationError
-from polyequil.observables._validation import check_threads
 from polyequil.results import ObservableResult, SeparableAxes
 from polyequil.trajectory import WindowData
 
@@ -445,9 +446,7 @@ def _checked_lags(lags: Sequence[float]) -> list[float]:
     if len(lags) == 0:
         raise ValidationError("lags must not be empty")
     for lag in lags:
-        if isinstance(lag, (bool, np.bool_)) or not isinstance(
-            lag, (int, float, np.integer, np.floating)
-        ):
+        if not is_real(lag):
             raise ValidationError(f"lag {lag!r} is not a number")
         if not (np.isfinite(lag) and lag >= 0.0):
             raise ValidationError(f"lag {lag!r} must be finite and >= 0")
@@ -482,7 +481,7 @@ def _inner_beads(
     if kind == "g3":
         raise ValidationError("inner applies to g1 and g2, not to chain centres (g3)")
     shortest = int(np.min(window.topology.chain_lengths))
-    if isinstance(inner, (bool, np.bool_)) or not isinstance(inner, (int, np.integer)):
+    if not is_int(inner):
         raise ValidationError(f"inner {inner!r} must be an int or None")
     if not 1 <= inner <= shortest:
         raise ValidationError(

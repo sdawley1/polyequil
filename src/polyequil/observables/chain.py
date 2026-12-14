@@ -19,6 +19,8 @@ from collections.abc import Sequence
 import numpy as np
 from numpy.typing import NDArray
 
+from polyequil._validation import check_bin_count, check_threads, is_int, is_real
+
 # ----- local -----
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
@@ -29,7 +31,6 @@ from polyequil.conventions import (
     UNIT_SYSTEMS,
 )
 from polyequil.errors import ValidationError
-from polyequil.observables._validation import check_bin_count, check_threads
 from polyequil.results import ObservableResult, SeparableAxes
 
 # ============================================================
@@ -409,7 +410,7 @@ def _checked_separations(separations: Sequence[int], shortest: int) -> list[int]
     if len(separations) == 0:
         raise ValidationError("separations must not be empty")
     for n in separations:
-        if isinstance(n, (bool, np.bool_)) or not isinstance(n, (int, np.integer)):
+        if not is_int(n):
             raise ValidationError(f"separation must be an int, got {n!r}")
         if not 1 <= n <= shortest - 1:
             raise ValidationError(
@@ -432,8 +433,7 @@ def _checked_wavenumbers(q: Sequence[float]) -> NDArray[np.float64]:
         raise ValidationError("q must not be empty")
     qs = np.empty(len(q), dtype=np.float64)
     for m, value in enumerate(q):
-        real = isinstance(value, (int, float, np.integer, np.floating))
-        if not real or isinstance(value, (bool, np.bool_)):
+        if not is_real(value):
             raise ValidationError(f"wavenumber must be a real number, got {value!r}")
         try:
             qs[m] = float(value)

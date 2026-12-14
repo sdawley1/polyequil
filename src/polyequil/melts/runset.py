@@ -55,8 +55,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# ----- local -----
 from polyequil._run import read_json
+
+# ----- local -----
+from polyequil._validation import is_int, is_real
 from polyequil.errors import ValidationError
 from polyequil.melts.history import TOLERANCE
 from polyequil.melts.model import FORCEFIELD
@@ -602,13 +604,12 @@ def forcefield_variables(
 
 def _is_count(value: object) -> bool:
     """Return whether value is an integer of at least 0 (and not a bool)."""
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return is_int(value, numpy=False) and value >= 0
 
 
 def _is_finite(value: object) -> bool:
     """Return whether value is a real number (not a bool) that is finite."""
-    real = isinstance(value, int | float) and not isinstance(value, bool)
-    return real and math.isfinite(value)  # type: ignore[arg-type]
+    return is_real(value, numpy=False) and math.isfinite(value)
 
 
 def _is_positive(value: object) -> bool:

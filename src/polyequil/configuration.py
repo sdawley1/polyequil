@@ -17,8 +17,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-# ----- local -----
 from polyequil._arrays import frozen_array
+
+# ----- local -----
+from polyequil._validation import is_int
 from polyequil.box import Box
 from polyequil.conventions import UNIT_SYSTEMS, UNITS
 from polyequil.errors import ValidationError
@@ -101,6 +103,6 @@ class ChainConfiguration:
 
 def _as_int(value: object, name: str) -> int:
     """Return ``value`` as a Python int; reject bools and non-integers."""
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+    if not is_int(value):
         raise ValidationError(f"{name} must be an integer, got {value!r}")
     return int(value)

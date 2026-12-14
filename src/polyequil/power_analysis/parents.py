@@ -60,8 +60,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-# ----- local -----
 from polyequil._run import file_sha256, read_json
+
+# ----- local -----
+from polyequil._validation import is_real
 from polyequil.conventions import POWER_ANALYSIS_PARENTS
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
@@ -167,14 +169,14 @@ def check_parent_window(window: object) -> tuple[float, float]:
         window = window.tolist()  # one dimension: numbers; more: refused below
     text = isinstance(window, str | bytes | bytearray)
     values = tuple(window) if isinstance(window, Sequence) and not text else ()
-    if len(values) != 2 or not all(
-        isinstance(v, int | float | np.number) and not isinstance(v, bool)
-        for v in values
-    ):
+    if len(values) != 2 or not all(is_real(v) for v in values):
         raise ValidationError(
             f"parent_window must be (t_eq, t1), two numbers, got {window!r}"
         )
-    t_eq, end = float(values[0]), float(values[1])
+    try:
+        t_eq, end = float(values[0]), float(values[1])
+    except OverflowError:  # D-366: an int beyond the float range is not finite
+        t_eq = end = math.inf
     if not (math.isfinite(t_eq) and math.isfinite(end) and 0.0 <= t_eq < end):
         raise ValidationError(
             f"the parent window needs finite 0 <= t_eq < t1, got t_eq = {t_eq!r}, "

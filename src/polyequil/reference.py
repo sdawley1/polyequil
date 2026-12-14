@@ -51,6 +51,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 # ----- local -----
+from polyequil._validation import is_int, is_real
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import FormatError, ValidationError
 
@@ -124,7 +125,7 @@ class ReferenceFile:
                 f"sha256 of {self.name} must be 64 lower-case hex digits, "
                 f"got {self.sha256!r}"
             )
-        if isinstance(self.size, bool) or not isinstance(self.size, int):
+        if not is_int(self.size, numpy=False):
             raise ValidationError(f"size of {self.name} must be an int")
         if self.size <= 0:
             raise ValidationError(f"size of {self.name} must be positive: {self.size}")
@@ -223,12 +224,7 @@ class ReferenceSet:
             )
         for field in _POSITIVE_FIELDS:
             value = getattr(self, field)
-            if not (
-                isinstance(value, (int, float))
-                and not isinstance(value, bool)
-                and math.isfinite(value)
-                and value > 0
-            ):
+            if not (is_real(value, numpy=False) and math.isfinite(value) and value > 0):
                 raise ValidationError(
                     f"{field} of {self.name} must be positive and finite, got {value!r}"
                 )

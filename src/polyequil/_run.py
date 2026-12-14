@@ -68,6 +68,7 @@ from typing import Any, TextIO, TypeVar
 import numpy as np
 
 # ----- local -----
+from polyequil._validation import is_int
 from polyequil.conventions import RESPONSE_TEMPERATURE_TOLERANCE
 from polyequil.errors import FormatError, ValidationError
 from polyequil.execution import _result as result_when_done
@@ -226,7 +227,7 @@ def response_seed(root_seed: int, key: Sequence[int], stage: int | None = None) 
     """
     whole = (*key,) if stage is None else (*key, stage)
     for number in (root_seed, *whole):
-        if not isinstance(number, int) or isinstance(number, bool) or number < 0:
+        if not is_int(number, numpy=False) or number < 0:
             raise ValidationError(
                 f"a seed needs integers of at least 0, got {number!r} (root "
                 f"{root_seed!r}, key {whole!r})"

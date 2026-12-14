@@ -151,7 +151,6 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-# ----- local -----
 from polyequil._run import (
     SEED_STAGE,
     add_verbose_argument,
@@ -173,6 +172,9 @@ from polyequil._run import (
     temperature_warning,
     write_json,
 )
+
+# ----- local -----
+from polyequil._validation import is_real
 from polyequil.conventions import (
     ALIGNING_FIELD,
     CHI_COMBINATION,
@@ -261,7 +263,7 @@ def round_strength(strength: float) -> float:
     >>> 0.05 * 0.7, round_strength(0.05 * 0.7)
     (0.034999999999999996, 0.035)
     """
-    if isinstance(strength, bool) or not isinstance(strength, int | float):
+    if not is_real(strength, numpy=False):
         raise ValidationError(f"a field strength must be a number, got {strength!r}")
     if not math.isfinite(strength):
         raise ValidationError(f"a field strength must be finite, got {strength}")

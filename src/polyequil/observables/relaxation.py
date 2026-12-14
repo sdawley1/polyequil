@@ -40,8 +40,10 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import brentq
 
-# ----- local -----
 from polyequil._arrays import frozen_array
+
+# ----- local -----
+from polyequil._validation import is_int, is_real, positive_real
 from polyequil.conventions import (
     CHAIN_RELAXATION_TIME,
     CROSSING_INTERPOLATIONS,
@@ -637,17 +639,8 @@ def rouse_end_to_end_autocorrelation(
         raise ValidationError(
             f"lags must not be negative, got {t.reshape(-1)[i]} at flat index {i}"
         )
-    real = isinstance(tau_rouse, int | float | np.integer | np.floating)
-    real = real and not isinstance(tau_rouse, bool | np.bool_)
-    try:  # D-205: an int beyond the float range is not finite
-        value = float(tau_rouse) if real else math.nan
-    except OverflowError:
-        value = math.inf
-    if not (math.isfinite(value) and value > 0):
-        raise ValidationError(
-            f"tau_rouse must be positive and finite, got {tau_rouse!r}"
-        )
-    if isinstance(n_beads, bool) or not isinstance(n_beads, int | np.integer):
+    value = positive_real(tau_rouse, "tau_rouse")  # D-205: 10**400 is not finite
+    if not is_int(n_beads):
         raise ValidationError(f"n_beads must be an int, got {n_beads!r}")
     if n_beads < 2:
         raise ValidationError(f"n_beads must be at least 2, got {n_beads}")
@@ -985,7 +978,7 @@ def _checked_window_result(
             f"{name} has no samples; evaluate with retain_samples=True"
         )
     count = result.times.shape[0]
-    if isinstance(window, bool) or not isinstance(window, int | np.integer):
+    if not is_int(window):
         raise ValidationError(f"window must be an int, got {window!r}")
     if not 0 <= window < count:
         raise ValidationError(f"window {window} is not in [0, {count})")
@@ -1062,11 +1055,7 @@ def _checked_lengths(chain_lengths: Sequence[int]) -> IntArray:
         )
     entries = list(chain_lengths)
     for n in entries:
-        if (
-            isinstance(n, bool | np.bool_)
-            or not isinstance(n, int | np.integer)
-            or n < 2
-        ):
+        if not is_int(n) or n < 2:
             raise ValidationError(f"chain_lengths must be ints >= 2, got {n!r}")
     if len(entries) < 2:
         raise ValidationError(
@@ -1157,8 +1146,7 @@ def _reference_exponent(
         x = np.log(lengths.astype(np.float64))
         reference, *_ = _weighted_slope(x, np.log(_rouse_tau_ee(lengths)), w)
         return reference, f"{RELAXATION_TIME_SCALING}; {ROUSE_END_TO_END_EXPONENT}"
-    real = isinstance(expected, int | float | np.integer | np.floating)
-    if isinstance(expected, str) or not real or isinstance(expected, bool):
+    if not is_real(expected):
         raise ValidationError(
             f"expected must be a finite number or {ROUSE_END_TO_END!r}, got "
             f"{expected!r}"

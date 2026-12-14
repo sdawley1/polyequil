@@ -33,6 +33,7 @@ from typing import Any
 from threadpoolctl import threadpool_limits
 
 # ----- local -----
+from polyequil._validation import is_int
 from polyequil.errors import EnsembleError, ValidationError
 
 # ============================================================
@@ -252,7 +253,7 @@ def execute(
 def _resolve_total_cpus(requested: int | None) -> int:
     """Resolve the CPU budget, preferring a scheduler allocation to the machine."""
     if requested is not None:
-        if not isinstance(requested, int) or isinstance(requested, bool):
+        if not is_int(requested, numpy=False):
             raise ValidationError("total_cpus must be an int")
         if requested < 1:
             raise ValidationError("total_cpus must be at least one")
@@ -273,7 +274,7 @@ def _resolve_total_cpus(requested: int | None) -> int:
 
 def _check_count(value: object, name: str) -> int:
     """Return ``value`` if it is a positive int (not a bool), else raise."""
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+    if not is_int(value, numpy=False) or value < 1:
         raise ValidationError(f"{name} must be a positive int, got {value!r}")
     return value
 

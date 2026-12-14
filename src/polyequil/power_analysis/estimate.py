@@ -51,6 +51,7 @@ from scipy.stats import nct
 from scipy.stats import t as student_t
 
 # ----- local -----
+from polyequil._validation import check_int, is_real
 from polyequil.conventions import DETECTION_POWER, DETECTION_Z
 from polyequil.errors import ValidationError
 
@@ -120,7 +121,7 @@ def critical_value(replicas: int, *, z: float = DETECTION_Z) -> float:
     >>> round(critical_value(16), 3)
     3.586
     """
-    m = _replicas(replicas, "replicas")
+    m = check_int(replicas, "replicas", least=2)
     return float(student_t.isf(_alpha(z) / 2.0, m - 1))
 
 
@@ -164,7 +165,7 @@ def detection_power(
     """
     delta = _number(effect, "effect", minimum=0.0)
     sd = _number(paired_sd, "paired_sd")
-    m = _replicas(replicas, "replicas")
+    m = check_int(replicas, "replicas", least=2)
     return _power(delta * math.sqrt(m) / sd, critical_value(m, z=z), m - 1)
 
 
@@ -216,7 +217,7 @@ def detectable_effect(
     (0.88, 4.1)
     """
     sd = _number(paired_sd, "paired_sd")
-    m = _replicas(replicas, "replicas")
+    m = check_int(replicas, "replicas", least=2)
     return _noncentrality(m, z, power) * sd / math.sqrt(m)
 
 
@@ -267,7 +268,7 @@ def required_replicas(
     """
     delta = _number(effect, "effect")
     sd = _number(paired_sd, "paired_sd")
-    top = _replicas(max_replicas, "max_replicas")
+    top = check_int(max_replicas, "max_replicas", least=2)
 
     def detects(m: int) -> bool:
         return detectable_effect(sd, m, z=z, power=power) <= delta
@@ -461,7 +462,7 @@ def required_window(
     delta = _number(effect, "effect")
     sigma = _number(sd, "sd")
     scale = _number(tau, "tau")
-    m = _replicas(replicas, "replicas")
+    m = check_int(replicas, "replicas", least=2)
     step = None if spacing is None else _number(spacing, "spacing")
     nu = _noncentrality(m, z, power)
     q = delta / sigma * math.sqrt(m) / nu  # products, not **: no OverflowError
@@ -640,21 +641,17 @@ def ou_time(tau_int: float, spacing: float) -> float:
 
 def _number(value: object, name: str, *, minimum: float | None = None) -> float:
     """Return ``value`` as a float; raise unless finite and > 0 (or >= minimum)."""
-    if isinstance(value, bool) or not isinstance(value, int | float | np.number):
+    if not is_real(value):
         raise ValidationError(f"{name} must be a real number, got {value!r}")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # D-366: an int beyond the float range is not finite
+        number = math.inf
     low_ok = number > 0.0 if minimum is None else number >= minimum
     if not (math.isfinite(number) and low_ok):
         bound = "positive" if minimum is None else f">= {minimum:g}"
         raise ValidationError(f"{name} must be finite and {bound}, got {value!r}")
     return number
-
-
-def _replicas(count: object, name: str) -> int:
-    """Return ``count`` as an int; raise unless an integer of at least 2."""
-    if isinstance(count, bool) or not isinstance(count, int | np.integer) or count < 2:
-        raise ValidationError(f"{name} must be an integer of at least 2, got {count!r}")
-    return int(count)
 
 
 def _alpha(z: object) -> float:
