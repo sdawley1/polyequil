@@ -384,6 +384,16 @@ def kappa_T_from_response(  # noqa: N802 (kappa_T is the quantity's name)
     its strain-0 run (``conventions.KAPPA_T_RESPONSE``), and the M x A values
     1 / K are reduced by :func:`pool_ages` (``conventions.KAPPA_T_POOLING``).
 
+    The pooled value is a mean of 1 / K, not 1 / (mean K), so by Jensen's
+    inequality it is biased high by about ``var(K_i) / K^2``, the relative
+    variance of one parent's fitted modulus, to leading order. The bias does
+    not fall with more parents, while the standard error, about
+    ``r / sqrt(M)`` for a relative scatter ``r`` of K, does; the bias ``r^2``
+    passes it only above ``r = 1 / sqrt(M)``. It is about 1e-5 of kappa_T at
+    the 0.3 % per-parent scatter of the Kremer-Grest pilots and 0.5 % at a
+    7 % scatter; it is not corrected
+    (``tests/test_isothermal_compressibility.py`` measures it).
+
     Parameters
     ----------
     strains : ArrayLike

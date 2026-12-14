@@ -151,7 +151,7 @@ from polyequil.conventions import (
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import FormatError, PolyequilError, ValidationError
 from polyequil.execution import ExecutionPolicy
-from polyequil.indices import centred_orientational_fluctuation
+from polyequil.indices import _centred_contributions, _centred_error_factor
 from polyequil.io.lammps import read_log
 from polyequil.observables import (
     msid,
@@ -994,7 +994,7 @@ def _factor(m: int, centred: bool) -> float | None:
         return 1.0
     if m < S_Q_CENTRED_MIN_PARENTS:
         return None
-    return math.sqrt((m - 1) / (m - 2))
+    return _centred_error_factor(m)
 
 
 def _table(sigma_d: Sequence[float], setting: Mapping[str, Any]) -> dict[str, Any]:
@@ -1389,8 +1389,8 @@ def _series(
         out["axial_order"] = np.asarray(order.samples, dtype=np.float64)[..., a, a]
     if "centred_s_q0" in wanted:
         n_segments = ensemble.topology.pairs_at_separation(bonds)[0]
-        centred = centred_orientational_fluctuation(order, n_segments=n_segments.size)
-        out["centred_s_q0"] = np.asarray(centred.samples, dtype=np.float64)
+        # the contributions alone: _factor corrects the paired error once
+        out["centred_s_q0"] = _centred_contributions(order, n_segments.size)
     separations = [n for n in plan["separations"] if f"msid_n{n}" in wanted]
     if separations:
         chain = samples(msid, separations=separations)

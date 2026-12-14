@@ -20,7 +20,7 @@ from unittest import mock
 import numpy as np
 import pytest
 import scipy.stats
-from hypothesis import example, given
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil import _run, conventions
@@ -2489,6 +2489,34 @@ def test_kappa_t_of_a_small_hsu_kremer_melt_at_one_step_of_a_stepwise_history(
     assert "pair_style  table linear 28001" in log and "ERROR" not in log
     assert "langevin 0.6 0.6 2.0" in log
     assert not (set_dir / "kappa_T" / "T0.8").exists()
+
+
+# ----- C4: the Jensen bias of the pooled kappa_T (documented, not corrected) -----
+
+
+@settings(max_examples=3, deadline=None)
+@given(noise=st.floats(0.002, 0.05), seed=st.integers(0, 2**32 - 1))
+def test_pooled_kappa_t_bias_is_the_relative_variance_of_one_parent(noise, seed):
+    """E[mean_i 1/K_i] = (1/K)(1 + var(K_i)/K^2 + ...): it does not fall with M.
+
+    K = 22.3 and P = 5 are the Kremer-Grest values at rho = 0.85; ``noise``
+    is the standard deviation of one run-mean pressure. 30 000 parents
+    resolve the bias; 5 standard errors plus the next order.
+    """
+    rng = np.random.default_rng(seed)
+    modulus, parents = 22.3, 30_000
+    strains = np.array([-0.02, -0.01, 0.0, 0.01, 0.02])
+    pressure = (
+        5.0 + modulus * np.log1p(strains) + rng.normal(0.0, noise, (parents, 1, 5))
+    )
+    density = np.broadcast_to(0.85 * (1.0 + strains), (parents, 1, 5))
+    result = estimate.kappa_T_from_response(strains, density, pressure)
+    per_parent = np.asarray(result.per_parent)[:, 0]
+    relative_variance = float(np.var(modulus * per_parent, ddof=1))
+    bias = float(result.pooled.value) * modulus - 1.0
+    error = float(result.pooled.error) * modulus
+    assert abs(bias - relative_variance) < 5.0 * error + 3.0 * relative_variance**2
+    assert bias < 0.01  # under 1 % of kappa_T even at 5 % noise in every pressure
 
 
 # ============================================================

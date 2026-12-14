@@ -5,17 +5,21 @@ from hypothesis import strategies as st
 
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
+from polyequil.conventions import ORDER_TENSOR, ORDER_TENSOR_P2_SCALE
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.execution import ExecutionPolicy
+from polyequil.melts.cell.build_melt import bond_order_tensor
 from polyequil.observables.structure import (
     order_tensor,
     orientational_structure_factor,
     structure_factor,
 )
+from polyequil.orientational_susceptibility.field import mean_p2
 from polyequil.topology import linear_chains
 from polyequil.trajectory import Trajectory
 from tests.conftest import chain_frame, point_configuration
+from tests.strategies import equal_chain_frames
 
 GOLDEN = (1 + np.sqrt(5)) / 2
 ICOSAHEDRON = np.array(
@@ -234,3 +238,32 @@ def test_ensemble_runs_are_mode_independent(ex_files):
         )
         np.testing.assert_array_equal(a.mean, b.mean)
         np.testing.assert_array_equal(a.standard_error, b.standard_error)
+
+
+# ----- D-342: one order tensor, two normalizations, both from conventions -----
+
+
+@given(equal_chain_frames(min_beads=2))
+def test_regression_D342_order_tensors_are_one_convention_bit_for_bit(frame):
+    """Both tensors are what they were before D-342, bit for bit, and S = 1.5 q.
+
+    The literals below are the two formulas as they stood: ``<u u> - I/3`` in
+    ``order_tensor`` and ``1.5 <u u> - I/2`` in ``bond_order_tensor``.
+    """
+    top = frame.topology
+    x = frame.unwrapped().reshape(len(top.chain_lengths), -1, 3)
+    bonds = np.diff(x, axis=1).reshape(-1, 3)
+    u = bonds / np.linalg.norm(bonds, axis=1, keepdims=True)
+    saupe = bond_order_tensor(x)
+    np.testing.assert_array_equal(saupe, 1.5 * (u.T @ u) / len(u) - 0.5 * np.eye(3))
+    q = order_tensor(frame).values
+    first, second = top.pairs_at_separation(1)
+    s = frame.unwrapped()[second] - frame.unwrapped()[first]
+    s /= np.linalg.norm(s, axis=1, keepdims=True)
+    np.testing.assert_array_equal(q, s.T @ s / len(s) - np.eye(3) / 3.0)
+    np.testing.assert_allclose(saupe, ORDER_TENSOR_P2_SCALE * q, rtol=0, atol=1e-12)
+    assert order_tensor(frame).convention["normalization"] == ORDER_TENSOR
+    # field.py runs inside LAMMPS without polyequil, so it holds the scale as
+    # a literal: pin it to the convention
+    n = np.array([1.0, 2.0, 2.0]) / 3.0
+    assert mean_p2(q, n) == pytest.approx(ORDER_TENSOR_P2_SCALE * n @ q @ n, abs=1e-15)
