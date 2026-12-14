@@ -18,6 +18,8 @@ D-250–D-254 were reserved for chain-scale tau_int from the parent productions 
 
 D-270–D-279 were reserved for the C++ orient kernel and its ctypes binding (WP7, gap build D2); D-274–D-279 are unused.
 
+D-280–D-289 were reserved for the threaded cell-list g(r) and the inner and hybrid execution modes (WP14, D3); D-280–D-282 are used, D-283–D-289 unused.
+
 D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
 D-310–D-319 were reserved for the release workflow and the sdist contents (WP11, D6); used: D-310 and D-311.
@@ -2089,6 +2091,36 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a red default suite on a machine without a compiler; a possible silent loss of the C++ check in CI.
 - **Regression test:** tests/test_orient_kernel.py::test_regression_D273_no_compiler_skips_and_ci_fails; `test_the_kernel_doctests_follow_the_same_policy`
 - **Fix:** one policy, `need_cxx` in tests/conftest.py: skip without a compiler, fail instead under `POLYEQUIL_REQUIRE_CXX=1`, which ci.yml sets on the test step; a `pytest_collection_modifyitems` hook gives the `native.py` doctests the same skip (and leaves them to fail under the variable). Running the `native.py` doctests without `tests/` collected bypasses the hook.
+
+## D-280 — g(r) bins an edge pair by an einsum sum, not as the double loop it is checked against
+- **Found:** 2026-12-13, while working on WP14 (threaded cell-list g(r), D3)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/pair.py (`_pair_counts`, now `observables/_pair_kernels.py`)
+- **Symptom:** the squared distance was summed with `np.einsum("ijk,ijk->ij", d, d)`, whose order of addition is not `dx dx + dy dy + dz dz` (on macOS arm64, NumPy 2, 11 of the 36 pairs of the D-024 frame differ in the last bit). A pair whose distance ties a bin edge was then counted where a double loop over the same minimum-image separations does not count it, and the order depends on NumPy's SIMD code, so it can differ between machines. This is why the D-011 tests compare counts through a bracket instead of exactly.
+- **Repro:** the D-024 frame (`random_walk_frame` of chains 2, 5, 2, seed 7, in the 6 x 7 x 8 test box) with `r_max = 0.97, n_bins = 1`: `pair_counts` `[4]` on main 2b6086d, against `[3]` from the double loop; the D-011 permuted frame (chains 2, 2, 3, seed 5): `[3]` against `[2]`.
+- **Impact:** only pairs within rounding of a bin edge, so g(r) itself is unaffected beyond one pair in a bin; the exact-equality oracle of the threaded kernel could not be stated against the old code.
+- **Regression test:** tests/test_pair.py::test_regression_D280_edge_pairs_are_binned_as_a_double_loop_bins_them; property tests tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count (both frames pinned by `@example`) and test_counts_equal_a_brute_force_double_loop_in_any_box, both with exact equality.
+- **Fix:** the cell-list kernel sums the three squares in the fixed order of the double loop, compiled without `fastmath` (no fused multiply-add in the generated code, checked on arm64); the docstring of `pair_correlation` states the order.
+
+## D-281 — numba's OpenMP runtime escapes the one-thread native-pool limit in inner and hybrid modes
+- **Found:** 2026-12-13, in review of WP14 (PR #68, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`execute`, the pool initializer `_initialize_worker`)
+- **Symptom:** `ExecutionPolicy` documents native pools at one thread in every mode, and `execute` applies `threadpool_limits(limits=1)` in the parent and in each worker. numba's omp threading layer loads its OpenMP runtime at the first parallel launch, after that limit, and that runtime comes up with every core: `threadpool_info()` read inside the task after `pair_histogram(..., threads=2)` gave `openmp` with 12 threads (this Mac), in a fresh `inner` process and in every hybrid worker, spawn and forkserver alike.
+- **Repro:** in a fresh interpreter, `execute(ExecutionPolicy("inner", total_cpus=2), fx.pools_after_threaded_g_r, [2, 2])` gives `[12, 12]` (expected `[1, 1]`).
+- **Impact:** a native library sharing that OpenMP runtime (an OpenMP build of OpenBLAS, common on conda-forge and clusters) would run on every core in each worker after the first g(r): oversubscription, and D-001's bit-identity could break. Not seen with Accelerate or pthreads OpenBLAS. The kernel itself still gets its threads.
+- **Regression test:** tests/test_execution.py::test_regression_D281_native_pools_stay_single_after_a_threaded_g_r (inner in a subprocess, hybrid through the pool)
+- **Fix:** `_pair_kernels.start_threads()` launches a trivial parallel kernel; `execute` calls it before the limit in `inner` mode, and the initializer before its limit when tasks are threaded.
+
+## D-282 — `import polyequil.observables` fails where no numba cache directory is writable
+- **Found:** 2026-12-13, in review of WP14 (PR #68, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/_pair_kernels.py (`_jit`, `_jit_parallel`)
+- **Symptom:** `njit(cache=True)` looks for a cache location when the function is decorated; with the package in a read-only directory, a read-only home and no writable `NUMBA_CACHE_DIR`, it raises `RuntimeError: cannot cache function '_tally': no locator available for file ...`, so every import of `polyequil.observables` fails, not only g(r).
+- **Repro:** a module in a read-only directory decorating a function with `_jit`, run with `HOME` and `NUMBA_CACHE_DIR` read-only: RuntimeError at import (expected: it runs).
+- **Impact:** read-only containers and batch nodes without a writable home could not import the observables.
+- **Regression test:** tests/test_pair.py::test_regression_D282_kernels_compile_where_no_cache_is_writable
+- **Fix:** `_compiled` falls back to `njit` without a cache when caching raises RuntimeError; the `pair_correlation` notes name `NUMBA_CACHE_DIR`.
 
 ## D-290 — `analyse` is 70 lines by one count of the 60-line rule and 59 by another: which does style.md mean?
 - **Found:** 2026-12-13, while working on WP11 (logging), by the function-length check of the stage-1 review run on the new main

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numba
 import numpy as np
 import pytest
 from hypothesis import HealthCheck, settings
@@ -116,6 +117,14 @@ def _skip_set_doctests(items: list[pytest.Item]) -> None:
         if isinstance(item, pytest.DoctestItem) and item.name in SET_DOCTESTS:
             item.add_marker(pytest.mark.skip(reason=SDIST_WITHOUT_SET))
 
+
+# Threads numba can start here: the CPU count, or NUMBA_NUM_THREADS (often 1
+# in cluster job scripts). Tests that thread more skip below two.
+NUMBA_THREADS: int = numba.config.NUMBA_NUM_THREADS  # type: ignore[attr-defined]
+THREAD_COUNTS: tuple[int, ...] = tuple(t for t in (1, 2, 4) if t <= NUMBA_THREADS)
+needs_two_threads = pytest.mark.skipif(
+    NUMBA_THREADS < 2, reason="numba's thread pool has one thread"
+)
 
 # ----- the C++ compiler of the orient kernel (polyequil...native) -----
 NO_CXX = "no C++ compiler: set CXX or put c++, clang++ or g++ on PATH"
