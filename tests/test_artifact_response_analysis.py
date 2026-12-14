@@ -47,10 +47,13 @@ from polyequil.trajectory import Trajectory
 from tests.conftest import (
     centred_contributions,
     correlated_noise,
+    error_ratio_tolerance,
     frame_from_unwrapped,
+    gaussian_order_tensors,
     planted_branches,
     random_walk_frame,
     shared_chi_indices,
+    time_resolved,
     write_artifact_set,
     write_trajectory,
 )
@@ -260,6 +263,46 @@ def test_centred_s_q0_is_the_paired_t_with_its_error_corrected(parents, seed):
         np.testing.assert_allclose(entry["score"], expected, rtol=1e-10)
         critical = student_t.isf(entry["alpha"] / 2.0, parents - 1)
         np.testing.assert_allclose(entry["critical"], critical, rtol=1e-12)
+
+
+@pytest.mark.parametrize("parents", [3, 4, 8])
+def test_the_paired_centred_s_q0_error_is_corrected_exactly_once(parents):
+    """D-341: the analysis path's error against the spread of its own value.
+
+    Order tensors -> the contributions the analysis computes -> window means
+    -> ``_score_diagnostic``, over 40 000 independent windows of two frames;
+    the branches of a parent share a parent tensor, as branched runs do. The
+    spread of the paired difference over windows is the true error, so the
+    rms reported error must match it: without the correction the ratio is
+    sqrt((M - 2) / (M - 1)), and with it applied twice (once in indices,
+    once here) sqrt((M - 1) / (M - 2)). Tolerance: about 5 standard errors.
+    """
+    rng = np.random.default_rng(341 + parents)
+    windows, frames, sd = 40_000, 2, 0.01
+    parent = gaussian_order_tensors(rng, (windows * frames, parents), 3.0 * sd)
+    rows = np.arange(0, windows * frames + 1, frames)
+    times = np.arange(float(windows * frames))
+    level, base, control = (
+        analysis._per_window(
+            analysis._centred_contributions(
+                time_resolved(
+                    parent + gaussian_order_tensors(rng, parent.shape[:2], sd), times
+                ),
+                100,
+            ),
+            rows,
+        )
+        for _ in range(3)
+    )
+    entry = _score_diagnostic(
+        "centred_s_q0", level[None], base, control, [0.5], DETECTION_Z
+    )
+    tolerance = error_ratio_tolerance(windows)
+    for value, error in zip(
+        entry["difference"]["value"], entry["difference"]["error"], strict=True
+    ):
+        ratio = math.sqrt(np.mean(np.square(error))) / np.std(value, ddof=1)
+        assert ratio == pytest.approx(1.0, abs=tolerance), (parents, ratio)
 
 
 def test_regression_D086_two_parents_are_analysed_without_the_centred_s_q0(
