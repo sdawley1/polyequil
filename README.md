@@ -27,6 +27,7 @@ seen; state it with its M.
 - **Examples**: [`examples/`](examples/README.md); a guided tour in
   [`examples/tutorial.ipynb`](examples/tutorial.ipynb) ([how to run it](docs/tutorial.md))
 - **Science and design**: [`docs/design.md`](docs/design.md)
+- **Course map**: where the package covers each week of APC 524 ([`docs/course.md`](docs/course.md))
 
 ## Install
 

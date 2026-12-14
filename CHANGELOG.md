@@ -10,6 +10,10 @@ version and date.
 
 ### Added
 
+- `docs/course.md`: a page that maps each week of the APC 524 course to
+  the polyequil feature, files, command and tests that cover it, honest
+  about the partial weeks; `tests/test_docs_course_map.py` checks that every
+  path and name the page cites exists (WP11, #72).
 - `benchmarks/bench_kernels.py`: a benchmark harness that times g(r), S(k)
   at N_q = 10^2, 10^3 and 10^4 modes, S_Q(k), the order tensor, R_g^2, MSID,
   P(q), the aligning field in Python and in C++ through ctypes, S(k),
