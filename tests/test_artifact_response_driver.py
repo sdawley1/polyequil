@@ -22,7 +22,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from polyequil._run import output_lock, response_seed
+from polyequil._run import output_lock, response_seed, reuse_mismatch
 from polyequil.artifact_response import analysis, driver
 from polyequil.artifact_response.analysis import analyse
 from polyequil.artifacts import align, stiffen
@@ -47,6 +47,7 @@ from polyequil.melts.cell.build_melt import write_data
 from polyequil.topology import linear_chains
 from polyequil.trajectory import Trajectory
 from tests.conftest import (
+    FAKE_DUMP_FRAME,
     SET_BOX,
     STAGES,
     _final_cell,
@@ -74,12 +75,15 @@ BRANCHES = ["zero0", "zero1", "align+0.0500", "stiffen+0.1000"]
 # $FAKE_JITTER (sigma) moves every bead of every frame and the production
 # pressure by Gaussian noise from the run's velocity seed, so that branches
 # differ, as the paired scores of the analysis need.
-FAKE_LAMMPS = """#!{python}
+FAKE_LAMMPS = (
+    """#!{python}
 import os, sys
 from pathlib import Path
 import numpy as np
 from polyequil.io.lammps import read_data
-args = sys.argv[1:]
+"""
+    + FAKE_DUMP_FRAME
+    + """args = sys.argv[1:]
 if "-h" in args:
     sys.exit(0)
 v = {{args[i + 1]: args[i + 2] for i, w in enumerate(args) if w == "-var"}}
@@ -129,14 +133,7 @@ Path("log.lammps").write_text("\\n".join(log))
 fast = min(int(v["fastuntil"]), nprod)
 steps = sorted(set(range(0, fast + 1, int(v["dumpevery"])))
                | set(range(0, nprod + 1, int(v["slowevery"]))))
-lo, hi = data.box.lo, data.box.hi
-head = "ITEM: BOX BOUNDS pp pp pp\\n" + "".join(
-    f"{{float(a)!r}} {{float(b)!r}}\\n" for a, b in zip(lo, hi))
-def rows(positions, images):
-    return "".join(
-        f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
-        + " ".join(repr(float(c)) for c in positions[i]) + " "
-        + " ".join(str(int(c)) for c in images[i]) + "\\n" for i in range(n))
+lo = data.box.lo
 unwrapped = pos + img * data.box.lengths
 positions, images = pos, img
 with open("traj.lammpstrj", "w") as dump:
@@ -145,14 +142,12 @@ with open("traj.lammpstrj", "w") as dump:
             moved = unwrapped + jitter * rng.normal(size=unwrapped.shape)
             images = np.floor((moved - lo) / data.box.lengths)
             positions = moved - images * data.box.lengths
-        dump.write(f"ITEM: TIMESTEP\\n{{step}}\\nITEM: NUMBER OF ATOMS\\n{{n}}\\n"
-                   + head
-                   + "ITEM: ATOMS id mol type x y z ix iy iz\\n"
-                   + rows(positions, images))
+        dump.write(dump_frame(data, step, positions, images))
 Path("final.data").write_text(Path(v["datafile"]).read_text())
 Path("final.restart").write_text("restart")
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
+)
 
 
 def fake_set(tmp_path, replicas=4, **options):
@@ -765,10 +760,10 @@ def test_a_run_is_reused_only_if_its_parent_and_seeds_match(tmp_path_factory, fi
     if field is not None:
         recorded[field] = "other"
     (run_dir / "seeds.json").write_text(json.dumps(recorded))
-    mismatched = driver._reuse_mismatch(run_dir, expected)
+    mismatched = reuse_mismatch(run_dir, expected)
     assert set(mismatched) == ({field} if field else set())
     (run_dir / "seeds.json").unlink()
-    assert set(driver._reuse_mismatch(run_dir, expected)) == set(expected)
+    assert set(reuse_mismatch(run_dir, expected)) == set(expected)
 
 
 def test_regression_D076_a_redone_run_leaves_no_stale_outputs(tmp_path):
@@ -817,23 +812,48 @@ def test_regression_D077_a_run_is_finished_only_with_its_files_and_status(tmp_pa
     assert failed.returncode == 1 and "zero1/rep003" in failed.stderr
 
 
-@example(files=("final.restart",), marks=0)
+@example(files=("final.restart",), marks=0, closed=True)
+@example(files=("final.restart", "final.data", "log.lammps"), marks=3, closed=False)
 @given(
     st.lists(st.sampled_from(["final.restart", "final.data", "log.lammps"]),
              unique=True).map(tuple),
     st.integers(0, 3),
+    st.booleans(),
 )  # fmt: skip
 def test_a_run_is_finished_exactly_with_restart_data_and_staged_log(
-    tmp_path_factory, files, marks
+    tmp_path_factory, files, marks, closed
 ):
+    """The log must also end with LAMMPS's closing line (the shared rule,
+    D-240; a run made before the exit status was kept records none)."""
     run_dir = tmp_path_factory.mktemp("run")
     for name in files:
         text = "restart"
         if name == "log.lammps":
             text = "\n".join("polyequil-artifacts: " + s for s in driver.STAGES[:marks])
+            text += "\nTotal wall time: 0:00:01\n" if closed else "\n"
         (run_dir / name).write_text(text)
-    expected = len(files) == 3 and marks == 3
+    expected = len(files) == 3 and marks == 3 and closed
     assert driver._finished(run_dir) == expected
+
+
+def test_regression_D240_a_run_that_exited_non_zero_is_run_again(tmp_path):
+    """D-240: a run that wrote every file, then exited 1, failed the
+    invocation, and the next one took it as finished ("0 runs to do")."""
+    set_dir, fake = fake_set(tmp_path, replicas=2)
+    assert run(set_dir, fake, env=env_with(FAKE_EXIT="1")).returncode == 1
+    again = run(set_dir, fake)
+    assert again.returncode == 0, again.stderr
+    assert f"{2 * len(BRANCHES)} runs to do" in again.stdout
+
+
+def test_regression_D107_a_relative_lammps_path_is_made_absolute(tmp_path):
+    """D-107: --lammps ./fake_lammps passed the check, then every run, started
+    in its own directory, could not find it."""
+    set_dir, _ = fake_set(tmp_path, replicas=2)
+    command = [sys.executable, "-m", "polyequil.artifact_response.driver"]
+    command += [str(set_dir), "--lammps", "./fake_lammps", *LEVELS, *SHORT]
+    done = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
 
 
 def test_regression_D081_a_frame_grid_that_misses_the_end_is_refused(tmp_path):
@@ -1404,3 +1424,18 @@ def test_command_passes_g_r_and_the_vector_rule_to_the_analysis(tmp_path):
     assert written["options"]["vector_rule"] == "bonferroni"
     assert "g_r" in written["operators"]["align"]["diagnostics"]
     assert "g(r)" not in written["not_scored"]
+
+
+def test_a_run_whose_end_was_not_seen_is_not_finished(tmp_path):
+    """seeds.json says None from just before LAMMPS starts: a run whose
+    driver was killed is never reused, even with every file (D-240); the
+    nearby edges: status 0, and no status (a run made before it)."""
+    for name in (runset.RESTART, runset.FINAL_DATA):
+        (tmp_path / name).write_text("x")
+    stages = "".join(f"polyequil-artifacts: {s}\n" for s in driver.STAGES)
+    (tmp_path / "log.lammps").write_text(stages + "Total wall time: 0:00:01\n")
+    (tmp_path / "seeds.json").write_text(json.dumps({"seed": 1}))
+    assert driver._finished(tmp_path)
+    for status, finished in ((None, False), (0, True)):
+        (tmp_path / "seeds.json").write_text(json.dumps({"exit_status": status}))
+        assert driver._finished(tmp_path) is finished

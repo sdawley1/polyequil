@@ -1155,6 +1155,24 @@ def signal_at_lammps_call(patch: pytest.MonkeyPatch, number: int) -> list[str]:
 # Short times of polyequil-power-analysis for the stand-in below (WP7).
 POWER_SHORT = ["--run-time", "2", "--dump-every", "0.5", "--thermo-every", "0.1"]
 
+# The frame writer of the stand-ins for LAMMPS that dump a run (the
+# power-analysis and artifact commands; DEFECTS.md D-106): one frame of a
+# velocity-free dump of a data file's beads, as LAMMPS writes it after
+# read_restart. Plain Python, without braces, to go into a .format template.
+FAKE_DUMP_FRAME = r"""
+def dump_frame(data, step, positions, images):
+    box = "".join("%r %r\n" % (float(a), float(b))
+                  for a, b in zip(data.box.lo, data.box.hi))
+    atoms = "".join(
+        "%d %d 1 " % (i + 1, data.topology.chain_id[i] + 1)
+        + " ".join(repr(float(c)) for c in positions[i]) + " "
+        + " ".join(str(int(c)) for c in images[i]) + "\n"
+        for i in range(len(positions)))
+    return ("ITEM: TIMESTEP\n%d\nITEM: NUMBER OF ATOMS\n%d\n" % (step, len(positions))
+            + "ITEM: BOX BOUNDS pp pp pp\n" + box
+            + "ITEM: ATOMS id mol type x y z ix iy iz\n" + atoms)
+"""
+
 # Stands in for LAMMPS under power_analysis.in: records its variables (and
 # its working directory in $FAKE_CALLS), fails where $FAKE_FAIL names a part
 # of its directory, and otherwise logs the parent's step ($FAKE_PARENT_STEP,
@@ -1168,11 +1186,14 @@ POWER_SHORT = ["--run-time", "2", "--dump-every", "0.5", "--thermo-every", "0.1"
 # of the directory its E_angle is 0 instead (another k_theta). Where
 # $FAKE_NO_TEMP does, the log has no Temp column; where $FAKE_TRUNCATE does,
 # the dump ends inside its last frame.
-POWER_FAKE_LAMMPS = """#!{python}
+POWER_FAKE_LAMMPS = (
+    """#!{python}
 import os, sys
 from pathlib import Path
 from polyequil.io.lammps import read_data, read_log
-def here(name):
+"""
+    + FAKE_DUMP_FRAME
+    + """def here(name):
     return bool(os.environ.get(name)) and os.environ[name] in str(Path.cwd())
 args = sys.argv[1:]
 if "-h" in args:
@@ -1212,23 +1233,16 @@ for step in range(0, nsteps + 1, int(v["thermoevery"])):
                + " ".join(repr(float(values[k])) for k in row))
 log += ["Loop time of 1 on 1 procs", "Total wall time: 0:00:00", ""]
 Path("log.lammps").write_text("\\n".join(log))
-lo, hi = data.box.lo, data.box.hi
-head = "ITEM: BOX BOUNDS pp pp pp\\n" + "".join(
-    f"{{float(a)!r}} {{float(b)!r}}\\n" for a, b in zip(lo, hi))
-rows = "".join(
-    f"{{i + 1}} {{data.topology.chain_id[i] + 1}} 1 "
-    + " ".join(repr(float(c)) for c in data.positions[i]) + " "
-    + " ".join(str(int(c)) for c in data.images[i]) + "\\n" for i in range(n))
 with open("traj.lammpstrj", "w") as dump:
     for step in range(0, nsteps + 1, every):
-        dump.write(f"ITEM: TIMESTEP\\n{{step}}\\nITEM: NUMBER OF ATOMS\\n{{n}}\\n"
-                   + head + "ITEM: ATOMS id mol type x y z ix iy iz\\n" + rows)
+        dump.write(dump_frame(data, step, data.positions, data.images))
     if here("FAKE_TRUNCATE"):
         dump.write("ITEM: TIMESTEP\\n")
 Path("final.data").write_text("data")
 Path("final.restart").write_text("restart")
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
+)
 
 # The last thermo line of every parent production (its log.production.lammps):
 # the state of final.restart, which the continuation's step 0 must repeat.
@@ -1381,12 +1395,18 @@ def make_set(module: str, runs: Path, *arguments: str) -> Path:
     """Run a model's command (polyequil.melts.models.<module>) on SMALL_MELT
     with the arguments given, in LAMMPS; return its one run set under `runs`.
 
-    Skips the test if there is no ``lmp`` on PATH.
+    polyequil-kg takes no switch-on, so it gets SMALL_MELT without
+    --switch-time (DEFECTS.md D-105). Skips the test if there is no ``lmp``
+    on PATH.
     """
     if shutil.which("lmp") is None:
         pytest.skip("no lmp on PATH")
+    small = list(SMALL_MELT)
+    if module == "kg":
+        at = small.index("--switch-time")
+        del small[at : at + 2]
     command = [sys.executable, "-m", f"polyequil.melts.models.{module}"]
-    command += ["--runs", str(runs), *SMALL_MELT, *arguments]
+    command += ["--runs", str(runs), *small, *arguments]
     subprocess.run(command, check=True, capture_output=True)
     (set_dir,) = runs.iterdir()
     return set_dir
