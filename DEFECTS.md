@@ -2589,33 +2589,33 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-370 — twelve more positive or finite checks raise a bare OverflowError or TypeError on an int beyond the float range
 - **Found:** 2026-12-14, in the review of #76 (D12), by its differential probe
-- **Status:** open (one of the twelve sites fixed)
+- **Status:** fixed
 - **Where:** src/polyequil/artifact_response/_manifest.py (`branch_name`, `amplitude_key`); src/polyequil/artifact_response/analysis.py (`AnalysedSet.align_stretch`, `_amplitude`); src/polyequil/isothermal_compressibility/fluctuation.py (`_check_arguments`, temperature); src/polyequil/melts/runset.py (`_is_finite`, `_is_positive`); src/polyequil/observables/dynamics.py (`_checked_lags`); src/polyequil/observables/pair.py (`_checked_edges`, r_max); src/polyequil/reciprocal.py (`reciprocal_shells`, k_max); src/polyequil/orientational_susceptibility/driver.py (`round_strength`); src/polyequil/reference.py (`ReferenceSet`'s positive fields); src/polyequil/study/matrix.py (`_numbers`); src/polyequil/observables/relaxation.py (`_reference_exponent`)
 - **Symptom:** the D-366 pattern at sites that D-366 did not touch: `math.isfinite(10**400)` and `float(10**400)` raise OverflowError, and `np.isfinite(10**400)` raises TypeError, so these checks end in a bare exception rather than ValidationError. Unchanged from main; not a regression of #76.
 - **Repro:** `ReferenceSet` with `density=10**400` raised OverflowError (fixed); `reciprocal_shells(box, 10**400, include_zero=False)` raises TypeError; `round_strength(10**400)` raises OverflowError. Expected: ValidationError saying the value must be finite.
 - **Impact:** error type only; no number is affected.
-- **Regression test:** tests/test_reference.py::test_regression_D370_a_positive_field_beyond_the_float_range_is_not_finite, plus the property test test_every_positive_field_refuses_an_int_beyond_the_float_range (`@example(10**400, "density")`), for the fixed site
-- **Fix:** `ReferenceSet` calls `positive_real(value, f"{field} of {self.name}", numpy=False)`, whose message is the one it raised; the other eleven sites are open. Most can call `positive_real` or `is_real` plus an overflow guard, but their messages differ.
+- **Regression test:** tests/test_reference.py::test_regression_D370_a_positive_field_beyond_the_float_range_is_not_finite, plus the property test test_every_positive_field_refuses_an_int_beyond_the_float_range (`@example(10**400, "density")`), for `ReferenceSet`; tests/test_validation.py::test_regression_D370_every_site_refuses_an_int_beyond_the_float_range (`±10**400` at the other eleven sites), plus the property test test_no_int_beyond_the_float_range_gets_past_a_finite_check (`@example(10**400)`, `@example(-(10**400))`)
+- **Fix:** `ReferenceSet` calls `positive_real(value, f"{field} of {self.name}", numpy=False)`, whose message is the one it raised (#76). No helper fits the other eleven sites exactly, since their messages or rules differ, so each catches OverflowError where it converts and keeps its message (`wp0-validation-followups`). The `math.isfinite` sites treat the overflow as not finite. `amplitude_key` and `_amplitude` convert once and compare the float. The `np.isfinite` sites (lags, r_max, k_max) pass a Python int through `float()` first, which also fixes D-376. `runset._is_finite` returns False, so its callers raise their own ValidationError.
 
 ## D-371 — `is_int` and `is_real` accept `np.timedelta64`
 - **Found:** 2026-12-14, in the review of #76 (D12), by its differential probe
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/_validation.py (`is_int`, `is_real` with `numpy=True`), and with them every check that tested `np.integer` before
 - **Symptom:** `np.timedelta64` subclasses `np.signedinteger`, so a timedelta passes as a NumPy integer. Every `np.integer` check on main already accepted it. Three sites that refused it before #76 accept it now, because they went from `np.number`-free checks to `is_real`: `_check_g_r` (r_max), `autocorrelation._window_factor` and `paired_vector_detection` (z).
 - **Repro:** `is_int(np.timedelta64(2))` is True; `autocorrelation_time(x, window=np.timedelta64(5))` runs with W = 5. Expected: refused, since a duration with a unit is not a count or a reduced-unit number.
 - **Impact:** inputs only; no caller passes a timedelta.
-- **Regression test:** none yet
-- **Fix:** none yet. Excluding `np.timedelta64` in the two predicates would fix every site at once.
+- **Regression test:** tests/test_validation.py::test_regression_D371_a_timedelta_is_not_a_number (`np.timedelta64(5, "s")` through `check_int`, `positive_real`, `check_bin_count` and the three public sites above), plus the property test test_no_numpy_duration_or_date_is_a_number (`@example(np.timedelta64(5, "s"))`, `@example(np.datetime64("2020-01-01"))`)
+- **Fix:** `is_int` and `is_real` refuse `np.timedelta64` next to bool (`_validation._NOT_NUMBERS`), which fixes every caller at once. `np.datetime64` is not an `np.number` and was already refused; no other `np.generic` passes (`np.bool_`, `np.str_`, `np.bytes_`, `np.void` and `np.object_` are not `np.integer` or `np.floating`, and `np.longdouble` is a real float). Two checks that do not use `_validation` still accept a timedelta: D-378.
 
 ## D-372 — seven `int | float` checks have no bool exclusion
 - **Found:** 2026-12-14, in the review of #76 (D12)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/artifacts.py:318 (max_bond); src/polyequil/power_analysis/analysis.py:904 (power) and :1212 (the frames' first time); src/polyequil/power_analysis/parents.py:422 (timestep); src/polyequil/artifact_response/estimate.py:197 (amplitude); src/polyequil/artifact_response/driver.py:667 and :701 (amplitude bounds)
 - **Symptom:** `isinstance(x, int | float)` is True for `True`, so a bool passes as 1 where these checks need a real number.
 - **Repro:** for example `isinstance(True, int | float) and True > 0.0` is True, so `max_bond=True` is accepted as 1.0.
 - **Impact:** inputs only.
-- **Regression test:** none yet
-- **Fix:** none yet; each becomes `is_real(x, numpy=False)`, keeping its message.
+- **Regression test:** tests/test_validation.py::test_regression_D372_a_bool_is_not_a_real_number (max_bond, retained_amplitude, cap_per_step's speed and dt, long_bonds, the power, and the manifest's first time through `analyse`), plus tests/test_power_analysis_parents.py::test_regression_D372_a_bool_timestep_is_not_the_manifest_timestep, and the property test test_no_bool_passes_a_real_number_check (`@example(True)`)
+- **Fix:** each check is `is_real(x, numpy=False)`, keeping its message. That is the old rule without the bool, so `np.float64` (a float subclass) is still taken and other NumPy scalars are still refused. `cap_per_step` calls `positive_real(value, name, numpy=False)` instead, since its message is exactly that one, which also fixes D-374 there. No bool reached two of the sites: the power, because True is 1 and lies outside (alpha, 1); and the parents' timestep, because `analyse` refuses a manifest timestep of True first, and `math.isclose` compares with a real production timestep. Their tests pin the refusal (the parents' test calls `_check_production` with a production at timestep 1).
 
 ## D-373 — `ScalingExponent` accepts `degrees_of_freedom=1.0`
 - **Found:** 2026-12-14, in the review of #76 (D12)
@@ -2629,13 +2629,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-374 — `max_bond` and `cap_per_step` raise a bare OverflowError on an int beyond the float range
 - **Found:** 2026-12-14, while fixing D-372 (`wp0-validation-followups`), by the differential probe
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/artifacts.py (`_bond_limit`, max_bond); src/polyequil/artifact_response/driver.py (`cap_per_step`, speed and dt)
 - **Symptom:** the D-370 pattern at two D-372 sites that the D-370 list does not name. `10**400 > 0.0` and `0.0 < 10**400 < math.inf` are True for a Python int, so the check passes and the conversion after it (`float(max_bond)`, `speed * dt`) raises OverflowError.
 - **Repro:** `cap_per_step(10**400, 0.005)` and `_bond_limit(frame, 10**400)` raise OverflowError. Expected: ValidationError, or for max_bond, the treatment it gives `inf`.
 - **Impact:** error type only.
-- **Regression test:** none yet
-- **Fix:** none yet
+- **Regression test:** tests/test_validation.py::test_regression_D374_max_bond_and_the_speed_cap_beyond_the_float_range, plus the property test test_max_bond_and_speed_cap_take_an_int_beyond_floats_as_infinite (`@example(10**400)`, `@example(-(10**400))`)
+- **Fix:** `cap_per_step` calls `positive_real(value, name, numpy=False)`, whose message is its own. `_bond_limit` takes an int beyond the float range as the infinity of its sign. It already accepts `inf` as no limit and refuses `-inf`.
 
 ## D-375 — `retained_amplitude` accepts an infinite amplitude or one beyond MAX_STRETCH unless the scale is the bond scale
 - **Found:** 2026-12-14, while fixing D-372 (`wp0-validation-followups`)
@@ -2649,13 +2649,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-376 — `np.isfinite` raises TypeError on an int beyond int64 that is still within the float range
 - **Found:** 2026-12-14, while fixing D-370 (`wp0-validation-followups`)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/observables/dynamics.py (`_checked_lags`); src/polyequil/observables/pair.py (`_checked_edges`, r_max); src/polyequil/reciprocal.py (`reciprocal_shells`, k_max)
 - **Symptom:** NumPy holds a Python int of 2**64 or more only as an object, and `np.isfinite` has no loop for objects. So `2**70`, which is finite and converts to a float exactly, raises a bare TypeError. This is the same TypeError as D-370's `10**400`, at the same three sites.
 - **Repro:** `_checked_lags([1.0, 2**70])`, `_checked_edges(2**70, 4, box)` and `reciprocal_shells(box, 2**70, include_zero=False)` raise TypeError "ufunc 'isfinite' not supported". Expected: the lag is accepted as 1.18e21; r_max and k_max are refused by their range checks (more than half the box; too many modes).
 - **Impact:** error type only, for absurd values.
-- **Regression test:** none yet
-- **Fix:** none yet
+- **Regression test:** tests/test_validation.py::test_regression_D376_an_int_beyond_int64_is_still_a_finite_number, plus the property test test_ints_beyond_int64_within_floats_pass_the_finite_checks (`@example(2**70)`)
+- **Fix:** the three checks pass a Python int through `float()` before `np.isfinite` (with D-370's overflow guard), so such an int is judged like any other number. NumPy scalars, including `np.longdouble`, still go to `np.isfinite` unchanged.
 
 ## D-377 — more checks raise a bare error on an int beyond the float or index range
 - **Found:** 2026-12-14, while fixing D-370 (`wp0-validation-followups`), by the differential probe
