@@ -356,11 +356,17 @@ def _start_numba_threads() -> None:
 
 
 def _initialize_worker(threads: int, task_threads: int = 1) -> None:
-    """Pool initializer: limit native thread pools, and exit with the parent.
+    """Pool initializer: die of SIGTERM, limit native pools, exit with the parent.
 
-    With threaded tasks, numba's pool is started first, so the limit holds
-    it too (D-281).
+    SIGTERM, how the pool and its guard end a worker, gets its default
+    action back: a handler in Python that the worker inherited or installed
+    at start-up (coverage's, a sitecustomize) runs only when the worker's
+    main thread runs Python, and a kernel that gives the signal to another
+    thread (macOS may) left an idle worker alive and the pool's join
+    waiting for it for good (D-361). With threaded tasks, numba's pool is
+    started first, so the limit holds it too (D-281).
     """
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     if task_threads > 1:
         _start_numba_threads()
     threadpool_limits(limits=int(threads))

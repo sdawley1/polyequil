@@ -147,6 +147,10 @@ addopts = [
   "-m", "not slow and not gpu and not lammps",
 ]
 xfail_strict = true     # an xfail that unexpectedly passes fails the run
+# A test still running after 300 s (the slowest takes about a minute on CI's
+# macOS runners) has every thread's traceback dumped to stderr, so a hang
+# shows where it waits (D-361). The dump does not stop the test.
+faulthandler_timeout = 300
 filterwarnings = ["error"]  # any warning is a test failure unless filtered here
 markers = [
   "slow: takes more than ~10 s",

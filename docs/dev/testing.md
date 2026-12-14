@@ -67,6 +67,12 @@ Tests mirror the source layout: `src/polyequil/topology.py` →
 4. Report the commands and their output. Never report a test as passing
    without running it.
 
+Every wait in a test has a deadline: a `join`, `wait`, `result` or
+`communicate` takes a timeout, and a test that starts processes ends them
+in a `finally`. As a backstop, pytest's `faulthandler_timeout` (300 s, in
+`pyproject.toml`) dumps every thread's traceback when a test runs longer, so
+a hang in CI shows where it waits (D-361).
+
 Never weaken a tolerance, add `skip`/`xfail`, or delete a test to get a green
 run. A test that is itself wrong is a defect: log it (§6) and fix it in its
 own commit.

@@ -121,6 +121,77 @@ def test_worker_death_names_candidate_tasks():
     assert 4 in info.value.task_indices
 
 
+# ----- D-361: a worker with a Python SIGTERM handler outlives terminate() -----
+
+# Installed in every process the script starts, before polyequil's pool
+# initializer, as coverage's sigterm option is: a SIGTERM handler in Python.
+PYTHON_SIGTERM_HANDLER = """import signal, sys
+signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+"""
+BROKEN_POOL_SCRIPT = """import sys
+from polyequil.errors import EnsembleError
+from polyequil.execution import ExecutionPolicy, execute
+from tests import observable_fixtures as fx
+if __name__ == "__main__":
+    method, last = sys.argv[1], int(sys.argv[2])
+    policy = ExecutionPolicy("outer", total_cpus=2, start_method=method)
+    tasks = [(i, last) for i in range(8)]
+    try:
+        list(execute(policy, fx.mask_sigterm_then_exit_at, tasks))
+    except EnsembleError as exc:
+        print("EnsembleError", exc.task_indices, flush=True)
+"""
+
+
+def _break_a_pool(folder: Path, start_method: str, last: int) -> str | None:
+    """Run BROKEN_POOL_SCRIPT with PYTHON_SIGTERM_HANDLER in every process;
+    return its output, None if it did not end within 60 s (it is killed)."""
+    (folder / "sitecustomize.py").write_text(PYTHON_SIGTERM_HANDLER)
+    (folder / "broken_pool.py").write_text(BROKEN_POOL_SCRIPT)
+    repo = Path(__file__).parents[1]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(folder), str(repo)])}
+    child = subprocess.Popen(
+        [sys.executable, str(folder / "broken_pool.py"), start_method, str(last)],
+        cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        start_new_session=True,  # its workers are killed with it
+    )  # fmt: skip
+    try:
+        out, _ = child.communicate(timeout=60)
+        return out.decode()
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+        child.communicate(timeout=30)
+
+
+def test_regression_D361_a_broken_pool_ends_a_worker_whose_main_thread_blocks_sigterm(
+    tmp_path,
+):
+    """D-361: when a worker dies, the pool terminates the others and joins
+    them. A worker with a SIGTERM handler in Python (coverage's, in CI) whose
+    main thread did not get the signal (macOS may give it to the
+    parent-watch thread) never ran the handler while idle, so the join, and
+    the run, hung for good (CI on PR #74). Workers now die of SIGTERM."""
+    out = _break_a_pool(tmp_path, "spawn", 7)
+    assert out is not None, "the broken pool hung on a worker that outlived SIGTERM"
+    assert out.startswith("EnsembleError"), out
+
+
+@settings(max_examples=4, deadline=None)
+@given(st.sampled_from(["spawn", "forkserver"]), st.integers(4, 7))
+@example(start_method="spawn", last=7)  # the D-361 repro
+def test_no_broken_pool_waits_for_a_worker_that_handles_sigterm_in_python(
+    start_method, last
+):
+    """Generalizes D-361 over the start methods and the task that kills its
+    worker."""
+    with tempfile.TemporaryDirectory() as folder:
+        out = _break_a_pool(Path(folder), start_method, last)
+    assert out is not None and out.startswith("EnsembleError"), out
+
+
 def test_regression_D001_serial_mode_limits_native_threads():
     """D-001: serial mode ran observables with the parent's full BLAS pool."""
     for policy in (
@@ -359,7 +430,8 @@ def _interrupt_a_pool(folder: Path, signum: int, receiver: str) -> tuple[float, 
     with pytest.raises((_Stopped, KeyboardInterrupt)):
         list(execute(policy, fx.mark_and_sleep, [(str(folder), 20.0)] * 2))
     took = time.monotonic() - sent[0]
-    sender.join()
+    sender.join(timeout=70)  # it has sent: at most a loop's 60 s
+    assert not sender.is_alive()
     workers = [int(p.stem) for p in folder.iterdir()]
     deadline = time.monotonic() + 15
     while any(_alive(w) for w in workers) and time.monotonic() < deadline:
