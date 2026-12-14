@@ -7,6 +7,7 @@ format; the recorded table lives in docs/benchmarks.md.
 import contextlib
 import importlib.util
 import io
+import logging
 import math
 import re
 import sys
@@ -16,7 +17,7 @@ from types import ModuleType
 
 import numpy as np
 import pytest
-from hypothesis import example, given
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil.box import Box
@@ -175,6 +176,40 @@ def test_quick_profile_is_a_cprofile_of_diagnose(quick):
     assert "polyequil diagnose of 2 replicas" in profile
     assert "Ordered by: internal time" in profile
     assert "tottime" in profile
+
+
+def _package_logger_state() -> tuple[int, list[logging.Handler], bool]:
+    logger = logging.getLogger("polyequil")
+    return logger.level, list(logger.handlers), logger.propagate
+
+
+def test_regression_D360_profile_leaves_the_package_logger_as_it_was(bench, tmp_path):
+    # polyequil diagnose, run in process, configures the polyequil logger
+    # (WARNING, a stderr handler); left so, it hid every later test's records
+    before = _package_logger_state()
+    paths = bench.write_ensemble(tmp_path, bench.QUICK_SIZE, 2, 2)
+    profile = bench.profile_diagnose(paths, tmp_path)
+    assert "polyequil diagnose of 2 replicas" in profile
+    assert _package_logger_state() == before
+
+
+@settings(max_examples=5)
+@given(
+    level=st.sampled_from([logging.NOTSET, logging.DEBUG, logging.INFO, logging.ERROR]),
+    propagate=st.booleans(),
+)
+@example(level=logging.NOTSET, propagate=True)  # the state the D-360 run broke
+def test_profile_restores_any_package_logger_state(
+    bench, tmp_path_factory, level, propagate
+):
+    logger = logging.getLogger("polyequil")
+    logger.setLevel(level)  # the autouse fixture restores both afterwards
+    logger.propagate = propagate
+    before = _package_logger_state()
+    folder = tmp_path_factory.mktemp("d360")
+    paths = bench.write_ensemble(folder, bench.QUICK_SIZE, 2, 2)
+    bench.profile_diagnose(paths, folder)
+    assert _package_logger_state() == before
 
 
 # ============================================================

@@ -43,6 +43,7 @@ import contextlib
 import cProfile
 import gc
 import io
+import logging
 import math
 import os
 import platform
@@ -51,7 +52,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -448,6 +449,10 @@ def run_cases(cases: Sequence[Case], repeats: int) -> list[tuple[Case, Timing | 
 def profile_diagnose(paths: list[Path], folder: Path) -> str:
     """Return the cProfile top functions of one serial ``polyequil diagnose``.
 
+    The command configures the ``polyequil`` logger, as every command does;
+    its level, handlers and propagation are restored afterwards, so a caller
+    in the same process (a test suite) keeps its own (D-360).
+
     The command runs on the synthetic replicas with ``--k-fit 1.5``, so it
     evaluates R_g^2, the end-to-end MSID, the density, S_Q(0) and S0 over the
     later half of the run; its own output goes to a file.
@@ -455,7 +460,7 @@ def profile_diagnose(paths: list[Path], folder: Path) -> str:
     argv = ["diagnose", *map(str, paths), "--k-fit", str(K_FIT)]
     argv += ["--json", str(folder / "diagnose.json")]
     profiler = cProfile.Profile()
-    with contextlib.redirect_stdout(io.StringIO()):
+    with _package_logger_kept(), contextlib.redirect_stdout(io.StringIO()):
         profiler.enable()
         cli.main(argv)
         profiler.disable()
@@ -727,6 +732,19 @@ def _policies(workers: int) -> dict[str, ExecutionPolicy]:
             threads_per_worker=2,
         ),
     }
+
+
+@contextlib.contextmanager
+def _package_logger_kept() -> Iterator[None]:
+    """Restore the ``polyequil`` logger's level, handlers and propagation."""
+    logger = logging.getLogger("polyequil")
+    level, handlers, propagate = logger.level, list(logger.handlers), logger.propagate
+    try:
+        yield
+    finally:
+        logger.setLevel(level)
+        logger.handlers[:] = handlers
+        logger.propagate = propagate
 
 
 def _k_label(box: Box, k_max: float) -> str:
