@@ -13,6 +13,47 @@ check against, and how defects are logged.
 | GPU kernel | CPU/GPU agreement test (`@pytest.mark.gpu`) on the same inputs, with a stated tolerance |
 | I/O, LAMMPS input generation, SLURM glue | Example tests (round trips, golden snippets) |
 
+GPU kernels (`polyequil.backends`) are tested twice.
+
+- **In CI**, the NumPy stand-in `tests/fake_cupy.py` is installed as `cupy`
+  and drives the device code path. It refuses NumPy functions and host
+  arrays as CuPy does, and it records every namespace call and every host
+  copy (`get`). Each public function runs on its own fresh stand-in and must
+  record the device calls it is expected to make, with exactly one host
+  copy, and must equal the NumPy backend bit for bit. A function that
+  quietly computed on the host would fail. One test shrinks
+  `reciprocal.PARTICLE_BLOCK` and `PHASE_ENTRIES_PER_CHUNK` so that the
+  multi-block and multi-chunk loops run.
+- **On a machine with CUDA**, the `gpu`-marked tests compare CuPy with NumPy
+  to `polyequil.conventions.GPU_TOLERANCE`. A spy on every host copy checks
+  that each call really copied a CuPy array. Run them by hand with
+  `uv run --with cupy-cuda12x pytest -m gpu`, picking the wheel for the CUDA
+  version.
+
+On Della, a job like this one runs them. It is a template: set the time,
+account, and CUDA module or wheel for the cluster, and submit it from the
+repository root.
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=polyequil-gpu-tests
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=1
+#SBATCH --gres=gpu:1
+#SBATCH --time=00:30:00
+#SBATCH --output=gpu-tests-%j.log
+set -euo pipefail
+nvidia-smi                       # record the device and the driver's CUDA version
+uv run --with cupy-cuda12x pytest -m gpu tests/test_backends.py -v
+```
+
+Record the largest CPU/GPU deviation of a run in D-260. When timing a
+kernel, call `cupy.cuda.Stream.null.synchronize()` before reading the
+clock, at the start and at the end. CuPy launches kernels asynchronously, so
+without it the timer measures only the launch. `to_numpy` synchronises
+implicitly, because the host copy waits for the device.
+
 Tests mirror the source layout: `src/polyequil/topology.py` →
 `tests/test_topology.py`. Behaviours ported from heteromorph's test suites
 (accumulators, execution, ensemble) are pinned in the corresponding

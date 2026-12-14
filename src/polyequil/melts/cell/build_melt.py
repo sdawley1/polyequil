@@ -19,6 +19,7 @@ uniformly random azimuth around it, with mean bond cosine
 (Svaneborg and Everaers 2020, eq. 7; frc_cos_theta). --angle-distribution
 (only with --start-kuhn-length; default fixed) chooses how cos Theta is spread
 around that mean:
+
 - fixed: every bond at cos Theta = c, a freely rotating chain (FRC).
 - cone: bonds uniform in solid angle within a cone of half-angle theta_max
   around the previous bond, so cos Theta is uniform on [cos theta_max, 1], with
@@ -88,6 +89,7 @@ cell,
 with theta_z the angle between a bond and z. Aligned starts are deliberately
 non-equilibrium states. S = 0 is the ordinary isotropic melt, built exactly
 as without the option (same random numbers, same cubic box).
+
 - 0 < S < 1, biased growth: the first bond and every later bond are picked
   among ALIGNMENT_CANDIDATES (8) candidates drawn from the active sampler
   (the default walk, or --start-kuhn-length with its --angle-distribution),
@@ -99,6 +101,7 @@ as without the option (same random numbers, same cubic box).
 - S is a bond-level, nematic order: it says how close the bonds lie to the
   z axis, not which way they point and not how far the chains are stretched.
   What the same S does to a chain depends on the sampler:
+
   - Default walks: bonds are independent, so each one picks up or down
     afresh. The chain keeps its unbiased size, <R^2> = n b^2; only the share
     of R^2 along z rises, <R_z^2> / <R^2> = (1 + 2 S) / 3. The order sits in
@@ -110,6 +113,7 @@ as without the option (same random numbers, same cubic box).
     the whole chain along z (<R^2> several times to tens of times the
     unbiased value). The less a distribution lets a bond turn back (fixed
     and cone less than boltzmann), the stronger the stretch at a given S.
+
   Cells with the same S from different samplers are therefore different
   states. seeds.json records what was built: the measured <R^2>, its share
   along z, the mean cosine between successive bonds and R_g
@@ -118,7 +122,7 @@ as without the option (same random numbers, same cubic box).
   often; fixed keeps its one angle and is steered through the azimuth only)
   and, for the Kuhn-length walks, the internal distances, so an
   aligned cell does not match the melt's <R^2(n)>: its "preparation" is
-  "aligned_fjc" or "aligned_<distribution>", not "msid_matching_...", and the
+  "aligned_fjc" or "aligned_<distribution>", not "msid_matching_<...>", and the
   sampler's own mean cosine is recorded as "sampler_mean_cos_theta" (the
   measured one is "mean_bond_cosine"). rg_estimate still sizes the box and
   is the unaligned estimate. All of this is acceptable for a deliberate
@@ -199,6 +203,7 @@ with --alignment > 0, "aligned_fjc" or "aligned_<distribution>", and
 sampler_mean_cos_theta in place of mean_cos_theta).
 Later steps add "protocol" (polyequil-kg), "prepack" (prepack) and
 "protocol_parameters" (make_protocol). The rest of the pipeline reads it:
+
 - polyequil-kg passes velocity_seed and langevin_seed to the protocol file
   (-var vseed, -var lseed) for the initial velocities and the Langevin
   thermostat, so one root seed fixes every random choice in a run. It also
@@ -212,7 +217,8 @@ Later steps add "protocol" (polyequil-kg), "prepack" (prepack) and
   attributes, so every trajectory records the seeds and parameters that
   produced it.
 
-Usage:
+Usage::
+
     python -m polyequil.melts.cell.build_melt OUTDIR --n-beads 50 --kappa 1.5 \
         --root-seed 20261202
     python -m polyequil.melts.cell.build_melt OUTDIR --n-beads 50 --kappa 1.5 \
@@ -224,6 +230,7 @@ Usage:
     python -m polyequil.melts.cell.build_melt OUTDIR --n-beads 50 --kappa 1.5 \
         --alignment 0.5 --root-seed 20261202
     python -m polyequil.melts.cell.build_melt --n-beads 50 --kappa 1.5 --dry-run
+
 Writes OUTDIR/initial.data and OUTDIR/seeds.json (seeds, chain count, R_g
 estimate).
 
@@ -313,7 +320,7 @@ def kuhn_length(kappa: float) -> float:
 
     Svaneborg and Everaers, Macromolecules 2020, 53, 1917, eqs. 8, 56 and 57
     (published numbering; bending potential eq. 3, l_b section 2.1). Everaers
-    et al., Macromolecules 2020, 53, 1901 restate the same relation:
+    et al., Macromolecules 2020, 53, 1901 restate the same relation::
 
         (eq. 56)  l_K(kappa) = l_K^(0)(kappa) + Delta l_K(kappa)
 
@@ -364,7 +371,7 @@ def bare_kuhn_ratio(kappa: float) -> float:
 
     Near kappa = 0 the numerator and denominator both vanish like 2 kappa^2,
     so the closed form loses precision (and is 0/0 at kappa = 0). For
-    |kappa| < 1e-3 the code instead uses the Taylor series of the ratio,
+    ``|kappa|`` < 1e-3 the code instead uses the Taylor series of the ratio,
     1 + 2 kappa / 3 + 2 kappa^2 / 9 + ..., truncated after the linear term
     (error ~2e-7 at the cutoff). It equals the paper's kappa = 0 value of 1 and
     meets the closed form to within that error, leaving a ~2e-7 step at
@@ -625,11 +632,13 @@ def random_walks(
     connected across the periodic boundary.
 
     This is deliberately crude (see the module docstring):
+
     - It ignores kappa. Bond directions are independent (a freely jointed
       chain), so the starting Kuhn length is the step length, 0.97 sigma, not
       kuhn_length(kappa).
     - It ignores excluded volume. Chains are placed independently, so beads
       overlap heavily within and between chains.
+
     The soft push-off in fast_pushoff.in removes the overlaps, and MD then relaxes the
     chains toward the target stiffness. --start-kuhn-length
     (kuhn_length_walks) starts the chains at the right large-scale size
@@ -699,10 +708,10 @@ def sample_bond_cosines(
 
         c = 1 + log(1 + v (exp(-2 kappa) - 1)) / kappa,
 
-    written with log1p and expm1 so it stays accurate for small |kappa| and
+    written with log1p and expm1 so it stays accurate for small ``|kappa|`` and
     large positive kappa. (It overflows for kappa below about -355;
     phantom_kappa returns kappa_tilde of about 0.8 or more for kappa >= -1.)
-    For |kappa| < 1e-8 the density is flat and c = 2 v - 1.
+    For ``|kappa|`` < 1e-8 the density is flat and c = 2 v - 1.
 
     Parameters
     ----------
@@ -1117,6 +1126,21 @@ def choose_aligned(
     return picked
 
 
+def _bond_directions(x: FloatArray) -> FloatArray:
+    """Return the unit bond vectors of x; raise on a zero-length bond (D-098)."""
+    bonds = np.diff(x, axis=1)
+    length = np.linalg.norm(bonds, axis=-1, keepdims=True)
+    if np.any(length == 0.0):
+        chain, bond = (int(k) for k in np.argwhere(length[..., 0] == 0.0)[0])
+        raise ValidationError(
+            f"bond {bond} of chain {chain} has zero length (beads {bond} and "
+            f"{bond + 1} coincide at {x[chain, bond].tolist()}), so its "
+            "direction is undefined"
+        )
+    u: FloatArray = bonds / length
+    return u
+
+
 def bond_order_tensor(x: FloatArray) -> FloatArray:
     """Return the bond order tensor S = <(3 u u - I) / 2> of a cell.
 
@@ -1141,7 +1165,8 @@ def bond_order_tensor(x: FloatArray) -> FloatArray:
     Raises
     ------
     ValidationError
-        If x does not have shape (n_chains >= 1, n_beads >= 2, 3).
+        If x does not have shape (n_chains >= 1, n_beads >= 2, 3), or a bond
+        has zero length (D-098, D-234).
 
     Examples
     --------
@@ -1153,8 +1178,7 @@ def bond_order_tensor(x: FloatArray) -> FloatArray:
         raise ValidationError(
             f"need x of shape (n_chains, n_beads >= 2, 3), got {x.shape}"
         )
-    bonds = np.diff(x, axis=1).reshape(-1, 3)
-    u = bonds / np.linalg.norm(bonds, axis=1, keepdims=True)
+    u = _bond_directions(x).reshape(-1, 3)
     scale = ORDER_TENSOR_P2_SCALE
     q: FloatArray = scale * (u.T @ u) / len(u) - (scale / 3.0) * np.eye(3)
     return q
@@ -1185,9 +1209,10 @@ def chain_statistics(x: FloatArray) -> dict[str, float | None]:
     Raises
     ------
     ValidationError
-        If x does not have shape (n_chains >= 1, n_beads >= 2, 3), or every
+        If x does not have shape (n_chains >= 1, n_beads >= 2, 3), every
         chain ends where it starts (<R^2> = 0, so the z fraction is
-        undefined).
+        undefined), or, for chains of three beads or more, a bond has zero
+        length (D-098, D-234).
 
     Examples
     --------
@@ -1211,10 +1236,9 @@ def chain_statistics(x: FloatArray) -> dict[str, float | None]:
             "<R^2> = 0: every chain ends where it starts, so <R_z^2> / <R^2> "
             "is undefined"
         )
-    bonds = np.diff(x, axis=1)
-    u = bonds / np.linalg.norm(bonds, axis=-1, keepdims=True)
     cosine = None
-    if u.shape[1] > 1:
+    if x.shape[1] > 2:
+        u = _bond_directions(x)
         cosine = float((u[:, 1:] * u[:, :-1]).sum(axis=-1).mean())
     spread = x - x.mean(axis=1, keepdims=True)
     return {

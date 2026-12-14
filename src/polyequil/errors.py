@@ -33,6 +33,13 @@ class FormatError(PolyequilError, ValueError):
     """A trajectory, topology, or log file is malformed or unsupported."""
 
 
+class BackendUnavailableError(PolyequilError, RuntimeError):
+    """A requested array backend cannot run here (not installed, or no device).
+
+    Raised instead of falling back to another backend (AGENTS.md rule 4).
+    """
+
+
 class EnsembleError(PolyequilError, RuntimeError):
     """An ensemble evaluation failed for one or more identified tasks.
 

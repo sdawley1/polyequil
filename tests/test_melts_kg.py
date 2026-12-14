@@ -629,6 +629,51 @@ def test_chain_statistics_refuse_every_cell_whose_chains_all_close(
         build_melt.chain_statistics(x)
 
 
+def test_regression_D098_zero_length_bond_raises_a_validation_error():
+    """D-098: two coincident successive beads gave a NaN mean bond cosine."""
+    x = np.array([[[0, 0, 0], [0, 0, 0], [0, 0, 1.0]]])
+    with pytest.raises(ValidationError, match="bond 0 of chain 0 has zero length"):
+        build_melt.chain_statistics(x)
+
+
+@pytest.mark.parametrize(
+    "measure", [build_melt.chain_statistics, build_melt.bond_order_tensor]
+)
+@given(
+    st.integers(0, 2**32 - 1),
+    st.integers(1, 4),
+    st.integers(3, 8),
+    st.integers(0, 3),
+    st.integers(0, 6),
+)
+@example(seed=0, n_chains=1, n_beads=3, chain=0, bond=0)  # D-098 repro
+@example(seed=0, n_chains=1, n_beads=3, chain=0, bond=1)  # D-234 repro
+def test_zero_length_bonds_are_named(measure, seed, n_chains, n_beads, chain, bond):
+    """chain_statistics (D-098) and bond_order_tensor (D-234) name the bond."""
+    chain, bond = chain % n_chains, bond % (n_beads - 1)
+    x = np.random.default_rng(seed).normal(size=(n_chains, n_beads, 3)).cumsum(1)
+    x[chain, bond + 1] = x[chain, bond]
+    with pytest.raises(
+        ValidationError, match=f"bond {bond} of chain {chain} has zero length"
+    ):
+        measure(x)
+
+
+def test_regression_D234_bond_order_tensor_refuses_a_zero_length_bond():
+    """D-234: the bond order tensor of a cell with coincident beads was NaN."""
+    x = np.array([[[0, 0, 0], [0, 0, 1.0], [0, 0, 1.0]]])
+    with pytest.raises(ValidationError, match="bond 1 of chain 0 has zero length"):
+        build_melt.bond_order_tensor(x)
+
+
+def test_chain_statistics_of_two_bead_chains_skip_the_bond_check():
+    """With one bond per chain there is no cosine, so a zero bond is not fatal."""
+    x = np.array([[[0, 0, 0], [0, 0, 0.0]], [[0, 0, 0], [0, 0, 2.0]]])
+    stats = build_melt.chain_statistics(x)
+    assert stats["mean_bond_cosine"] is None
+    assert stats["mean_square_end_to_end"] == 2.0
+
+
 def test_aligned_default_walks_keep_their_size():
     # Independent bonds with <P2> = S have <cos^2 theta_z> = (1 + 2 S) / 3, so
     # <R^2> = n b^2 as without the bias, and <R_z^2> / <R^2> = (1 + 2 S) / 3.

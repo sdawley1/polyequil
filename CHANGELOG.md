@@ -10,6 +10,45 @@ version and date.
 
 ### Added
 
+- `polyequil.backends`: the array-namespace switch (`BACKENDS`,
+  `array_namespace`, `to_numpy`, the `ArrayNamespace` protocol) and
+  `backend="numpy" | "cupy"` on `structure_factor`,
+  `orientational_structure_factor`, `order_tensor` and
+  `reciprocal.collective_amplitudes`, which run the direct S(k) sum and the
+  Q accumulation on a CUDA GPU through CuPy, imported lazily. A backend that
+  cannot run raises the new `BackendUnavailableError`, never falls back;
+  a device failure after the check (out of memory, a CUDA library) is
+  raised as the same error with its cause (`device_errors`); results are
+  host arrays with `provenance["backend"]`, so CPU and GPU results share
+  one convention; `TrajectoryEnsemble` refuses a device backend, passed as
+  `backend=` or bound by `functools.partial`, outside serial execution. CI
+  drives the device path with a NumPy stand-in that refuses host arrays
+  like CuPy and records each function's device calls and host copies; the
+  `gpu`-marked CPU/GPU agreement tests run by hand (Slurm template in
+  `docs/dev/testing.md`), and the tolerance `GPU_TOLERANCE` (amplitudes
+  within 1e-13 per unit of summed weight) is not yet measured on a device
+  (D-260) (WP6, #67).
+- The command `polyequil` (also `python -m polyequil`), for trajectories
+  without LAMMPS: `--version`; `info` (frames, chains, box, units, thermo
+  columns of each file, `--json [OUT]`); `convert` (wraps `convert_lammps`);
+  `diagnose` (each file or directory of `*.h5` one replica: per window, the
+  window means of $R_g^2$, the end-to-end MSID, the density and $S_Q(0)$,
+  with $S_0$ given `--k-fit` and $X_\rho$, $X_Q$ given `--kappa-t` and
+  `--chi`, across replicas through `TrajectoryEnsemble` with standard
+  errors and M - 1 degrees of freedom; none with one file; a table, or
+  strict JSON with `--json [OUT]`). The notes say that a zero index is
+  necessary, not sufficient, that errors below 8 replicas are t intervals,
+  and which S_Q(0) X_Q uses. Default window: the later half of the run. Bad
+  options exit 2, failures after them exit 1. `polyequil --help` lists the
+  other commands (WP11, #69).
+- `polyequil.observables.chain_form_factor`: the orientationally averaged
+  single-chain form factor P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
+  unwrapped chains, normalised to P(0) = 1 and averaged with equal weight
+  over chains (`conventions.FORM_FACTOR_NORMALIZATION`); chains of unequal
+  length are refused. Test T3 now covers the Debye form factor: Gaussian and
+  freely jointed chains against their exact discrete sums at finite N, a
+  rigid rod, the continuous Debye limit of both, and the Guinier slope
+  -R_g^2 / 3 against `radius_of_gyration` (WP4, #62).
 - `.github/workflows/cd.yml`: on pull requests, by hand and on a pushed tag
   `v*`, builds the sdist and wheel, runs `twine check --strict`, compares
   both with the tracked files they should hold, installs the wheel in a
@@ -55,6 +94,14 @@ version and date.
   parents) report it beside $\kappa_T$, which it never changes;
   `polyequil-study` counts the NPT runs in its wall time (D-232). Prototype
   with pilot defaults (WP7, #59).
+- `ExecutionPolicy("inner")` and the hybrid `ExecutionPolicy("outer",
+  threads_per_worker=k)`: `threads_per_worker` threads per task within
+  `ensemble_workers * threads_per_worker <= total_cpus`, passed to every
+  observable as `threads` by `TrajectoryEnsemble` (which passed 1 before).
+  Native BLAS and OpenMP pools, numba's OpenMP runtime included (D-281),
+  stay at one thread in every mode, so results stay bit-identical across
+  modes. `execute` refuses more threads per task than numba can start
+  before any task runs (WP14, #68).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values
@@ -594,6 +641,17 @@ version and date.
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
   `until=`, the exclusive end of its window, and `driver.analyse` takes
   `glassy_window=` (WP7, #59).
+- `window_mean` (and so every window evaluation) returns in `auxiliary` only
+  the entries equal in every frame of the window, plus the new key
+  `frame_dependent`, the sorted names of the entries it dropped; it used to
+  return the first frame's auxiliary as the window's (D-010, see Fixed)
+  (WP4, #61).
+- `pair_correlation` counts pairs over a periodic cell list compiled with
+  numba, so its cost follows the pairs within `r_max` instead of all
+  N(N - 1)/2 (at 20 000 beads and `r_max = 3`, see the PR for timings), and
+  it uses `threads` (a `prange` loop, at most `NUMBA_NUM_THREADS`, counts
+  identical for every value). `polyequil.observables.pair.PAIR_BLOCK` is
+  removed (WP14, #68).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the
@@ -793,6 +851,58 @@ version and date.
 
 ### Fixed
 
+- D-261: `collective_amplitudes` returns the empty (0, c) sum for no modes
+  instead of raising NumPy's ValueError (WP6, #67).
+- D-331: `reciprocal_shells` counts the modes of a `k_max` in floats, so a
+  huge `k_max` (about 1e6 and up) is refused with the documented
+  ValidationError instead of overflowing the int64 count and allocating the
+  mode grid, which got CI killed (WP11, #69).
+- D-169: SIGTERM or SIGINT of a pooled evaluation (`ExecutionPolicy("outer")`,
+  e.g. `polyequil-power-analyse --jobs`) ends its worker processes before the
+  signal acts as before, and workers exit by themselves when their parent
+  dies, so SIGKILL no longer leaves them behind holding the caller's output
+  open. A program that handles SIGTERM or SIGINT itself and returns from
+  its handler now gets an `EnsembleError` naming the signal, where the run
+  used to go on (D-237); guards closed out of order or from another thread
+  restore the handlers cleanly (D-239) (WP4, #61).
+- D-176: the docstrings of `polyequil.melts.cell` (build_melt, prepack,
+  affine, make_protocol), which are also their `--help` texts, are valid
+  reStructuredText, and the package and its modules are in the API
+  reference; `sphinx-build -W` stays clean (WP4, #61).
+- D-008: the GAMERS reference in `docs/design.md` gives pages 441–455 (it
+  gave the issue number, 1, as the page) and the DOI, checked against the
+  Crossref record (WP4, #61).
+- D-004, D-235: `ChainTopology`, `ChainTopology.make_whole`,
+  `TrajectoryEnsemble`, `AutocorrelationTime` and `TimeResolvedResult`
+  document the errors they raise in a `Raises` section; `make_whole` raises `ValidationError` for a
+  non-finite position instead of tripping an assert (WP4, #61).
+- D-010: `window_mean` no longer passes off the first frame's auxiliary data
+  as the window's: an entry that differs between frames (the pair counts of
+  `pair_correlation`) is dropped and named in the new
+  `auxiliary["frame_dependent"]`; entries equal in every frame (shell
+  counts, msid pair counts) are kept (WP4, #61).
+- D-233, D-236: `msd` and `end_to_end_autocorrelation` refuse a lag whose
+  tolerance reaches the pairs of another lag, instead of counting a pair of
+  one lag at its neighbour (frames 0, 5 and 11 dt apart near t = 1e7), and
+  name times rounded more coarsely than the tolerance; each lag must select
+  one whole group of pair time differences (`conventions.LAG_SAME_FRACTION`)
+  (WP4, #61).
+- D-102: the LAMMPS readers (`read_data`, `iter_dump`, `dump_images_source`,
+  `read_log`, and `io.atomistic`, which shares them) raise `FormatError`
+  naming the file for a position that is not finite, an image flag, atom
+  type, bond or angle atom or log step that is not an integer (cast silently
+  before: an image flag of 0.5 was read as 0), Atoms rows of a width the
+  style does not have, and bytes that are not UTF-8 (WP4, #61).
+- D-098, D-234: `chain_statistics` (for chains of three beads or more) and
+  `bond_order_tensor` of `polyequil.melts.cell.build_melt` raise
+  `ValidationError` naming a zero-length bond, instead of returning a NaN
+  bond cosine or order tensor; so do their callers `affine.cell_measurements`
+  (which returned NaN) and `artifact_response.amplitude_measure` (now on the
+  chain scale too) (WP4, #61).
+- D-097: `Box.wrap` no longer returns a coordinate equal to the upper face
+  `lo + L` when a point a hair below `lo` rounds onto it; such a coordinate
+  is returned one ulp below `lo + L`. A NaN coordinate stays NaN, and the
+  docstring no longer claims bit-exact idempotency (D-238) (WP4, #61).
 - D-341: `centred_orientational_fluctuation` reported a standard error low by
   sqrt((M - 2) / (M - 1)) (29 % at M = 3, 18 % at M = 4), because its M
   contributions share the slice mean, and a zero error at M = 2. Its
@@ -815,6 +925,16 @@ version and date.
   `frame_paired_sd` sum their lagged terms with compensation; the plain
   running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7
   (WP7, #66).
+- `pair_correlation` bins a pair on a bin edge as a brute-force double loop
+  does: the squared distance is summed as dx dx + dy dy + dz dz, not by
+  `einsum`, whose order differed in the last bit (D-280) (WP14, #68).
+- D-281: in `inner` mode and in hybrid workers, numba's OpenMP runtime,
+  loaded by the first threaded `pair_correlation` after the native-pool
+  limit, came up with every core; numba's pool is now started before the
+  limit, so it holds at one thread (WP14, #68).
+- D-282: `import polyequil.observables` failed with "cannot cache function"
+  where no numba cache directory was writable; the g(r) kernels then compile
+  in memory (WP14, #68).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).

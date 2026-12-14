@@ -2,9 +2,11 @@
 Monomer-monomer pair correlation function g(r) of one frame.
 
 A fresh implementation for orthorhombic periodic boxes, written for this
-package (not a port): a blocked minimum-image pair histogram in NumPy. The
-normalization is ``conventions.PAIR_CORRELATION_NORMALIZATION``. Averaging
-over frames and replicas happens elsewhere
+package (not a port): a minimum-image pair histogram over a cell list,
+compiled with numba and threaded (:mod:`polyequil.observables._pair_kernels`),
+so its cost follows the pairs within ``r_max``. The normalization is
+``conventions.PAIR_CORRELATION_NORMALIZATION``. Averaging over frames and
+replicas happens elsewhere
 (:func:`polyequil.observables.window.window_mean`,
 :class:`~polyequil.ensemble.TrajectoryEnsemble`).
 
@@ -25,15 +27,9 @@ from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import PAIR_CORRELATION_NORMALIZATION, UNIT_SYSTEMS
 from polyequil.errors import ValidationError
+from polyequil.observables._pair_kernels import pair_histogram
 from polyequil.observables._validation import check_bin_count, check_threads
 from polyequil.results import ObservableResult, SeparableAxes
-
-# ============================================================
-# CONSTANTS
-# ============================================================
-
-# Pair separations held in memory at once (about 6 MB of float64 per array).
-PAIR_BLOCK: int = 1 << 18
 
 # ============================================================
 # PUBLIC API
@@ -66,11 +62,16 @@ def pair_correlation(
         Number of bins of equal width ``r_max / n_bins``; bin b covers
         ``[edges[b], edges[b + 1])`` with ``edges = linspace(0, r_max,
         n_bins + 1)``. A pair whose distance equals an edge to rounding is
-        binned by its distance as computed here, so a symmetry that changes
-        the order of the arithmetic (an axis permutation, a translation) may
-        move it to the other side of that edge (D-011).
+        binned by its distance as computed here, ``sqrt(dx dx + dy dy + dz
+        dz)`` summed in that order over ``Box.minimum_image(x_j - x_i)`` for
+        i < j, as a double loop would (D-280), so a symmetry that changes the
+        order of the arithmetic (an axis permutation, a translation) may move
+        it to the other side of that edge (D-011).
     threads : int
-        Reserved by the execution layer; this observable is single-threaded.
+        Threads for the pair loop, at most ``numba.config.NUMBA_NUM_THREADS``
+        (the CPU count unless set); the counts are the same for every value.
+        :class:`~polyequil.execution.ExecutionPolicy` passes its
+        ``threads_per_worker``.
 
     Returns
     -------
@@ -79,16 +80,31 @@ def pair_correlation(
         with the bin edges attached), normalized as
         ``conventions.PAIR_CORRELATION_NORMALIZATION``;
         ``auxiliary["pair_counts"]`` holds the number of unordered pairs in
-        each bin of this frame (a ``window_mean`` result keeps the first
-        frame's counts, D-010).
+        each bin of this frame (a ``window_mean`` result drops them, as
+        they change from frame to frame, D-010).
 
     Raises
     ------
     ValidationError
-        If ``threads`` or ``n_bins`` is not a positive int, ``r_max`` is not a
+        If ``threads`` or ``n_bins`` is not a positive int, ``threads`` exceeds
+        the threads numba can start, ``r_max`` is not a
         positive finite number, exceeds half the shortest box edge, or is so
         small that a bin's shell volume is zero, or the frame has fewer than
         two beads.
+
+    Notes
+    -----
+    The cost follows the pairs within ``r_max``: beads are sorted into a
+    periodic grid of cells at least ``r_max`` wide, and only neighbouring
+    cells are searched. A box edge shorter than ``3 r_max`` (``r_max``
+    between L/6 and L/2) holds fewer than three cells, which collapse to one
+    along that edge; with every edge so, the loop runs over all N (N - 1) / 2
+    pairs, compiled and threaded but quadratic in N.
+
+    The compiled kernels are cached on disk, beside the package or in
+    numba's user cache; set ``NUMBA_CACHE_DIR`` to a writable directory
+    where neither is (read-only containers, nodes without a home directory),
+    or they are compiled in memory at every start, about a second.
 
     Examples
     --------
@@ -119,8 +135,7 @@ def pair_correlation(
     if n < 2:
         raise ValidationError(f"g(r) needs at least two beads, got {n}")
     edges = _checked_edges(r_max, n_bins, box)
-    counts = _pair_counts(configuration.positions, box, edges)
-    assert counts.sum() <= n * (n - 1) // 2, "no pair is counted twice"
+    counts = pair_histogram(configuration.positions, box, edges, threads)
     shell_volumes = (4.0 * np.pi / 3.0) * np.diff(edges**3)
     ideal_pairs = 0.5 * n * (n - 1) / box.volume * shell_volumes
     return ObservableResult(
@@ -164,30 +179,3 @@ def _checked_edges(r_max: float, n_bins: int, box: Box) -> NDArray[np.float64]:
             f"r_max {r_max} is too small for {n_bins} bins: a shell volume is zero"
         )
     return edges
-
-
-def _pair_counts(
-    positions: NDArray[np.float64], box: Box, edges: NDArray[np.float64]
-) -> NDArray[np.int64]:
-    """Return how many unordered pairs fall in each bin ``[edges[b], edges[b + 1])``."""
-    n, n_bins = positions.shape[0], edges.shape[0] - 1
-    counts = np.zeros(n_bins, dtype=np.int64)
-    rows = max(1, PAIR_BLOCK // n)
-    for start in range(0, n - 1, rows):
-        stop = min(n - 1, start + rows)
-        later = positions[start + 1 :]
-        separations = box.minimum_image(later[None, :, :] - positions[start:stop, None])
-        r = np.sqrt(np.einsum("ijk,ijk->ij", separations, separations))
-        # Row a is bead start + a and column c is bead start + 1 + c, so c >= a
-        # keeps each pair once (j > i).
-        once = np.arange(later.shape[0]) >= np.arange(stop - start)[:, None]
-        r = r[once & (r < edges[-1])]
-        index = np.minimum((r * (n_bins / edges[-1])).astype(np.int64), n_bins - 1)
-        # The product can round across an edge; the edges define the bins.
-        index -= r < edges[index]
-        index += r >= edges[index + 1]
-        assert index.size == 0 or (index.min() >= 0 and index.max() < n_bins), (
-            "every kept pair lands in a bin"
-        )
-        counts += np.bincount(index, minlength=n_bins)
-    return counts

@@ -7,6 +7,7 @@ Bead membership is checked against chains built atom by atom with known roles
 import builtins
 import json
 import pickle
+import re
 
 import h5py
 import numpy as np
@@ -565,6 +566,46 @@ def test_lammps_units_and_masses_are_checked(tmp_path):
     with pytest.raises(FormatError, match=r"14\.027"):
         convert_lammps_atomistic(
             data, dump, tmp_path / "d.h5", PBD_FULL, dt=1.0, units="real"
+        )
+
+
+def _replace_in(path, pattern, new):
+    text, count = re.subn(pattern, new, path.read_bytes(), count=1)
+    assert count == 1
+    path.write_bytes(text)
+
+
+@pytest.mark.parametrize(
+    ("which", "old", "new", "match"),
+    [
+        ("data", b"\n1 1 1 0.0 ", b"\n1 1 1.5 0.0 ", r"t\.data.*atom type"),
+        ("data", b"\n2 1.008", b"\n2.5 1.008", r"t\.data Masses.*atom type"),
+        ("data", rb"\n1 1 1 0\.0 \S+", b"\n1 1 1 0.0 nan", r"t\.data.*not finite"),
+        ("data", b"Masses", b"Masses \xff", r"t\.data.*UTF-8"),
+        ("dump", b" 0 0 0\n", b" 0.5 0 0\n", r"t\.dump frame 0.*image flag"),
+        ("dump", rb"\n1 \S+", b"\n1 nan", r"t\.dump frame 0.*not finite"),
+        ("dump", b"ITEM: TIMESTEP", b"ITEM: TIMESTEP \xff", r"t\.dump.*UTF-8"),
+        ("log", b"units real", b"units real \xff", r"t\.log.*UTF-8"),
+    ],
+)
+def test_regression_D102_malformed_atomistic_lammps_files_are_format_errors(
+    tmp_path, which, old, new, match
+):
+    """D-102: io.atomistic shares the LAMMPS readers and their silent casts."""
+    chain = pbd_chain(1)
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 12.0))
+    frames = [place_atoms(chain, np.random.default_rng(0), spread=6.0)] * 3
+    files = dict(
+        zip(
+            ("data", "dump", "log"),
+            lammps_files(tmp_path, chain, frames, box, images=True),
+            strict=True,
+        )
+    )
+    _replace_in(files[which], old, new)
+    with pytest.raises(FormatError, match=match):
+        convert_lammps_atomistic(
+            files["data"], files["dump"], tmp_path / "a.h5", PBD_FULL, log=files["log"]
         )
 
 

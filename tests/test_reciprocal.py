@@ -9,6 +9,7 @@ from hypothesis.extra import numpy as hnp
 from polyequil.box import Box
 from polyequil.errors import ValidationError
 from polyequil.reciprocal import collective_amplitudes, reciprocal_shells, shell_mean
+from tests.conftest import naive_amplitudes
 
 CUBE = Box(lo=np.zeros(3), lengths=np.full(3, 5.0))
 BRICK = Box(lo=np.array([-1.0, 0.5, 2.0]), lengths=np.array([4.0, 5.0, 7.0]))
@@ -131,15 +132,32 @@ def test_a_k_max_spelled_as_an_axis_shell_keeps_every_mode_of_it(length, n, spel
     )
 
 
+def test_regression_D331_a_huge_k_max_is_refused_before_allocating():
+    """D-331: the mode count overflowed int64 and went negative, so the guard
+    passed and the mode grid was allocated (an OOM kill on the CI runner)."""
+    box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
+    with pytest.raises(ValidationError, match="modes"):
+        reciprocal_shells(box, 1e6, include_zero=True)
+
+
+@given(
+    k_max=st.floats(1e3, 1e300, allow_nan=False, allow_infinity=False),
+    side=st.floats(1.0, 1e3),
+    include_zero=st.booleans(),
+)
+@example(k_max=1e6, side=6.0, include_zero=True)
+@example(k_max=1e9, side=8.0, include_zero=False)
+def test_every_k_max_beyond_the_mode_limit_is_refused(k_max, side, include_zero):
+    """D-331: past MAX_DIRECT_MODES the refusal holds for any magnitude."""
+    box = Box(lo=np.zeros(3), lengths=np.full(3, side))
+    with pytest.raises(ValidationError, match="modes"):
+        reciprocal_shells(box, k_max, include_zero=include_zero)
+
+
 def test_zero_only_when_k_max_is_below_the_first_shell():
     shells = reciprocal_shells(CUBE, 0.0, include_zero=True)
     np.testing.assert_array_equal(shells.modes, [[0, 0, 0]])
     np.testing.assert_array_equal(shells.shell_counts, [1])
-
-
-def _naive(positions, weights, box, modes):
-    k = 2 * np.pi * modes / box.lengths
-    return np.exp(-1j * k @ positions.T) @ weights
 
 
 coords = st.floats(-30, 30, allow_nan=False, allow_subnormal=False)
@@ -154,7 +172,7 @@ def test_amplitudes_match_a_naive_exponential_sum(positions, c, seed):
     weights = np.random.default_rng(seed).normal(size=(positions.shape[0], c))
     modes = reciprocal_shells(BRICK, 5.0, include_zero=True).modes
     got = collective_amplitudes(positions, weights, BRICK, modes)
-    want = _naive(positions, weights, BRICK, modes)
+    want = naive_amplitudes(positions, weights, BRICK, modes)
     scale = np.abs(weights).sum()
     np.testing.assert_allclose(got, want, atol=1e-9 * scale)
 
@@ -222,3 +240,32 @@ def test_modes_of_any_shape_but_m_by_3_raise_validation_error(shape):
     modes = np.zeros(shape, dtype=np.int64)
     with pytest.raises(ValidationError, match="modes"):
         collective_amplitudes(np.zeros((2, 3)), None, CUBE, modes)
+
+
+def test_regression_D261_no_modes_give_an_empty_sum():
+    """D-261: an empty ``modes`` raised NumPy's bare ValueError, not a (0, c) sum."""
+    modes = np.zeros((0, 3), dtype=np.int64)
+    got = collective_amplitudes(np.zeros((2, 3)), None, CUBE, modes)  # the repro
+    assert got.shape == (0, 1)
+    assert got.dtype == np.complex128
+    weights = np.ones((5, 2))
+    got = collective_amplitudes(np.ones((5, 3)), weights, CUBE, modes)  # c = 2 edge
+    assert got.shape == (0, 2)
+
+
+@given(
+    hnp.arrays(np.float64, st.tuples(st.integers(0, 6), st.just(3)), elements=coords),
+    st.integers(1, 3),
+    st.integers(0, 4),
+)
+@example(np.zeros((2, 3)), 1, 0)  # D-261 repro
+def test_amplitudes_of_any_mode_count_match_the_naive_sum(positions, c, m):
+    weights = np.ones((positions.shape[0], c))
+    modes = reciprocal_shells(BRICK, 5.0, include_zero=True).modes[:m]
+    got = collective_amplitudes(positions, weights, BRICK, modes)
+    assert got.shape == (m, c)
+    np.testing.assert_allclose(
+        got,
+        naive_amplitudes(positions, weights, BRICK, modes),
+        atol=1e-9 * (1 + len(positions)),
+    )

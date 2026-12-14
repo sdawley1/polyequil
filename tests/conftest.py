@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numba
 import numpy as np
 import pytest
 from hypothesis import HealthCheck, settings
@@ -118,6 +119,14 @@ def _skip_set_doctests(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.skip(reason=SDIST_WITHOUT_SET))
 
 
+# Threads numba can start here: the CPU count, or NUMBA_NUM_THREADS (often 1
+# in cluster job scripts). Tests that thread more skip below two.
+NUMBA_THREADS: int = numba.config.NUMBA_NUM_THREADS  # type: ignore[attr-defined]
+THREAD_COUNTS: tuple[int, ...] = tuple(t for t in (1, 2, 4) if t <= NUMBA_THREADS)
+needs_two_threads = pytest.mark.skipif(
+    NUMBA_THREADS < 2, reason="numba's thread pool has one thread"
+)
+
 # ----- the C++ compiler of the orient kernel (polyequil...native) -----
 NO_CXX = "no C++ compiler: set CXX or put c++, clang++ or g++ on PATH"
 REQUIRE_CXX = "POLYEQUIL_REQUIRE_CXX"  # "1" in CI: a missing compiler fails
@@ -167,11 +176,19 @@ def random_walk_frame(
     bond: float = 0.97,
     velocities: bool = True,
     units: str = "lj",
+    gaussian: bool = False,
 ) -> ChainConfiguration:
-    """Return a frame of random-walk chains, stored wrapped with exact image flags."""
+    """Return a frame of random-walk chains, stored wrapped with exact image flags.
+
+    Bonds have length ``bond``, or with ``gaussian`` are independent Gaussian
+    vectors with <b^2> = bond^2 (T3).
+    """
     n = topology.n_beads
     steps = rng.normal(size=(n, 3))
-    steps *= bond / np.linalg.norm(steps, axis=1, keepdims=True)
+    if gaussian:
+        steps *= bond / np.sqrt(3.0)
+    else:
+        steps *= bond / np.linalg.norm(steps, axis=1, keepdims=True)
     starts = topology.chain_starts[topology.chain_id] == np.arange(n)
     steps[starts] = rng.uniform(0.0, 1.0, size=(int(starts.sum()), 3)) * box.lengths
     walked = np.cumsum(steps, axis=0)
@@ -297,12 +314,18 @@ def write_trajectory(
     stride: int = 10,
     velocities: bool = True,
     units: str = "lj",
+    temperature: float | None = None,
+    first_step: int = 0,
 ) -> Path:
     """Write a small synthetic trajectory and return its path."""
     rng = np.random.default_rng(seed)
     topology = linear_chains(chain_lengths)
     box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
-    attrs = {"dt": 0.01} if root_seed is None else {"dt": 0.01, "root_seed": root_seed}
+    attrs: dict[str, float] = {"dt": 0.01}
+    if root_seed is not None:
+        attrs["root_seed"] = root_seed
+    if temperature is not None:
+        attrs["temperature"] = temperature
     with TrajectoryWriter(path, topology, attrs, units=units) as writer:
         for k in range(n_frames):
             writer.append(
@@ -310,7 +333,7 @@ def write_trajectory(
                     topology,
                     box,
                     rng,
-                    step=k * stride,
+                    step=first_step + k * stride,
                     velocities=velocities,
                     units=units,
                 )
@@ -322,6 +345,15 @@ def write_trajectory(
 def synthetic(tmp_path: Path) -> Path:
     """One small synthetic trajectory."""
     return write_trajectory(tmp_path / "synthetic.h5")
+
+
+def naive_amplitudes(
+    positions: np.ndarray, weights: np.ndarray, box: Box, modes: np.ndarray
+) -> np.ndarray:
+    """Return ``sum_j w_j exp(-i k.r_j)`` (M, c) by one dense exponential (oracle)."""
+    k = 2 * np.pi * modes / box.lengths
+    amplitudes: np.ndarray = np.exp(-1j * k @ positions.T) @ weights
+    return amplitudes
 
 
 def point_configuration(positions: np.ndarray, box: Box) -> ChainConfiguration:
@@ -741,6 +773,45 @@ def per_chain_msid(frame: ChainConfiguration, n: int) -> np.ndarray:
             for s, length in zip(top.chain_starts, top.chain_lengths, strict=True)
         ]
     )
+
+
+# ----- T3: the single-chain form factor of ideal chains -----
+
+
+def ideal_chain_form_factor(bond_factor: np.ndarray, n_beads: int) -> np.ndarray:
+    """Exact discrete P(q) of an ideal chain of N beads (T3).
+
+    ``bond_factor`` is <exp(i q.b)> of one bond at each q, so a pair n bonds
+    apart contributes its n-th power: exp(-q^2 b^2 / 6) for Gaussian bonds,
+    sin(q b) / (q b) for freely jointed bonds of fixed length b. The N - k
+    pairs at separation k are counted twice, the N self terms once.
+    """
+    k = np.arange(1, n_beads)
+    powers = np.power.outer(np.asarray(bond_factor, dtype=float), k)
+    form_factor: np.ndarray = (n_beads + 2.0 * powers @ (n_beads - k)) / n_beads**2
+    return form_factor
+
+
+def debye_function(x: np.ndarray) -> np.ndarray:
+    """Continuous Debye function 2 (exp(-x) + x - 1) / x^2, x = q^2 R_g^2 > 0."""
+    x = np.asarray(x, dtype=float)
+    debye: np.ndarray = 2.0 * (np.expm1(-x) + x) / x**2
+    return debye
+
+
+def per_chain_form_factor(frame: ChainConfiguration, q: Sequence[float]) -> np.ndarray:
+    """P(q) of each chain (n_chains, n_q) by an explicit double loop over beads."""
+    x, top = frame.unwrapped(), frame.topology
+    out = np.empty((top.n_chains, len(q)))
+    for c, (s, n) in enumerate(zip(top.chain_starts, top.chain_lengths, strict=True)):
+        for m, qm in enumerate(q):
+            total = 0.0
+            for i in range(s, s + n):
+                for j in range(s, s + n):
+                    qr = qm * math.dist(x[i], x[j])
+                    total += 1.0 if qr == 0.0 else math.sin(qr) / qr
+            out[c, m] = total / n**2
+    return out
 
 
 def rod_order(a: float) -> tuple[float, float]:
