@@ -914,7 +914,7 @@ version and date.
   number; `np.timedelta64` is no longer a count or a real number; and
   `max_bond`, `retained_amplitude`, `cap_per_step`, `long_bonds`, the power
   analysis' power and the manifest's first frame time and timestep refuse
-  `True` (WP0, #PR).
+  `True` (WP0, #78).
 - D-346, D-347, D-362, D-363, D-364: the melt commands (`polyequil-kg`,
   `polyequil-grest`, `polyequil-hsu-kremer`) share the stop of the commands
   that run LAMMPS (`polyequil._run`: `start_run`, `wait_run`, `stop_runs`,
