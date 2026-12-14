@@ -115,8 +115,9 @@ non-zero status, or a status.json that cannot be read, is not finished
 either; a run with no status.json was made before the file existed and is
 judged by its log alone. On SIGTERM (what SLURM sends before a time limit)
 the command stops the LAMMPS runs it started and exits with 143; the
-signal reaches each run's whole process group, a wrapper's LAMMPS or
-mpirun's ranks included, and SIGINT and SIGHUP stop the runs the same way
+signal reaches each run's whole process group, a wrapper's LAMMPS
+included (mpirun passes it on to its ranks), and SIGINT, SIGHUP and SIGQUIT
+stop the runs the same way
 (DEFECTS.md D-125, D-245).
 
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica

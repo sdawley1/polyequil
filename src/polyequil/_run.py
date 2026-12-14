@@ -27,7 +27,7 @@ recorded (run_lammps), the threads that run them (map_runs), one rule for
 a finished run (finished_run), the comparison of a finished run's record
 with the plan (reuse_mismatch), the replacement of a converted file through
 a temporary one (replace_atomically), and the stop of every running LAMMPS
-on SIGTERM, SIGINT or SIGHUP (stop_on_sigterm).
+on SIGTERM, SIGINT, SIGHUP or SIGQUIT (stop_on_sigterm).
 
 POSIX only: the lock needs fcntl, and the stop process groups (each run is
 started in its own session and stopped with os.killpg). On another platform
@@ -96,9 +96,10 @@ LOGGING_FORMAT = "%(levelname)s %(name)s: %(message)s"
 _LOG = logging.getLogger(__name__)
 _Item = TypeVar("_Item")
 _Done = TypeVar("_Done")
-# The signals stop_on_sigterm stops the runs on: SLURM's warning, Ctrl-C (which
-# no longer reaches a run in its own session) and a closed terminal (D-245).
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+# The signals stop_on_sigterm stops the runs on: SLURM's warning, and Ctrl-C,
+# a closed terminal and Ctrl-\, which no longer reach a run in its own
+# session (D-245).
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
 STOP_GRACE = 10.0  # s from the stop signal to SIGKILL of a run's group
 KILL_WAIT = 5.0  # s for a killed group to be gone before it is reported
 GROUP_POLL = 0.02  # s between two looks at whether a stopped group is gone
@@ -116,7 +117,9 @@ class _Children:
         self.running: set[subprocess.Popen[bytes]] = set()
         self.stopping = False
         self.grace = STOP_GRACE
-        self.reaper: threading.Thread | None = None  # set by the first signal
+        # The runs running at the first stop signal; None until it comes.
+        self.stopped: list[subprocess.Popen[bytes]] | None = None
+        self.reaped = False  # whether the stopped runs' groups were seen gone
 
 
 _CHILDREN = _Children()
@@ -125,23 +128,23 @@ _CHILDREN = _Children()
 def _on_stop(signum: int, _frame: object) -> None:
     """Pass the signal to every run's process group, start none, exit 128 + signum.
 
-    The first signal also starts the thread that kills, after the grace
-    period, the groups still alive, and that stop_on_sigterm waits for; a
-    later one is only passed on, so that the wait is not cut short. The
-    warning is logged from the handler: a write to stderr it interrupts may
-    be interleaved, and the exit still happens.
+    The first signal records the runs then running, and a later one goes to
+    the same groups, a group whose leader has ended included. The handler
+    starts no thread (D-349): the main thread waits for the groups to be
+    gone, and kills the rest, in :func:`map_runs` and
+    :func:`stop_on_sigterm` (_reap_stopped). The warning is logged from the
+    handler: a write to stderr it interrupts may be interleaved, and the
+    exit still happens.
     """
     with _CHILDREN.guard:
         _CHILDREN.stopping = True
-        children = list(_CHILDREN.running)
-        for child in children:
+        first = _CHILDREN.stopped is None
+        if _CHILDREN.stopped is None:
+            _CHILDREN.stopped = list(_CHILDREN.running)
+        for child in _CHILDREN.stopped:
             _signal_group(child, signum)
-        if _CHILDREN.reaper is not None:
-            return
-        _CHILDREN.reaper = threading.Thread(
-            target=_reap, args=(children, _CHILDREN.grace), name="lammps-stop"
-        )
-        _CHILDREN.reaper.start()
+    if not first:
+        return
     _LOG.warning(
         "stopping on signal %d: it was passed to the running LAMMPS runs", signum
     )
@@ -744,6 +747,9 @@ def run_lammps(run: Path, command: list[str], record: str = STATUS) -> int | Non
     """
     run.mkdir(parents=True, exist_ok=True)
     child: subprocess.Popen[bytes] | OSError
+    # The guard is an RLock: called from the main thread, the handler could
+    # run inside Popen and miss this child. The commands call this only from
+    # map_runs' worker threads, where the handler waits for the guard.
     with _CHILDREN.guard:
         if _CHILDREN.stopping:
             return None
@@ -775,8 +781,10 @@ def map_runs(
     The threads of a command's runs (each calls :func:`run_lammps`). Under
     :func:`stop_on_sigterm` the main thread handles a stop signal within
     a fraction of a second, whichever thread the kernel delivered it to
-    (D-348); the items not started then are cancelled, and an exception
-    from ``work`` propagates unchanged, as from ``Executor.map``.
+    (D-348); the items not started then are cancelled, the stopped runs'
+    groups are waited for (and killed after the grace period) before the
+    pool waits for its threads, and an exception from ``work`` propagates
+    unchanged, as from ``Executor.map``.
 
     Parameters
     ----------
@@ -804,11 +812,12 @@ def map_runs(
         finally:  # nothing more starts once the main thread raised
             for future in futures:
                 future.cancel()
+            _reap_stopped()  # before the pool waits for the runs' threads
 
 
 @contextmanager
 def stop_on_sigterm(grace: float = STOP_GRACE) -> Iterator[None]:
-    """Stop the command on SIGTERM, SIGINT or SIGHUP, with the LAMMPS runs it started.
+    """Stop the command on a stop signal, with the LAMMPS runs it started.
 
     SIGTERM is what SLURM sends before a time limit (``--signal``) and what
     the study's job scripts pass on (D-125). Inside the block a stop signal
@@ -819,8 +828,13 @@ def stop_on_sigterm(grace: float = STOP_GRACE) -> Iterator[None]:
     again. A group still alive ``grace`` seconds after the signal is killed
     (SIGKILL), and the block is left only once every group is gone, so that
     no process of a run outlives the command: a wrapper that does not
-    ``exec`` LAMMPS, or ``mpirun`` and its ranks (D-245). A process that
-    moves itself to another process group is out of reach. A signal that
+    ``exec`` LAMMPS, for one (D-245). ``mpirun`` passes the signal on to
+    its ranks, which Open MPI puts in groups of their own; a process that
+    moves itself to another process group is otherwise out of reach. The
+    wait runs in the main thread, here and in :func:`map_runs`; the
+    handler starts no thread (D-349). As the runs are in their own
+    session, Ctrl-Z does not suspend them, and SIGKILL of the command,
+    which no handler sees, leaves them running. A signal that
     was ignored before the block (SIGHUP under ``nohup``) stays ignored, and
     the handlers before the block are restored after it. Outside the main
     thread, where Python cannot handle signals, the block runs with none.
@@ -849,8 +863,7 @@ def stop_on_sigterm(grace: float = STOP_GRACE) -> Iterator[None]:
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    with _CHILDREN.guard:
-        _CHILDREN.stopping, _CHILDREN.reaper, _CHILDREN.grace = False, None, grace
+    _reset_stop(grace)
     before = {s: signal.getsignal(s) for s in STOP_SIGNALS}
     handled = {s: h for s, h in before.items() if h not in (signal.SIG_IGN, None)}
     for number in handled:
@@ -858,13 +871,13 @@ def stop_on_sigterm(grace: float = STOP_GRACE) -> Iterator[None]:
     try:
         yield
     finally:
-        reaper = _CHILDREN.reaper
-        if reaper is not None:
-            reaper.join()  # a later signal is passed on, and the wait goes on
-        for number, handler in handled.items():
-            signal.signal(number, handler)
-        with _CHILDREN.guard:
-            _CHILDREN.stopping, _CHILDREN.reaper = False, None
+        try:
+            _reap_stopped()  # a later signal is passed on, and the wait goes on
+        finally:
+            for number, handler in handled.items():
+                signal.signal(number, handler)
+            _reap_stopped()  # a first signal that came during the one above
+            _reset_stop(grace)
 
 
 def reuse_mismatch(
@@ -1151,7 +1164,9 @@ def output_lock(out: Path) -> Iterator[None]:
 def _signal_group(child: subprocess.Popen[bytes], signum: int) -> None:
     """Send a signal to the process group of a run; a group gone is skipped.
 
-    PermissionError: the id names another user's group, so this one is gone.
+    PermissionError (EPERM): on macOS a group of zombies only, which is as
+    good as gone; in principle also a group with a member of another user
+    (setuid), which would be taken as gone while it lives.
     """
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(child.pid, signum)
@@ -1169,7 +1184,7 @@ def _group_alive(child: subprocess.Popen[bytes]) -> bool:
         os.killpg(child.pid, 0)
     except ProcessLookupError:
         return False
-    except PermissionError:  # the id now names another user's group
+    except PermissionError:  # macOS: zombies only; see _signal_group
         return False
     return True
 
@@ -1187,8 +1202,31 @@ def _wait_gone(
     return left
 
 
+def _reset_stop(grace: float) -> None:
+    """Forget a stop: no signal has come, and the grace period is ``grace``."""
+    with _CHILDREN.guard:
+        _CHILDREN.stopping, _CHILDREN.stopped = False, None
+        _CHILDREN.reaped, _CHILDREN.grace = False, grace
+
+
+def _reap_stopped() -> None:
+    """Wait for the groups of the runs a stop signal stopped (once per stop)."""
+    with _CHILDREN.guard:
+        children, grace = _CHILDREN.stopped, _CHILDREN.grace
+        if children is None or _CHILDREN.reaped:
+            return
+    _reap(children, grace)
+    with _CHILDREN.guard:
+        _CHILDREN.reaped = True
+
+
 def _reap(children: list[subprocess.Popen[bytes]], grace: float) -> None:
-    """Kill the groups still alive after the grace period, and see them gone."""
+    """Kill the groups still alive after the grace period, and see them gone.
+
+    Runs in the main thread, where a later stop signal is passed on (a
+    sleep it interrupts goes on), so the wait is bounded by grace +
+    KILL_WAIT.
+    """
     left = _wait_gone(children, grace)
     if left:
         _LOG.warning(

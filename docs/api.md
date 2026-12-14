@@ -506,11 +506,17 @@ those replicas: `status` and `submit` name them, to be deleted when no job
 runs there. The other commands lock with `flock`, which leaves nothing
 behind, and on SIGTERM terminate their LAMMPS runs and exit with 143; the
 next invocation runs those again (D-125). Each LAMMPS run is started in a
-process group of its own, and SIGTERM, SIGINT (Ctrl-C) and SIGHUP are
-passed to the whole group, so a wrapper script given as `--lammps`, or
-`mpirun` and its ranks, stop with the command. A group still alive 10 s
-later is killed, and the command exits (128 + the signal) only once every
-group is gone (D-245). These commands run on POSIX systems only.
+session and process group of its own, and SIGTERM, SIGINT (Ctrl-C), SIGHUP
+and SIGQUIT (Ctrl-\) are passed to the whole group, so a wrapper script
+given as `--lammps` stops with the command; `mpirun` passes the signal on
+to its ranks, which Open MPI puts in groups of their own. A group still
+alive 10 s later is killed, and the command exits (128 + the signal) only
+once every group is gone (D-245). As the runs are in their own session,
+Ctrl-Z suspends the command but not its runs, and a command killed with
+SIGKILL, which no handler sees, leaves its runs running. A cluster that
+tracks a job's processes by process group (SLURM's `proctrack/pgid`) would
+lose them; Della tracks them by cgroup. These commands run on POSIX systems
+only.
 
 ```{eval-rst}
 .. automodule:: polyequil.study

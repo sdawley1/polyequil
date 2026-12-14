@@ -638,14 +638,14 @@ grandchild = subprocess.Popen(
     [sys.executable, "-c", "import time; time.sleep(60)"], stderr=subprocess.DEVNULL
 )
 if sys.argv[1] == "ignore":
-    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
         signal.signal(number, signal.SIG_IGN)
 open("grandchild.tmp", "w").write(str(grandchild.pid))
 os.replace("grandchild.tmp", "grandchild")
 grandchild.wait()
 time.sleep(60)
 """
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
 
 
 @contextlib.contextmanager
@@ -756,6 +756,100 @@ def test_an_ignored_stop_signal_stays_ignored():
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
+
+
+# D-349: the handler started the reaper thread. On 3.11 and 3.12 a new
+# thread's bootstrap takes threading._shutdown_locks_lock, which the main
+# thread holds inside Thread._stop() (every join of an ended thread): a
+# signal handled there hung the command for good. The script holds that
+# lock and signals itself; it must exit 128 + signal, not hang.
+SHUTDOWN_LOCK_SIGNAL = """import os, signal, sys, threading, time
+from polyequil import _run
+signum = int(sys.argv[1])
+lock = getattr(threading, "_shutdown_locks_lock", None) or threading.Lock()
+with _run.stop_on_sigterm():
+    with lock:
+        os.kill(os.getpid(), signum)
+        for _ in range(100):
+            time.sleep(0.05)
+print("not stopped")
+"""
+
+
+def _signal_holding_the_shutdown_lock(folder: Path, signum: int) -> int | None:
+    """Run SHUTDOWN_LOCK_SIGNAL; return its exit status, None if it hung."""
+    path = folder / "shutdown_lock.py"
+    path.write_text(SHUTDOWN_LOCK_SIGNAL)
+    child = subprocess.Popen([sys.executable, str(path), str(int(signum))], cwd=REPO)
+    try:
+        return child.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_regression_D349_a_stop_inside_a_threads_join_does_not_hang(tmp_path):
+    """D-349: on 3.11 and 3.12 the handler's Thread.start() waited for the
+    shutdown lock its own thread held, so the command never exited."""
+    status = _signal_holding_the_shutdown_lock(tmp_path, signal.SIGTERM)
+    assert status is not None, "the stop hung on threading._shutdown_locks_lock"
+    assert status == 128 + signal.SIGTERM
+
+
+@settings(max_examples=4, deadline=None)
+@given(st.sampled_from(STOP_SIGNALS))
+@example(signum=signal.SIGTERM)  # the D-349 repro
+def test_every_stop_signal_exits_while_a_join_holds_the_shutdown_lock(signum):
+    """Generalizes D-349 to every stop signal: the handler starts no thread."""
+    with tempfile.TemporaryDirectory() as folder:
+        status = _signal_holding_the_shutdown_lock(Path(folder), signum)
+    assert status == 128 + signum
+
+
+# The review's S1: a later signal reaches the groups of the first one's runs,
+# even a group whose leader has ended (run_lammps no longer lists it).
+LEADER_DIES = """import signal, subprocess, sys, time
+grandchild = subprocess.Popen([sys.executable, "-c",
+    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "open('ready', 'w').close(); time.sleep(60)"])
+open("grandchild", "w").write(str(grandchild.pid))
+time.sleep(60)
+"""
+
+
+def test_a_later_signal_reaches_a_group_whose_leader_has_ended(tmp_path):
+    """The leader dies of SIGTERM, its child ignores SIGTERM; a SIGINT after
+    that ends the child at once, not at the SIGKILL after the grace."""
+    run, grandchild = tmp_path / "run", 0
+    leader = [*script(tmp_path / "leader", LEADER_DIES)]
+    with (
+        ThreadPoolExecutor(max_workers=1) as pool,
+        _harmless_stop_signals(),
+        _run.stop_on_sigterm(grace=15.0),
+    ):
+        try:
+            done = pool.submit(_run.run_lammps, run, leader, STATUS)
+            for _ in range(400):  # until the child has started (20 s)
+                if (run / "ready").exists():
+                    break
+                time.sleep(0.05)
+            grandchild = int((run / "grandchild").read_text())
+            with pytest.raises(SystemExit):
+                signal.raise_signal(signal.SIGTERM)
+            assert done.result(timeout=10) == -signal.SIGTERM
+            start = time.monotonic()
+            signal.raise_signal(signal.SIGINT)  # a later signal: passed on
+            for _ in range(100):
+                if not _alive(grandchild):
+                    break
+                time.sleep(0.05)
+            assert not _alive(grandchild)
+            assert time.monotonic() - start < 5
+        finally:
+            if grandchild:
+                _kill_if_alive(grandchild)
 
 
 def test_the_grace_period_must_be_positive_and_finite():
