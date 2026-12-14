@@ -304,12 +304,18 @@ def write_trajectory(
     stride: int = 10,
     velocities: bool = True,
     units: str = "lj",
+    temperature: float | None = None,
+    first_step: int = 0,
 ) -> Path:
     """Write a small synthetic trajectory and return its path."""
     rng = np.random.default_rng(seed)
     topology = linear_chains(chain_lengths)
     box = Box(lo=np.zeros(3), lengths=np.array([6.0, 7.0, 8.0]))
-    attrs = {"dt": 0.01} if root_seed is None else {"dt": 0.01, "root_seed": root_seed}
+    attrs: dict[str, float] = {"dt": 0.01}
+    if root_seed is not None:
+        attrs["root_seed"] = root_seed
+    if temperature is not None:
+        attrs["temperature"] = temperature
     with TrajectoryWriter(path, topology, attrs, units=units) as writer:
         for k in range(n_frames):
             writer.append(
@@ -317,7 +323,7 @@ def write_trajectory(
                     topology,
                     box,
                     rng,
-                    step=k * stride,
+                    step=first_step + k * stride,
                     velocities=velocities,
                     units=units,
                 )

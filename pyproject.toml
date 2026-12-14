@@ -24,6 +24,8 @@ dependencies = [
 ]
 
 [project.scripts]
+# WP11: the umbrella command (version, info, convert, diagnose)
+polyequil = "polyequil.cli:main"
 polyequil-kg = "polyequil.melts.models.kg:main"  # build and run Kremer-Grest melts
 # chi of finished run sets, as the response to an aligning field
 polyequil-chi = "polyequil.orientational_susceptibility.driver:main"
