@@ -109,7 +109,6 @@ Andrea Aude
 
 # ----- standard library -----
 import argparse
-import hashlib
 import math
 import os
 import re
@@ -130,7 +129,10 @@ import numpy as np
 # ----- local -----
 from polyequil._run import (
     SEED_STAGE,
+    add_verbose_argument,
+    configure_logging,
     default_jobs,
+    file_sha256,
     lammps_command,
     lammps_info,
     output_lock,
@@ -512,6 +514,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """
     ap = _parser()
     a = ap.parse_args(argv)
+    configure_logging(a.verbose)
     _check_values(ap, a)
     failed = False
     for set_dir in a.sets:
@@ -573,6 +576,7 @@ def _parser() -> argparse.ArgumentParser:
         "--delete-dump", action="store_true",
         help=f"delete each run's text dump ({DUMP}) once its HDF5 is written",
     )  # fmt: skip
+    add_verbose_argument(ap)
     return ap
 
 
@@ -649,7 +653,7 @@ def _plan(a: argparse.Namespace, set_dir: Path) -> dict[str, Any]:
             runset.forcefield_variables(p, ktheta, LAMMPS_VARIABLES) for p in found
         ],
         "restarts": restarts,
-        "sha256": [hashlib.sha256(path.read_bytes()).hexdigest() for path in restarts],
+        "sha256": [file_sha256(path) for path in restarts],
         "root_seeds": [_root_seed(p) for p in found],
         "steps": steps,
         "options": options,

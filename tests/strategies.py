@@ -110,6 +110,13 @@ def directions(draw: st.DrawFn) -> np.ndarray:
 
 
 @st.composite
+def segment_spans(draw: st.DrawFn, max_segments: int = 20) -> np.ndarray:
+    """Separations of 1 to ``max_segments`` segments, shape (S, 3), each 0.1-10 long."""
+    count = draw(st.integers(1, max_segments))
+    return np.array([draw(directions()) for _ in range(count)])
+
+
+@st.composite
 def calls_among_replicas(draw: st.DrawFn, max_replicas: int = 4) -> tuple[int, int]:
     """A number of replicas and the number (from 1) of one of their LAMMPS calls."""
     n_replicas = draw(st.integers(1, max_replicas))
@@ -247,6 +254,11 @@ def order_samples(draw: st.DrawFn, min_parents: int = 2) -> np.ndarray:
     shape = (draw(st.integers(1, 3)), draw(st.integers(min_parents, 6)), 3, 3)
     entry = st.floats(-1.0, 1.0, allow_nan=False, allow_subnormal=False)
     return draw(hnp.arrays(np.float64, shape, elements=entry))
+
+
+def wavenumbers() -> st.SearchStrategy[list[float]]:
+    """One to five wavenumbers q in [0, 20], 1/length, for the form factor."""
+    return st.lists(st.floats(0.0, 20.0, allow_subnormal=False), min_size=1, max_size=5)
 
 
 @st.composite

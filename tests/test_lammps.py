@@ -1,3 +1,4 @@
+import logging
 import re
 
 import numpy as np
@@ -372,3 +373,216 @@ def test_any_data_bounds_line_that_is_no_box_is_a_format_error(
         return  # a valid box
     with pytest.raises(FormatError, match=f"{axis}lo {axis}hi|bounds"):
         read_data(data)
+
+
+# ----- positions, integer columns, row widths and encodings (D-102) -----
+
+
+def _edit_data(tmp_path, edit, images=True):
+    """A data file passed through ``edit(lines) -> lines``."""
+    data = _write_data(tmp_path / "d.data", _frames(1)[0], images=images)
+    data.write_text("\n".join(edit(data.read_text().splitlines())) + "\n")
+    return data
+
+
+def _set_word(lines, start, offset, column, token):
+    """Replace word ``column`` of the row ``offset`` rows after line ``start``."""
+    row = lines.index(start) + 2 + offset
+    words = lines[row].split()
+    words[column] = token
+    return [*lines[:row], " ".join(words), *lines[row + 1 :]]
+
+
+def _first_atom(column, token):
+    return lambda lines: _set_word(lines, "Atoms # angle", 0, column, token)
+
+
+def _atoms_width(width):
+    def edit(lines):
+        row = lines.index("Atoms # angle") + 2
+        out = list(lines)
+        for k in range(TOPOLOGY.n_beads):
+            out[row + k] = " ".join(lines[row + k].split()[:width])
+        return out
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    ("edit", "images", "match"),
+    [
+        (_first_atom(3, "nan"), False, "not finite"),  # was AssertionError
+        (_first_atom(4, "inf"), False, "not finite"),
+        (_first_atom(3, "nan"), True, "not finite"),
+        (_first_atom(6, "0.5"), True, "image flag.* not an integer"),
+        (_first_atom(7, "nan"), True, "image flag.* not an integer"),
+        (_first_atom(8, "1e30"), True, "image flag.* not an integer"),
+        (_first_atom(2, "1.5"), True, "atom type.* not an integer"),
+        (lambda ls: _set_word(ls, "Bonds", 0, 2, "nan"), True, "not an integer"),
+        (lambda ls: _set_word(ls, "Angles", 1, 4, "2.5"), True, "not an integer"),
+        (_atoms_width(2), True, "angle.* 6 or 9 columns, got 2"),  # was IndexError
+        (_atoms_width(5), True, "angle.* 6 or 9 columns, got 5"),
+        (_atoms_width(8), True, "angle.* 6 or 9 columns, got 8"),
+    ],
+)
+def test_regression_D102_malformed_data_files_are_format_errors(
+    tmp_path, edit, images, match
+):
+    """D-102: these raised AssertionError, IndexError or ValidationError, or
+    cast a non-integer silently."""
+    data = _edit_data(tmp_path, edit, images=images)
+    with pytest.raises(FormatError, match=rf"d\.data.*{match}"):
+        read_data(data)
+
+
+def _edit_dump(tmp_path, row, column, token, kind="x"):
+    """A one-frame dump whose atom ``row`` has word ``column`` set to ``token``."""
+    path = _write_dump(tmp_path / "t.dump", _frames(1), kind=kind)
+    lines = path.read_text().splitlines()
+    words = lines[9 + row].split()
+    words[column] = token
+    lines[9 + row] = " ".join(words)
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("column", "token", "kind", "match"),
+    [
+        (0, "nan", "x", "not finite"),
+        (2, "-inf", "x", "not finite"),
+        (0, "nan", "xu", "not finite"),
+        (0, "1e30", "xu", "image flag.* not an integer"),  # beyond int32
+        (3, "0.5", "x", "image flag.* not an integer"),  # was read as image 0
+        (4, "nan", "x", "image flag.* not an integer"),
+        (5, "1e30", "x", "image flag.* not an integer"),
+    ],
+)
+def test_regression_D102_malformed_dump_rows_are_format_errors(
+    tmp_path, column, token, kind, match
+):
+    """D-102: these raised AssertionError or cast to an int32 silently."""
+    path = _edit_dump(tmp_path, 0, column, token, kind=kind)
+    with pytest.raises(FormatError, match=rf"t\.dump frame 0: .*{match}"):
+        list(iter_dump(path, TOPOLOGY, dt=0.01))
+
+
+INT32_MIN, INT32_MAX = -(2**31), 2**31 - 1
+
+
+def _beyond_int32(excess, sign):
+    """Return a value ``excess`` beyond the int32 range, on the side of ``sign``."""
+    # The range is asymmetric: -2^31 is an int32, 2^31 is not (D-340).
+    return 2.0**31 + excess if sign > 0 else -(2.0**31) - 1.0 - excess
+
+
+@given(
+    st.integers(0, TOPOLOGY.n_beads - 1),
+    st.integers(3, 5),
+    st.one_of(
+        st.sampled_from([np.nan, np.inf, -np.inf]),
+        st.builds(
+            _beyond_int32,
+            st.floats(min_value=0.0, max_value=1e300),
+            st.sampled_from([1.0, -1.0]),
+        ),
+        st.builds(
+            lambda n, f: n + f,
+            st.integers(-(2**20), 2**20),
+            st.floats(min_value=0.01, max_value=0.99),
+        ),
+    ),
+)
+@example(row=0, column=3, value=0.5)  # D-102 repro: read as image 0
+def test_any_image_flag_that_is_no_int32_is_a_format_error(
+    tmp_path_factory, row, column, value
+):
+    path = _edit_dump(tmp_path_factory.mktemp("dump"), row, column, repr(value))
+    with pytest.raises(FormatError, match=r"frame 0: .*image flag"):
+        list(iter_dump(path, TOPOLOGY, dt=0.01))
+
+
+@given(
+    st.integers(INT32_MIN, INT32_MAX),
+    st.floats(min_value=0.0, max_value=1e300),
+    st.sampled_from([1.0, -1.0]),
+)
+@example(flag=INT32_MIN, excess=0.0, sign=-1.0)  # D-340 repro: -2^31 drawn as bad
+@example(flag=INT32_MAX, excess=0.0, sign=1.0)
+def test_regression_D340_the_int32_minimum_is_a_valid_image_flag(
+    tmp_path_factory, flag, excess, sign
+):
+    """D-340: the bad-flag strategy drew -2^31, a valid int32 the reader accepts."""
+    path = _edit_dump(tmp_path_factory.mktemp("dump"), 0, 3, repr(float(flag)))
+    (frame,) = list(iter_dump(path, TOPOLOGY, dt=0.01))
+    assert flag in frame.images[:, 0]
+    assert not INT32_MIN <= _beyond_int32(excess, sign) <= INT32_MAX
+
+
+@given(
+    st.integers(1, TOPOLOGY.n_beads),
+    st.integers(3, 5),
+    st.sampled_from(["nan", "inf", "-inf", "1e400"]),
+)
+@example(atom=1, column=3, token="nan")  # D-102 repro: AssertionError
+def test_any_non_finite_position_in_a_data_file_is_a_format_error(
+    tmp_path_factory, atom, column, token
+):
+    def edit(lines):
+        return _set_word(lines, "Atoms # angle", TOPOLOGY.n_beads - atom, column, token)
+
+    data = _edit_data(tmp_path_factory.mktemp("data"), edit, images=False)
+    with pytest.raises(FormatError, match=rf"Atoms: .*atom {atom} .*not finite"):
+        read_data(data)
+
+
+def test_regression_D102_log_step_that_is_no_integer_is_a_format_error(tmp_path):
+    """D-102: a step of nan was cast to an int silently."""
+    log = tmp_path / "log.lammps"
+    log.write_text("Step Temp\n0 1.5\nnan 1.4\nLoop time of 1\n")
+    with pytest.raises(FormatError, match=r"log\.lammps: .*step.* not an integer"):
+        read_log(log)
+
+
+@pytest.mark.parametrize("which", ["data", "dump", "log"])
+def test_regression_D102_non_utf8_bytes_are_format_errors(tmp_path, which):
+    """D-102: these raised UnicodeDecodeError."""
+    if which == "data":
+        path = _write_data(tmp_path / "d.data", _frames(1)[0])
+    elif which == "dump":
+        path = _write_dump(tmp_path / "d.dump", _frames(2))
+    else:
+        path = tmp_path / "d.log"
+        path.write_text("Step Temp\n0 1.5\nLoop time of 1\n")
+    path.write_bytes(path.read_bytes().replace(b"1", b"\xff", 1))
+    readers = {
+        "data": lambda: read_data(path),
+        "dump": lambda: list(iter_dump(path, TOPOLOGY, dt=0.01)),
+        "log": lambda: read_log(path),
+    }
+    with pytest.raises(FormatError, match=rf"d\.{which}.*UTF-8"):
+        readers[which]()
+    if which == "dump":
+        with pytest.raises(FormatError, match=r"d\.dump.*UTF-8"):
+            dump_images_source(path)
+
+
+# ============================================================
+# LOGGING
+# ============================================================
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_conversion_logs_the_frames_it_wrote_at_info(tmp_path, caplog, count):
+    frames = _frames(count)
+    data = _write_data(tmp_path / "d.data", frames[0])
+    dump = _write_dump(tmp_path / "t.dump", frames)
+    caplog.set_level(logging.DEBUG, logger="polyequil")
+    out = convert_lammps(data, dump, tmp_path / "t.h5", dt=0.01)
+    (record,) = [r for r in caplog.records if r.name == "polyequil.io.lammps"]
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        f"converted {count} frames of {dump} into {out} "
+        f"(image flags: {IMAGES_FROM_DUMP})"
+    )
+    assert read_header(out).n_frames == count

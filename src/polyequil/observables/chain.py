@@ -24,6 +24,7 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     BOND_ANGLE_DISTRIBUTION,
     BOND_ANGLES,
+    FORM_FACTOR_NORMALIZATION,
     MSID_AVERAGE,
     UNIT_SYSTEMS,
 )
@@ -37,6 +38,9 @@ from polyequil.results import ObservableResult, SeparableAxes
 
 # The convention "quantity" of radius_of_gyration, which readers check.
 RADIUS_OF_GYRATION_QUANTITY: str = "mean squared radius of gyration"
+# Bead pairs chain_form_factor takes at once: about 85 bytes of temporaries
+# each, so a peak of about 21 MB (measured) while a chain has at most 707 beads.
+_PAIRS_PER_BLOCK: int = 250_000
 
 # ============================================================
 # PUBLIC API
@@ -286,6 +290,90 @@ def bond_angle_distribution(
     )
 
 
+def chain_form_factor(
+    configuration: ChainConfiguration,
+    *,
+    q: Sequence[float],
+    threads: int = 1,
+) -> ObservableResult:
+    """Return the single-chain form factor P(q), orientationally averaged.
+
+    Parameters
+    ----------
+    configuration : ChainConfiguration
+        One frame of chains of one length N; chains are unwrapped with the
+        stored image flags.
+    q : Sequence[float]
+        Wavenumbers, each real, finite and >= 0, in the inverse length unit
+        of the frame. The output follows their order.
+    threads : int
+        Reserved by the execution layer; this observable is single-threaded.
+
+    Returns
+    -------
+    ObservableResult
+        Values (len(q),) of P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
+        axis ``q``, dimensionless, with P(0) = 1 and 0 <= P <= 1, averaged
+        with equal weight over chains (``conventions.FORM_FACTOR_NORMALIZATION``).
+        The small-q limit is 1 - q^2 <R_g^2> / 3 (Guinier); ideal chains
+        approach the Debye function as N grows. sin(q r) / (q r) is the
+        average over all directions of q, so P(q) of an aligned (anisotropic)
+        state is that average too: it does not show the anisotropy.
+
+    Raises
+    ------
+    ValidationError
+        If ``threads`` is not a positive int, ``q`` is not a non-empty
+        one-dimensional sequence of finite real numbers >= 0, q r_ij
+        overflows for the largest q, or the chains differ in length (the
+        message lists the lengths found).
+
+    Examples
+    --------
+    A dimer with bond length 1 has P(q) = (1 + sin(q) / q) / 2; it crosses the
+    periodic boundary and is unwrapped first:
+
+    >>> import numpy as np
+    >>> from polyequil.box import Box
+    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil.observables import chain_form_factor
+    >>> from polyequil.topology import linear_chains
+    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    >>> positions = np.array([[9.5, 5, 5], [0.5, 5, 5]])
+    >>> images = np.array([[0, 0, 0], [1, 0, 0]], dtype=np.int32)
+    >>> config = ChainConfiguration(box, positions, images, linear_chains([2]), 0, 0.0)
+    >>> result = chain_form_factor(config, q=[0.0, np.pi])
+    >>> [round(float(p), 12) for p in result.values]
+    [1.0, 0.5]
+    """
+    check_threads(threads)
+    qs = _checked_wavenumbers(q)
+    topology = configuration.topology
+    lengths = topology.chain_lengths
+    if np.any(lengths != lengths[0]):
+        raise ValidationError(
+            "chain_form_factor needs chains of equal length, got lengths "
+            f"{sorted(set(lengths.tolist()))}"
+        )
+    n, n_chains = int(lengths[0]), topology.n_chains
+    x = configuration.unwrapped().reshape(n_chains, n, 3)
+    # Chains are contiguous, so equal lengths make the reshape exact.
+    assert np.array_equal(topology.chain_starts, n * np.arange(n_chains))
+    pair_sums = _pair_sinc_sums(x, qs)
+    values = (n * n_chains + 2.0 * pair_sums) / (n**2 * n_chains)
+    assert values.shape == qs.shape, "one value per wavenumber"
+    return ObservableResult(
+        values=values,
+        coordinates=SeparableAxes((("q", qs),)),
+        convention={
+            "quantity": "single-chain form factor",
+            "units": "1",
+            "q_units": f"{UNIT_SYSTEMS[configuration.units][0]}^-1",
+            "normalization": FORM_FACTOR_NORMALIZATION,
+        },
+    )
+
+
 def per_chain_rg2(
     positions: NDArray[np.float64], chain_id: NDArray[np.int64]
 ) -> NDArray[np.float64]:
@@ -332,6 +420,60 @@ def _checked_separations(separations: Sequence[int], shortest: int) -> list[int]
     if len(set(ns)) != len(ns):
         raise ValidationError(f"separations must be distinct, got {ns}")
     return ns
+
+
+def _checked_wavenumbers(q: Sequence[float]) -> NDArray[np.float64]:
+    """Return ``q`` as floats after checking each is real, finite and >= 0."""
+    if isinstance(q, (str, bytes)) or not isinstance(q, (Sequence, np.ndarray)):
+        raise ValidationError(f"q must be a sequence of wavenumbers, got {q!r}")
+    if isinstance(q, np.ndarray) and q.ndim != 1:
+        raise ValidationError(f"q must be one-dimensional, got shape {q.shape}")
+    if len(q) == 0:
+        raise ValidationError("q must not be empty")
+    qs = np.empty(len(q), dtype=np.float64)
+    for m, value in enumerate(q):
+        real = isinstance(value, (int, float, np.integer, np.floating))
+        if not real or isinstance(value, (bool, np.bool_)):
+            raise ValidationError(f"wavenumber must be a real number, got {value!r}")
+        try:
+            qs[m] = float(value)
+        except OverflowError:  # D-320: an int beyond float range
+            qs[m] = np.inf
+        if not (np.isfinite(qs[m]) and qs[m] >= 0):
+            raise ValidationError(f"wavenumber must be finite and >= 0, got {value!r}")
+    return qs
+
+
+def _pair_sinc_sums(
+    x: NDArray[np.float64], qs: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Return sum over chains and pairs i < j of sin(q r_ij) / (q r_ij), per q.
+
+    ``x`` holds unwrapped chains, shape (n_chains, N, 3). Chains are taken in
+    blocks of about ``_PAIRS_PER_BLOCK`` pairs, but at least one chain, so a
+    chain of N beads holds N (N - 1) / 2 pairs at once: memory grows as N^2
+    beyond about 700 beads (about 0.2 GB at N = 2000).
+    """
+    first, second = np.triu_indices(x.shape[1], k=1)
+    sums = np.zeros(qs.shape, dtype=np.float64)
+    if first.size == 0:
+        return sums
+    block = max(1, _PAIRS_PER_BLOCK // first.size)
+    for start in range(0, x.shape[0], block):
+        chains = x[start : start + block]
+        r = np.linalg.norm(chains[:, first] - chains[:, second], axis=-1).ravel()
+        # Python floats overflow to inf quietly; np.sinc multiplies q r / pi
+        # by pi again, so that product must stay finite too.
+        largest = float(np.max(qs)) * float(np.max(r)) * np.pi
+        if not np.isfinite(largest):  # D-321: sin(q r) would be NaN
+            raise ValidationError(
+                f"q r overflows for q = {float(np.max(qs))!r}: the largest wavenumber "
+                "times a pair distance is beyond float range"
+            )
+        for m, qm in enumerate(qs):
+            # np.sinc(t) = sin(pi t) / (pi t), and 1 at t = 0 (coincident beads)
+            sums[m] += np.sinc(qm * r / np.pi).sum()
+    return sums
 
 
 def _bond_cosines(

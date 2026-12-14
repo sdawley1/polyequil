@@ -75,7 +75,18 @@ package are documented in the module that defines them.
 .. automodule:: polyequil.plotting
 
 .. automodule:: polyequil.reference
+
+.. automodule:: polyequil.cli
 ```
+
+## Logging
+
+The library logs through the standard `logging` module and never configures
+it. The loggers are `polyequil.ensemble` (DEBUG: the tasks of an evaluation
+and each reduced slice), `polyequil.reference` (INFO: the folder a set was
+verified in, each download) and `polyequil.io.lammps` (INFO: the frames
+converted). Every `polyequil-*` command takes `-v`/`--verbose` (INFO, then
+DEBUG, on stderr). Details are in {doc}`dev/debugging`.
 
 ## Melts: `polyequil.melts`
 
@@ -107,6 +118,17 @@ its user's guide; the text is the docstring of `polyequil.melts.driver` below.
 .. automodule:: polyequil.melts.volume
 
 .. automodule:: polyequil.melts.runset
+
+.. automodule:: polyequil.melts.cell
+   :no-members:
+
+.. automodule:: polyequil.melts.cell.build_melt
+
+.. automodule:: polyequil.melts.cell.prepack
+
+.. automodule:: polyequil.melts.cell.affine
+
+.. automodule:: polyequil.melts.cell.make_protocol
 ```
 
 ### Attractive melts: `polyequil.melts.models.grest`
@@ -342,6 +364,20 @@ other values run new NPT runs and redo no response run.
 .. automodule:: polyequil.orientational_susceptibility.field
 ```
 
+**The C++ kernel from Python.** The per-segment arithmetic of the C++ fix is
+`fix_orient_field/orient_kernel.cpp`, a C ABI with no LAMMPS header.
+`polyequil.orientational_susceptibility.native` compiles it with the system
+C++ compiler (`$CXX`, else `c++`, `clang++` or `g++`), loads it with
+`ctypes` and calls it on NumPy arrays; the tests check it against `field.py`
+in CI, with no LAMMPS executable. It raises when there is no compiler. A
+built library is named by a hash of what built it and reused. Without a
+compiler the kernel tests skip, unless `POLYEQUIL_REQUIRE_CXX=1` (set in CI)
+makes them fail.
+
+```{eval-rst}
+.. automodule:: polyequil.orientational_susceptibility.native
+```
+
 **Virial check (test T9, prototype).** `polyequil.isothermal_compressibility.virial`
 holds the exact reference of the density-channel twin of T8: B2 and B3 of
 the WCA fluid by quadrature, its B4 at T = 1, and P, κ_T and S(0) of the
@@ -389,7 +425,10 @@ decorrelation times of the power analysis are measured (WP9). Its `--help`
 is its user's guide; the text is the docstring of the driver below.
 `polyequil-power-analyse` reads those continuations and writes `power.json`:
 the decorrelation time, single-frame spread and detectable effects of each
-diagnostic (`polyequil.power_analysis.analysis`).
+diagnostic (`polyequil.power_analysis.analysis`). With `--parents-from DIR
+--parent-window T_EQ T1` it measures the chain-scale diagnostics on the
+parent productions instead, over their equilibrated window
+(`polyequil.power_analysis.parents`).
 
 ```{eval-rst}
 .. automodule:: polyequil.power_analysis
@@ -398,6 +437,8 @@ diagnostic (`polyequil.power_analysis.analysis`).
 .. automodule:: polyequil.power_analysis.driver
 
 .. automodule:: polyequil.power_analysis.analysis
+
+.. automodule:: polyequil.power_analysis.parents
 ```
 
 ## Study matrix and SLURM: `polyequil.study`

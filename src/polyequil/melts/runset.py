@@ -81,6 +81,9 @@ RESTART = "final.restart"
 # In a production directory: the last frame as a data file, written just
 # before RESTART; polyequil-artifacts branches from it.
 FINAL_DATA = "final.data"
+# In a production directory: the production's text dump (stages/production.in:
+# id mol type x y z ix iy iz vx vy vz), on its two-rate frame grid.
+DUMP = "traj.lammpstrj"
 # In a production directory: the production's log (stages/production.in,
 # stages/nvt.in), one thermo block per segment.
 PRODUCTION_LOG = "log.production.lammps"

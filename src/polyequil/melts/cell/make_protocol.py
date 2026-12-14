@@ -22,6 +22,7 @@ gamers.in (Metcalfe, Szukalo and Webb, "General Equilibration of
 Macromolecular Systems by Kuhn-Scale Mapping and Dynamic Backmapping",
 J. Chem. Theory Comput. 22, 441, 2026, section 3.2.2; written from the
 paper's description, see gamers.in for what is the paper's and what is ours):
+
   capped_wca_U0_<U0>.table for U0 = 1, 2, 5, 10, 20, 50, 75, 100, and the
   bending constant kappa_cap(kappa, U0) of each capped stage, which keeps the
   Kuhn length at the target melt's while the excluded volume is soft. It is
@@ -54,7 +55,8 @@ auhl2003.in (Auhl et al., J. Chem. Phys. 119, 12718, 2003, section VI.B):
   --min-r13 (0.9 sigma); build the cell with build_melt --start-kuhn-length
   (--angle-distribution fixed or cone) instead.
 
-Usage:
+Usage::
+
     python -m polyequil.melts.cell.make_protocol REPDIR gamers.in
         [--mainsteps 1000000]
     python -m polyequil.melts.cell.make_protocol REPDIR svaneborg2016.in
