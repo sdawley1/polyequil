@@ -18,7 +18,7 @@ cited here exists, so the page cannot go stale silently.
 | 3 | Testing, logging and debugging | covered |
 | 4 | Packaging and quality control | covered |
 | 5 | CI, CD and documentation | covered; nothing is published to an index |
-| 6 | Compiled languages | covered; no Rust, no benchmark record yet |
+| 6 | Compiled languages | covered; no Rust |
 | 7 | Parallel computing | covered; no MPI inside the analysis |
 | 8 | GPU programming | partial: not yet run on a GPU |
 | 9 | Mixing languages | covered (ctypes) |
@@ -92,7 +92,11 @@ TDD; the `logging` module; pdb.
 
 **In polyequil:** about 1900 test functions, many of them Hypothesis property
 tests, each numerical function checked against an analytic or brute-force
-reference (T1-T9 in the testing guide). Every docstring example is a
+reference (T1-T9 in the testing guide). Interacting systems with exact
+answers drive the observables end to end: Gaussian clusters and an Einstein
+crystal for $S(k)$ and $g(r)$, hard spheres against Percus-Yevick and
+Carnahan-Starling, exact Rouse trajectories for the dynamics, and rotors and
+freely rotating chains for $S_Q(0) = T\chi$. Every docstring example is a
 doctest. pytest runs with `--strict-markers`, `--strict-config`,
 `xfail_strict` and warnings as errors; `slow`, `gpu` and `lammps` tests are
 opt-in markers.
@@ -109,7 +113,11 @@ records on stderr (`polyequil._run.add_verbose_argument`,
 
 - Files: `docs/dev/testing.md`, `docs/dev/debugging.md`, `tests/conftest.py`,
   `tests/strategies.py`, `src/polyequil/ensemble.py`, `src/polyequil/_run.py`
-- Tests: `tests/test_logging.py`, `tests/test_docstrings.py`
+- Tests: `tests/test_logging.py`, `tests/test_docstrings.py`,
+  `tests/test_structure_exact.py`, `tests/test_structure_hard_spheres.py`,
+  `tests/test_dynamics_rouse.py`,
+  `tests/test_orientational_susceptibility_rotors.py`,
+  `tests/test_structure_chain_orientation.py`
 
 ```bash
 uv run pytest -q tests/test_logging.py
@@ -174,22 +182,29 @@ Rust, debuggers, profiling, cache and vectorisation.
 **In polyequil:** the chain pre-packing Monte Carlo is compiled with numba
 (`njit`). $g(r)$ runs on a cell list in a numba kernel threaded with
 `prange` (`src/polyequil/observables/_pair_kernels.py`); its integer
-counts equal a brute-force double loop exactly, for every thread count. The LAMMPS fix that applies the aligning field is C++17, built as a
-shared library by CMake. **Partial:** no Rust: the compiled code is C++ and
-numba. A before/after timing of $g(r)$ is in pull request #68, but no
-benchmark record is committed yet; a benchmark harness and table are
-proposed in pull request #73.
+counts equal a brute-force double loop exactly, for every thread count.
+The LAMMPS fix that applies the aligning field is C++17, built as a shared
+library by CMake. The benchmark harness (`benchmarks/bench_kernels.py`)
+times every kernel on melts built in code,
+best of N after a warm-up, and records the machine and its load; with
+`--profile` it adds a `cProfile` of one `polyequil diagnose`. Its tables,
+among them $g(r)$ before and after the numba kernel (5 to 600 times
+faster), and how to profile are in `docs/benchmarks.md`. **Partial:** no
+Rust: the compiled code is C++ and numba.
 
 - Files: `src/polyequil/melts/cell/prepack.py`,
   `src/polyequil/observables/_pair_kernels.py`,
   `src/polyequil/orientational_susceptibility/fix_orient_field/CMakeLists.txt`,
-  `src/polyequil/orientational_susceptibility/fix_orient_field/fix_orient_field.cpp`
+  `src/polyequil/orientational_susceptibility/fix_orient_field/fix_orient_field.cpp`,
+  `benchmarks/bench_kernels.py`, `docs/benchmarks.md`
 - Tests:
   `tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count`,
+  `tests/test_benchmarks.py::test_quick_profile_is_a_cprofile_of_diagnose`,
   `tests/test_melts_kg.py::test_auhl_prepack_moves_rigid_chains_and_lowers_the_merit`
 
 ```bash
 uv run pytest -q tests/test_pair.py
+uv run python benchmarks/bench_kernels.py --quick --max-load inf --profile
 ```
 
 ## Week 7: Parallel computing
@@ -207,17 +222,21 @@ and `outer` with `threads_per_worker` above 1 is the two-level (processes ×
 threads) hybrid. LAMMPS runs are fanned out with a `ThreadPoolExecutor`
 and launched under MPI through `--lammps "mpirun -np 4 lmp"`. The study
 driver writes one Slurm job per run, chained with `--dependency=afterok`
-(`src/polyequil/study/driver.py`). **Partial:** the analysis itself does not
-use MPI.
+(`src/polyequil/study/driver.py`). The benchmark harness measures the strong
+scaling of $g(r)$ over threads and fits Amdahl's law to it
+(`docs/benchmarks.md`: serial fraction 0.02 to 0.07), and times an ensemble
+in every execution mode. **Partial:** the analysis itself does not use MPI.
 
 - Files: `src/polyequil/execution.py`, `src/polyequil/ensemble.py`,
   `src/polyequil/study/templates/job.slurm`, `src/polyequil/study/matrix.py`
 - Tests: `tests/test_execution.py`,
   `tests/test_execution.py::test_hybrid_mode_splits_the_budget_into_workers_times_threads`,
-  `tests/test_pair.py::test_serial_inner_and_hybrid_execution_agree_bit_for_bit`
+  `tests/test_pair.py::test_serial_inner_and_hybrid_execution_agree_bit_for_bit`,
+  `tests/test_benchmarks.py::test_amdahl_fit_recovers_the_serial_fraction`
 
 ```bash
 uv run pytest -q tests/test_execution.py
+uv run python benchmarks/bench_kernels.py --threads 1,2,4,8   # strong scaling
 ```
 
 ## Week 8: GPU programming
@@ -234,7 +253,9 @@ CPU. In CI a NumPy stand-in installed as `cupy` drives the device code
 path. **Partial:** the `gpu`-marked tests that compare CuPy with NumPy
 have **not yet been run on a GPU**, so the tolerance
 `polyequil.conventions.GPU_ATOL_PER_TERM` is proposed, not measured
-(D-260). A Slurm template for running them is in the testing guide.
+(D-260), and the GPU column of the benchmark table reads "not run: no
+CuPy". Slurm templates for the tests and the benchmark are in the testing
+guide and `docs/benchmarks.md`.
 
 - Files: `src/polyequil/backends.py`, `src/polyequil/reciprocal.py`,
   `src/polyequil/observables/structure.py`, `tests/fake_cupy.py`
@@ -257,7 +278,9 @@ Python. `polyequil.orientational_susceptibility.native` compiles it with the
 system compiler on demand and binds it with `ctypes`, passing NumPy arrays
 through `numpy.ctypeslib.ndpointer`. A missing compiler raises; it never
 falls back. CI sets `POLYEQUIL_REQUIRE_CXX=1`, so the C++ check can never
-be skipped there. The proposal planned Cython; numba, C++ and ctypes
+be skipped there. The benchmark harness times the aligning field in Python
+and in C++ through ctypes (`docs/benchmarks.md`). The proposal planned
+Cython; numba, C++ and ctypes
 replaced it (design §9).
 
 - Files:
