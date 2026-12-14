@@ -38,6 +38,14 @@ not_real_numbers = st.one_of(
     st.complex_numbers(allow_nan=False, allow_infinity=False),
     st.lists(st.floats(0.1, 10.0), min_size=2, max_size=3),
 )
+# Booleans, Python and NumPy: never a count or a real number (True is 1).
+booleans_of_any_kind = st.sampled_from([True, False, np.True_, np.False_])
+# A NumPy integer scalar of any width: a count from an array.
+numpy_integers = st.sampled_from([np.int8, np.int16, np.int32, np.int64, np.uint8])
+# Complex NumPy scalars: np.number, but not real numbers (D-365).
+numpy_complex = st.builds(
+    np.complex128, st.complex_numbers(allow_nan=False, allow_infinity=False)
+)
 # Temperatures of a melt, epsilon / k_B: from deep in the glass to a hot melt.
 temperatures = st.floats(0.05, 5.0)
 # What a positive, finite number read from a record must not be.
