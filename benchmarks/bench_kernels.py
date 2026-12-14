@@ -5,11 +5,13 @@ Time the package's kernels on synthetic melts and print a Markdown table.
 The benchmark table of work package 6 (``docs/design.md`` section 6) and the
 profiling example of ``docs/benchmarks.md``. Frames are random-walk chains of
 20 beads (bond 0.97 sigma) at the melt number density 0.85 of the g(r)
-benchmark of PR #68, built in code from a fixed seed, so nothing is read from
+benchmark of PR #68, built in code from a fixed seed by
+``polyequil.melts.cell.build_melt.random_walks``, so nothing is read from
 disk and no data file is committed. Timed: g(r), S(k) at three mode counts,
 S_Q(k), the order tensor, R_g^2, MSID, the chain form factor P(q), the
-aligning field in Python and in C++ through ctypes, and a ``TrajectoryEnsemble``
-evaluation in serial and outer mode.
+aligning field in Python and in C++ through ctypes, S(k), S_Q(k) and the
+order tensor on each GPU backend of ``--gpu``, and a ``TrajectoryEnsemble``
+evaluation in serial, inner, outer and hybrid mode.
 
 Every case is called once as a warm-up, reported as "first call" (it holds
 numba compilation or cache loading, and building the C++ library is outside
@@ -64,8 +66,9 @@ from polyequil import ExecutionPolicy, TrajectoryEnsemble, cli
 from polyequil.backends import BACKENDS, array_namespace
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
-from polyequil.errors import BackendUnavailableError
+from polyequil.errors import BackendUnavailableError, ValidationError
 from polyequil.io.hdf5 import TrajectoryWriter
+from polyequil.melts.cell.build_melt import INITIAL_WALK_STEP_LENGTH, random_walks
 from polyequil.observables import (
     chain_form_factor,
     msid,
@@ -86,7 +89,7 @@ from polyequil.topology import linear_chains
 
 DENSITY: float = 0.85  # beads per sigma^3, as in the g(r) benchmark of #68
 CHAIN_LENGTH: int = 20
-BOND: float = 0.97  # sigma
+BOND: float = INITIAL_WALK_STEP_LENGTH  # 0.97 sigma
 SEED: int = 20261213
 SIZES: tuple[int, ...] = (2000, 20000)
 QUICK_SIZE: int = 200
@@ -157,6 +160,12 @@ def amdahl_serial_fraction(threads: Sequence[int], speedups: Sequence[float]) ->
     float
         f, clipped to [0, 1]; NaN when no count is above 1.
 
+    Raises
+    ------
+    ValidationError
+        If the two sequences differ in length or are empty, a count is not a
+        positive int, or a speedup is not positive and finite.
+
     Examples
     --------
     With f = 1/4, two threads give 1 / (1/4 + 3/8) = 1.6, four 1 / 0.4375:
@@ -166,6 +175,14 @@ def amdahl_serial_fraction(threads: Sequence[int], speedups: Sequence[float]) ->
     """
     k = np.asarray(threads, dtype=np.float64)
     s = np.asarray(speedups, dtype=np.float64)
+    if k.ndim != 1 or k.shape != s.shape or k.size == 0:
+        raise ValidationError(
+            f"{k.size} thread counts but {s.size} speedups; give one per count"
+        )
+    if np.any(k < 1) or np.any(k != np.round(k)):
+        raise ValidationError(f"thread counts must be positive ints, got {threads}")
+    if not np.all(np.isfinite(s) & (s > 0)):
+        raise ValidationError(f"speedups must be positive and finite, got {speedups}")
     keep = k > 1
     if not np.any(keep):
         return math.nan
@@ -190,6 +207,11 @@ def k_max_for_modes(box: Box, target: int) -> float:
     float
         ``|k|`` of the target-th mode in order of ``|k|``, in 1/sigma.
 
+    Raises
+    ------
+    ValidationError
+        If ``target`` is not a positive int.
+
     Examples
     --------
     >>> import numpy as np
@@ -197,6 +219,8 @@ def k_max_for_modes(box: Box, target: int) -> float:
     >>> k_max_for_modes(cube, 4)
     1.4142135623730951
     """
+    if isinstance(target, bool) or not isinstance(target, int) or target < 1:
+        raise ValidationError(f"target must be a positive int, got {target!r}")
     # the half-space sphere holds about (2 pi / 3) (k L / 2 pi)^3 modes
     step = 2.0 * math.pi / float(np.max(box.lengths))
     k = step * (3.0 * target / (2.0 * math.pi)) ** (1.0 / 3.0) + 2.0 * step
@@ -220,13 +244,8 @@ def melt_frame(n_beads: int, seed: int) -> ChainConfiguration:
     topology = linear_chains([CHAIN_LENGTH] * (n_beads // CHAIN_LENGTH))
     side = (topology.n_beads / DENSITY) ** (1.0 / 3.0)
     box = Box(lo=np.zeros(3), lengths=np.full(3, side))
-    steps = rng.normal(size=(topology.n_beads, 3))
-    steps *= BOND / np.linalg.norm(steps, axis=1, keepdims=True)
-    starts = topology.chain_starts
-    steps[starts] = rng.uniform(0.0, side, size=(starts.size, 3))
-    walked = np.cumsum(steps, axis=0)
-    first = starts[topology.chain_id]
-    unwrapped = walked - walked[first] + steps[first]
+    walks = random_walks(rng, topology.n_chains, CHAIN_LENGTH, side)
+    unwrapped = walks.reshape(-1, 3)
     images = box.image_flags(unwrapped)
     wrapped = np.clip(unwrapped - images * side, 0.0, np.nextafter(side, 0.0))
     return ChainConfiguration(box, wrapped, images.astype(np.int32), topology, 0, 0.0)
@@ -273,19 +292,9 @@ def frame_cases(frame: ChainConfiguration) -> list[Case]:
     """Return the single-threaded single-frame observables, timed on ``frame``."""
     n = frame.topology.n_beads
     one = _threads(1)
-    cases = []
-    for target in MODE_TARGETS:
-        k_max = k_max_for_modes(frame.box, target)
-        call = _bind(structure_factor, frame, k_max=k_max)
-        cases.append(Case("S(k)", n, f"k_max = {k_max:.3f}, N_q = {target}", one, call))
-    k_max = k_max_for_modes(frame.box, MODE_TARGETS[1])
+    cases = reciprocal_cases(frame, one)
     q_grid = [float(q) for q in np.linspace(0.1, 5.0, 50)]
     calls = {
-        "S_Q(k)": (
-            f"k_max = {k_max:.3f}, N_q = {MODE_TARGETS[1]}",
-            _bind(orientational_structure_factor, frame, k_max=k_max),
-        ),
-        "order tensor": ("bond segments", _bind(order_tensor, frame)),
         "R_g^2": (f"chains of {CHAIN_LENGTH}", _bind(radius_of_gyration, frame)),
         "MSID": (
             f"n = 1..{CHAIN_LENGTH - 1}",
@@ -305,24 +314,34 @@ def gpu_cases(frame: ChainConfiguration, backend: str) -> list[Case]:
     A backend that cannot run here gives rows marked "not run", with the
     reason; nothing falls back to the CPU.
     """
-    n = frame.topology.n_beads
     try:
         array_namespace(backend)
         execution = f"GPU ({backend})"
     except BackendUnavailableError as exc:
         imported = "could not be imported" not in str(exc)
         execution = "not run: " + ("no CUDA device" if imported else "no CuPy")
+    return reciprocal_cases(frame, execution, backend=backend)
+
+
+def reciprocal_cases(
+    frame: ChainConfiguration, execution: str, **backend: str
+) -> list[Case]:
+    """Return S(k) at each N_q target, S_Q(k) and the order tensor.
+
+    ``backend`` is empty for the NumPy rows, so the default path is the one
+    timed, or ``backend=name`` for a GPU row. Each label gives the real mode
+    count, which degenerate shells put slightly above the target.
+    """
+    n = frame.topology.n_beads
     cases = []
     for target in MODE_TARGETS:
         k_max = k_max_for_modes(frame.box, target)
-        call = _bind(structure_factor, frame, k_max=k_max, backend=backend)
-        params = f"k_max = {k_max:.3f}, N_q = {target}"
-        cases.append(Case("S(k)", n, params, execution, call))
+        call = _bind(structure_factor, frame, k_max=k_max, **backend)
+        cases.append(Case("S(k)", n, _k_label(frame.box, k_max), execution, call))
     k_max = k_max_for_modes(frame.box, MODE_TARGETS[1])
-    call = _bind(orientational_structure_factor, frame, k_max=k_max, backend=backend)
-    params = f"k_max = {k_max:.3f}, N_q = {MODE_TARGETS[1]}"
-    cases.append(Case("S_Q(k)", n, params, execution, call))
-    call = _bind(order_tensor, frame, backend=backend)
+    call = _bind(orientational_structure_factor, frame, k_max=k_max, **backend)
+    cases.append(Case("S_Q(k)", n, _k_label(frame.box, k_max), execution, call))
+    call = _bind(order_tensor, frame, **backend)
     cases.append(Case("order tensor", n, "bond segments", execution, call))
     return cases
 
@@ -330,9 +349,7 @@ def gpu_cases(frame: ChainConfiguration, backend: str) -> list[Case]:
 def orient_cases(frame: ChainConfiguration, build_dir: Path) -> list[Case]:
     """Return the aligning field on every bond, in Python and in C++ (ctypes)."""
     n = frame.topology.n_beads
-    bonded = frame.topology.chain_id[1:] == frame.topology.chain_id[:-1]
-    first = np.flatnonzero(bonded)
-    last = first + 1
+    first, last = frame.topology.pairs_at_separation(1)
     x, box = frame.positions, frame.box
     params = f"{first.size} bonds, h = 0.2"
     python = Case(
@@ -710,6 +727,12 @@ def _policies(workers: int) -> dict[str, ExecutionPolicy]:
             threads_per_worker=2,
         ),
     }
+
+
+def _k_label(box: Box, k_max: float) -> str:
+    """Return the label of an S(k) row: its k_max and its real mode count."""
+    count = reciprocal_shells(box, k_max, include_zero=False).modes.shape[0]
+    return f"k_max = {k_max:.3f}, N_q = {count}"
 
 
 def _count(n: int, noun: str) -> str:
