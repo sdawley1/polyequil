@@ -114,7 +114,7 @@ known-first-party = ["polyequil"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["src/polyequil", "tests", "examples"]
+files = ["src/polyequil", "tests", "examples", "benchmarks"]
 
 [[tool.mypy.overrides]]
 module = ["h5py", "h5py.*", "numba", "numba.*", "scipy", "scipy.*", "threadpoolctl"]
@@ -132,7 +132,7 @@ check_untyped_defs = false
 # ============================================================
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "src/polyequil", "README.md"]  # docstring and README examples run as doctests
+testpaths = ["tests", "src/polyequil", "benchmarks", "README.md"]  # docstring and README examples run as doctests
 minversion = "8.0"
 addopts = [
   "-ra",                # summarize skips/xfails/errors at the end of the run
