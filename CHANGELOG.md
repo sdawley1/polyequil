@@ -10,6 +10,19 @@ version and date.
 
 ### Added
 
+- The command `polyequil` (also `python -m polyequil`), for trajectories
+  without LAMMPS: `--version`; `info` (frames, chains, box, units, thermo
+  columns of each file, `--json [OUT]`); `convert` (wraps `convert_lammps`);
+  `diagnose` (each file or directory of `*.h5` one replica: per window, the
+  window means of $R_g^2$, the end-to-end MSID, the density and $S_Q(0)$,
+  with $S_0$ given `--k-fit` and $X_\rho$, $X_Q$ given `--kappa-t` and
+  `--chi`, across replicas through `TrajectoryEnsemble` with standard
+  errors and M - 1 degrees of freedom; none with one file; a table, or
+  strict JSON with `--json [OUT]`). The notes say that a zero index is
+  necessary, not sufficient, that errors below 8 replicas are t intervals,
+  and which S_Q(0) X_Q uses. Default window: the later half of the run. Bad
+  options exit 2, failures after them exit 1. `polyequil --help` lists the
+  other commands (WP11, #69).
 - `polyequil.observables.chain_form_factor`: the orientationally averaged
   single-chain form factor P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
   unwrapped chains, normalised to P(0) = 1 and averaged with equal weight
@@ -794,6 +807,10 @@ version and date.
 
 ### Fixed
 
+- D-331: `reciprocal_shells` counts the modes of a `k_max` in floats, so a
+  huge `k_max` (about 1e6 and up) is refused with the documented
+  ValidationError instead of overflowing the int64 count and allocating the
+  mode grid, which got CI killed (WP11, #69).
 - D-169: SIGTERM or SIGINT of a pooled evaluation (`ExecutionPolicy("outer")`,
   e.g. `polyequil-power-analyse --jobs`) ends its worker processes before the
   signal acts as before, and workers exit by themselves when their parent

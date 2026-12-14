@@ -24,6 +24,8 @@ D-310–D-319 were reserved for the release workflow and the sdist contents (WP1
 
 D-320–D-329 were reserved for the single-chain form factor (WP4, `chain_form_factor`, test T3); D-320 and D-321 are used, D-322–D-329 unused.
 
+D-330–D-339 were reserved for the umbrella command `polyequil` (WP11, `wp11-cli`); used: D-331 (D-330 unused).
+
 D-340–D-349 are reserved for fixes the coordinator assigns while PRs are in final review.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
@@ -2155,6 +2157,16 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** only unphysical q (q r beyond 1.8e308); the error contract of `chain_form_factor`.
 - **Regression test:** tests/test_chain_observables.py::test_regression_D321_q_r_beyond_float_range_raises_validation_error, and the property test `test_any_non_negative_q_gives_a_bounded_p_or_validation_error` (repro pinned)
 - **Fix:** `_pair_sinc_sums` refuses a block where max(q) max(r) is not finite, with a `ValidationError` naming the largest q ("overflow").
+
+## D-331 — `reciprocal_shells` allocated the mode grid for a huge `k_max`: its mode count overflowed int64
+- **Found:** 2026-12-13, while working on WP11 (`wp11-cli`): CI on PR #69 was killed inside `tests/test_cli.py` (ubuntu: "the runner has received a shutdown signal"; macOS: exit 137, SIGKILL)
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py (`reciprocal_shells`, the `MAX_DIRECT_MODES` guard)
+- **Symptom:** the guard estimated the mode count as the int64 product `prod(2 n_max + 1)`, which wraps negative once it passes 2^63 (k_max of about 1e6 in a box of side 6 to 8), so the guard passed and `_half_space_modes` built the grid. On macOS NumPy refused the meshgrid after about 3.3 GB of aranges ("broadcast dimensions too large", a ValueError rather than the documented ValidationError); on the Linux runners, which overcommit memory, the process was killed by the OOM killer. `polyequil diagnose --k-fit 1e9` (the CLI test of a failure after the options, `test_regression_runtime_failures_exit_1_without_the_usage`) reached it through `small_k_limit` and `structure_factor`.
+- **Repro:** `reciprocal_shells(Box(np.zeros(3), np.array([6.0, 7.0, 8.0])), 1e6, include_zero=True)`: ValueError after allocating (expected ValidationError "needs ~... modes"); `np.prod` of the extents is -7.6e18.
+- **Impact:** any caller of `reciprocal_shells` (`structure_factor`, `orientational_structure_factor`, `small_k_limit`) with a k_max far beyond any physical use; no result was wrong, but the process could be killed instead of getting the documented error. It took down the whole CI job, not just the one test.
+- **Regression test:** tests/test_reciprocal.py::test_regression_D331_a_huge_k_max_is_refused_before_allocating, and the property test test_every_k_max_beyond_the_mode_limit_is_refused (k_max from 1e3 to 1e300, `@example` k_max = 1e6 and 1e9)
+- **Fix:** count the modes in floats, which saturate at inf, with overflow warnings silenced for that count, and convert the extents to int64 only after the guard.
 
 ## D-340 — the D-102 image-flag property test draws -2^31, a valid int32, as a bad flag
 - **Found:** 2026-12-13, by CI on PR #61 (all four test jobs), reported by the coordinator

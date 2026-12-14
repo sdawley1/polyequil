@@ -148,13 +148,17 @@ def reciprocal_shells(
     k_max = float(k_max)
     reach = k_max * (1.0 + K_MAX_RELATIVE_SLACK)
     # D-202: the same slack as the filter below, or an axis mode is never made.
-    n_max = np.floor(reach * box.lengths / (2.0 * np.pi)).astype(np.int64)
-    estimate = int(np.prod(2 * n_max + 1))
+    # D-331: counted in floats, which saturate at inf; an int64 product wraps
+    # negative for k_max ~ 1e6 and let the grid be allocated.
+    with np.errstate(over="ignore"):
+        extent = np.floor(reach * box.lengths / (2.0 * np.pi))
+        estimate = float(np.prod(2.0 * extent + 1.0))
     if estimate > 2 * MAX_DIRECT_MODES:
         raise ValidationError(
-            f"k_max = {k_max} needs ~{estimate // 2} modes; at most "
+            f"k_max = {k_max} needs ~{estimate / 2:.3g} modes; at most "
             f"{MAX_DIRECT_MODES} are supported by the direct sum"
         )
+    n_max = extent.astype(np.int64)
     modes = _half_space_modes(n_max, include_zero)
     k2 = np.sum((2.0 * np.pi * modes / box.lengths) ** 2, axis=1)
     keep = k2 <= reach**2
