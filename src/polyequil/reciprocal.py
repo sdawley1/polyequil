@@ -149,7 +149,12 @@ def reciprocal_shells(
     [3, 6]
     """
     # D-201: NumPy real scalars are accepted, booleans (True is 1) are not.
-    valid = is_real(k_max) and np.isfinite(k_max)
+    try:  # D-370, D-376: NumPy holds an int beyond int64 only as an object
+        valid = is_real(k_max) and bool(
+            np.isfinite(float(k_max) if isinstance(k_max, int) else k_max)
+        )
+    except OverflowError:
+        valid = False
     if not valid or k_max < 0 or (k_max == 0 and not include_zero):
         raise ValidationError(f"k_max must be positive and finite, got {k_max!r}")
     k_max = float(k_max)

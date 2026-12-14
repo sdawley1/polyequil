@@ -202,7 +202,11 @@ class AnalysedSet:
             if not is_int(value, numpy=False) or value < 1:
                 raise ValidationError(f"{name} must be an int >= 1, got {value!r}")
         stretch = self.align_stretch
-        if not (is_real(stretch) and math.isfinite(stretch) and stretch >= 0.0):
+        try:
+            good = is_real(stretch) and math.isfinite(stretch) and stretch >= 0.0
+        except OverflowError:  # an int beyond the float range (D-370)
+            good = False
+        if not good:
             raise ValidationError(
                 f"align_stretch must be finite and >= 0, got {self.align_stretch!r}"
             )
@@ -1040,12 +1044,16 @@ def _roles(
 def _amplitude(branch: Mapping[str, Any]) -> float:
     """Return a level's amplitude; raise unless a positive, finite number."""
     amplitude = branch.get("amplitude")
-    if not is_real(amplitude, numpy=False) or not 0.0 < amplitude < math.inf:
+    try:
+        number = float(amplitude) if is_real(amplitude, numpy=False) else math.nan
+    except OverflowError:  # an int beyond the float range is not finite (D-370)
+        number = math.inf
+    if not 0.0 < number < math.inf:
         raise ValidationError(
             f"branch {branch.get('name')!r}: amplitude must be positive, got "
             f"{amplitude!r}"
         )
-    return float(amplitude)
+    return number
 
 
 def _ensembles(

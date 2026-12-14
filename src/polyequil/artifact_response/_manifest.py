@@ -72,9 +72,12 @@ def branch_name(operator: str, amplitude: float) -> str:
         raise ValidationError(
             f"unknown operator {operator!r}; known: {', '.join(OPERATORS)}"
         )
-    exact = is_real(amplitude, numpy=False) and (
-        float(f"{amplitude:.{DECIMALS}f}") == amplitude
-    )
+    try:
+        exact = is_real(amplitude, numpy=False) and (
+            float(f"{amplitude:.{DECIMALS}f}") == amplitude
+        )
+    except OverflowError:  # an int beyond the float range (D-370)
+        exact = False
     if not (exact and math.isfinite(amplitude) and amplitude > 0.0):
         raise ValidationError(
             f"{operator}: a level must be positive and exact at {DECIMALS} "
@@ -106,8 +109,12 @@ def amplitude_key(amplitude: float) -> int:
     >>> amplitude_key(0.0), amplitude_key(0.025)
     (0, 250)
     """
-    if not (is_real(amplitude, numpy=False) and 0.0 <= amplitude < math.inf):
+    try:
+        number = float(amplitude) if is_real(amplitude, numpy=False) else math.nan
+    except OverflowError:  # an int beyond the float range is not finite (D-370)
+        number = math.inf
+    if not 0.0 <= number < math.inf:
         raise ValidationError(
             f"an amplitude must be finite and at least 0, got {amplitude!r}"
         )
-    return round(float(amplitude) * 10.0**DECIMALS)
+    return round(number * 10.0**DECIMALS)

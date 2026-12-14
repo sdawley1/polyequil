@@ -608,7 +608,10 @@ def _is_count(value: object) -> bool:
 
 def _is_finite(value: object) -> bool:
     """Return whether value is a real number (not a bool) that is finite."""
-    return is_real(value, numpy=False) and math.isfinite(value)
+    try:
+        return is_real(value, numpy=False) and math.isfinite(value)
+    except OverflowError:  # an int beyond the float range is not finite (D-370)
+        return False
 
 
 def _is_positive(value: object) -> bool:

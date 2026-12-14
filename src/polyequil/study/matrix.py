@@ -807,9 +807,12 @@ def _preparation(entry: object, where: str) -> tuple[str, ...]:
 def _numbers(table: Mapping[str, Any], key: str, where: str) -> tuple[float, ...]:
     """Return a list of finite numbers (not bools) of a cell."""
     value = table.get(key, [])
-    good = isinstance(value, list) and all(
-        is_real(v, numpy=False) and math.isfinite(v) for v in value
-    )
+    try:
+        good = isinstance(value, list) and all(
+            is_real(v, numpy=False) and math.isfinite(v) for v in value
+        )
+    except OverflowError:  # an int beyond the float range (D-370)
+        good = False
     if not good:
         raise ValidationError(
             f"{where}: {key} must be a list of numbers, got {value!r}"

@@ -162,7 +162,11 @@ def _checked_edges(r_max: float, n_bins: int, box: Box) -> NDArray[np.float64]:
     check_bin_count(n_bins)
     if not is_real(r_max):
         raise ValidationError(f"r_max must be a number, got {r_max!r}")
-    if not (np.isfinite(r_max) and r_max > 0.0):
+    try:  # D-370, D-376: NumPy holds an int beyond int64 only as an object
+        finite = bool(np.isfinite(float(r_max) if isinstance(r_max, int) else r_max))
+    except OverflowError:
+        finite = False
+    if not (finite and r_max > 0.0):
         raise ValidationError(f"r_max must be positive and finite, got {r_max}")
     half = 0.5 * float(np.min(box.lengths))
     if r_max > half:
