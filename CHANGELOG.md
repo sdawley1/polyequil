@@ -904,6 +904,17 @@ version and date.
 - D-370 (one of twelve sites), D-373: `ReferenceSet` refuses a positive
   field beyond the float range with ValidationError, and `ScalingExponent`
   refuses `degrees_of_freedom=1.0` (WP0, #76).
+- D-370, D-371, D-372, D-374, D-376: the other eleven positive or finite
+  checks (level names and seed keys, `align_stretch`, a branch's amplitude,
+  the kappa_T temperature, run-set numbers, MSD lags, g(r)'s `r_max`,
+  `k_max`, `round_strength`, study cells, the expected scaling exponent)
+  and `cap_per_step` raise ValidationError on an int beyond the float range
+  instead of a bare OverflowError or TypeError, and `max_bond` takes it as
+  infinite; an int beyond int64 but within the float range is a finite
+  number; `np.timedelta64` is no longer a count or a real number; and
+  `max_bond`, `retained_amplitude`, `cap_per_step`, `long_bonds`, the power
+  analysis' power and the manifest's first frame time and timestep refuse
+  `True` (WP0, #78).
 - D-346, D-347, D-362, D-363, D-364: the melt commands (`polyequil-kg`,
   `polyequil-grest`, `polyequil-hsu-kremer`) share the stop of the commands
   that run LAMMPS (`polyequil._run`: `start_run`, `wait_run`, `stop_runs`,

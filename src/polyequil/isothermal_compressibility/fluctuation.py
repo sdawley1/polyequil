@@ -345,7 +345,11 @@ def _check_arguments(temperature: object, n_blocks: object) -> None:
     """
     if not is_real(temperature):
         raise ValidationError(f"temperature must be a number, got {temperature!r}")
-    if not (math.isfinite(float(temperature)) and float(temperature) > 0.0):
+    try:
+        number = float(temperature)
+    except OverflowError:  # an int beyond the float range is not finite (D-370)
+        number = math.inf
+    if not (math.isfinite(number) and number > 0.0):
         raise ValidationError(
             f"temperature must be positive and finite, got {temperature}"
         )

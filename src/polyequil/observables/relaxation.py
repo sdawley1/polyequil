@@ -1149,6 +1149,10 @@ def _reference_exponent(
             f"expected must be a finite number or {ROUSE_END_TO_END!r}, got "
             f"{expected!r}"
         )
-    if not math.isfinite(expected):
+    try:
+        finite = math.isfinite(expected)
+    except OverflowError:  # an int beyond the float range (D-370)
+        finite = False
+    if not finite:
         raise ValidationError(f"expected must be finite, got {expected!r}")
     return float(expected), RELAXATION_TIME_SCALING

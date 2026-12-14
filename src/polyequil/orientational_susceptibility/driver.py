@@ -264,7 +264,11 @@ def round_strength(strength: float) -> float:
     """
     if not is_real(strength, numpy=False):
         raise ValidationError(f"a field strength must be a number, got {strength!r}")
-    if not math.isfinite(strength):
+    try:
+        finite = math.isfinite(strength)
+    except OverflowError:  # an int beyond the float range (D-370)
+        finite = False
+    if not finite:
         raise ValidationError(f"a field strength must be finite, got {strength}")
     return float(f"{strength:.{CHI_STRENGTH_DIGITS - 1}e}")
 

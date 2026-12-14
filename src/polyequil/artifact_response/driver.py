@@ -166,7 +166,7 @@ from polyequil._run import (
     stop_on_sigterm,
     write_json,
 )
-from polyequil._validation import is_int, positive_real
+from polyequil._validation import is_int, is_real, positive_real
 from polyequil.artifact_response._manifest import (
     CONTROL,
     DECIMALS,
@@ -664,8 +664,7 @@ def cap_per_step(speed: float, dt: float) -> float:
     0.01
     """
     for name, value in (("speed", speed), ("dt", dt)):
-        if not (isinstance(value, float | int) and 0.0 < value < math.inf):
-            raise ValidationError(f"{name} must be positive and finite, got {value!r}")
+        positive_real(value, name, numpy=False)  # D-372: not True; D-374: not 10**400
     return speed * dt
 
 
@@ -698,7 +697,7 @@ def long_bonds(runs: Mapping[str, Mapping[str, float]], bound: float) -> list[st
     ...             "stiffen+0.2000/rep001": {"t0": 1.37, "final": 1.36}}, 1.25)
     ['stiffen+0.2000/rep001: longest bond 1.370 sigma at t0, 1.360 at the end']
     """
-    if not (isinstance(bound, float | int) and 0.0 < bound < math.inf):
+    if not (is_real(bound, numpy=False) and 0.0 < bound < math.inf):  # D-372
         raise ValidationError(f"bound must be positive and finite, got {bound!r}")
     return [
         f"{name}: longest bond {bonds['t0']:.3f} sigma at t0, "

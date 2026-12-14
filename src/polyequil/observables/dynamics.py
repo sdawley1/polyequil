@@ -447,7 +447,11 @@ def _checked_lags(lags: Sequence[float]) -> list[float]:
     for lag in lags:
         if not is_real(lag):
             raise ValidationError(f"lag {lag!r} is not a number")
-        if not (np.isfinite(lag) and lag >= 0.0):
+        try:  # D-370, D-376: NumPy holds an int beyond int64 only as an object
+            finite = bool(np.isfinite(float(lag) if isinstance(lag, int) else lag))
+        except OverflowError:
+            finite = False
+        if not (finite and lag >= 0.0):
             raise ValidationError(f"lag {lag!r} must be finite and >= 0")
     checked = [float(lag) for lag in lags]
     if len(set(checked)) != len(checked):

@@ -901,7 +901,7 @@ def _check_table(
         raise ValidationError(f"replicas must be ints of at least 2, got {replicas!r}")
     positive_real(z, "z")
     alpha = math.erfc(float(z) / math.sqrt(2.0))
-    if not (isinstance(power, int | float) and alpha < power < 1.0):
+    if not (is_real(power, numpy=False) and alpha < power < 1.0):  # D-372
         raise ValidationError(
             f"power must be in (alpha = {alpha:.4g}, 1), got {power!r}"
         )
@@ -1208,8 +1208,8 @@ def _read_manifest(out: Path) -> tuple[dict[str, Any], str]:
     ):  # fmt: skip
         value = record.get(key) if isinstance(record, dict) else None
         positive_real(value, f"{path}: {where} {key}")
-    if not _is_count(frames.get("count"), 2) or not isinstance(
-        frames.get("first"), int | float
+    if not _is_count(frames.get("count"), 2) or not is_real(  # D-372: not True
+        frames.get("first"), numpy=False
     ):
         raise ValidationError(f"{path}: frames needs a count >= 2 and a first time")
     lists = [manifest[key] for key in ("trajectories", "logs", "parents")]

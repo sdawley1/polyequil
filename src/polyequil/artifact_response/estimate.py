@@ -44,6 +44,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
+from polyequil._validation import is_real
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate, paired_estimate
 from polyequil.melts.cell.affine import isotropic_bond_order
@@ -194,7 +195,7 @@ def retained_amplitude(
     (0.2, 0.005773502692)
     """
     _check_scale(operator, scale)
-    if not (isinstance(amplitude, int | float) and amplitude > 0.0):  # refuses NaN
+    if not (is_real(amplitude, numpy=False) and amplitude > 0.0):  # refuses NaN
         raise ValidationError(f"amplitude must be a positive number, got {amplitude!r}")
     factor = 1.0
     if scale == "bond":

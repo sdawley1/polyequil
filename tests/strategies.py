@@ -46,6 +46,14 @@ numpy_integers = st.sampled_from([np.int8, np.int16, np.int32, np.int64, np.uint
 numpy_complex = st.builds(
     np.complex128, st.complex_numbers(allow_nan=False, allow_infinity=False)
 )
+# NumPy durations and dates: np.timedelta64 subclasses np.signedinteger, but a
+# duration with a unit is not a count or a reduced-unit number (D-371).
+numpy_times = st.one_of(
+    st.builds(np.timedelta64, st.integers(-5, 5), st.sampled_from(["s", "ns", "D"])),
+    st.builds(np.datetime64, st.integers(0, 10**6), st.sampled_from(["s", "D"])),
+)
+# Ints that no float can hold, of either sign: not finite (D-366, D-370).
+ints_beyond_floats = st.integers(2**1024, 2**1100) | st.integers(-(2**1100), -(2**1024))
 # Values equal to an axis (0, 1 or 2), or near one, that are not an int: a
 # float, a bool, a NumPy float, a 0-d or 1-d array (D-368).
 non_integer_axes = st.one_of(
