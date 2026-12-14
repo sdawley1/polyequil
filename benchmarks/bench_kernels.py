@@ -37,6 +37,7 @@ Andrea Aude
 
 # ----- standard library -----
 import argparse
+import contextlib
 import cProfile
 import gc
 import io
@@ -59,7 +60,7 @@ import numpy as np
 
 # ----- local -----
 import polyequil
-from polyequil import ExecutionPolicy, TrajectoryEnsemble
+from polyequil import ExecutionPolicy, TrajectoryEnsemble, cli
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.io.hdf5 import TrajectoryWriter
@@ -92,6 +93,8 @@ SLOW_CALL: float = 1.0  # s; slower cases are timed best of three at most
 REPLICAS: int = 4
 FRAMES: int = 10
 EXIT_LOADED: int = 3
+K_FIT: float = 1.5  # 1/sigma, the S0 fit of the profiled diagnose
+PROFILE_LINES: int = 15
 COLUMNS: tuple[str, ...] = (
     "benchmark",
     "N",
@@ -399,22 +402,30 @@ def run_cases(cases: Sequence[Case], repeats: int) -> list[tuple[Case, Timing | 
     return rows
 
 
-def profile_evaluation(paths: list[Path]) -> str:
-    """Return the cProfile top functions of a serial diagnose-like evaluation."""
-    ensemble = TrajectoryEnsemble(paths)
-    k_max = k_max_for_modes(ensemble.trajectories[0].frame(0).box, MODE_TARGETS[1])
+def profile_diagnose(paths: list[Path], folder: Path) -> str:
+    """Return the cProfile top functions of one serial ``polyequil diagnose``.
+
+    The command runs on the synthetic replicas with ``--k-fit 1.5``, so it
+    evaluates R_g^2, the end-to-end MSID, the density, S_Q(0) and S0 over the
+    later half of the run; its own output goes to a file.
+    """
+    argv = ["diagnose", *map(str, paths), "--k-fit", str(K_FIT)]
+    argv += ["--json", str(folder / "diagnose.json")]
     profiler = cProfile.Profile()
-    profiler.enable()
-    ensemble.evaluate(pair_correlation, r_max=3.0, n_bins=150)
-    ensemble.evaluate(structure_factor, k_max=k_max)
-    ensemble.evaluate(radius_of_gyration)
-    ensemble.evaluate(msid, separations=list(range(1, CHAIN_LENGTH)))
-    profiler.disable()
+    with contextlib.redirect_stdout(io.StringIO()):
+        profiler.enable()
+        cli.main(argv)
+        profiler.disable()
     text = io.StringIO()
     stats = pstats.Stats(profiler, stream=text).strip_dirs()
-    stats.sort_stats("tottime").print_stats(15)
+    stats.sort_stats("tottime").print_stats(PROFILE_LINES)
     lines = [line.rstrip() for line in text.getvalue().splitlines() if line.strip()]
-    return "\n".join(lines)
+    return "\n".join(
+        [
+            f"polyequil {' '.join(argv[:1])} of {len(paths)} replicas, --k-fit {K_FIT}",
+            *lines,
+        ]
+    )
 
 
 # ============================================================
@@ -505,7 +516,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         paths = write_ensemble(folder, sizes[0], replicas, frames)
         cases += ensemble_cases(paths, sizes[0], args.workers)
         rows = run_cases(cases, repeats)
-        profile = profile_evaluation(paths) if args.profile else None
+        profile = profile_diagnose(paths, folder) if args.profile else None
     machine = machine_rows(load_start, os.getloadavg()[0])
     report = markdown_report(machine, rows, loaded=loaded, profile=profile)
     print(report, end="", flush=True)
@@ -558,7 +569,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--profile",
         action="store_true",
-        help="append a cProfile of one serial evaluation",
+        help="append a cProfile of one serial polyequil diagnose",
     )
     # ----- load guard and output -----
     parser.add_argument(

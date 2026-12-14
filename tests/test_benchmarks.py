@@ -109,6 +109,7 @@ def test_quick_run_emits_a_well_formed_table_and_profile(bench, tmp_path, capsys
     assert any(e.startswith("serial") for e in executions)
     assert any(e.startswith("outer") for e in executions)
     profile = text[text.index("```text") :]  # the cProfile block comes last
+    assert "polyequil diagnose of 2 replicas" in profile
     assert "Ordered by: internal time" in profile
     assert "tottime" in profile
 
