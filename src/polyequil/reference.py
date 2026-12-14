@@ -38,7 +38,6 @@ Andrea Aude
 import hashlib
 import http.client
 import logging
-import math
 import os
 import re
 import shutil
@@ -51,7 +50,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 # ----- local -----
-from polyequil._validation import is_int, is_real
+from polyequil._validation import is_int, positive_real
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import FormatError, ValidationError
 
@@ -223,11 +222,7 @@ class ReferenceSet:
                 f"the url of {self.name} must end with '/', got {self.url!r}"
             )
         for field in _POSITIVE_FIELDS:
-            value = getattr(self, field)
-            if not (is_real(value, numpy=False) and math.isfinite(value) and value > 0):
-                raise ValidationError(
-                    f"{field} of {self.name} must be positive and finite, got {value!r}"
-                )
+            positive_real(getattr(self, field), f"{field} of {self.name}", numpy=False)
         for field in ("k_theta", "equilibrated_after"):
             if not getattr(self, field) >= 0.0:
                 raise ValidationError(

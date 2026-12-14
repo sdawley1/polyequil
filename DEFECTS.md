@@ -42,7 +42,7 @@ D-350–D-359 were reserved for the course map (WP11, `wp11-course-map`, `docs/c
 
 D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark table (`wp6-benchmarks`, gap build D7); used: D-360; D-361 went to the hang of the pool tests on macOS CI (#74).
 
-D-365–D-369 went to the shared validation helpers (`wp0-validation-helpers`, gap build D12); all five are used.
+D-365–D-369 went to the shared validation helpers (`wp0-validation-helpers`, gap build D12); all five are used. Its review (#76) extended the block to D-370–D-379; used: D-370–D-373.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -2532,7 +2532,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Where:** src/polyequil/isothermal_compressibility/fluctuation.py (`_positive`, used by `compare_with_response`); src/polyequil/artifact_response/analysis.py (`_real`, used by `paired_detection` and `paired_vector_detection`); src/polyequil/artifact_response/vector.py (`_differences`, used by `max_abs_t` and `sign_flip_critical`)
 - **Symptom:** `fluctuation._positive` converts with `np.asarray(values, dtype=np.float64)`: booleans become 1.0 and are accepted, numeric strings are parsed, other strings and ragged lists raise NumPy's bare ValueError. The artifact `_real` and `_differences` call `np.asarray` without the guard the other copies of `_real` have (D-007), so a ragged branch or difference array raises a bare ValueError.
 - **Repro:** `compare_with_response([True, True], [0.05, 0.06])` returns a check; `compare_with_response(["a", "b"], [0.05, 0.06])` raises ValueError; `paired_detection([[[1.0]]], [[1.0], [1.0, 2.0]], [[1.0]], [0.5])` and `max_abs_t([[[1.0], [2.0]], [[1.0]]])` raise ValueError. Expected: ValidationError ("... must be real numbers").
-- **Impact:** inputs only; a list of booleans was compared as kappa values of 1.
+- **Impact:** inputs only; a list of booleans was compared as kappa values of 1. Since the fix `compare_with_response` also refuses what NumPy converted before: object-dtype input (ints of 2**64 or more, lists of `Fraction` or `Decimal`); and for a non-numeric scalar or `[None]` the message is now "... must be real numbers" rather than "must be 1-D" or "must be finite".
 - **Regression test:** tests/test_isothermal_compressibility_fluctuation.py::test_regression_D367_kappa_values_must_be_real_numbers and tests/test_artifact_response_analysis.py::test_regression_D367_ragged_branches_raise_validation_error and tests/test_artifact_response_vector.py::test_regression_D367_ragged_differences_raise_validation_error, plus the property tests test_compare_with_response_refuses_what_is_not_real_numbers (`@example([True, True])`) test_ragged_amplitudes_raise_validation_error and test_ragged_differences_are_refused_by_both_entry_points (each `@example(1)`)
 - **Fix:** `fluctuation._positive` converts through `polyequil._validation.real_array`; the artifact `_real` and `_differences` catch NumPy's conversion error and refuse the input as dtype object, with their own messages.
 
@@ -2544,7 +2544,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Repro:** `affine.stretch_factors(0.1, axis=1.0)` raises IndexError; `check_options(windows=[(1, 10)], replicas=[8, 16], axis=1.0)` and `AnalysedSet(..., axis=1.0)` accept it. Expected: ValidationError "axis must be 0, 1 or 2, got 1.0".
 - **Impact:** inputs only.
 - **Regression test:** tests/test_melts_affine.py::test_regression_D368_axis_must_be_an_int, plus the property test test_stretch_factors_refuse_an_axis_that_is_not_an_int (`@example(1.0)`)
-- **Fix:** each axis check calls `is_int(axis)` before the membership test, keeping its message.
+- **Fix:** each axis check calls `is_int(axis)` before the membership test, keeping its message. Besides floats equal to 0, 1 or 2, this also refuses `np.True_` and `np.False_` (accepted before, since `np.bool_` is not a `bool`), the int arrays `np.array(1)` and `np.array([1])`, and `Fraction`, `Decimal` or complex values equal to an axis. `check_options`, `AnalysedSet` and the manifest check (`_check_sizes`) have their own regression and property tests: tests/test_power_analysis_analysis.py::test_regression_D368_check_options_axis_must_be_an_int and tests/test_artifact_response_analysis.py::test_regression_D368_an_analysed_set_and_a_manifest_need_an_int_axis, with test_check_options_refuses_an_axis_that_is_not_an_int and test_an_analysed_set_refuses_an_axis_that_is_not_an_int (strategy `non_integer_axes`).
 
 ## D-369 — `TimeResolvedResult` does not check that `replica_count` is an int
 - **Found:** 2026-12-14, while consolidating the validation helpers (D12)
@@ -2554,4 +2554,44 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Repro:** `TimeResolvedResult(..., replica_count="2")` raises TypeError; `replica_count=2.0` with matching errors is accepted. Expected: ValidationError "replica_count must be a positive int".
 - **Impact:** the public result type; results built by `TrajectoryEnsemble` always carry an int.
 - **Regression test:** tests/test_ensemble.py::test_regression_D369_replica_count_must_be_an_int, plus the property test test_replica_count_refuses_every_non_integer (`@example(2.5)`, `@example(2.0)`)
-- **Fix:** the check is `not is_int(self.replica_count) or self.replica_count < 1` (NumPy integers still accepted), keeping its message.
+- **Fix:** the check is `not is_int(self.replica_count) or self.replica_count < 1` (NumPy integers still accepted), keeping its message. It also refuses a 0-d int array, `np.array(2)`, which was accepted; and a float count that a later check refused before is now refused first, with "replica_count must be a positive int".
+
+## D-370 — twelve more positive or finite checks raise a bare OverflowError or TypeError on an int beyond the float range
+- **Found:** 2026-12-14, in the review of #76 (D12), by its differential probe
+- **Status:** open (one of the twelve sites fixed)
+- **Where:** src/polyequil/artifact_response/_manifest.py (`branch_name`, `amplitude_key`); src/polyequil/artifact_response/analysis.py (`AnalysedSet.align_stretch`, `_amplitude`); src/polyequil/isothermal_compressibility/fluctuation.py (`_check_arguments`, temperature); src/polyequil/melts/runset.py (`_is_finite`, `_is_positive`); src/polyequil/observables/dynamics.py (`_checked_lags`); src/polyequil/observables/pair.py (`_checked_edges`, r_max); src/polyequil/reciprocal.py (`reciprocal_shells`, k_max); src/polyequil/orientational_susceptibility/driver.py (`round_strength`); src/polyequil/reference.py (`ReferenceSet`'s positive fields); src/polyequil/study/matrix.py (`_numbers`); src/polyequil/observables/relaxation.py (`_reference_exponent`)
+- **Symptom:** the D-366 pattern at sites that D-366 did not touch: `math.isfinite(10**400)` and `float(10**400)` raise OverflowError, and `np.isfinite(10**400)` raises TypeError, so these checks end in a bare exception rather than ValidationError. Unchanged from main; not a regression of #76.
+- **Repro:** `ReferenceSet` with `density=10**400` raised OverflowError (fixed); `reciprocal_shells(box, 10**400, include_zero=False)` raises TypeError; `round_strength(10**400)` raises OverflowError. Expected: ValidationError saying the value must be finite.
+- **Impact:** error type only; no number is affected.
+- **Regression test:** tests/test_reference.py::test_regression_D370_a_positive_field_beyond_the_float_range_is_not_finite, plus the property test test_every_positive_field_refuses_an_int_beyond_the_float_range (`@example(10**400, "density")`), for the fixed site
+- **Fix:** `ReferenceSet` calls `positive_real(value, f"{field} of {self.name}", numpy=False)`, whose message is the one it raised; the other eleven sites are open. Most can call `positive_real` or `is_real` plus an overflow guard, but their messages differ.
+
+## D-371 — `is_int` and `is_real` accept `np.timedelta64`
+- **Found:** 2026-12-14, in the review of #76 (D12), by its differential probe
+- **Status:** open
+- **Where:** src/polyequil/_validation.py (`is_int`, `is_real` with `numpy=True`), and with them every check that tested `np.integer` before
+- **Symptom:** `np.timedelta64` subclasses `np.signedinteger`, so a timedelta passes as a NumPy integer. Every `np.integer` check on main already accepted it. Three sites that refused it before #76 accept it now, because they went from `np.number`-free checks to `is_real`: `_check_g_r` (r_max), `autocorrelation._window_factor` and `paired_vector_detection` (z).
+- **Repro:** `is_int(np.timedelta64(2))` is True; `autocorrelation_time(x, window=np.timedelta64(5))` runs with W = 5. Expected: refused, since a duration with a unit is not a count or a reduced-unit number.
+- **Impact:** inputs only; no caller passes a timedelta.
+- **Regression test:** none yet
+- **Fix:** none yet. Excluding `np.timedelta64` in the two predicates would fix every site at once.
+
+## D-372 — seven `int | float` checks have no bool exclusion
+- **Found:** 2026-12-14, in the review of #76 (D12)
+- **Status:** open
+- **Where:** src/polyequil/artifacts.py:318 (max_bond); src/polyequil/power_analysis/analysis.py:904 (power) and :1212 (the frames' first time); src/polyequil/power_analysis/parents.py:422 (timestep); src/polyequil/artifact_response/estimate.py:197 (amplitude); src/polyequil/artifact_response/driver.py:667 and :701 (amplitude bounds)
+- **Symptom:** `isinstance(x, int | float)` is True for `True`, so a bool passes as 1 where these checks need a real number.
+- **Repro:** for example `isinstance(True, int | float) and True > 0.0` is True, so `max_bond=True` is accepted as 1.0.
+- **Impact:** inputs only.
+- **Regression test:** none yet
+- **Fix:** none yet; each becomes `is_real(x, numpy=False)`, keeping its message.
+
+## D-373 — `ScalingExponent` accepts `degrees_of_freedom=1.0`
+- **Found:** 2026-12-14, in the review of #76 (D12)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/relaxation.py (`ScalingExponent.__post_init__`)
+- **Symptom:** the check `degrees_of_freedom != K - 2 or isinstance(degrees_of_freedom, bool)` refuses bools but takes a float equal to K - 2.
+- **Repro:** a three-length `ScalingExponent` with `degrees_of_freedom=1.0` was built. Expected: ValidationError "degrees_of_freedom must be 1, got 1.0".
+- **Impact:** the public result type; `relaxation_time_scaling` always passes an int.
+- **Regression test:** tests/test_relaxation.py::test_regression_D373_degrees_of_freedom_must_be_an_int, plus the property test test_scaling_exponent_takes_only_the_int_k_minus_2 (`@example(1, True)`)
+- **Fix:** the check is `not is_int(dof) or dof != K - 2`, keeping its message.

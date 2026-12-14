@@ -646,10 +646,11 @@ version and date.
   `is_real` (a bool is neither; `numpy=` keeps each caller's rule on NumPy
   scalars), `check_int`, `positive_real`, `real_array`, and `check_threads`
   and `check_bin_count`, moved from `polyequil.observables._validation`,
-  which is removed. The four copies of `_real`, one `_positive`, two
-  `_replicas`, three number predicates and about 70 inline int-not-bool and
-  real-not-bool checks in 33 modules call them; every error type and
-  message is unchanged (WP0, #76).
+  which is removed. Nine copies are deleted (`_real` three times and
+  `indices._numeric`, one `_positive`, `_replicas`, `_replica_count`,
+  `_is_real`, `_is_number`), and about 70 inline int-not-bool and
+  real-not-bool checks in 35 modules call the helpers instead; every error
+  type and message is unchanged outside the fixes below (WP0, #76).
 
 - Tests on exactly solvable systems (WP15, Stage 2 science review): S(k),
   g(r) and the small-k fit of Gaussian clusters, an Einstein crystal and
@@ -892,6 +893,9 @@ version and date.
   `paired_detection`, `max_abs_t` and `sign_flip_critical` with
   ValidationError, refuse an axis of 1.0, and require an int
   `TimeResolvedResult.replica_count` (WP0, #76).
+- D-370 (one of twelve sites), D-373: `ReferenceSet` refuses a positive
+  field beyond the float range with ValidationError, and `ScalingExponent`
+  refuses `degrees_of_freedom=1.0` (WP0, #76).
 
 - D-240, D-241, D-106, D-107, D-125: the four commands that run LAMMPS for a
   set (`polyequil-chi`, `polyequil-kappa-t`, `polyequil-power-analysis`,

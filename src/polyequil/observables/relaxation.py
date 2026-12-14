@@ -40,9 +40,8 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import brentq
 
-from polyequil._arrays import frozen_array
-
 # ----- local -----
+from polyequil._arrays import frozen_array
 from polyequil._validation import is_int, is_real, positive_real
 from polyequil.conventions import (
     CHAIN_RELAXATION_TIME,
@@ -327,9 +326,8 @@ class ScalingExponent:
             value = getattr(self, name)
             if not isinstance(value, float) or not math.isfinite(value):
                 raise ValidationError(f"{name} must be a finite float, got {value!r}")
-        if self.degrees_of_freedom != lengths.size - 2 or isinstance(
-            self.degrees_of_freedom, bool
-        ):
+        dof = self.degrees_of_freedom
+        if not is_int(dof) or dof != lengths.size - 2:  # D-373: not 1.0
             raise ValidationError(
                 f"degrees_of_freedom must be {lengths.size - 2}, got "
                 f"{self.degrees_of_freedom!r}"
