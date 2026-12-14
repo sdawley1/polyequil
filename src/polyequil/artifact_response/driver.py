@@ -138,7 +138,6 @@ import math
 import shlex
 import sys
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -156,6 +155,7 @@ from polyequil._run import (
     finished_run,
     lammps_command,
     lammps_info,
+    map_runs,
     output_lock,
     read_json,
     record_options,
@@ -1140,8 +1140,7 @@ def _run_set(a: argparse.Namespace, set_dir: Path) -> None:
             "each",
             flush=True,
         )
-        with ThreadPoolExecutor(max_workers=a.jobs or default_jobs()) as pool:
-            done = list(pool.map(_execute, todo))
+        done = map_runs(_execute, todo, a.jobs or default_jobs())
         failed = [str(run) for (run, _), ok in zip(todo, done, strict=True) if not ok]
         if failed:
             raise ValidationError(
