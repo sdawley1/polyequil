@@ -876,7 +876,7 @@ version and date.
   the commands' threads (`polyequil._run.map_runs`, D-348), instead of after
   the running task or LAMMPS run. Logged open: the melt driver's own stop
   (D-346) and a signal handler's exception reported as a task's failure
-  (D-347) (WP4, #PR).
+  (D-347) (WP4, #74).
 - D-261: `collective_amplitudes` returns the empty (0, c) sum for no modes
   instead of raising NumPy's ValueError (WP6, #67).
 - D-331: `reciprocal_shells` counts the modes of a `k_max` in floats, so a
