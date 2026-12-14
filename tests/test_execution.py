@@ -1,13 +1,18 @@
 import contextlib
+import os
+import signal
 import subprocess
 import sys
+import threading
+import time
+from pathlib import Path
 
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from polyequil.errors import EnsembleError, ValidationError
-from polyequil.execution import ExecutionPolicy, execute
+from polyequil.execution import ExecutionPolicy, _EndWorkersOnSignal, execute
 from tests import observable_fixtures as fx
 from tests.conftest import NUMBA_THREADS, needs_two_threads
 
@@ -176,3 +181,260 @@ def test_regression_D281_native_pools_stay_single_after_a_threaded_g_r():
         "outer", total_cpus=4, ensemble_workers=2, threads_per_worker=2
     )
     assert {r for _, r in _run(hybrid, fx.pools_after_threaded_g_r, [2, 2, 2])} == {1}
+
+
+# ----- D-169: workers left behind when the parent is signalled -----
+
+POOL_SCRIPT = """
+import os, signal, sys, time
+from pathlib import Path
+from polyequil.execution import ExecutionPolicy, execute
+
+
+def work(payload):
+    folder, seconds = payload
+    (Path(folder) / f"{os.getpid()}.pid").touch()
+    time.sleep(seconds)
+    return seconds
+
+
+if __name__ == "__main__":
+    if sys.argv[3] == "returning":  # a graceful-shutdown flag, nothing more
+        signal.signal(signal.SIGTERM, lambda signum, frame: None)
+    policy = ExecutionPolicy("outer", total_cpus=2, start_method=sys.argv[2])
+    for _ in execute(policy, work, [(sys.argv[1], 120.0)] * 4):
+        pass
+"""
+
+
+def _alive(pid):
+    """Whether a process exists and is not a zombie."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # the pid was reused by another user's process
+        return False
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def _signal_a_pooled_run(tmp_path, signum, start_method, handler="default"):
+    """Run a two-worker pool in a child, signal the child once both workers
+    run, and report what was left: the workers' pids, whether they all
+    exited within 15 s, whether the child's captured output reached end of
+    file (D-169: the workers held it open), its return code and stderr."""
+    script = tmp_path / "pool.py"
+    script.write_text(POOL_SCRIPT)
+    folder = tmp_path / "pids"
+    folder.mkdir()
+    child = subprocess.Popen(
+        [sys.executable, str(script), str(folder), start_method, handler],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=Path(__file__).parents[1],
+    )
+    workers: list[int] = []
+    try:
+        deadline = time.monotonic() + 60
+        while len(list(folder.iterdir())) < 2 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        workers = [int(p.stem) for p in folder.iterdir()]
+        assert len(workers) == 2, child.stderr.read1() if child.poll() else workers
+        child.send_signal(signum)
+        try:
+            _, stderr = child.communicate(timeout=15)
+            closed = True
+        except subprocess.TimeoutExpired:
+            stderr, closed = b"", False
+        deadline = time.monotonic() + 15
+        while any(_alive(w) for w in workers) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return {
+            "workers": workers,
+            "gone": not any(_alive(w) for w in workers),
+            "closed": closed,
+            "returncode": child.returncode,
+            "stderr": stderr.decode(errors="replace"),
+        }
+    finally:
+        # Workers first: while one lives, the child's output never closes.
+        # Only those still alive, so that a reused pid is never killed.
+        for pid in [w for w in workers if _alive(w)]:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        child.kill()
+        child.communicate(timeout=30)
+
+
+@pytest.mark.parametrize(
+    ("signum", "returncode"),
+    [(signal.SIGTERM, -signal.SIGTERM), (signal.SIGKILL, -signal.SIGKILL)],
+)
+def test_regression_D169_a_signalled_pooled_run_ends_its_workers(
+    tmp_path, signum, returncode
+):
+    """D-169: after kill -TERM or -KILL the workers stayed alive and kept the
+    output open. SIGTERM goes through the handler, SIGKILL through the
+    workers' watch of their parent; the child still dies of the signal."""
+    run = _signal_a_pooled_run(tmp_path, signum, "spawn")
+    assert run["gone"], f"workers {run['workers']} outlived the parent"
+    assert run["closed"], "the parent's captured output never reached end of file"
+    assert run["returncode"] == returncode
+
+
+def test_sigint_of_a_pooled_run_raises_keyboard_interrupt(tmp_path):
+    run = _signal_a_pooled_run(tmp_path, signal.SIGINT, "spawn")
+    assert run["gone"] and run["closed"]
+    assert run["returncode"] == -signal.SIGINT
+    assert "KeyboardInterrupt" in run["stderr"]
+
+
+def test_regression_D237_a_returning_handler_gets_an_error_naming_the_signal(
+    tmp_path,
+):
+    """D-237: with a SIGTERM handler that returns, the run stopped with an
+    error that blamed the tasks and the __main__ guard."""
+    run = _signal_a_pooled_run(tmp_path, signal.SIGTERM, "spawn", "returning")
+    assert run["gone"] and run["closed"]
+    assert "ended on SIGTERM" in run["stderr"], run["stderr"]
+    assert "__main__" not in run["stderr"]
+
+
+@pytest.mark.slow
+@settings(max_examples=6, deadline=None)
+@given(
+    st.sampled_from([signal.SIGTERM, signal.SIGINT, signal.SIGKILL]),
+    st.sampled_from(["spawn", "forkserver"]),
+)
+@example(signum=signal.SIGTERM, start_method="spawn")  # D-169 repro
+@example(signum=signal.SIGKILL, start_method="forkserver")  # the fork server
+def test_no_worker_outlives_a_signalled_parent(tmp_path_factory, signum, start_method):
+    """SIGTERM and SIGINT end the workers at once; after SIGKILL, which no
+    handler sees, they notice their parent is gone; the child dies of the
+    signal in every case."""
+    tmp = tmp_path_factory.mktemp("pool")
+    run = _signal_a_pooled_run(tmp, signum, start_method)
+    assert run["gone"], f"workers {run['workers']} outlived the parent ({signum!r})"
+    assert run["closed"]
+    assert run["returncode"] == -signum
+
+
+# ----- the signal guard in-process (D-169, D-239) -----
+
+
+class _StubProcess:
+    def __init__(self):
+        self.terminated = False
+
+    def terminate(self):
+        self.terminated = True
+
+
+class _StubPool:
+    def __init__(self):
+        self._processes = {1: _StubProcess(), 2: _StubProcess()}
+
+    def terminated(self):
+        return all(p.terminated for p in self._processes.values())
+
+
+@pytest.fixture
+def sigterm_restored():
+    """Put back the test process's SIGTERM and SIGINT handlers afterwards."""
+    saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    yield
+    for signum, handler in saved.items():
+        signal.signal(signum, handler)
+
+
+def test_the_guard_ends_workers_then_calls_the_previous_handler(sigterm_restored):
+    calls = []
+    previous = lambda signum, frame: calls.append(signum)  # noqa: E731
+    signal.signal(signal.SIGTERM, previous)
+    pool = _StubPool()
+    with _EndWorkersOnSignal(pool) as guard:
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        assert pool.terminated()
+        assert calls == [signal.SIGTERM]
+        assert guard.received == signal.SIGTERM
+    assert signal.getsignal(signal.SIGTERM) is previous
+
+
+def test_the_guard_re_raises_a_signal_whose_previous_action_is_the_default(
+    sigterm_restored, monkeypatch
+):
+    raised = []
+    monkeypatch.setattr(os, "kill", lambda pid, signum: raised.append((pid, signum)))
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    with _EndWorkersOnSignal(_StubPool()):
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+    assert raised == [(os.getpid(), signal.SIGTERM)]
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+
+
+def test_the_guard_leaves_an_ignored_signal_ignored(sigterm_restored):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with _EndWorkersOnSignal(_StubPool()):
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+
+
+def test_the_guard_installs_nothing_off_the_main_thread(sigterm_restored):
+    before = signal.getsignal(signal.SIGTERM)
+    seen = []
+
+    def enter():
+        with _EndWorkersOnSignal(_StubPool()):
+            seen.append(signal.getsignal(signal.SIGTERM))
+
+    thread = threading.Thread(target=enter)
+    thread.start()
+    thread.join()
+    assert seen == [before]
+
+
+def test_regression_D239_guards_closed_out_of_order_leave_the_first_handler(
+    sigterm_restored,
+):
+    """D-239: two guards closed in the order they opened left the first one's
+    handler installed for good."""
+    calls = []
+    previous = lambda signum, frame: calls.append(signum)  # noqa: E731
+    signal.signal(signal.SIGTERM, previous)
+    first, second = _EndWorkersOnSignal(_StubPool()), _EndWorkersOnSignal(_StubPool())
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    second.__exit__(None, None, None)
+    assert signal.getsignal(signal.SIGTERM) is previous
+
+
+def test_regression_D239_a_guard_closed_from_another_thread_raises_nothing(
+    sigterm_restored,
+):
+    """D-239: closing a pooled generator from another thread raised
+    ValueError('signal only works in main thread') out of the guard."""
+    calls = []
+    signal.signal(signal.SIGTERM, lambda signum, frame: calls.append(signum))
+    pool = _StubPool()
+    guard = _EndWorkersOnSignal(pool)
+    guard.__enter__()
+    errors = []
+
+    def close():
+        try:
+            guard.__exit__(None, None, None)
+        except Exception as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=close)
+    thread.start()
+    thread.join()
+    assert errors == []
+    # the guard left installed only passes the signal on
+    signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+    assert calls == [signal.SIGTERM]
+    assert not pool.terminated()

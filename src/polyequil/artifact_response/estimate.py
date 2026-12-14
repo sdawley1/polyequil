@@ -102,9 +102,11 @@ def amplitude_measure(
     ValidationError
         If the operator, the scale or the axis is unknown, ``chains`` is not
         finite or not of shape (n_chains >= 1, n_beads >= 2, 3), the angle
-        scale has chains of fewer than three beads, or the measure is not
-        finite (e.g. no transverse extent, every angle straight, or every
-        chain closed on itself).
+        scale has chains of fewer than three beads, a bond has zero length
+        (build_melt.chain_statistics, bond_order_tensor; on any scale for
+        chains of three beads or more), or the measure is not finite (e.g.
+        no transverse extent, every angle straight, or every chain closed on
+        itself).
 
     Examples
     --------

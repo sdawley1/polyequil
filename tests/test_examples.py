@@ -22,7 +22,7 @@ def load(name: str) -> ModuleType:
     return module
 
 
-def test_check_equilibration_writes_the_figure_and_summary(tmp_path, capsys):
+def test_check_equilibration_writes_the_figure_and_summary(tmp_path, capsys, ex_files):
     example = load("check_equilibration")
     out = tmp_path / "equilibration.png"
     example.main(["--out", str(out), "--window", "1000", "5000"])
@@ -32,7 +32,7 @@ def test_check_equilibration_writes_the_figure_and_summary(tmp_path, capsys):
     assert printed.count(" tau: ") == 1  # only the requested window
 
 
-def test_check_equilibration_relaxes_towards_the_late_plateau():
+def test_check_equilibration_relaxes_towards_the_late_plateau(ex_files):
     example = load("check_equilibration")
     rg2, r2, _ = example.analyse()
     assert rg2.mean.shape == (70,)
@@ -44,7 +44,7 @@ def test_check_equilibration_relaxes_towards_the_late_plateau():
     assert 1.50 < end_to_end[-1] < 1.60  # trajectories/ex/README.md: plateau ~1.52
 
 
-def test_check_equilibration_packing_is_relaxed_from_the_first_frame():
+def test_check_equilibration_packing_is_relaxed_from_the_first_frame(ex_files):
     example = load("check_equilibration")
     _, _, gr = example.analyse()
     assert [tuple(w) for w in gr.times] == [(0.0, 0.0), (5000.0, 5000.0)]

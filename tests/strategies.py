@@ -273,6 +273,11 @@ def order_samples(draw: st.DrawFn, min_parents: int = 2) -> np.ndarray:
     return draw(hnp.arrays(np.float64, shape, elements=entry))
 
 
+def wavenumbers() -> st.SearchStrategy[list[float]]:
+    """One to five wavenumbers q in [0, 20], 1/length, for the form factor."""
+    return st.lists(st.floats(0.0, 20.0, allow_subnormal=False), min_size=1, max_size=5)
+
+
 @st.composite
 def equal_chain_frames(draw: st.DrawFn, min_beads: int = 3) -> ChainConfiguration:
     """Random-walk chains of one length (bond 0.97) in a drawn box, with velocities.

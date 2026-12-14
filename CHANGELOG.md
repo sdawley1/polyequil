@@ -10,6 +10,35 @@ version and date.
 
 ### Added
 
+- The command `polyequil` (also `python -m polyequil`), for trajectories
+  without LAMMPS: `--version`; `info` (frames, chains, box, units, thermo
+  columns of each file, `--json [OUT]`); `convert` (wraps `convert_lammps`);
+  `diagnose` (each file or directory of `*.h5` one replica: per window, the
+  window means of $R_g^2$, the end-to-end MSID, the density and $S_Q(0)$,
+  with $S_0$ given `--k-fit` and $X_\rho$, $X_Q$ given `--kappa-t` and
+  `--chi`, across replicas through `TrajectoryEnsemble` with standard
+  errors and M - 1 degrees of freedom; none with one file; a table, or
+  strict JSON with `--json [OUT]`). The notes say that a zero index is
+  necessary, not sufficient, that errors below 8 replicas are t intervals,
+  and which S_Q(0) X_Q uses. Default window: the later half of the run. Bad
+  options exit 2, failures after them exit 1. `polyequil --help` lists the
+  other commands (WP11, #69).
+- `polyequil.observables.chain_form_factor`: the orientationally averaged
+  single-chain form factor P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) on
+  unwrapped chains, normalised to P(0) = 1 and averaged with equal weight
+  over chains (`conventions.FORM_FACTOR_NORMALIZATION`); chains of unequal
+  length are refused. Test T3 now covers the Debye form factor: Gaussian and
+  freely jointed chains against their exact discrete sums at finite N, a
+  rigid rod, the continuous Debye limit of both, and the Guinier slope
+  -R_g^2 / 3 against `radius_of_gyration` (WP4, #62).
+- `.github/workflows/cd.yml`: on pull requests, by hand and on a pushed tag
+  `v*`, builds the sdist and wheel, runs `twine check --strict`, compares
+  both with the tracked files they should hold, installs the wheel in a
+  clean Python 3.11 venv and runs `import polyequil` and every console
+  script's `--help`, runs the reference-set tests from the unpacked sdist,
+  and keeps both files as a run artifact; on a tag it first checks that the
+  tag matches the version. It publishes nothing; how to turn on TestPyPI and
+  how to tag a release are in `docs/dev/style.md` §6 (WP11, #63).
 - `polyequil.orientational_susceptibility.native` (`build_kernel`,
   `load_kernel`, `OrientKernel.segment_forces`, `default_compiler`): the
   per-segment arithmetic of `fix orient/field` moves into
@@ -570,9 +599,23 @@ version and date.
 
 ### Changed
 
+- The sdist ships only `src/polyequil`, `tests`, `docs`, `examples`,
+  `README.md`, `CHANGELOG.md`, `LICENSE` and `pyproject.toml`: 1.2 MB instead
+  of 20.7 MB, without `trajectories/ex`, `uv.lock`, `DEFECTS.md` or the agent
+  and CI files. The wheel is unchanged. From an unpacked sdist the tests
+  find the reference set through `POLYEQUIL_REFERENCE` (or the cache) and
+  skip with that reason without it; in a checkout they still require
+  `trajectories/ex`. The README quick start, `docs/index.md` and
+  `examples/check_equilibration.py` load the set with `polyequil.reference`
+  instead of a relative `trajectories/ex` (WP11, #63).
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
   `until=`, the exclusive end of its window, and `driver.analyse` takes
   `glassy_window=` (WP7, #59).
+- `window_mean` (and so every window evaluation) returns in `auxiliary` only
+  the entries equal in every frame of the window, plus the new key
+  `frame_dependent`, the sorted names of the entries it dropped; it used to
+  return the first frame's auxiliary as the window's (D-010, see Fixed)
+  (WP4, #61).
 - `pair_correlation` counts pairs over a periodic cell list compiled with
   numba, so its cost follows the pairs within `r_max` instead of all
   N(N - 1)/2 (at 20 000 beads and `r_max = 3`, see the PR for timings), and
@@ -778,6 +821,56 @@ version and date.
 
 ### Fixed
 
+- D-331: `reciprocal_shells` counts the modes of a `k_max` in floats, so a
+  huge `k_max` (about 1e6 and up) is refused with the documented
+  ValidationError instead of overflowing the int64 count and allocating the
+  mode grid, which got CI killed (WP11, #69).
+- D-169: SIGTERM or SIGINT of a pooled evaluation (`ExecutionPolicy("outer")`,
+  e.g. `polyequil-power-analyse --jobs`) ends its worker processes before the
+  signal acts as before, and workers exit by themselves when their parent
+  dies, so SIGKILL no longer leaves them behind holding the caller's output
+  open. A program that handles SIGTERM or SIGINT itself and returns from
+  its handler now gets an `EnsembleError` naming the signal, where the run
+  used to go on (D-237); guards closed out of order or from another thread
+  restore the handlers cleanly (D-239) (WP4, #61).
+- D-176: the docstrings of `polyequil.melts.cell` (build_melt, prepack,
+  affine, make_protocol), which are also their `--help` texts, are valid
+  reStructuredText, and the package and its modules are in the API
+  reference; `sphinx-build -W` stays clean (WP4, #61).
+- D-008: the GAMERS reference in `docs/design.md` gives pages 441–455 (it
+  gave the issue number, 1, as the page) and the DOI, checked against the
+  Crossref record (WP4, #61).
+- D-004, D-235: `ChainTopology`, `ChainTopology.make_whole`,
+  `TrajectoryEnsemble`, `AutocorrelationTime` and `TimeResolvedResult`
+  document the errors they raise in a `Raises` section; `make_whole` raises `ValidationError` for a
+  non-finite position instead of tripping an assert (WP4, #61).
+- D-010: `window_mean` no longer passes off the first frame's auxiliary data
+  as the window's: an entry that differs between frames (the pair counts of
+  `pair_correlation`) is dropped and named in the new
+  `auxiliary["frame_dependent"]`; entries equal in every frame (shell
+  counts, msid pair counts) are kept (WP4, #61).
+- D-233, D-236: `msd` and `end_to_end_autocorrelation` refuse a lag whose
+  tolerance reaches the pairs of another lag, instead of counting a pair of
+  one lag at its neighbour (frames 0, 5 and 11 dt apart near t = 1e7), and
+  name times rounded more coarsely than the tolerance; each lag must select
+  one whole group of pair time differences (`conventions.LAG_SAME_FRACTION`)
+  (WP4, #61).
+- D-102: the LAMMPS readers (`read_data`, `iter_dump`, `dump_images_source`,
+  `read_log`, and `io.atomistic`, which shares them) raise `FormatError`
+  naming the file for a position that is not finite, an image flag, atom
+  type, bond or angle atom or log step that is not an integer (cast silently
+  before: an image flag of 0.5 was read as 0), Atoms rows of a width the
+  style does not have, and bytes that are not UTF-8 (WP4, #61).
+- D-098, D-234: `chain_statistics` (for chains of three beads or more) and
+  `bond_order_tensor` of `polyequil.melts.cell.build_melt` raise
+  `ValidationError` naming a zero-length bond, instead of returning a NaN
+  bond cosine or order tensor; so do their callers `affine.cell_measurements`
+  (which returned NaN) and `artifact_response.amplitude_measure` (now on the
+  chain scale too) (WP4, #61).
+- D-097: `Box.wrap` no longer returns a coordinate equal to the upper face
+  `lo + L` when a point a hair below `lo` rounds onto it; such a coordinate
+  is returned one ulp below `lo + L`. A NaN coordinate stays NaN, and the
+  docstring no longer claims bit-exact idempotency (D-238) (WP4, #61).
 - D-270: `power_analysis.estimate.frame_window_variance` and
   `frame_paired_sd` sum their lagged terms with compensation; the plain
   running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7

@@ -8,6 +8,7 @@ from polyequil.observables.blocking import (
 )
 from polyequil.observables.chain import (
     bond_angle_distribution,
+    chain_form_factor,
     msid,
     radius_of_gyration,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "block_average",
     "block_standard_error",
     "bond_angle_distribution",
+    "chain_form_factor",
     "chain_relaxation_time",
     "crossing_time",
     "density",

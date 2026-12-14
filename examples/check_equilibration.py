@@ -1,7 +1,8 @@
 """
 Has the example polymer melt relaxed? A first look with polyequil.
 
-Loads the three bundled Kremer-Grest replicas (``trajectories/ex``), then
+Loads the three Kremer-Grest replicas of the reference set ``kg_N20_k0``
+(``trajectories/ex`` of a clone, found by ``polyequil.reference``), then
 evaluates three diagnostics over the ensemble, with error bars from the
 independent replicas:
 
@@ -50,13 +51,13 @@ from polyequil.observables import (
     radius_of_gyration,
     window_mean,
 )
+from polyequil.reference import reference_paths
 from polyequil.results import SeparableAxes
 
 # ============================================================
 # CONSTANTS
 # ============================================================
 
-DATA = Path(__file__).resolve().parent.parent / "trajectories" / "ex"
 WINDOWS: tuple[tuple[float, float], ...] = (  # early, middle, late (in tau)
     (0.0, 95.0),
     (100.0, 900.0),
@@ -71,17 +72,18 @@ N_BINS = 60
 
 
 def analyse(
-    data: Path = DATA,
+    data: Path | None = None,
     *,
     windows: Sequence[tuple[float, float]] = WINDOWS,
     parallel: bool = False,
 ) -> tuple[TimeResolvedResult, TimeResolvedResult, TimeResolvedResult]:
     """Return R_g^2 at every frame, windowed <R^2(n)>, and g(r) at both ends.
 
-    Raises ``ValidationError`` unless ``data`` holds at least two replicas:
-    the error bars are the spread across independent replicas.
+    ``data`` is a folder of replica .h5 files; None (default) loads the
+    reference set kg_N20_k0. Raises ``ValidationError`` unless there are at
+    least two replicas: the error bars are the spread across replicas.
     """
-    paths = sorted(data.glob("*.h5"))
+    paths = reference_paths("kg_N20_k0") if data is None else sorted(data.glob("*.h5"))
     if len(paths) < 2:
         raise ValidationError(
             f"{data} holds {len(paths)} .h5 replica(s); error bars need at least 2"
@@ -194,7 +196,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Parse arguments, run the analysis, save the figure, print the summary."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument(
-        "--data", type=Path, default=DATA, help="folder of replica .h5 files"
+        "--data",
+        type=Path,
+        help="folder of replica .h5 files (default: the reference set kg_N20_k0)",
     )
     parser.add_argument(
         "--window",

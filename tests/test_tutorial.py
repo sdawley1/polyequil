@@ -15,7 +15,7 @@ import sys
 import matplotlib
 import pytest
 
-from tests.conftest import REPO
+from tests.conftest import REPO, SDIST
 
 NOTEBOOK = REPO / "examples" / "tutorial.ipynb"
 
@@ -52,7 +52,7 @@ def test_notebook_is_plain_python_without_local_paths(notebook):
         assert leak not in text
 
 
-def test_notebook_runs_and_prints_the_documented_numbers(notebook, tmp_path):
+def test_notebook_runs_and_prints_the_documented_numbers(notebook, tmp_path, ex_files):
     """Run every code cell, in order, in a fresh interpreter outside the repo."""
     script = tmp_path / "script" / "tutorial.py"
     script.parent.mkdir()
@@ -63,6 +63,8 @@ def test_notebook_runs_and_prints_the_documented_numbers(notebook, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     env = {k: v for k, v in os.environ.items() if k != "POLYEQUIL_REFERENCE"}
+    if SDIST:  # no checkout copy (D-310): name the folder the tests found
+        env["POLYEQUIL_REFERENCE"] = str(ex_files[0].parent)
     env |= {
         "MPLBACKEND": "Agg",
         # On Linux matplotlib caches fonts under $XDG_CACHE_HOME/matplotlib
@@ -96,5 +98,5 @@ def test_notebook_runs_and_prints_the_documented_numbers(notebook, tmp_path):
     assert "against independent bonds (0.2): t = -7.5, t_c = 19.2" in out
     assert len(re.findall(r"<q_\d> = ", out)) == 5
     assert list(work.iterdir()) == []  # no figure or file written
-    # the checkout copy was used: the loader wrote nothing to its cache
+    # a local copy was used: the loader wrote nothing to its cache
     assert not (tmp_path / "cache" / "polyequil").exists()

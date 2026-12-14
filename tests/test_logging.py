@@ -52,6 +52,7 @@ FAILS_AFTER_PARSING: dict[str, list[str]] = {
         "/nonexistent", "--window", "1", "2", "--k-fit", "1.5",
     ],
     "polyequil-study": ["plan", "/nonexistent/study.toml"],
+    "polyequil": ["info", "/nonexistent/x.h5"],
 }  # fmt: skip
 
 
@@ -60,6 +61,7 @@ FAILS_AFTER_PARSING: dict[str, list[str]] = {
 COMMAND_MODULES: tuple[str, ...] = (
     "artifact_response/analysis.py",
     "artifact_response/driver.py",
+    "cli.py",
     "isothermal_compressibility/driver.py",
     "melts/cell/affine.py",
     "melts/cell/build_melt.py",

@@ -9,7 +9,7 @@ equilibrium, with error bars across independent replicas.
 
 | Diagnostic | Tests | Function |
 |---|---|---|
-| $R_g$, MSID $\langle R^2(n)\rangle$, bond angles | chain conformations have relaxed | `radius_of_gyration`, `msid`, `bond_angle_distribution` |
+| $R_g$, MSID $\langle R^2(n)\rangle$, bond angles, form factor $P(q)$ | chain conformations have relaxed | `radius_of_gyration`, `msid`, `bond_angle_distribution`, `chain_form_factor` |
 | density, $g(r)$, $S(k)$ | local packing, density fluctuations | `density`, `pair_correlation`, `structure_factor` |
 | $X_\rho = S(0)/(\rho T \kappa_T) - 1$ | density fluctuation–response relation | `density_index` |
 | $X_Q = S_Q(0)/(T\chi) - 1$ | orientational fluctuation–response relation | `orientational_index` |
@@ -39,14 +39,31 @@ Optional extras: `plot` (matplotlib) and `atomistic` (RDKit), e.g.
 
 ## Quick start
 
-Three reference replicas ship in `trajectories/ex/`. $R_g^2$ at every time,
-averaged across replicas:
+Three reference replicas, the set `kg_N20_k0`, come with a clone in
+`trajectories/ex/`; elsewhere, point `POLYEQUIL_REFERENCE` at a copy or call
+`reference_paths(download=True)` (`polyequil.reference`). From the shell:
+
+```bash
+uv run polyequil info trajectories/ex/kg_N20_k0_rep000.h5   # frames, chains, box, units
+uv run polyequil diagnose trajectories/ex --window 4000 5000 --k-fit 1.5
+```
+
+`diagnose` treats each file as one independent replica and prints, per
+window, $R_g^2$, the end-to-end MSID, the density, $S_Q(0)$ and (with
+`--k-fit`) $S_0$, averaged across replicas with standard errors. Given the
+measured response (`--kappa-t VALUE ERROR`, `--chi VALUE ERROR`) it adds
+$X_\rho$ and $X_Q$; `--json OUT` writes the same as strict JSON. One file
+gives values without error bars, because its frames are not independent. An index
+of zero is necessary for equilibrium, not sufficient.
+`polyequil --help` lists every command; `python -m polyequil` is the same.
+
+In Python, $R_g^2$ at every time, averaged across replicas:
 
 ```python
->>> from pathlib import Path
->>> from polyequil import ExecutionPolicy, TrajectoryEnsemble
+>>> from polyequil import ExecutionPolicy
 >>> from polyequil.observables.chain import radius_of_gyration
->>> ensemble = TrajectoryEnsemble(sorted(Path("trajectories/ex").glob("*.h5")))
+>>> from polyequil.reference import reference_ensemble
+>>> ensemble = reference_ensemble("kg_N20_k0")
 >>> result = ensemble.evaluate(radius_of_gyration, execution=ExecutionPolicy("outer"))
 >>> result.mean.shape == result.standard_error.shape == result.times.shape  # one row per time slice
 True
@@ -93,8 +110,9 @@ A full script with a figure: `uv run python examples/check_equilibration.py`.
 
 ## Your own trajectories
 
-- **LAMMPS**: `polyequil.io.lammps.convert_lammps(data, dump, out, log=log)`
-  writes the package's HDF5 format.
+- **LAMMPS**: `polyequil convert DATA DUMP OUT.h5 --log LOG` (or
+  `polyequil.io.lammps.convert_lammps(data, dump, out, log=log)`) writes the
+  package's HDF5 format.
 - **All-atom** (OpenMM DCD + PDB, or LAMMPS `full`): `polyequil.io.atomistic`
   maps atoms to one bead per monomer from a repeat-unit SMILES (needs the
   `atomistic` extra):
