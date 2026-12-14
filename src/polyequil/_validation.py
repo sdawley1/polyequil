@@ -5,7 +5,9 @@ A bool is never a count or a real number here, though Python makes ``True``
 an int equal to 1. ``numpy=True`` (the default) also accepts NumPy integer
 and floating scalars; complex NumPy scalars are refused, since
 ``np.number`` would admit them and ``float()`` drops the imaginary part
-(D-365). Each check raises :class:`~polyequil.errors.ValidationError` with
+(D-365). Neither is ``np.timedelta64``, though NumPy makes it a signed
+integer: a duration with a unit is not a count or a reduced-unit number
+(D-371). Each check raises :class:`~polyequil.errors.ValidationError` with
 a message naming the bad value; callers whose messages differ use the
 predicates :func:`is_int` and :func:`is_real` and raise their own.
 
@@ -27,6 +29,14 @@ from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
 from polyequil.errors import ValidationError
+
+# ============================================================
+# CONSTANTS
+# ============================================================
+
+# Subclasses of int or np.integer that are not numbers here: True is 1, and
+# np.timedelta64 subclasses np.signedinteger (D-371).
+_NOT_NUMBERS = (bool, np.timedelta64)
 
 # ============================================================
 # TYPES
@@ -58,16 +68,19 @@ def is_int(value: object, *, numpy: bool = True) -> bool:
     Returns
     -------
     bool
-        True for an int (or a NumPy integer, with ``numpy``), False otherwise.
+        True for an int (or a NumPy integer, with ``numpy``), False otherwise;
+        False for a bool and for ``np.timedelta64``.
 
     Examples
     --------
     >>> import numpy as np
     >>> is_int(3), is_int(True), is_int(np.int64(3)), is_int(np.int64(3), numpy=False)
     (True, False, True, False)
+    >>> is_int(np.timedelta64(3, "s"))
+    False
     """
     kinds = (int, np.integer) if numpy else int
-    return isinstance(value, kinds) and not isinstance(value, bool)
+    return isinstance(value, kinds) and not isinstance(value, _NOT_NUMBERS)
 
 
 @overload
@@ -90,8 +103,9 @@ def is_real(value: object, *, numpy: bool = True) -> bool:
     Returns
     -------
     bool
-        True for a real number, False for a bool, a complex number, or any
-        other type. NaN and infinity are real numbers here.
+        True for a real number, False for a bool, a complex number, an
+        ``np.timedelta64``, or any other type. NaN and infinity are real
+        numbers here.
 
     Examples
     --------
@@ -100,7 +114,7 @@ def is_real(value: object, *, numpy: bool = True) -> bool:
     (True, True, False)
     """
     kinds = (int, float, np.integer, np.floating) if numpy else (int, float)
-    return isinstance(value, kinds) and not isinstance(value, bool)
+    return isinstance(value, kinds) and not isinstance(value, _NOT_NUMBERS)
 
 
 def check_int(value: object, name: str, *, least: int) -> int:
