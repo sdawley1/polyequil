@@ -57,6 +57,16 @@ production simulations, other builds) was not stopped; the load averages
 are in each machine block. The later rows of the second run were taken
 while the load rose to 8, so its ensemble rows are upper bounds.
 
+The tables are the reports of two commits of this branch: 7af0074 (main
+with #68 merged) and ec3d3bb (main before #68, with #69 merged). The same
+commands run today print more rows than they show. Both runs now add the
+GPU rows (`not run: no CuPy` here). The run before #68 had no inner or
+hybrid ensemble rows, because those modes came with #68. The S(k) labels
+now give the real mode count (101, 1003 and 10002 rather than the targets
+100, 1000 and 10000, because of degenerate shells). The frames now come
+from `polyequil.melts.cell.build_melt.random_walks`, the same walks drawn
+in another order, so their statistics are the same but the draws differ.
+
 ### g(r) before and after PR #68
 
 PR #68 replaced the NumPy all-pairs g(r) by a numba cell-list kernel that
@@ -76,9 +86,15 @@ fit of Amdahl's law, 1/S = f + (1 − f)/k:
 | benchmark | N | parameters | threads | speedup | efficiency | Amdahl serial fraction |
 |---|---:|---|---|---|---|---:|
 | g(r) | 2000 | r_max = 3.00, 150 bins | 1, 2, 4, 8 | 1.00, 1.94, 3.17, 5.56 | 1.00, 0.97, 0.79, 0.70 | 0.066 |
-| g(r) | 2000 | r_max = L/2 = 6.65, 200 bins | 1, 2, 4, 8 | 1.00, 1.94, 3.77, 5.13 | 1.00, 0.97, 0.94, 0.64 | 0.051 |
+| g(r) | 2000 | r_max = L/2 = 6.65, 200 bins | 1, 2, 4, 8 | 1.00, 1.94, 3.77, 5.13 (\*) | 1.00, 0.97, 0.94, 0.64 (\*) | 0.051 (\*) |
 | g(r) | 20000 | r_max = 3.00, 150 bins | 1, 2, 4, 8 | 1.00, 1.90, 3.36, 5.30 | 1.00, 0.95, 0.84, 0.66 | 0.067 |
 | g(r) | 20000 | r_max = L/2 = 14.33, 200 bins | 1, 2, 4, 8 | 1.00, 1.99, 3.65, 7.07 | 1.00, 1.00, 0.91, 0.88 | 0.021 |
+
+(\*) The 8-thread point of this row is noise. Its best of 5 calls was
+3.13 ms, but its own first call took 2.37 ms, which would give efficiency
+0.85 and f = 0.025. Five calls of a 3 ms case sample only 15 ms of a machine
+at load 2.4, so one scheduler slice can decide the best. A repeat count set
+by a minimum total time, as `timeit` sets it, is a planned follow-up.
 
 What the tables show:
 
@@ -90,8 +106,10 @@ What the tables show:
   one cell and the kernel is still N², about 5 times faster than NumPy.
 - **The kernel scales to the 8 performance cores** with a serial fraction of
   2 to 7 %. The largest problem scales best (efficiency 0.88 at 8 threads).
-  The smaller ones lose to the fixed cost of starting the threads and
-  summing the per-thread histograms.
+  The cases of a few milliseconds reach 0.66 to 0.70. The fixed cost of
+  starting the threads and summing the per-thread histograms may explain
+  this, but at that size the timing noise is as large as the effect: see
+  the flagged row.
 - **The first call of the numba kernel** loads it from numba's cache (165 ms
   here). Without a writable cache it compiles, which takes seconds. Neither
   is in the best times.
@@ -101,7 +119,7 @@ What the tables show:
   Only scans to large k would gain from a GPU.
 - **The chain observables are cheap:** R_g², MSID and the order tensor take
   0.1 to 2 ms a frame, and P(q) with 50 wavenumbers 8 to 87 ms.
-- **The C++ kernel of the aligning field** is 3 to 3.5 times faster than the
+- **The C++ kernel of the aligning field** is 2.6 to 3.5 times faster than the
   Python `field_forces`, partly because it skips the scatter onto beads.
   Both cost under a millisecond per 2000 bonds. They serve to cross-check
   the LAMMPS `fix`, not to run inside the analysis.
