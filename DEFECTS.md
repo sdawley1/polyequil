@@ -38,6 +38,9 @@ D-340–D-349 are reserved for fixes the coordinator assigns while PRs are in fi
 
 Of these, D-341–D-344 went to the Stage 2 science tests and fixes (WP15, `wp15-science-tests`).
 
+
+D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark table (`wp6-benchmarks`, gap build D7); used: D-360.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -2478,3 +2481,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a command that never exits, its runs stopped but not reaped, on two of the three supported Python versions; the window is microseconds per join, so rare.
 - **Regression test:** `test_regression_D349_a_stop_inside_a_threads_join_does_not_hang` (a child process holds the lock and signals itself; it must exit 143 within 20 s; seen hanging under the py3.11 venv before the fix) and the property test `test_every_stop_signal_exits_while_a_join_holds_the_shutdown_lock` over `STOP_SIGNALS` (`@example(signum=SIGTERM)`), tests/test_run.py
 - **Fix:** the handler starts no thread: it records the stopped runs and raises. The wait for their groups and the SIGKILL after the grace period run inline in the main thread (`_reap_stopped`), from the `finally` of `map_runs` (before its pool waits for the threads) and of `stop_on_sigterm`, once per stop.
+
+## D-360 — the benchmark smoke test left the package logger configured, hiding later tests' records
+- **Found:** 2026-12-14, CI of PR #73 (ubuntu py3.12 and py3.13)
+- **Status:** fixed
+- **Where:** benchmarks/bench_kernels.py (`profile_diagnose`); tests/conftest.py (`_restore_package_logger`, D-292) does not cover module-scoped fixtures
+- **Symptom:** `tests/test_logging.py::test_library_records_reach_the_log_capture` failed: no `polyequil.ensemble` record reached `caplog`. `--profile` runs `polyequil diagnose` in process through `cli.main`, which calls `configure_logging(0)` and sets the `polyequil` logger to WARNING with a stderr handler. The smoke test runs `--profile` in a module-scoped fixture, which is set up before the function-scoped D-292 fixture takes its snapshot, so that fixture restored the configured state rather than the original one. Every later test lost the library's DEBUG and INFO records.
+- **Repro:** `pytest benchmarks tests/test_benchmarks.py tests/test_logging.py` (the CI order): 1 failed, 113 passed.
+- **Impact:** tests and debugging only; no number is affected. A user who calls `main(["--profile"])` from Python also had the package logger reconfigured.
+- **Regression test:** tests/test_benchmarks.py::test_regression_D360_profile_leaves_the_package_logger_as_it_was, plus the property test test_profile_restores_any_package_logger_state (level and propagate drawn, `@example` the default state)
+- **Fix:** `profile_diagnose` saves the level, handlers and propagate flag of the `polyequil` logger and restores them after the command, so the harness leaves its caller's logging as it found it. The repro order now gives 116 passed.
