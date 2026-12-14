@@ -10,6 +10,24 @@ version and date.
 
 ### Added
 
+- `polyequil.backends`: the array-namespace switch (`BACKENDS`,
+  `array_namespace`, `to_numpy`, the `ArrayNamespace` protocol) and
+  `backend="numpy" | "cupy"` on `structure_factor`,
+  `orientational_structure_factor`, `order_tensor` and
+  `reciprocal.collective_amplitudes`, which run the direct S(k) sum and the
+  Q accumulation on a CUDA GPU through CuPy, imported lazily. A backend that
+  cannot run raises the new `BackendUnavailableError`, never falls back;
+  a device failure after the check (out of memory, a CUDA library) is
+  raised as the same error with its cause (`device_errors`); results are
+  host arrays with `provenance["backend"]`, so CPU and GPU results share
+  one convention; `TrajectoryEnsemble` refuses a device backend, passed as
+  `backend=` or bound by `functools.partial`, outside serial execution. CI
+  drives the device path with a NumPy stand-in that refuses host arrays
+  like CuPy and records each function's device calls and host copies; the
+  `gpu`-marked CPU/GPU agreement tests run by hand (Slurm template in
+  `docs/dev/testing.md`), and the tolerance `GPU_TOLERANCE` (amplitudes
+  within 1e-13 per unit of summed weight) is not yet measured on a device
+  (D-260) (WP6, #67).
 - The command `polyequil` (also `python -m polyequil`), for trajectories
   without LAMMPS: `--version`; `info` (frames, chains, box, units, thermo
   columns of each file, `--json [OUT]`); `convert` (wraps `convert_lammps`);
@@ -821,6 +839,8 @@ version and date.
 
 ### Fixed
 
+- D-261: `collective_amplitudes` returns the empty (0, c) sum for no modes
+  instead of raising NumPy's ValueError (WP6, #67).
 - D-331: `reciprocal_shells` counts the modes of a `k_max` in floats, so a
   huge `k_max` (about 1e6 and up) is refused with the documented
   ValidationError instead of overflowing the int64 count and allocating the

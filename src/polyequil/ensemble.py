@@ -19,6 +19,7 @@ Sam Dawley
 
 # ----- standard library -----
 import contextlib
+import functools
 import inspect
 import logging
 import pickle
@@ -31,7 +32,6 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-# ----- local -----
 from polyequil._metadata import freeze_mapping, metadata_equal, thaw_metadata
 from polyequil._randomness import (
     StreamRoot,
@@ -40,6 +40,9 @@ from polyequil._randomness import (
     root_stream,
 )
 from polyequil.accumulators import Accumulator, SampleStore, WelfordAccumulator
+
+# ----- local -----
+from polyequil.backends import BACKENDS
 from polyequil.errors import EnsembleError, ValidationError
 from polyequil.execution import ExecutionPolicy, execute
 from polyequil.results import (
@@ -345,7 +348,10 @@ class TrajectoryEnsemble:
         ValidationError
             If a requested time is missing from a replica (or, with
             ``times=None``, the step grids differ), or the observable, its
-            parameters, ``random_seed`` or ``execution`` are invalid.
+            parameters, ``random_seed`` or ``execution`` are invalid, or a
+            device backend (``"cupy"``), passed as ``backend=`` or bound by
+            ``functools.partial`` to the observable or ``frame_observable``,
+            is given with a policy other than ``serial``.
         EnsembleError
             If the observable fails on a task or tasks return results that cannot
             be averaged; the message names the replica and time.
@@ -681,6 +687,7 @@ def _validated_call(
                 "declare rng and receive streams through random_seed="
             )
     policy = execution or ExecutionPolicy()
+    _check_device_policy(policy, observable, parameters)
     if policy.mode != "serial":
         try:
             pickle.dumps((observable, dict(parameters)))
@@ -690,6 +697,32 @@ def _validated_call(
                 f"parameters ({exc})"
             ) from exc
     return policy
+
+
+def _check_device_policy(
+    policy: ExecutionPolicy, observable: Observable, parameters: Mapping[str, Any]
+) -> None:
+    """Refuse a device backend outside serial mode (design 5.1: one device user).
+
+    A device backend is a ``backend`` value in ``BACKENDS`` other than
+    ``"numpy"``, passed as a keyword parameter or bound by
+    ``functools.partial`` to the observable or to a callable parameter (such
+    as ``frame_observable``). A ``backend`` that names no array backend is
+    another observable's option and is left alone. A backend hidden inside an
+    opaque wrapper (a lambda or closure) cannot be seen here.
+    """
+    requested = [parameters.get("backend")]
+    for candidate in (observable, *parameters.values()):
+        if isinstance(candidate, functools.partial):
+            requested.append(candidate.keywords.get("backend"))
+    devices = sorted(
+        {b for b in requested if isinstance(b, str) and b in BACKENDS} - {"numpy"}
+    )
+    if devices and policy.mode != "serial":
+        raise ValidationError(
+            f"backend {devices[0]!r} needs ExecutionPolicy('serial'): worker "
+            f"processes would contend for the device, got mode {policy.mode!r}"
+        )
 
 
 def _validate_observable(observable: Observable) -> bool:
