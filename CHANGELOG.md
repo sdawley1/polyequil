@@ -864,6 +864,19 @@ version and date.
   path (D-244), makes `mpirun -np 4 ./lmp` absolute and refuses an
   unbalanced quote (D-246); a wrapper must `exec` LAMMPS for SIGTERM to
   reach it (D-245, open) (WP4, #70).
+- D-245, D-345, D-348: the four commands that run LAMMPS for a set start
+  each run in a process group of its own and pass SIGTERM, SIGINT and SIGHUP
+  to the whole group, so a `--lammps` wrapper that does not `exec`, or
+  `mpirun` and its ranks, stop with the command; a group still alive 10 s
+  later is killed, and the command exits (128 + the signal) only once every
+  group is gone. A signal ignored before (SIGHUP under `nohup`) stays
+  ignored. A stop signal the kernel gives to a thread other than the main
+  one (macOS may) is handled within 0.1 s, in pooled evaluations
+  (`execution.execute`, D-345: the flaky pooled-SIGINT test on macOS) and in
+  the commands' threads (`polyequil._run.map_runs`, D-348), instead of after
+  the running task or LAMMPS run. Logged open: the melt driver's own stop
+  (D-346) and a signal handler's exception reported as a task's failure
+  (D-347) (WP4, #PR).
 - D-261: `collective_amplitudes` returns the empty (0, c) sum for no modes
   instead of raising NumPy's ValueError (WP6, #67).
 - D-331: `reciprocal_shells` counts the modes of a `k_max` in floats, so a
