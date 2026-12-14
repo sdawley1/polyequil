@@ -85,7 +85,16 @@ Replicas are prepared and run --jobs at a time; each one is built and then
 simulated by the same worker, so the first LAMMPS runs start while later
 replicas are still being built.
 
-Interrupting: Ctrl-C or SIGTERM stops the running child processes and exits.
+Interrupting: SIGTERM, Ctrl-C (SIGINT), SIGHUP or Ctrl-backslash (SIGQUIT) is
+passed to every running child process with the processes it started (each runs in
+a session and process group of its own, so the LAMMPS of a --lammps wrapper
+that does not exec stops too); nothing more starts, a child still running
+10 s later is killed (SIGKILL), the .lock files are removed, and the command
+exits with 128 + the signal once every child is gone. A signal ignored when
+the command starts (SIGHUP under nohup) stays ignored: a command started with
+& from a script ignores SIGINT and SIGQUIT, so send it SIGTERM. As the
+children are in sessions of their own, Ctrl-Z does not suspend them, and
+SIGKILL of the command leaves them running.
 A replica being worked on holds a .lock file, so a second invocation into the
 same directory skips it, says so on stderr (NOT RUN) and ends with exit status
 1, since it leaves the set incomplete; delete a .lock left behind by a crash.
@@ -269,9 +278,11 @@ line, the versions and the SHA-256 of the files used. If a later invocation
 continues the replica with other files or versions, that provenance is
 appended to "later_provenance" with what it was first used for.
 
-Interrupting and re-running: as polyequil-kg. Ctrl-C or SIGTERM stops the
-child processes; a replica being worked on holds a .lock file; re-running the
-same command continues. A finished stage or production is skipped. Stages
+Interrupting and re-running: as polyequil-kg. SIGTERM, Ctrl-C, SIGHUP or
+Ctrl-backslash stops the child processes with the processes they started; a
+replica being worked on holds a .lock file; re-running the same command
+continues.
+A finished stage or production is skipped. Stages
 and productions write a checkpoint every --checkpoint-steps steps
 (stage.checkpoint.<step>.restart and checkpoint.<step>.restart; deleted when
 the stage or production is finished) and an interrupted one continues from
@@ -373,12 +384,9 @@ import platform
 import re
 import shlex
 import shutil
-import signal
-import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -393,8 +401,14 @@ from polyequil._run import (
     configure_logging,
     default_jobs,
     lammps_info,
+    map_runs,
     read_json,
+    start_run,
+    stop_message,
+    stop_on_sigterm,
+    stop_runs,
     usage_errors,
+    wait_run,
     write_json,
 )
 from polyequil.errors import FormatError, ValidationError
@@ -511,12 +525,16 @@ HALVES = ("volume_first_half", "volume_second_half", "volume_variance")
 
 @dataclass
 class _Session:
-    """What one invocation holds: options, lock files, child processes, stop flag."""
+    """What one invocation holds: options, lock files, the signals, stop flag.
+
+    The child processes are listed by polyequil._run (start_run), whose stop
+    reaches their process groups (D-346).
+    """
 
     a: argparse.Namespace
     locks: set[Path] = field(default_factory=set)
-    children: set[subprocess.Popen[bytes]] = field(default_factory=set)
     signals: list[int] = field(default_factory=list)
+    # The lock files' guard; on_signal never takes it (D-346).
     guard: threading.Lock = field(default_factory=threading.Lock)
     stop: threading.Event = field(default_factory=threading.Event)
 
@@ -543,25 +561,35 @@ class _Session:
             self.locks -= paths
 
     def call(self, command: list[str], cwd: Path | None = None) -> int:
-        """Run a child process to its end; return its status, 1 if stopping."""
-        with self.guard:
-            if self.stop.is_set():
-                return 1
-            child = subprocess.Popen(command, cwd=cwd)
-            self.children.add(child)
-        status = child.wait()
-        with self.guard:
-            self.children.discard(child)
-        return status
+        """Run a child process to its end; return its status, 1 if stopping.
+
+        The child runs in a session of its own (start_run), so a stop signal
+        reaches every process it starts, a --lammps wrapper's LAMMPS too.
+        """
+        if self.stop.is_set():
+            return 1
+        child = start_run(command, cwd)
+        return 1 if child is None else wait_run(child)
 
     def on_signal(self, signum: int, _frame: object) -> None:
-        """Signal handler: start nothing more and terminate the child processes."""
+        """Signal handler: start nothing more, pass the signal to every child.
+
+        The signal goes to each child's process group (stop_runs), and the
+        handler returns: the threads wind down, main removes the lock files
+        and exits with 128 + the first signal, and the main thread kills a
+        group still alive after the grace period (map_runs, stop_on_sigterm).
+        It takes no lock the main thread may hold (D-346): stop_runs takes an
+        RLock, and only the first signal sets the flag, so a later one that
+        interrupts Event.set does not wait for the event's own lock.
+        """
+        first = not self.signals
         self.signals.append(signum)
-        self.stop.set()
-        with self.guard:
-            for child in self.children:
-                child.terminate()
-        print(f"stopping on signal {signum}", file=sys.stderr, flush=True)
+        if first:
+            self.stop.set()
+        stop_runs(signum)
+        stop_message(
+            lambda: print(f"stopping on signal {signum}", file=sys.stderr, flush=True)
+        )
 
 
 @dataclass
@@ -818,29 +846,29 @@ def main(model: Model, argv: Sequence[str] | None = None) -> None:
     stages, switch_steps = _check_history(ap, a) if model.switch_on else ([], 0)
     _check_model(ap, model, a.kappa)
     session = _Session(a)
-    numbers = (signal.SIGINT, signal.SIGTERM)
-    before = [signal.signal(number, session.on_signal) for number in numbers]
-    try:
-        _check_tools(ap, a)
-        run = _Run(model, session, stages, switch_steps, arguments)
-        sets = _sets(run)
-        jobs = a.jobs or default_jobs()
-        after = f"{len(stages)} stage(s), {a.production_steps} production steps after"
-        if not model.switch_on:
-            after = f"{a.production_steps} production steps"
-        print(
-            f"{sum(len(s.replicas) for s in sets)} replicas in {a.runs.resolve()}, "
-            f"{jobs} at a time, {after} each",
-            flush=True,
-        )
-        if model.switch_on:
-            _run_sets(run, sets, jobs)
-        else:
-            _run_replicas(run, sets, jobs)
-    finally:
-        session.unlock()
-        for number, handler in zip(numbers, before, strict=True):
-            signal.signal(number, handler)
+    # The stop signals (polyequil._run.STOP_SIGNALS) are handled until every
+    # stopped group is gone, the lock files' removal included (D-346).
+    with stop_on_sigterm(handler=session.on_signal):
+        try:
+            _check_tools(ap, a)
+            run = _Run(model, session, stages, switch_steps, arguments)
+            sets = _sets(run)
+            jobs = a.jobs or default_jobs()
+            after = f"{len(stages)} stage(s), {a.production_steps} production "
+            after += "steps after"
+            if not model.switch_on:
+                after = f"{a.production_steps} production steps"
+            print(
+                f"{sum(len(s.replicas) for s in sets)} replicas in "
+                f"{a.runs.resolve()}, {jobs} at a time, {after} each",
+                flush=True,
+            )
+            if model.switch_on:
+                _run_sets(run, sets, jobs)
+            else:
+                _run_replicas(run, sets, jobs)
+        finally:
+            session.unlock()
     if session.signals:
         raise SystemExit(128 + session.signals[0])
     if not all(s.open for s in sets):
@@ -1368,9 +1396,8 @@ def _run_replicas(run: _Run, sets: list[_Set], jobs: int) -> None:
     def work(task: tuple[_Set, Path, int]) -> bool:
         return _replica(run, task[0].kappa, task[1], task[2])
 
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for task, finished in zip(tasks, pool.map(work, tasks), strict=True):
-            task[0].open = task[0].open and finished
+    for task, finished in zip(tasks, map_runs(work, tasks, jobs), strict=True):
+        task[0].open = task[0].open and finished
 
 
 def _run_sets(run: _Run, sets: list[_Set], jobs: int) -> None:
@@ -1388,18 +1415,17 @@ def _run_sets(run: _Run, sets: list[_Set], jobs: int) -> None:
             entry = volumes[task[0].directory]
             return _produce(run, task[0].kappa, task[1], index, entry)
 
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            list(pool.map(advance, _open_tasks(sets)))
-            if run.session.stop.is_set():
-                return
-            for s in sets:
-                entry = _fix_volume(s, stage) if s.open else None
-                s.open = entry is not None
-                if entry is not None:
-                    volumes[s.directory] = entry
-            tasks = _open_tasks(sets)
-            for task, finished in zip(tasks, pool.map(produce, tasks), strict=True):
-                task[0].open = task[0].open and finished
+        map_runs(advance, _open_tasks(sets), jobs)
+        if run.session.stop.is_set():
+            return
+        for s in sets:
+            entry = _fix_volume(s, stage) if s.open else None
+            s.open = entry is not None
+            if entry is not None:
+                volumes[s.directory] = entry
+        tasks = _open_tasks(sets)
+        for task, finished in zip(tasks, map_runs(produce, tasks, jobs), strict=True):
+            task[0].open = task[0].open and finished
         if run.session.stop.is_set():
             return
     for s in sets:

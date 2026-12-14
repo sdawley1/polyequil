@@ -27,7 +27,10 @@ recorded (run_lammps), the threads that run them (map_runs), one rule for
 a finished run (finished_run), the comparison of a finished run's record
 with the plan (reuse_mismatch), the replacement of a converted file through
 a temporary one (replace_atomically), and the stop of every running LAMMPS
-on SIGTERM, SIGINT, SIGHUP or SIGQUIT (stop_on_sigterm).
+on SIGTERM, SIGINT, SIGHUP or SIGQUIT (stop_on_sigterm). The melt driver
+shares that stop with its own handler: its child processes start in
+sessions of their own (start_run, wait_run), its handler passes the signal
+on (stop_runs), and its threads run through map_runs (D-346).
 
 POSIX only: the lock needs fcntl, and the stop process groups (each run is
 started in its own session and stopped with os.killpg). On another platform
@@ -62,6 +65,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
 from typing import Any, TextIO, TypeVar
 
 # ----- third party -----
@@ -70,7 +74,7 @@ import numpy as np
 # ----- local -----
 from polyequil.conventions import RESPONSE_TEMPERATURE_TOLERANCE
 from polyequil.errors import FormatError, ValidationError
-from polyequil.execution import _result as result_when_done
+from polyequil.execution import _wait_done as wait_done
 
 # ============================================================
 # CONSTANTS
@@ -129,24 +133,19 @@ def _on_stop(signum: int, _frame: object) -> None:
     """Pass the signal to every run's process group, start none, exit 128 + signum.
 
     The first signal records the runs then running, and a later one goes to
-    the same groups, a group whose leader has ended included. The handler
-    starts no thread (D-349): the main thread waits for the groups to be
-    gone, and kills the rest, in :func:`map_runs` and
-    :func:`stop_on_sigterm` (_reap_stopped). The warning is logged from the
-    handler: a write to stderr it interrupts may be interleaved, and the
-    exit still happens.
+    the same groups (:func:`stop_runs`). The handler starts no thread
+    (D-349): the main thread waits for the groups to be gone, and kills the
+    rest, in :func:`map_runs` and :func:`stop_on_sigterm` (_reap_stopped).
+    The warning is logged from the handler: a write to stderr it interrupts
+    may be interleaved, and the exit still happens (:func:`stop_message`).
     """
-    with _CHILDREN.guard:
-        _CHILDREN.stopping = True
-        first = _CHILDREN.stopped is None
-        if _CHILDREN.stopped is None:
-            _CHILDREN.stopped = list(_CHILDREN.running)
-        for child in _CHILDREN.stopped:
-            _signal_group(child, signum)
-    if not first:
+    if not stop_runs(signum):
         return
-    _LOG.warning(
-        "stopping on signal %d: it was passed to the running LAMMPS runs", signum
+    stop_message(
+        lambda: _LOG.warning(
+            "stopping on signal %d: it was passed to the running LAMMPS runs",
+            signum,
+        )
     )
     raise SystemExit(128 + signum)
 
@@ -746,31 +745,92 @@ def run_lammps(run: Path, command: list[str], record: str = STATUS) -> int | Non
     (0, {'exit_status': 0})
     """
     run.mkdir(parents=True, exist_ok=True)
-    child: subprocess.Popen[bytes] | OSError
-    # The guard is an RLock: called from the main thread, the handler could
-    # run inside Popen and miss this child. The commands call this only from
-    # map_runs' worker threads, where the handler waits for the guard.
+    child: subprocess.Popen[bytes] | OSError | None
+    # The guard, held across the record and the start, is an RLock: called
+    # from the main thread, the handler could run inside it, and start_run
+    # then starts nothing. The commands call this only from map_runs'
+    # worker threads, where the handler waits for the guard.
     with _CHILDREN.guard:
         if _CHILDREN.stopping:
             return None
         write_json(run / record, (read_json(run / record) or {}) | {EXIT_STATUS: None})
         try:
-            child = subprocess.Popen(command, cwd=run, start_new_session=True)
-            _CHILDREN.running.add(child)
+            child = start_run(command, run)
         except OSError as exc:
             child = exc
     if isinstance(child, OSError):  # logged outside the guard the handler takes
         _LOG.error("%s: cannot start LAMMPS: %s", run, child)
         return None
-    try:
-        status = child.wait()
-    finally:  # SystemExit from the handler, if this is the main thread
-        with _CHILDREN.guard:
-            _CHILDREN.running.discard(child)
+    if child is None:  # a stop signal came inside the guard (main thread)
+        return None
+    status = wait_run(child)
     write_json(run / record, (read_json(run / record) or {}) | {EXIT_STATUS: status})
     if status != 0:
         _LOG.error("%s: LAMMPS exited with status %d", run, status)
     return status
+
+
+def start_run(
+    command: list[str], cwd: Path | None = None
+) -> subprocess.Popen[bytes] | None:
+    """Start a command in a session of its own, for the stop; None once stopping.
+
+    The process (a LAMMPS run, or another child of a command) is listed for
+    :func:`stop_runs` until :func:`wait_run` has seen it end. Its own
+    session and process group let the stop reach every process it starts,
+    and the check and the start are made under the guard a stop takes, so
+    no process starts unseen after a stop signal (D-245, D-346). OSError
+    from starting it propagates.
+    """
+    with _CHILDREN.guard:
+        if _CHILDREN.stopping:
+            return None
+        child = subprocess.Popen(command, cwd=cwd, start_new_session=True)
+        _CHILDREN.running.add(child)
+    return child
+
+
+def wait_run(child: subprocess.Popen[bytes]) -> int:
+    """Wait for a process :func:`start_run` started to end; return its status."""
+    try:
+        return child.wait()
+    finally:  # SystemExit from the handler, if this is the main thread
+        with _CHILDREN.guard:
+            _CHILDREN.running.discard(child)
+
+
+def stop_runs(signum: int) -> bool:
+    """Pass a stop signal to every run's process group; return whether it is the first.
+
+    The first signal records the runs then running and keeps any other from
+    starting; a later one goes to the same groups, a group whose leader has
+    ended included. It takes only the guard, an RLock, so a signal handler
+    may call it whatever the main thread holds (D-346).
+    """
+    with _CHILDREN.guard:
+        _CHILDREN.stopping = True
+        first = _CHILDREN.stopped is None
+        if _CHILDREN.stopped is None:
+            _CHILDREN.stopped = list(_CHILDREN.running)
+        for child in _CHILDREN.stopped:
+            _signal_group(child, signum)
+    return first
+
+
+def stop_message(say: Callable[[], object]) -> None:
+    """Write a stop handler's message (``say``); drop it if the write fails.
+
+    A handler runs in the main thread, also inside that thread's own write
+    to stderr, whose buffer then refuses the handler's write with
+    RuntimeError (a reentrant call; logging's error report raises it again,
+    D-362). And stderr may be dead: a terminal that hung up (OSError, EIO:
+    the usual case of SIGHUP), a pipe without a reader (BrokenPipeError) or a
+    closed file (ValueError, D-363). An exception of these types from
+    ``say`` is dropped with the message, so that only the stop reaches the
+    main thread; ``say`` should do nothing but the write.
+    """
+    with contextlib.suppress(RuntimeError, OSError, ValueError):
+        say()
 
 
 def map_runs(
@@ -784,7 +844,10 @@ def map_runs(
     (D-348); the items not started then are cancelled, the stopped runs'
     groups are waited for (and killed after the grace period) before the
     pool waits for its threads, and an exception from ``work`` propagates
-    unchanged, as from ``Executor.map``.
+    unchanged, as from ``Executor.map``. A stop signal whose handler
+    returns (the melt driver's, D-346) cancels nothing: the main thread
+    waits for the stopped runs' groups, and kills those alive after the
+    grace period, while it waits for the results.
 
     Parameters
     ----------
@@ -807,16 +870,31 @@ def map_runs(
     """
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         futures = [pool.submit(work, item) for item in items]
+        results: list[_Done] = []
         try:
-            return [result_when_done(future) for future in futures]
+            for future in futures:
+                wait_done(future, _reap_stopped)  # a stop whose handler returned
+                results.append(future.result())
+            return results
         finally:  # nothing more starts once the main thread raised
             for future in futures:
                 future.cancel()
-            _reap_stopped()  # before the pool waits for the runs' threads
+            # The running items, as the pool's exit would wait for them, but
+            # with the reap: a stop may come now, after an item raised, and a
+            # handler that raises leaves the wait, never the reap (D-364).
+            try:
+                for future in futures:
+                    wait_done(future, _reap_stopped)
+            finally:
+                _reap_stopped()  # before the pool waits for the runs' threads
 
 
 @contextmanager
-def stop_on_sigterm(grace: float = STOP_GRACE) -> Iterator[None]:
+def stop_on_sigterm(
+    grace: float = STOP_GRACE,
+    *,
+    handler: Callable[[int, FrameType | None], object] = _on_stop,
+) -> Iterator[None]:
     """Stop the command on a stop signal, with the LAMMPS runs it started.
 
     SIGTERM is what SLURM sends before a time limit (``--signal``) and what
@@ -840,10 +918,19 @@ def stop_on_sigterm(grace: float = STOP_GRACE) -> Iterator[None]:
     thread, where Python cannot handle signals, the block runs with none.
     POSIX only, as the module is.
 
+    A command with a stop of its own (the melt driver, D-346) installs its
+    ``handler`` instead. It must pass the signal on with :func:`stop_runs`
+    and take no lock the main thread may hold; it may return rather than
+    raise, and the threads then wind down: :func:`map_runs` and the end of
+    the block wait for the stopped groups and kill them after ``grace``.
+
     Parameters
     ----------
     grace : float, optional
         Seconds from the stop signal to the SIGKILL of a group still alive.
+    handler : Callable, optional
+        The handler of the stop signals; by default one that raises
+        SystemExit(128 + signal) after passing the signal on.
 
     Raises
     ------
@@ -867,15 +954,15 @@ def stop_on_sigterm(grace: float = STOP_GRACE) -> Iterator[None]:
     before = {s: signal.getsignal(s) for s in STOP_SIGNALS}
     handled = {s: h for s, h in before.items() if h not in (signal.SIG_IGN, None)}
     for number in handled:
-        signal.signal(number, _on_stop)
+        signal.signal(number, handler)
     try:
         yield
     finally:
         try:
             _reap_stopped()  # a later signal is passed on, and the wait goes on
         finally:
-            for number, handler in handled.items():
-                signal.signal(number, handler)
+            for number, previous in handled.items():
+                signal.signal(number, previous)
             _reap_stopped()  # a first signal that came during the one above
             _reset_stop(grace)
 
