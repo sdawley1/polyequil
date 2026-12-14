@@ -141,6 +141,18 @@ when it starts, so a set that then fails has none. One invocation at a time
 works in OUT (OUT/.lock); a set whose OUT is in use is reported and the
 next set measured.
 
+A run is finished when its log.lammps ends with LAMMPS's closing line
+("Total wall time") and its status.json records exit status 0. status.json
+holds {"exit_status": null} from just before LAMMPS starts, so a run whose
+end was not seen (the command killed) is never finished and is run again; a
+non-zero status, or a status.json that cannot be read, is not finished
+either; a run with no status.json was made before the file existed and is
+judged by its log alone. On SIGTERM (what SLURM sends before a time limit)
+the command terminates the LAMMPS runs it started and exits with 143; a
+wrapper given as --lammps must exec LAMMPS for that to reach it
+(DEFECTS.md D-125, D-245). Even a re-run that only repeats the analysis
+needs --lammps to name a LAMMPS that is found.
+
 Seeds. A run's Langevin seed follows from --root-seed, the parent's replica
 number, the frame's step and the strain (SEED_SCHEME), and for a production
 of a thermal history from the index of its stage: a replica that finishes
@@ -167,7 +179,6 @@ Andrea Aude
 # ----- standard library -----
 import argparse
 import math
-import subprocess
 import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -183,14 +194,18 @@ from numpy.typing import NDArray
 from polyequil._run import (
     SEED_STAGE,
     add_verbose_argument,
+    checked_lammps,
     configure_logging,
     default_jobs,
+    finished_run,
     finite_or_null,
     lammps_command,
     output_lock,
     read_json,
     record_options,
     response_seed,
+    run_lammps,
+    stop_on_sigterm,
     temperature_check,
     temperature_offset,
     temperature_warning,
@@ -589,7 +604,7 @@ def analyse(
     ...             run.mkdir(parents=True)
     ...             rows = "".join(f"{i} {i}.0 1.0 {rho} {rho}\n" for i in range(3))
     ...             head = "Step Time Temp Press Density\n"
-    ...             text = head + rows + "Loop time of 1 s\n"
+    ...             text = head + rows + "Total wall time: 0:00:01\n"
     ...             _ = (run / "log.lammps").write_text(text)
     ...     replicas = ["rep000", "rep001"]
     ...     result, checks = analyse(Path(tmp), replicas, [0], strains, discard=0.0)
@@ -621,9 +636,13 @@ def analyse(
 
 
 def _finished(run: Path) -> bool:
-    """Return whether the run's LAMMPS log reached the end of the run."""
-    log = run / "log.lammps"
-    return log.exists() and "Loop time of" in log.read_text()
+    """Return whether LAMMPS finished the run (D-240, D-241).
+
+    The shared rule, polyequil._run.finished_run: the log ends with LAMMPS's
+    closing line and status.json records exit status 0 (or none, for a run
+    made before the status was kept).
+    """
+    return finished_run(run)
 
 
 def _fit_runs(
@@ -813,6 +832,7 @@ def _check_values(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         ap.error(f"--jobs must be at least 1, got {a.jobs}")
     if a.out is not None and len(a.sets) > 1:
         ap.error("--out names one directory; give one set, or leave it out")
+    a.lammps = checked_lammps(ap, a.lammps)  # runs start in their own dirs (D-107)
     _check_window_and_npt(ap, a)
 
 
@@ -1110,13 +1130,7 @@ def _response_pressure(plan: dict[str, Any], replica: str) -> float:
 def _run(task: tuple[Path, list[str]]) -> bool:
     """Run one LAMMPS command in its directory; return whether it finished."""
     run, command = task
-    run.mkdir(parents=True, exist_ok=True)
-    try:
-        subprocess.run(command, cwd=run, check=False)
-    except OSError as exc:
-        print(f"{run}: cannot start LAMMPS: {exc}", file=sys.stderr, flush=True)
-        return False
-    return _finished(run)
+    return run_lammps(run, command) == 0 and _finished(run)
 
 
 def _run_set(
@@ -1570,25 +1584,26 @@ def main(argv: Sequence[str] | None = None) -> None:
     _check_values(ap, a)
     jobs = a.jobs or default_jobs()
     failed = False
-    for set_dir in a.sets:
-        with ExitStack() as held:
-            try:
-                plan = _plan(a, set_dir)
-            except (ValidationError, FormatError, OSError) as exc:
-                ap.error(str(exc))
-            try:
-                # the lock first: a second invocation records nothing (D-040)
-                held.enter_context(output_lock(plan["out"]))
-            except ValidationError as exc:
-                # a folder in use is not a usage error: go on (D-147)
-                print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
-                failed = True
-                continue
-            try:
-                _record_options(plan)
-            except (ValidationError, FormatError, OSError) as exc:
-                ap.error(str(exc))
-            failed |= not _run_set(set_dir, plan, _commands(a, plan), jobs)
+    with stop_on_sigterm():  # SLURM's warning stops the runs too (D-125)
+        for set_dir in a.sets:
+            with ExitStack() as held:
+                try:
+                    plan = _plan(a, set_dir)
+                except (ValidationError, FormatError, OSError) as exc:
+                    ap.error(str(exc))
+                try:
+                    # the lock first: a second invocation records nothing (D-040)
+                    held.enter_context(output_lock(plan["out"]))
+                except ValidationError as exc:
+                    # a folder in use is not a usage error: go on (D-147)
+                    print(f"{set_dir}: {exc}", file=sys.stderr, flush=True)
+                    failed = True
+                    continue
+                try:
+                    _record_options(plan)
+                except (ValidationError, FormatError, OSError) as exc:
+                    ap.error(str(exc))
+                failed |= not _run_set(set_dir, plan, _commands(a, plan), jobs)
     if failed:
         raise SystemExit(1)
 
