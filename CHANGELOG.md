@@ -590,6 +590,11 @@ version and date.
 - `kappa_T.json` is schema 3 (keys added only); `estimate.run_average` takes
   `until=`, the exclusive end of its window, and `driver.analyse` takes
   `glassy_window=` (WP7, #59).
+- `window_mean` (and so every window evaluation) returns in `auxiliary` only
+  the entries equal in every frame of the window, plus the new key
+  `frame_dependent`, the sorted names of the entries it dropped; it used to
+  return the first frame's auxiliary as the window's (D-010, see Fixed)
+  (WP4, #61).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the
@@ -789,6 +794,52 @@ version and date.
 
 ### Fixed
 
+- D-169: SIGTERM or SIGINT of a pooled evaluation (`ExecutionPolicy("outer")`,
+  e.g. `polyequil-power-analyse --jobs`) ends its worker processes before the
+  signal acts as before, and workers exit by themselves when their parent
+  dies, so SIGKILL no longer leaves them behind holding the caller's output
+  open. A program that handles SIGTERM or SIGINT itself and returns from
+  its handler now gets an `EnsembleError` naming the signal, where the run
+  used to go on (D-237); guards closed out of order or from another thread
+  restore the handlers cleanly (D-239) (WP4, #61).
+- D-176: the docstrings of `polyequil.melts.cell` (build_melt, prepack,
+  affine, make_protocol), which are also their `--help` texts, are valid
+  reStructuredText, and the package and its modules are in the API
+  reference; `sphinx-build -W` stays clean (WP4, #61).
+- D-008: the GAMERS reference in `docs/design.md` gives pages 441–455 (it
+  gave the issue number, 1, as the page) and the DOI, checked against the
+  Crossref record (WP4, #61).
+- D-004, D-235: `ChainTopology`, `ChainTopology.make_whole`,
+  `TrajectoryEnsemble`, `AutocorrelationTime` and `TimeResolvedResult`
+  document the errors they raise in a `Raises` section; `make_whole` raises `ValidationError` for a
+  non-finite position instead of tripping an assert (WP4, #61).
+- D-010: `window_mean` no longer passes off the first frame's auxiliary data
+  as the window's: an entry that differs between frames (the pair counts of
+  `pair_correlation`) is dropped and named in the new
+  `auxiliary["frame_dependent"]`; entries equal in every frame (shell
+  counts, msid pair counts) are kept (WP4, #61).
+- D-233, D-236: `msd` and `end_to_end_autocorrelation` refuse a lag whose
+  tolerance reaches the pairs of another lag, instead of counting a pair of
+  one lag at its neighbour (frames 0, 5 and 11 dt apart near t = 1e7), and
+  name times rounded more coarsely than the tolerance; each lag must select
+  one whole group of pair time differences (`conventions.LAG_SAME_FRACTION`)
+  (WP4, #61).
+- D-102: the LAMMPS readers (`read_data`, `iter_dump`, `dump_images_source`,
+  `read_log`, and `io.atomistic`, which shares them) raise `FormatError`
+  naming the file for a position that is not finite, an image flag, atom
+  type, bond or angle atom or log step that is not an integer (cast silently
+  before: an image flag of 0.5 was read as 0), Atoms rows of a width the
+  style does not have, and bytes that are not UTF-8 (WP4, #61).
+- D-098, D-234: `chain_statistics` (for chains of three beads or more) and
+  `bond_order_tensor` of `polyequil.melts.cell.build_melt` raise
+  `ValidationError` naming a zero-length bond, instead of returning a NaN
+  bond cosine or order tensor; so do their callers `affine.cell_measurements`
+  (which returned NaN) and `artifact_response.amplitude_measure` (now on the
+  chain scale too) (WP4, #61).
+- D-097: `Box.wrap` no longer returns a coordinate equal to the upper face
+  `lo + L` when a point a hair below `lo` rounds onto it; such a coordinate
+  is returned one ulp below `lo + L`. A NaN coordinate stays NaN, and the
+  docstring no longer claims bit-exact idempotency (D-238) (WP4, #61).
 - D-270: `power_analysis.estimate.frame_window_variance` and
   `frame_paired_sd` sum their lagged terms with compensation; the plain
   running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7

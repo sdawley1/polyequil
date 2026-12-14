@@ -48,15 +48,20 @@ from polyequil.io.lammps import (
     ATOM_STYLE_COLUMNS,
     IMAGE_COLUMNS,
     POSITION_COLUMNS,
+    _atom_columns,
     _bounds_box,
     _data_bounds,
     _data_sections,
     _dt_from_thermo,
+    _finite_positions,
+    _first_atoms_columns,
     _id_order,
     _index_rows,
+    _integers,
     _numeric_table,
     _position_kind,
     _read_dump_table,
+    _read_text,
     read_log,
 )
 from polyequil.topology import ChainTopology, linear_chains
@@ -829,7 +834,7 @@ def _read_lammps_atoms(
     path: str | Path,
 ) -> tuple[AtomisticTopology, Box, FloatArray, NDArray[np.int32] | None]:
     """Read an all-atom LAMMPS data file: topology, box, positions, image flags."""
-    header, sections = _data_sections(Path(path).read_text().splitlines())
+    header, sections = _data_sections(_read_text(path).splitlines())  # D-102
     if "xy xz yz" in header:
         raise FormatError(f"{path}: triclinic boxes are not supported")
     box = _bounds_box(_data_bounds(header, path), str(path))  # D-101
@@ -841,65 +846,60 @@ def _read_lammps_atoms(
     masses_table = _numeric_table(sections.get("Masses", ("", []))[1], f"{path} Masses")
     type_mass = dict(
         zip(
-            masses_table[:, 0].astype(int).tolist(),
+            _integers(
+                masses_table[:, 0], "atom type", f"{path} Masses", np.int64
+            ).tolist(),
             masses_table[:, 1].tolist(),
             strict=True,
         )
     )
     table = _numeric_table(rows, f"{path} Atoms")
     table = table[_id_order(table[:, 0], f"{path} Atoms")]
-    first = ATOM_STYLE_COLUMNS[style]
-    types = table[:, 2].astype(int).tolist()
+    positions, images = _atom_columns(table, style, f"{path} Atoms")  # D-102
+    types = _integers(table[:, 2], "atom type", f"{path} Atoms", np.int64).tolist()
     if any(t not in type_mass for t in types):
         raise FormatError(f"{path}: an atom type has no entry in Masses")
     masses = np.array([type_mass[t] for t in types], dtype=np.float64)
     elements = tuple(_element_of_mass(m, f"{path} Masses") for m in masses.tolist())
     bonds = _index_rows(sections.get("Bonds", ("", []))[1], 2, f"{path} Bonds")
-    images = (
-        table[:, first + 3 : first + 6].astype(np.int32)
-        if table.shape[1] >= first + 6
-        else None
-    )
     topology = AtomisticTopology(elements, masses, bonds)
-    return topology, box, table[:, first : first + 3], images
+    return topology, box, positions, images
 
 
 def _dump_images_source(path: str | Path) -> str:
     """Return where bead image flags come from for an all-atom dump."""
-    with open(path) as handle:
-        for line in handle:
-            if line.startswith("ITEM: ATOMS"):
-                columns = line.split()[2:]
-                unwrapped = POSITION_COLUMNS[_position_kind(columns, str(path))][2]
-                flags = all(c in columns for c in IMAGE_COLUMNS)
-                return IMAGES_FROM_DUMP if unwrapped or flags else IMAGES_FROM_BONDS
-    raise FormatError(f"{path}: no ITEM: ATOMS line")
+    columns = _first_atoms_columns(path)  # D-102: refuses bytes that are not UTF-8
+    unwrapped = POSITION_COLUMNS[_position_kind(columns, str(path))][2]
+    flags = all(c in columns for c in IMAGE_COLUMNS)
+    return IMAGES_FROM_DUMP if unwrapped or flags else IMAGES_FROM_BONDS
 
 
 def _iter_atom_dump(
     path: str | Path, n_atoms: int
 ) -> Iterator[tuple[int, Box, FloatArray, bool]]:
     """Yield (step, box, positions, whether positions are unwrapped) per dump frame."""
-    with open(path) as handle:
+    with open(path, encoding="utf-8") as handle:
         for index in range(np.iinfo(np.int64).max):
-            block = _read_dump_table(handle, n_atoms, f"{path} frame {index}")
+            where = f"{path} frame {index}"
+            block = _read_dump_table(handle, n_atoms, where)
             if block is None:
                 return
             step, box, table, columns = block
             names, scaled, unwrapped = POSITION_COLUMNS[
                 _position_kind(columns, str(path))
             ]
-            raw = table[:, [columns.index(c) for c in names]]
+            raw = _finite_positions(table[:, [columns.index(c) for c in names]], where)
             x = box.to_cartesian(raw) if scaled else raw
             if not unwrapped and all(c in columns for c in IMAGE_COLUMNS):
-                flags = table[:, [columns.index(c) for c in IMAGE_COLUMNS]]
+                raw_flags = table[:, [columns.index(c) for c in IMAGE_COLUMNS]]
+                flags = _integers(raw_flags, "image flag", where, np.int32)
                 x, unwrapped = x + flags * box.lengths, True
             yield step, box, x, unwrapped
 
 
 def _log_units(path: str | Path) -> str | None:
     """Return the argument of the first ``units`` command echoed in a LAMMPS log."""
-    for line in Path(path).read_text().splitlines():
+    for line in _read_text(path).splitlines():
         words = line.split()
         if len(words) >= 2 and words[0] == "units":
             return words[1]

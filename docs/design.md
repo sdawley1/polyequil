@@ -284,7 +284,7 @@ Carried over from the draft:
 - R. Auhl, R. Everaers, G. S. Grest, K. Kremer, and S. J. Plimpton, J. Chem. Phys. **119**, 12718 (2003) (the draft gave only the issue number, 24; page number from memory — verify).
 - L. J. Abbott, K. E. Hart, and C. M. Colina, Theor. Chem. Acc. **132**, 1334 (2013).
 - A. B. Hopkins, F. H. Stillinger, and S. Torquato, Phys. Rev. E **86**, 021505 (2012).
-- J. K. Metcalfe, R. J. Szukalo, and M. A. Webb, J. Chem. Theory Comput. **22**, 1 (2026); <https://github.com/webbtheosim/GAMERS>.
+- J. K. Metcalfe, R. J. Szukalo, and M. A. Webb, J. Chem. Theory Comput. **22**, 441–455 (2026), doi:[10.1021/acs.jctc.5c01332](https://doi.org/10.1021/acs.jctc.5c01332); <https://github.com/webbtheosim/GAMERS>.
 - M. J. Abraham *et al.*, SoftwareX **1–2**, 19 (2015).
 - D. Chandler, *Introduction to Modern Statistical Mechanics* (Oxford, 1987).
 - R. Zwanzig, *Nonequilibrium Statistical Mechanics* (Oxford, 2001).
