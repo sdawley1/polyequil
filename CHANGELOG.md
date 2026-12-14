@@ -76,6 +76,14 @@ version and date.
   parents) report it beside $\kappa_T$, which it never changes;
   `polyequil-study` counts the NPT runs in its wall time (D-232). Prototype
   with pilot defaults (WP7, #59).
+- `ExecutionPolicy("inner")` and the hybrid `ExecutionPolicy("outer",
+  threads_per_worker=k)`: `threads_per_worker` threads per task within
+  `ensemble_workers * threads_per_worker <= total_cpus`, passed to every
+  observable as `threads` by `TrajectoryEnsemble` (which passed 1 before).
+  Native BLAS and OpenMP pools, numba's OpenMP runtime included (D-281),
+  stay at one thread in every mode, so results stay bit-identical across
+  modes. `execute` refuses more threads per task than numba can start
+  before any task runs (WP14, #68).
 - `polyequil.artifact_response.vector` and `paired_vector_detection`: a
   vector diagnostic scored by its largest paired |t| over bins at a
   family-wise level equal to the scalar alpha, by Bonferroni critical values
@@ -608,6 +616,12 @@ version and date.
   `frame_dependent`, the sorted names of the entries it dropped; it used to
   return the first frame's auxiliary as the window's (D-010, see Fixed)
   (WP4, #61).
+- `pair_correlation` counts pairs over a periodic cell list compiled with
+  numba, so its cost follows the pairs within `r_max` instead of all
+  N(N - 1)/2 (at 20 000 beads and `r_max = 3`, see the PR for timings), and
+  it uses `threads` (a `prange` loop, at most `NUMBA_NUM_THREADS`, counts
+  identical for every value). `polyequil.observables.pair.PAIR_BLOCK` is
+  removed (WP14, #68).
 - The API reference documents `polyequil.isothermal_compressibility` and
   `polyequil.orientational_susceptibility` (estimate, driver and field
   modules): `kappa_T_from_response` and `chi_from_response` were not on the
@@ -861,6 +875,16 @@ version and date.
   `frame_paired_sd` sum their lagged terms with compensation; the plain
   running sum drifted by 2e-11 relative at 2e6 frames and 7e-10 at 4.6e7
   (WP7, #66).
+- `pair_correlation` bins a pair on a bin edge as a brute-force double loop
+  does: the squared distance is summed as dx dx + dy dy + dz dz, not by
+  `einsum`, whose order differed in the last bit (D-280) (WP14, #68).
+- D-281: in `inner` mode and in hybrid workers, numba's OpenMP runtime,
+  loaded by the first threaded `pair_correlation` after the native-pool
+  limit, came up with every core; numba's pool is now started before the
+  limit, so it holds at one thread (WP14, #68).
+- D-282: `import polyequil.observables` failed with "cannot cache function"
+  where no numba cache directory was writable; the g(r) kernels then compile
+  in memory (WP14, #68).
 - D-210, D-212: Grest's `pair_energy` and `pair_force`, `make_protocol.wca`
   and `dwca`, and the Hsu-Kremer pair built on them return +inf, not NaN
   or a ZeroDivisionError, for beads closer than about 1e-26 sigma (WP7, #57).

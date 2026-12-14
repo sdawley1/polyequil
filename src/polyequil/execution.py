@@ -1,10 +1,11 @@
 """
 CPU-budgeted execution of independent tasks, yielded in index order.
 
-Rewritten from heteromorph's ``execution.py`` with the deferred ``inner`` and
-``hybrid`` modes and the chunked reduction removed, and threadpoolctl made a
-required dependency. This module decides only how many processes and threads
-may run; it holds no statistics.
+Rewritten from heteromorph's ``execution.py`` with the chunked reduction
+removed, and threadpoolctl made a required dependency. The ``inner`` mode and
+the hybrid split (``outer`` with several threads per worker) give each task
+threads through the observable's ``threads`` argument. This module decides
+only how many processes and threads may run; it holds no statistics.
 
 Sam Dawley
 10/2026
@@ -38,7 +39,7 @@ from polyequil.errors import EnsembleError, ValidationError
 # CONSTANTS
 # ============================================================
 
-MODES: tuple[str, ...] = ("serial", "outer")
+MODES: tuple[str, ...] = ("serial", "inner", "outer")
 START_METHODS: tuple[str, ...] = ("forkserver", "spawn")
 SUBMISSION_WINDOW_PER_WORKER: int = 2
 # Signals that end a pool's workers before the parent acts on them (D-169).
@@ -65,19 +66,38 @@ class ExecutionPolicy:
     concrete value at construction, and
     ``ensemble_workers * threads_per_worker <= total_cpus`` is enforced.
 
+    Threads per worker reach each observable call as its ``threads``
+    argument; an observable that uses them (such as
+    :func:`~polyequil.observables.pair_correlation`) must give the same
+    answer for every thread count. Native pools (BLAS, OpenMP) stay at one
+    thread in every mode, so a reduction inside one does not change with the
+    split of the budget: numba's pool, which runs the threaded observables,
+    is started before that limit is applied, so its OpenMP runtime is held
+    to one thread too (D-281).
+
     Parameters
     ----------
     mode : str, optional
         ``"serial"`` (the default and the reference) runs every task in this
-        process; ``"outer"`` runs one single-threaded worker process per CPU.
+        process, single-threaded; ``"inner"`` runs them in this process too,
+        one at a time, each with ``threads_per_worker`` threads; ``"outer"``
+        runs ``ensemble_workers`` worker processes, single-threaded by
+        default, or with ``threads_per_worker`` threads each (the hybrid,
+        two-level split). Process start-up costs about a second, so
+        ``"outer"`` pays off only for observables slower than that per
+        worker.
     total_cpus : int or None, optional
         CPU budget. ``None`` takes ``SLURM_CPUS_PER_TASK``, else the process
         affinity mask, else ``os.cpu_count()``.
     ensemble_workers : int or None, optional
-        Worker processes in ``outer`` mode; ``None`` uses ``total_cpus``.
-        Must be ``None`` or 1 in ``serial`` mode.
+        Worker processes in ``outer`` mode; ``None`` uses
+        ``total_cpus // threads_per_worker``. Must be ``None`` or 1 in the
+        other modes.
     threads_per_worker : int or None, optional
-        Must be ``None`` or 1: each task runs single-threaded.
+        Threads given to each task. ``None`` means ``total_cpus`` in
+        ``inner`` mode and 1 otherwise; must be ``None`` or 1 in ``serial``
+        mode. More than numba can start (``NUMBA_NUM_THREADS``, the CPU
+        count unless set) is refused by :func:`execute` before any task runs.
     start_method : str or None, optional
         ``"forkserver"`` or ``"spawn"``; ``None`` picks ``"forkserver"`` on
         Linux and ``"spawn"`` elsewhere. Plain ``fork`` is refused.
@@ -85,10 +105,11 @@ class ExecutionPolicy:
     Raises
     ------
     ValidationError
-        If ``mode`` or ``start_method`` is unknown; if ``total_cpus`` or
-        ``ensemble_workers`` is not a positive int; if ``ensemble_workers``
-        exceeds the CPU budget or is not 1 in serial mode; or if
-        ``threads_per_worker`` is not ``None`` or 1.
+        If ``mode`` or ``start_method`` is unknown; if ``total_cpus``,
+        ``ensemble_workers`` or ``threads_per_worker`` is not a positive int;
+        if ``ensemble_workers * threads_per_worker`` exceeds the CPU budget;
+        if ``ensemble_workers`` is not 1 in serial or inner mode; or if
+        ``threads_per_worker`` is not 1 in serial mode.
 
     Examples
     --------
@@ -98,10 +119,15 @@ class ExecutionPolicy:
     >>> policy = ExecutionPolicy("outer", total_cpus=4)
     >>> policy.ensemble_workers, policy.worker_count(task_count=3)
     (4, 3)
-    >>> ExecutionPolicy("outer", total_cpus=2, ensemble_workers=3)
+    >>> ExecutionPolicy("inner", total_cpus=4).threads_per_worker
+    4
+    >>> hybrid = ExecutionPolicy("outer", total_cpus=8, threads_per_worker=2)
+    >>> hybrid.ensemble_workers, hybrid.threads_per_worker
+    (4, 2)
+    >>> ExecutionPolicy("outer", total_cpus=2, ensemble_workers=3)  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
-    polyequil.errors.ValidationError: ensemble_workers (3) exceeds the CPU budget (2)
+    polyequil.errors.ValidationError: ensemble_workers (3) x threads_per_worker (1) ...
     """
 
     mode: str = "serial"
@@ -114,22 +140,12 @@ class ExecutionPolicy:
         if self.mode not in MODES:
             raise ValidationError(f"mode must be one of {MODES}, not {self.mode!r}")
         total = _resolve_total_cpus(self.total_cpus)
-        if self.threads_per_worker not in (None, 1):
+        threads = _resolve_threads(self.mode, self.threads_per_worker, total)
+        workers = _resolve_workers(self.mode, self.ensemble_workers, total, threads)
+        if workers * threads > total:
             raise ValidationError(
-                f"{self.mode} mode runs one thread per worker; more threads per "
-                "task are not implemented"
-            )
-        if self.mode == "serial":
-            if self.ensemble_workers not in (None, 1):
-                raise ValidationError("serial mode uses one worker; use mode='outer'")
-            workers = 1
-        else:
-            workers = total if self.ensemble_workers is None else self.ensemble_workers
-        if not isinstance(workers, int) or isinstance(workers, bool) or workers < 1:
-            raise ValidationError("ensemble_workers must be a positive int")
-        if workers > total:
-            raise ValidationError(
-                f"ensemble_workers ({workers}) exceeds the CPU budget ({total})"
+                f"ensemble_workers ({workers}) x threads_per_worker ({threads}) "
+                f"exceeds the CPU budget ({total})"
             )
         method = self.start_method
         if method is None:
@@ -141,7 +157,7 @@ class ExecutionPolicy:
             )
         object.__setattr__(self, "total_cpus", total)
         object.__setattr__(self, "ensemble_workers", workers)
-        object.__setattr__(self, "threads_per_worker", 1)
+        object.__setattr__(self, "threads_per_worker", threads)
         object.__setattr__(self, "start_method", method)
 
     def worker_count(self, task_count: int) -> int:
@@ -210,10 +226,15 @@ def execute(
     >>> list(execute(ExecutionPolicy("serial"), abs, [-1, 2, -3]))
     [(0, 1), (1, 2), (2, 3)]
     """
-    if policy.mode == "serial":
-        # The parent honours threads_per_worker too (D-001); otherwise BLAS
-        # calls inside observables reduce in a different order than in workers.
-        with threadpool_limits(limits=policy.threads_per_worker or 1):
+    threaded = (policy.threads_per_worker or 1) > 1
+    if threaded:
+        _check_thread_limit(policy.threads_per_worker or 1)
+    if policy.mode in ("serial", "inner"):
+        if threaded:
+            _start_numba_threads()  # before the limit, so it applies (D-281)
+        # The parent limits native pools as the workers do (D-001); otherwise
+        # BLAS calls inside observables reduce in a different order there.
+        with threadpool_limits(limits=1):
             yield from _execute_serially(worker_function, payloads, label)
     else:
         yield from _execute_pooled(policy, worker_function, list(payloads), label)
@@ -246,6 +267,37 @@ def _resolve_total_cpus(requested: int | None) -> int:
     return int(os.cpu_count() or 1)
 
 
+def _check_count(value: object, name: str) -> int:
+    """Return ``value`` if it is a positive int (not a bool), else raise."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValidationError(f"{name} must be a positive int, got {value!r}")
+    return value
+
+
+def _resolve_threads(mode: str, requested: int | None, total: int) -> int:
+    """Resolve the threads per task: the budget in inner mode, else one."""
+    if requested is None:
+        return total if mode == "inner" else 1
+    threads = _check_count(requested, "threads_per_worker")
+    if mode == "serial" and threads != 1:
+        raise ValidationError(
+            f"serial mode runs one thread per task, not {threads}; "
+            "use mode='inner' or a hybrid mode='outer'"
+        )
+    return threads
+
+
+def _resolve_workers(mode: str, requested: int | None, total: int, threads: int) -> int:
+    """Resolve the worker processes: what the budget leaves in outer mode."""
+    if mode != "outer":
+        if requested not in (None, 1):
+            raise ValidationError(f"{mode} mode uses one worker; use mode='outer'")
+        return 1
+    if requested is None:
+        return max(1, total // threads)
+    return _check_count(requested, "ensemble_workers")
+
+
 def _task_failure(index: int, exc: BaseException, label: str) -> EnsembleError:
     """Build the error for one task whose observable raised (both modes)."""
     return EnsembleError(f"{label} failed: {exc}", task_indices=(index,))
@@ -265,8 +317,32 @@ def _execute_serially(
         yield index, result
 
 
-def _initialize_worker(threads: int) -> None:
-    """Pool initializer: limit native thread pools, and exit with the parent."""
+def _check_thread_limit(threads: int) -> None:
+    """Refuse more threads per task than numba can start, before any task."""
+    from polyequil.observables._pair_kernels import check_thread_limit
+
+    check_thread_limit(threads)
+
+
+def _start_numba_threads() -> None:
+    """Start numba's thread pool, loading its OpenMP runtime (D-281).
+
+    A native-pool limit applied afterwards holds it to one thread; started
+    by a later first threaded call, it would come up with every core.
+    """
+    from polyequil.observables._pair_kernels import start_threads
+
+    start_threads()
+
+
+def _initialize_worker(threads: int, task_threads: int = 1) -> None:
+    """Pool initializer: limit native thread pools, and exit with the parent.
+
+    With threaded tasks, numba's pool is started first, so the limit holds
+    it too (D-281).
+    """
+    if task_threads > 1:
+        _start_numba_threads()
     threadpool_limits(limits=int(threads))
     parent = multiprocessing.parent_process()
     if parent is not None:
@@ -424,7 +500,7 @@ def _execute_pooled(
     total = len(payloads)
     workers = policy.worker_count(total)
     window = SUBMISSION_WINDOW_PER_WORKER * workers
-    threads = policy.threads_per_worker or 1
+    threads = 1  # native pools; the task's own threads go to the observable
     context = multiprocessing.get_context(policy.start_method)
     with (
         _ThreadEnvironment(threads),
@@ -432,7 +508,7 @@ def _execute_pooled(
             max_workers=workers,
             mp_context=context,
             initializer=_initialize_worker,
-            initargs=(threads,),
+            initargs=(threads, policy.threads_per_worker or 1),
         ) as pool,
         _EndWorkersOnSignal(pool) as guard,
     ):
