@@ -38,6 +38,7 @@ D-340–D-349 are reserved for fixes the coordinator assigns while PRs are in fi
 
 Of these, D-341–D-344 went to the Stage 2 science tests and fixes (WP15, `wp15-science-tests`).
 
+D-350–D-359 were reserved for the course map (WP11, `wp11-course-map`, `docs/course.md`); none are used.
 
 D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark table (`wp6-benchmarks`, gap build D7); used: D-360; D-361 went to the hang of the pool tests on macOS CI (#74).
 
