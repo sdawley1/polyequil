@@ -13,12 +13,15 @@ version and date.
 - `benchmarks/bench_kernels.py`: a benchmark harness that times g(r), S(k)
   at N_q = 10^2, 10^3 and 10^4 modes, S_Q(k), the order tensor, R_g^2, MSID,
   P(q), the aligning field in Python and in C++ through ctypes, and a
-  `TrajectoryEnsemble` in serial and outer mode, on random-walk melts of
-  N = 2000 and 20000 beads at density 0.85 built in code; best of N after a
-  warm-up that is reported on its own, the machine and its load average
-  recorded, and a run on a loaded machine refused unless flagged. With
-  `--profile` it adds a cProfile of one `polyequil diagnose`. The table and
-  how to profile are in `docs/benchmarks.md` (WP6, #PR).
+  `TrajectoryEnsemble` in serial, inner, outer and hybrid mode, with the
+  strong scaling of g(r) over `--threads` and its Amdahl serial fraction, on
+  random-walk melts of N = 2000 and 20000 beads at density 0.85 built in
+  code; best of N after a warm-up that is reported on its own, the machine
+  and its load average recorded, and a run on a loaded machine refused
+  unless flagged. With
+  `--profile` it adds a cProfile of one `polyequil diagnose`. The tables,
+  g(r) before and after #68 among them, and how to profile are in
+  `docs/benchmarks.md` (WP6, #PR).
 - The command `polyequil` (also `python -m polyequil`), for trajectories
   without LAMMPS: `--version`; `info` (frames, chains, box, units, thermo
   columns of each file, `--json [OUT]`); `convert` (wraps `convert_lammps`);

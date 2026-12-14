@@ -51,9 +51,136 @@ is well formed. It asserts no time: at that size the times are noise.
 
 ## Results
 
-### main before PR #68 (NumPy all-pairs g(r))
+Both runs were taken on the same machine under the shared test lock of the
+build machine, so no test suite ran at the same time. Other work (two
+production simulations, other builds) was not stopped; the load averages
+are in each machine block. The later rows of the second run were taken
+while the load rose to 8, so its ensemble rows are upper bounds.
 
-Run under the shared test lock of the build machine, so no test suite ran at the same time; the load average was 2.4 at start and 2.7 at end, below the limit of 3. Command: `uv run python benchmarks/bench_kernels.py --profile`.
+### g(r) before and after PR #68
+
+PR #68 replaced the NumPy all-pairs g(r) by a numba cell-list kernel that
+takes `threads`. Best times, in ms:
+
+| N | r_max | main before #68 | #68, 1 thread | #68, 8 threads | speedup, 1 thread | speedup, 8 threads |
+|---:|---|---:|---:|---:|---:|---:|
+| 2000 | 3.00 | 65.90 | 5.08 | 0.91 | 13 | 72 |
+| 2000 | L/2 = 6.65 | 74.69 | 16.07 | 3.13 | 4.6 | 24 |
+| 20000 | 3.00 | 5222.28 | 46.13 | 8.70 | 113 | 600 |
+| 20000 | L/2 = 14.33 | 6201.81 | 1170.29 | 165.64 | 5.3 | 37 |
+
+Strong scaling of the #68 kernel (`--threads 1,2,4,8`). Speedup is
+t(1)/t(k), efficiency speedup/k, and the serial fraction f is the least-squares
+fit of Amdahl's law, 1/S = f + (1 − f)/k:
+
+| benchmark | N | parameters | threads | speedup | efficiency | Amdahl serial fraction |
+|---|---:|---|---|---|---|---:|
+| g(r) | 2000 | r_max = 3.00, 150 bins | 1, 2, 4, 8 | 1.00, 1.94, 3.17, 5.56 | 1.00, 0.97, 0.79, 0.70 | 0.066 |
+| g(r) | 2000 | r_max = L/2 = 6.65, 200 bins | 1, 2, 4, 8 | 1.00, 1.94, 3.77, 5.13 | 1.00, 0.97, 0.94, 0.64 | 0.051 |
+| g(r) | 20000 | r_max = 3.00, 150 bins | 1, 2, 4, 8 | 1.00, 1.90, 3.36, 5.30 | 1.00, 0.95, 0.84, 0.66 | 0.067 |
+| g(r) | 20000 | r_max = L/2 = 14.33, 200 bins | 1, 2, 4, 8 | 1.00, 1.99, 3.65, 7.07 | 1.00, 1.00, 0.91, 0.88 | 0.021 |
+
+What the tables show:
+
+- **g(r) was the hot spot, and before #68 its cost did not depend on
+  `r_max`:** 66 ms at r_max = 3 against 75 ms at L/2 for N = 2000, and 5.2 s
+  against 6.2 s for N = 20000. Ten times the beads cost 79 times as much,
+  the N² of an all-pairs loop. With the cell list, a melt cutoff costs
+  O(N): 5 ms to 46 ms for ten times the beads. At L/2 the grid collapses to
+  one cell and the kernel is still N², about 5 times faster than NumPy.
+- **The kernel scales to the 8 performance cores** with a serial fraction of
+  2 to 7 %. The largest problem scales best (efficiency 0.88 at 8 threads).
+  The smaller ones lose to the fixed cost of starting the threads and
+  summing the per-thread histograms.
+- **The first call of the numba kernel** loads it from numba's cache (165 ms
+  here). Without a writable cache it compiles, which takes seconds. Neither
+  is in the best times.
+- **S(k) and S_Q(k) cost about N × N_q:** 113 to 120 ms for 2000 beads ×
+  10⁴ modes and 1.2 s for 20000 × 10⁴, about 6 ns per bead and mode. The
+  indices need small k (N_q of order 100), where one frame takes 2 to 22 ms.
+  Only scans to large k would gain from a GPU.
+- **The chain observables are cheap:** R_g², MSID and the order tensor take
+  0.1 to 2 ms a frame, and P(q) with 50 wavenumbers 8 to 87 ms.
+- **The C++ kernel of the aligning field** is 3 to 3.5 times faster than the
+  Python `field_forces`, partly because it skips the scatter onto beads.
+  Both cost under a millisecond per 2000 bonds. They serve to cross-check
+  the LAMMPS `fix`, not to run inside the analysis.
+- **The ensemble modes.** `outer` has a fixed start-up of about 0.9 s
+  (`spawn` on macOS). Before #68 it halved the ensemble g(r) (2.8 s to 1.4 s
+  with 8 workers for 40 frames). With the fast kernel the whole serial
+  evaluation takes 0.23 s, so `outer` (1.2 s) and the hybrid (1.1 s) are
+  slower than serial, and `inner` with 8 threads is fastest (0.10 s).
+  For R_g², which costs 0.1 ms a frame, both process pools are 25 to 28
+  times slower than serial. Use processes when each task costs much more
+  than the start-up: many large frames, or an expensive observable.
+
+### Full table: main with PR #68
+
+Command: `uv run python benchmarks/bench_kernels.py --threads 1,2,4,8 --profile`.
+
+| machine | value |
+|---|---|
+| date (UTC) | 2026-12-14 04:29 |
+| CPU | Apple M2 Max |
+| cores | 12 logical (8 performance + 4 efficiency) |
+| OS | Darwin 25.6.0 arm64 |
+| Python | 3.13.5 |
+| NumPy | 2.5.4 |
+| numba | 0.68.1 (NUMBA_NUM_THREADS = 12) |
+| polyequil | 0.1.0 (7af0074) |
+| load average at start | 2.43 |
+| load average at end | 8.06 |
+
+| benchmark | N | parameters | execution | first call (ms) | best (ms) | calls |
+|---|---:|---|---|---:|---:|---:|
+| g(r) | 2000 | r_max = 3.00, 150 bins | 1 thread | 164.61 | 5.08 | 5 |
+| g(r) | 2000 | r_max = 3.00, 150 bins | 2 threads | 19.58 | 2.61 | 5 |
+| g(r) | 2000 | r_max = 3.00, 150 bins | 4 threads | 1.57 | 1.60 | 5 |
+| g(r) | 2000 | r_max = 3.00, 150 bins | 8 threads | 1.67 | 0.91 | 5 |
+| g(r) | 2000 | r_max = L/2 = 6.65, 200 bins | 1 thread | 16.08 | 16.07 | 5 |
+| g(r) | 2000 | r_max = L/2 = 6.65, 200 bins | 2 threads | 8.43 | 8.28 | 5 |
+| g(r) | 2000 | r_max = L/2 = 6.65, 200 bins | 4 threads | 4.45 | 4.27 | 5 |
+| g(r) | 2000 | r_max = L/2 = 6.65, 200 bins | 8 threads | 2.37 | 3.13 | 5 |
+| S(k) | 2000 | k_max = 1.703, N_q = 100 | 1 thread | 3.19 | 2.64 | 5 |
+| S(k) | 2000 | k_max = 3.690, N_q = 1000 | 1 thread | 21.44 | 16.12 | 5 |
+| S(k) | 2000 | k_max = 7.947, N_q = 10000 | 1 thread | 127.88 | 120.26 | 5 |
+| S_Q(k) | 2000 | k_max = 3.690, N_q = 1000 | 1 thread | 13.51 | 13.05 | 5 |
+| order tensor | 2000 | bond segments | 1 thread | 0.26 | 0.15 | 5 |
+| R_g^2 | 2000 | chains of 20 | 1 thread | 0.15 | 0.10 | 5 |
+| MSID | 2000 | n = 1..19 | 1 thread | 1.71 | 0.31 | 5 |
+| P(q) | 2000 | 50 q in [0.1, 5] | 1 thread | 8.25 | 7.73 | 5 |
+| orient field, Python | 2000 | 1900 bonds, h = 0.2 | 1 thread | 0.32 | 0.26 | 5 |
+| orient field, C++ (ctypes) | 2000 | 1900 bonds, h = 0.2 | 1 thread | 0.17 | 0.10 | 5 |
+| g(r) | 20000 | r_max = 3.00, 150 bins | 1 thread | 45.84 | 46.13 | 5 |
+| g(r) | 20000 | r_max = 3.00, 150 bins | 2 threads | 25.20 | 24.31 | 5 |
+| g(r) | 20000 | r_max = 3.00, 150 bins | 4 threads | 14.19 | 13.74 | 5 |
+| g(r) | 20000 | r_max = 3.00, 150 bins | 8 threads | 8.95 | 8.70 | 5 |
+| g(r) | 20000 | r_max = L/2 = 14.33, 200 bins | 1 thread | 1181.46 | 1170.29 | 3 |
+| g(r) | 20000 | r_max = L/2 = 14.33, 200 bins | 2 threads | 591.51 | 587.23 | 5 |
+| g(r) | 20000 | r_max = L/2 = 14.33, 200 bins | 4 threads | 317.40 | 320.53 | 5 |
+| g(r) | 20000 | r_max = L/2 = 14.33, 200 bins | 8 threads | 170.92 | 165.64 | 5 |
+| S(k) | 20000 | k_max = 0.791, N_q = 100 | 1 thread | 22.71 | 21.94 | 5 |
+| S(k) | 20000 | k_max = 1.713, N_q = 1000 | 1 thread | 147.44 | 144.28 | 5 |
+| S(k) | 20000 | k_max = 3.689, N_q = 10000 | 1 thread | 1237.17 | 1239.83 | 3 |
+| S_Q(k) | 20000 | k_max = 1.713, N_q = 1000 | 1 thread | 161.96 | 137.75 | 5 |
+| order tensor | 20000 | bond segments | 1 thread | 1.45 | 1.41 | 5 |
+| R_g^2 | 20000 | chains of 20 | 1 thread | 0.99 | 0.87 | 5 |
+| MSID | 20000 | n = 1..19 | 1 thread | 2.07 | 2.11 | 5 |
+| P(q) | 20000 | 50 q in [0.1, 5] | 1 thread | 88.27 | 86.69 | 5 |
+| orient field, Python | 20000 | 19000 bonds, h = 0.2 | 1 thread | 2.58 | 2.05 | 5 |
+| orient field, C++ (ctypes) | 20000 | 19000 bonds, h = 0.2 | 1 thread | 0.81 | 0.62 | 5 |
+| ensemble g(r) | 2000 | 4 replicas x 10 frames, r_max = 3.00 | serial | 250.74 | 226.69 | 5 |
+| ensemble R_g^2 | 2000 | 4 replicas x 10 frames | serial | 33.58 | 38.09 | 5 |
+| ensemble g(r) | 2000 | 4 replicas x 10 frames, r_max = 3.00 | inner, 8 threads | 122.76 | 100.52 | 5 |
+| ensemble R_g^2 | 2000 | 4 replicas x 10 frames | inner, 8 threads | 41.23 | 36.36 | 5 |
+| ensemble g(r) | 2000 | 4 replicas x 10 frames, r_max = 3.00 | outer, 8 workers | 1568.71 | 1170.81 | 3 |
+| ensemble R_g^2 | 2000 | 4 replicas x 10 frames | outer, 8 workers | 947.88 | 950.57 | 5 |
+| ensemble g(r) | 2000 | 4 replicas x 10 frames, r_max = 3.00 | outer, 4 workers x 2 threads | 1074.57 | 1069.03 | 3 |
+| ensemble R_g^2 | 2000 | 4 replicas x 10 frames | outer, 4 workers x 2 threads | 1043.53 | 1048.36 | 3 |
+
+### Full table: main before PR #68
+
+Command: `uv run python benchmarks/bench_kernels.py --profile`.
 
 | machine | value |
 |---|---|
@@ -99,28 +226,6 @@ Run under the shared test lock of the build machine, so no test suite ran at the
 | ensemble g(r) | 2000 | 4 replicas x 10 frames, r_max = 3.00 | outer, 8 workers | 1887.71 | 1441.41 | 3 |
 | ensemble R_g^2 | 2000 | 4 replicas x 10 frames | outer, 8 workers | 942.18 | 925.02 | 5 |
 
-
-What the table shows:
-
-- **g(r) is the hot spot, and before #68 its cost did not depend on
-  `r_max`.** 66 ms at r_max = 3 against 75 ms at L/2 for N = 2000, and 5.2 s
-  against 6.2 s for N = 20000: ten times the beads cost 79 times as much,
-  the N² of an all-pairs loop.
-- **S(k) and S_Q(k) cost about N × N_q.** 113 ms for 2000 beads × 10⁴ modes
-  and 1.17 s for 20000 × 10⁴, about 6 ns per bead and mode. The indices need
-  small k (N_q of order 100), where one frame takes 2 to 20 ms; only scans to
-  large k would gain from a GPU.
-- **The chain observables are cheap:** R_g², MSID and the order tensor take
-  0.1 to 2 ms a frame, P(q) with 50 wavenumbers 8 to 85 ms.
-- **The C++ kernel of the aligning field** is 3 to 3.5 times faster than the
-  Python `field_forces`, partly because it skips the scatter onto beads.
-  Both cost under a millisecond per 2000 bonds and serve to cross-check the
-  LAMMPS `fix`, not to run inside the analysis.
-- **`outer` mode has a fixed start-up of about 0.9 s** (`spawn` on macOS).
-  It halves the ensemble g(r) (2.8 s to 1.4 s with 8 workers for 40 frames)
-  but makes the ensemble R_g² 27 times slower than serial (34 ms to 925 ms).
-  Use it for expensive observables or many frames.
-
 ## Profiling
 
 The course's week 6 tools are in the standard library: `time.perf_counter`
@@ -153,33 +258,33 @@ pstats.Stats(profiler).strip_dirs().sort_stats("tottime").print_stats(15)
 `benchmarks/bench_kernels.py --profile` does the second for one serial
 `polyequil diagnose --k-fit 1.5` of the 4 synthetic replicas (N = 2000; the
 default window, the later half of the run, holds 5 frames). From the run
-above:
+with #68 above:
 
 ```text
 polyequil diagnose of 4 replicas, --k-fit 1.5
-         184069 function calls (181893 primitive calls) in 0.128 seconds
+         183720 function calls (181536 primitive calls) in 0.136 seconds
    Ordered by: internal time
-   List reduced from 744 to 15 due to restriction <15>
+   List reduced from 759 to 15 due to restriction <15>
    ncalls  tottime  percall  cumtime  percall filename:lineno(function)
-       40    0.030    0.001    0.032    0.001 reciprocal.py:295(_block_amplitudes)
-      126    0.020    0.000    0.022    0.000 dataset.py:853(__getitem__)
-    12875    0.004    0.000    0.006    0.000 threadpoolctl.py:1616(_check_prefix)
-      189    0.003    0.000    0.005    0.000 group.py:409(_get)
-     2575    0.002    0.000    0.011    0.000 threadpoolctl.py:1560(_make_controller_from_path)
-    26502    0.002    0.000    0.004    0.000 {built-in method builtins.isinstance}
-    36391    0.002    0.000    0.002    0.000 {method 'startswith' of 'str' objects}
-      168    0.002    0.000    0.003    0.000 attrs.py:51(__getitem__)
-        5    0.002    0.000    0.014    0.003 threadpoolctl.py:1257(_find_libraries_with_dyld)
-       11    0.002    0.000    0.002    0.000 {method 'read' of '_io.TextIOWrapper' objects}
+       40    0.034    0.001    0.036    0.001 reciprocal.py:295(_block_amplitudes)
+      126    0.021    0.000    0.024    0.000 dataset.py:853(__getitem__)
+    13000    0.004    0.000    0.006    0.000 threadpoolctl.py:1616(_check_prefix)
+      189    0.003    0.000    0.006    0.000 group.py:409(_get)
+     2600    0.003    0.000    0.012    0.000 threadpoolctl.py:1560(_make_controller_from_path)
+      168    0.003    0.000    0.004    0.000 attrs.py:51(__getitem__)
+    26484    0.002    0.000    0.004    0.000 {built-in method builtins.isinstance}
+    36709    0.002    0.000    0.002    0.000 {method 'startswith' of 'str' objects}
+       21    0.002    0.000    0.042    0.002 hdf5.py:186(read_frames)
+        5    0.002    0.000    0.015    0.003 threadpoolctl.py:1257(_find_libraries_with_dyld)
       768    0.002    0.000    0.004    0.000 _arrays.py:27(frozen_array)
-       20    0.002    0.000    0.003    0.000 structure.py:231(segments)
-       20    0.001    0.000    0.002    0.000 chain.py:377(per_chain_rg2)
-       20    0.001    0.000    0.036    0.002 structure.py:61(structure_factor)
-       21    0.001    0.000    0.038    0.002 hdf5.py:186(read_frames)
+       20    0.002    0.000    0.002    0.000 chain.py:377(per_chain_rg2)
+       40    0.002    0.000    0.038    0.001 reciprocal.py:183(collective_amplitudes)
+       20    0.001    0.000    0.003    0.000 structure.py:231(segments)
+       21    0.001    0.000    0.002    0.000 files.py:212(make_fid)
 ```
 
-The whole diagnosis takes 0.13 s. The largest single cost is the S(k) mode
-sum for the S0 fit (`_block_amplitudes`, 30 ms over 20 frames), then reading
+The whole diagnosis takes 0.14 s. The largest single cost is the S(k) mode
+sum for the S0 fit (`_block_amplitudes`, 34 ms over 20 frames), then reading
 the HDF5 datasets (about 20 ms). About 14 ms go to `threadpoolctl` finding
 the loaded native libraries, once for each of the five evaluations, when the
 serial mode limits the BLAS threads. That fixed cost matters only for inputs
