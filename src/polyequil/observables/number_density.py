@@ -17,9 +17,8 @@ Andrea Aude
 # ----- third party -----
 import numpy as np
 
-from polyequil._validation import check_bin_count, check_threads, is_int
-
 # ----- local -----
+from polyequil._validation import check_bin_count, check_threads, is_int
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import DENSITY, UNIT_SYSTEMS
 from polyequil.errors import ValidationError

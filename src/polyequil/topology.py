@@ -21,9 +21,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from polyequil._arrays import frozen_array
-
 # ----- local -----
+from polyequil._arrays import frozen_array
 from polyequil._validation import is_int
 from polyequil.box import Box
 from polyequil.errors import ValidationError

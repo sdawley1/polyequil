@@ -29,7 +29,7 @@ from numpy.typing import ArrayLike, NDArray
 from polyequil.errors import ValidationError
 
 # ============================================================
-# CONSTANTS
+# TYPES
 # ============================================================
 
 FloatArray = NDArray[np.float64]

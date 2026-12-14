@@ -22,9 +22,8 @@ Andrea Aude
 import numpy as np
 from numpy.typing import NDArray
 
-from polyequil._validation import check_bin_count, check_threads, is_real
-
 # ----- local -----
+from polyequil._validation import check_bin_count, check_threads, is_real
 from polyequil.box import Box
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import PAIR_CORRELATION_NORMALIZATION, UNIT_SYSTEMS

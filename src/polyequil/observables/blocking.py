@@ -36,9 +36,8 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.stats import chi2 as chi_squared
 
-from polyequil._validation import check_bin_count, real_array
-
 # ----- local -----
+from polyequil._validation import check_bin_count, real_array
 from polyequil.conventions import (
     BLOCK_AVERAGE,
     BLOCK_PLATEAU_LEVELS,

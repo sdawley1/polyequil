@@ -151,6 +151,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+# ----- local -----
 from polyequil._run import (
     SEED_STAGE,
     add_verbose_argument,
@@ -172,8 +173,6 @@ from polyequil._run import (
     temperature_warning,
     write_json,
 )
-
-# ----- local -----
 from polyequil._validation import is_real
 from polyequil.conventions import (
     ALIGNING_FIELD,

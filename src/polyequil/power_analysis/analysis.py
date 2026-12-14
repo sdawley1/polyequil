@@ -112,6 +112,7 @@ from typing import Any, NoReturn
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+# ----- local -----
 from polyequil._run import (
     add_verbose_argument,
     check_finite,
@@ -121,8 +122,6 @@ from polyequil._run import (
     read_json,
     write_json,
 )
-
-# ----- local -----
 from polyequil._validation import is_int, is_real, positive_real
 from polyequil.artifact_response.analysis import DETECTION_SCHEMA
 from polyequil.artifact_response.driver import (

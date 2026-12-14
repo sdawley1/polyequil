@@ -60,9 +60,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from polyequil._run import file_sha256, read_json
-
 # ----- local -----
+from polyequil._run import file_sha256, read_json
 from polyequil._validation import is_real
 from polyequil.conventions import POWER_ANALYSIS_PARENTS
 from polyequil.ensemble import TrajectoryEnsemble

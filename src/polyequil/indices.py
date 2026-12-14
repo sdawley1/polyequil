@@ -39,9 +39,8 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.stats import t as student_t
 
-from polyequil._arrays import frozen_array
-
 # ----- local -----
+from polyequil._arrays import frozen_array
 from polyequil._validation import check_int, is_int, real_array
 from polyequil.conventions import (
     DETECTION_Z,

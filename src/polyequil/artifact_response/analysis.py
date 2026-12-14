@@ -49,6 +49,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+# ----- local -----
 from polyequil._arrays import frozen_array
 from polyequil._run import (
     add_verbose_argument,
@@ -58,8 +59,6 @@ from polyequil._run import (
     read_json,
     write_json,
 )
-
-# ----- local -----
 from polyequil._validation import is_int, is_real, positive_real
 from polyequil.artifact_response._manifest import (
     CONTROL,

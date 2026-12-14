@@ -44,9 +44,8 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy import fft
 
-from polyequil._arrays import frozen_array
-
 # ----- local -----
+from polyequil._arrays import frozen_array
 from polyequil._validation import is_int, positive_real
 from polyequil.conventions import (
     AUTOCORRELATION_LENGTH_MARGIN,

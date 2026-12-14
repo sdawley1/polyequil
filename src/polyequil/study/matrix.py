@@ -56,9 +56,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from polyequil._run import usage_errors
-
 # ----- local -----
+from polyequil._run import usage_errors
 from polyequil._validation import is_real
 from polyequil.artifact_response import analysis as artifacts_analysis
 from polyequil.artifact_response import driver as artifacts_driver

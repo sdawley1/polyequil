@@ -122,6 +122,7 @@ from typing import Any
 import h5py
 import numpy as np
 
+# ----- local -----
 from polyequil._run import (
     SEED_STAGE,
     add_verbose_argument,
@@ -145,8 +146,6 @@ from polyequil._run import (
     temperature_warning,
     write_json,
 )
-
-# ----- local -----
 from polyequil._validation import is_int
 from polyequil.conventions import POWER_ANALYSIS_STAGE, POWER_ANALYSIS_TIME_ORIGIN
 from polyequil.errors import FormatError, PolyequilError, ValidationError

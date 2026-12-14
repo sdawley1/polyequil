@@ -77,6 +77,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import stats
 
+# ----- local -----
 from polyequil._run import (
     add_verbose_argument,
     configure_logging,
@@ -84,8 +85,6 @@ from polyequil._run import (
     read_json,
     write_json,
 )
-
-# ----- local -----
 from polyequil._validation import is_int, is_real
 from polyequil.conventions import (
     CHI_CHAIN_LENGTH,

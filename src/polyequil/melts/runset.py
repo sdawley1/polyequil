@@ -55,9 +55,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from polyequil._run import read_json
-
 # ----- local -----
+from polyequil._run import read_json
 from polyequil._validation import is_int, is_real
 from polyequil.errors import ValidationError
 from polyequil.melts.history import TOLERANCE

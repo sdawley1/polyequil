@@ -19,9 +19,8 @@ from collections.abc import Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from polyequil._validation import check_bin_count, check_threads, is_int, is_real
-
 # ----- local -----
+from polyequil._validation import check_bin_count, check_threads, is_int, is_real
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     BOND_ANGLE_DISTRIBUTION,

@@ -31,9 +31,8 @@ from collections.abc import Callable, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from polyequil._validation import check_threads, is_int, is_real
-
 # ----- local -----
+from polyequil._validation import check_threads, is_int, is_real
 from polyequil.conventions import (
     END_TO_END_AUTOCORRELATION,
     IMAGES_FROM_DUMP,

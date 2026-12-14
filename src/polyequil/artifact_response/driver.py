@@ -145,6 +145,7 @@ from typing import Any
 # ----- third party -----
 import numpy as np
 
+# ----- local -----
 from polyequil._run import (
     SEED_STAGE,
     add_verbose_argument,
@@ -165,8 +166,6 @@ from polyequil._run import (
     stop_on_sigterm,
     write_json,
 )
-
-# ----- local -----
 from polyequil._validation import is_int, positive_real
 from polyequil.artifact_response._manifest import (
     CONTROL,

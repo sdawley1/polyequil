@@ -23,9 +23,8 @@ from collections.abc import Mapping
 import numpy as np
 from numpy.typing import NDArray
 
-from polyequil._validation import check_threads, is_int
-
 # ----- local -----
+from polyequil._validation import check_threads, is_int
 from polyequil.backends import array_namespace, device_errors, to_numpy
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
