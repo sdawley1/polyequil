@@ -10,6 +10,13 @@ version and date.
 
 ### Added
 
+- `noxfile.py`, a task runner run as `uvx nox` (nox is not a dependency):
+  the default sessions `lint`, `mypy`, `tests` (Python 3.11-3.13), `docs`
+  and `prek` run CI's exact commands in `uv sync --locked` environments, and
+  `slow`, `gpu`, `lammps` and `extended` run the marked tests on request.
+  `tests/test_noxfile.py` keeps the sessions in step with the CI workflow,
+  the pytest markers, AGENTS.md and the docs; usage in `docs/dev/tasks.md`
+  (WP11, #64).
 - `polyequil.backends`: the array-namespace switch (`BACKENDS`,
   `array_namespace`, `to_numpy`, the `ArrayNamespace` protocol) and
   `backend="numpy" | "cupy"` on `structure_factor`,
