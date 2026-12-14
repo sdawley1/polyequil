@@ -11,10 +11,12 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from polyequil.artifact_response.analysis import AnalysedSet
 from polyequil.errors import ValidationError
 from polyequil.melts.cell import affine
 from polyequil.melts.cell._data import read_cell, wrap
 from polyequil.melts.cell.build_melt import bond_order_tensor
+from polyequil.power_analysis.analysis import check_options
 
 EPS = float(np.finfo(np.float64).eps)
 # Strains up to a stretch ratio of e: far beyond what a bond survives, small
@@ -570,3 +572,20 @@ def test_the_command_refuses_a_broken_bond_and_leaves_the_replica_alone(replica)
     affine.main([str(replica), "--stretch", "0.45", "--max-bond", "1.6"])
     record = json.loads((replica / "seeds.json").read_text())["affine"]
     assert 1.5 < record["after"]["longest_bond"] < 1.6
+
+
+def test_regression_D368_axis_must_be_an_int():
+    """D-368: axis=1.0 passed the check (1.0 in (0, 1, 2)), then indexing raised."""
+    with pytest.raises(ValidationError, match=r"axis must be 0, 1 or 2, got 1\.0"):
+        affine.stretch_factors(0.1, axis=1.0)
+    with pytest.raises(ValidationError, match=r"axis must be 0, 1 or 2, got 1\.0"):
+        check_options(windows=[(1, 10)], replicas=[8, 16], axis=1.0)
+    with pytest.raises(ValidationError, match=r"axis must be 0, 1 or 2, got 1\.0"):
+        AnalysedSet((0.0, 1.0), 0.01, 6, 1, (6.0, 6.0, 6.0), axis=1.0)
+
+
+@given(st.sampled_from([0.0, 1.0, 2.0, np.float64(1.0), True, False]))
+@example(1.0)
+def test_stretch_factors_refuse_an_axis_that_is_not_an_int(axis):
+    with pytest.raises(ValidationError, match="axis must be 0, 1 or 2"):
+        affine.stretch_factors(0.1, axis=axis)

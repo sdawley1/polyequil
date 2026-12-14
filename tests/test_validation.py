@@ -16,6 +16,8 @@ from polyequil._validation import (
     real_array,
 )
 from polyequil.errors import ValidationError
+from polyequil.observables import autocorrelation_time
+from polyequil.power_analysis import analysis, estimate, parents
 from tests.strategies import (
     booleans_of_any_kind,
     finite,
@@ -201,3 +203,56 @@ def test_check_bin_count_refuses_bools_and_floats_naming_the_value(value):
     with pytest.raises(ValidationError) as info:
         check_bin_count(value, "bins")
     assert str(info.value) == f"bins must be an int, got {value!r}"
+
+
+# ============================================================
+# Defects fixed by the shared checks
+# ============================================================
+
+SAMPLES = np.arange(64.0).reshape(32, 2) % 5.0
+
+
+def _scalar_entry_points(value):
+    """Call each public function whose scalar check was a copy, with ``value``."""
+    return [
+        lambda: parents.check_parent_window((value, 20000.0)),
+        lambda: estimate.window_variance(1.0, value, 2.0),
+        lambda: analysis.production_grid(production=value),
+        lambda: autocorrelation_time(SAMPLES, spacing=value),
+        lambda: autocorrelation_time(SAMPLES, window=value),
+    ]
+
+
+def test_regression_D365_complex_numpy_scalars_are_not_real_numbers():
+    """D-365: np.complex128(2+5j) passed the np.number checks.
+
+    The imaginary part was dropped silently (parents, estimate, analysis) or
+    a bare TypeError came from a comparison (autocorrelation).
+    """
+    for call in _scalar_entry_points(np.complex128(2 + 5j)):
+        with pytest.raises(ValidationError, match=re.escape("(2+5j)")):
+            call()
+
+
+@given(numpy_complex)
+@example(np.complex128(2 + 5j))
+@example(np.complex128(4000 + 0j))
+def test_no_complex_numpy_scalar_passes_a_real_number_check(value):
+    for call in _scalar_entry_points(value):
+        with pytest.raises(ValidationError):
+            call()
+
+
+def test_regression_D366_an_int_beyond_the_float_range_is_not_finite():
+    """D-366: 10**400 raised a bare OverflowError or TypeError, not ValidationError."""
+    for call in _scalar_entry_points(10**400)[1:]:
+        with pytest.raises(ValidationError, match="finite"):
+            call()
+
+
+@given(st.integers(2**1024, 2**1100))
+@example(10**400)
+def test_every_int_beyond_the_float_range_is_refused_as_not_finite(value):
+    for call in _scalar_entry_points(value)[1:]:
+        with pytest.raises(ValidationError, match="finite"):
+            call()

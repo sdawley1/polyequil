@@ -42,6 +42,8 @@ D-350–D-359 were reserved for the course map (WP11, `wp11-course-map`, `docs/c
 
 D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark table (`wp6-benchmarks`, gap build D7); used: D-360; D-361 went to the hang of the pool tests on macOS CI (#74).
 
+D-365–D-369 went to the shared validation helpers (`wp0-validation-helpers`, gap build D12); all five are used.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -2503,3 +2505,53 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a CI job that never ends, and flaky signal tests on macOS. A command whose pool runs a worker with an inherited Python SIGTERM handler could hang on a broken pool or a stop signal. Without such a handler, SIGTERM's default action ends the worker whatever thread gets the signal.
 - **Regression test:** `test_regression_D361_a_broken_pool_ends_a_worker_whose_main_thread_blocks_sigterm` (a child process bounded by a 60 s timeout, killed with its process group). It hung before the fix and passes after it. The property test `test_no_broken_pool_waits_for_a_worker_that_handles_sigterm_in_python` runs over spawn and forkserver and the task that kills its worker (`@example(start_method="spawn", last=7)`). Both are in tests/test_execution.py.
 - **Fix:** `_initialize_worker` gives SIGTERM its default action back, so a worker dies of it whatever thread the kernel picks. A worker ended by SIGTERM no longer saves its coverage data; one that exits normally still does. New guarantee: pytest's `faulthandler_timeout = 300` (pyproject.toml, docs/dev/testing.md §2) dumps every thread's traceback for a test that runs past 300 s, so a future hang shows where it waits.
+
+## D-365 — complex NumPy scalars pass the real-number checks that test `np.number`
+- **Found:** 2026-12-14, while consolidating the validation helpers (D12, `wp0-validation-helpers`)
+- **Status:** open
+- **Where:** src/polyequil/power_analysis/analysis.py (`_positive`), src/polyequil/power_analysis/estimate.py (`_number`), src/polyequil/power_analysis/parents.py (`check_parent_window`), src/polyequil/observables/autocorrelation.py (`_input`, `_window_factor`, `_check_scalars`)
+- **Symptom:** these checks accept `isinstance(value, int | float | np.number)`, and `np.number` includes `np.complexfloating`. `float()` then drops the imaginary part with only a ComplexWarning, or a later `> 0` raises a bare TypeError.
+- **Repro:** `check_parent_window((np.complex128(2+5j), 20000))` returns `(2.0, 20000.0)`; `estimate.window_variance(1.0, np.complex128(2+5j), 2.0)` uses tau = 2; `autocorrelation_time(x, window=np.complex128(5+1j))` uses W = 5; `autocorrelation_time(x, spacing=np.complex128(2+5j))` raises TypeError. Expected: ValidationError naming the value.
+- **Impact:** inputs only; a complex number from a NumPy computation would be used as its real part without an error. No stored result is affected.
+- **Regression test:** tests/test_validation.py::test_regression_D365_complex_numpy_scalars_are_not_real_numbers, plus the property test test_no_complex_numpy_scalar_passes_a_real_number_check (`@example(np.complex128(2 + 5j))`)
+- **Fix:** pending
+
+## D-366 — an int beyond the float range raises a bare OverflowError or TypeError in the positive-number checks
+- **Found:** 2026-12-14, while consolidating the validation helpers (D12)
+- **Status:** open
+- **Where:** src/polyequil/power_analysis/analysis.py (`_positive`), src/polyequil/power_analysis/estimate.py (`_number`), src/polyequil/observables/autocorrelation.py (`_input`, `_window_factor`, `_check_scalars`), src/polyequil/observables/extrapolation.py (k_fit), src/polyequil/artifact_response/analysis.py (`z`, `r_max`, `k_fit`), src/polyequil/artifact_response/driver.py (amplitude)
+- **Symptom:** `float(10**400)` raises OverflowError and `np.isfinite(10**400)` raises TypeError, so these checks end in a bare exception rather than ValidationError (the D-205 rule: an int beyond the float range is not finite). `0 < 10**400 < math.inf` is True, so the artifact z and amplitude checks pass it and fail later.
+- **Repro:** `estimate.window_variance(1.0, 10**400, 2.0)` and `analysis.production_grid(production=10**400)` raise OverflowError; `autocorrelation_time(x, spacing=10**400)` raises TypeError. Expected: ValidationError saying the value must be finite.
+- **Impact:** error type only; no number is affected.
+- **Regression test:** tests/test_validation.py::test_regression_D366_an_int_beyond_the_float_range_is_not_finite, plus the property test test_every_int_beyond_the_float_range_is_refused_as_not_finite (`@example(10**400)`)
+- **Fix:** pending
+
+## D-367 — two array checks let NumPy coerce or refuse the input itself
+- **Found:** 2026-12-14, while consolidating the validation helpers (D12)
+- **Status:** open
+- **Where:** src/polyequil/isothermal_compressibility/fluctuation.py (`_positive`, used by `compare_with_response`); src/polyequil/artifact_response/analysis.py (`_real`, used by `paired_detection` and `paired_vector_detection`)
+- **Symptom:** `fluctuation._positive` converts with `np.asarray(values, dtype=np.float64)`: booleans become 1.0 and are accepted, numeric strings are parsed, other strings and ragged lists raise NumPy's bare ValueError. The artifact `_real` calls `np.asarray` without the guard the other copies of `_real` have (D-007), so a ragged branch raises a bare ValueError.
+- **Repro:** `compare_with_response([True, True], [0.05, 0.06])` returns a check; `compare_with_response(["a", "b"], [0.05, 0.06])` raises ValueError; `paired_detection([[[1.0]]], [[1.0], [1.0, 2.0]], [[1.0]], [0.5])` raises ValueError. Expected: ValidationError ("... must be real numbers").
+- **Impact:** inputs only; a list of booleans was compared as kappa values of 1.
+- **Regression test:** tests/test_isothermal_compressibility_fluctuation.py::test_regression_D367_kappa_values_must_be_real_numbers and tests/test_artifact_response_analysis.py::test_regression_D367_ragged_branches_raise_validation_error, plus the property tests test_compare_with_response_refuses_what_is_not_real_numbers (`@example([True, True])`) and test_ragged_amplitudes_raise_validation_error (`@example(1)`)
+- **Fix:** pending
+
+## D-368 — the axis checks accept a float equal to 0, 1 or 2
+- **Found:** 2026-12-14, while consolidating the validation helpers (D12)
+- **Status:** open
+- **Where:** src/polyequil/melts/cell/affine.py (`_check_axis`), src/polyequil/power_analysis/analysis.py (`check_options`), src/polyequil/artifact_response/analysis.py (`AnalysedSet.__post_init__`, `_check_sizes`)
+- **Symptom:** `isinstance(axis, bool) or axis not in (0, 1, 2)` refuses bools but lets `1.0` through, since `1.0 in (0, 1, 2)`. In affine the axis then indexes an array and NumPy raises a bare IndexError.
+- **Repro:** `affine.stretch_factors(0.1, axis=1.0)` raises IndexError; `check_options(windows=[(1, 10)], replicas=[8, 16], axis=1.0)` and `AnalysedSet(..., axis=1.0)` accept it. Expected: ValidationError "axis must be 0, 1 or 2, got 1.0".
+- **Impact:** inputs only.
+- **Regression test:** tests/test_melts_affine.py::test_regression_D368_axis_must_be_an_int, plus the property test test_stretch_factors_refuse_an_axis_that_is_not_an_int (`@example(1.0)`)
+- **Fix:** pending
+
+## D-369 — `TimeResolvedResult` does not check that `replica_count` is an int
+- **Found:** 2026-12-14, while consolidating the validation helpers (D12)
+- **Status:** open
+- **Where:** src/polyequil/ensemble.py (`TimeResolvedResult.__post_init__`)
+- **Symptom:** the check `isinstance(self.replica_count, bool) or self.replica_count < 1` refuses bools only. A float count passes it (and reaches the later error checks), and a string or None raises a bare TypeError from `<`.
+- **Repro:** `TimeResolvedResult(..., replica_count="2")` raises TypeError; `replica_count=2.0` with matching errors is accepted. Expected: ValidationError "replica_count must be a positive int".
+- **Impact:** the public result type; results built by `TrajectoryEnsemble` always carry an int.
+- **Regression test:** tests/test_ensemble.py::test_regression_D369_replica_count_must_be_an_int, plus the property test test_replica_count_refuses_every_non_integer (`@example(2.5)`, `@example(2.0)`)
+- **Fix:** pending

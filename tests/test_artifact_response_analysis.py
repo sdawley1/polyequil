@@ -1550,3 +1550,17 @@ def test_vector_detection_is_validated_frozen_and_pickles():
                   "family": 4, "rule": "bonferroni"} | change  # fmt: skip
         with pytest.raises(ValidationError, match=match):
             VectorDetection(**fields)
+
+
+def test_regression_D367_ragged_branches_raise_validation_error():
+    """D-367: a ragged base raised NumPy's bare ValueError."""
+    with pytest.raises(ValidationError, match="base must be real numbers"):
+        paired_detection([[[1.0]]], [[1.0], [1.0, 2.0]], [[1.0]], [0.5])
+
+
+@given(st.integers(1, 4))
+@example(1)
+def test_ragged_amplitudes_raise_validation_error(extra):
+    base = np.zeros((2, 3))
+    with pytest.raises(ValidationError, match="amplitudes must be real numbers"):
+        paired_detection(base[None], base, base, [[0.5], [0.5] * (extra + 1)])

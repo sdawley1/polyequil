@@ -359,3 +359,20 @@ def test_results_do_not_depend_on_the_log_level(tmp_path_factory, seed, count):
         logger.setLevel(threshold)
         results.append(TrajectoryEnsemble(paths).evaluate(msid, separations=[1]))
     assert results[0] == results[1]
+
+
+def test_regression_D369_replica_count_must_be_an_int():
+    """D-369: a float replica count was accepted; a string raised a bare TypeError."""
+    for bad in (2.5, "2", None):
+        with pytest.raises(
+            ValidationError, match="replica_count must be a positive int"
+        ):
+            d069_result(replica_count=bad)
+
+
+@given(st.floats(1.0, 64.0) | st.text(max_size=3) | st.none())
+@example(2.5)
+@example(2.0)
+def test_replica_count_refuses_every_non_integer(bad):
+    with pytest.raises(ValidationError, match="replica_count must be a positive int"):
+        d069_result(replica_count=bad)
