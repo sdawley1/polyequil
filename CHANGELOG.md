@@ -649,7 +649,7 @@ version and date.
   which is removed. The four copies of `_real`, one `_positive`, two
   `_replicas`, three number predicates and about 70 inline int-not-bool and
   real-not-bool checks in 33 modules call them; every error type and
-  message is unchanged (WP0, #PR).
+  message is unchanged (WP0, #76).
 
 - Tests on exactly solvable systems (WP15, Stage 2 science review): S(k),
   g(r) and the small-k fit of Gaussian clusters, an Einstein crystal and
@@ -891,7 +891,7 @@ version and date.
   refuse booleans, strings and ragged lists in `compare_with_response`,
   `paired_detection`, `max_abs_t` and `sign_flip_critical` with
   ValidationError, refuse an axis of 1.0, and require an int
-  `TimeResolvedResult.replica_count` (WP0, #PR).
+  `TimeResolvedResult.replica_count` (WP0, #76).
 
 - D-240, D-241, D-106, D-107, D-125: the four commands that run LAMMPS for a
   set (`polyequil-chi`, `polyequil-kappa-t`, `polyequil-power-analysis`,
