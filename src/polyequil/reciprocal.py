@@ -17,6 +17,7 @@ Sam Dawley
 
 # ----- standard library -----
 from dataclasses import dataclass
+from typing import Any
 
 # ----- third party -----
 import numpy as np
@@ -24,6 +25,12 @@ from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
 from polyequil._arrays import frozen_array
+from polyequil.backends import (
+    ArrayNamespace,
+    array_namespace,
+    device_errors,
+    to_numpy,
+)
 from polyequil.box import Box
 from polyequil.conventions import SHELL_RELATIVE_TOLERANCE, SPATIAL_DIMENSION
 from polyequil.errors import ValidationError
@@ -148,13 +155,17 @@ def reciprocal_shells(
     k_max = float(k_max)
     reach = k_max * (1.0 + K_MAX_RELATIVE_SLACK)
     # D-202: the same slack as the filter below, or an axis mode is never made.
-    n_max = np.floor(reach * box.lengths / (2.0 * np.pi)).astype(np.int64)
-    estimate = int(np.prod(2 * n_max + 1))
+    # D-331: counted in floats, which saturate at inf; an int64 product wraps
+    # negative for k_max ~ 1e6 and let the grid be allocated.
+    with np.errstate(over="ignore"):
+        extent = np.floor(reach * box.lengths / (2.0 * np.pi))
+        estimate = float(np.prod(2.0 * extent + 1.0))
     if estimate > 2 * MAX_DIRECT_MODES:
         raise ValidationError(
-            f"k_max = {k_max} needs ~{estimate // 2} modes; at most "
+            f"k_max = {k_max} needs ~{estimate / 2:.3g} modes; at most "
             f"{MAX_DIRECT_MODES} are supported by the direct sum"
         )
+    n_max = extent.astype(np.int64)
     modes = _half_space_modes(n_max, include_zero)
     k2 = np.sum((2.0 * np.pi * modes / box.lengths) ** 2, axis=1)
     keep = k2 <= reach**2
@@ -181,6 +192,8 @@ def collective_amplitudes(
     weights: ArrayLike | None,
     box: Box,
     modes: IntArray,
+    *,
+    backend: str = "numpy",
 ) -> NDArray[np.complex128]:
     """Return ``sum_j w_j exp(-i k.r_j)`` for every mode, shape (M, c).
 
@@ -194,6 +207,10 @@ def collective_amplitudes(
         The box defining ``k = 2 pi n / L``.
     modes : IntArray
         (M, 3) integer mode indices.
+    backend : str
+        Array backend of the sum (:data:`polyequil.backends.BACKENDS`); the
+        result is always a host array. ``"cupy"`` agrees with ``"numpy"`` to
+        :data:`polyequil.conventions.GPU_TOLERANCE`.
 
     Returns
     -------
@@ -204,8 +221,10 @@ def collective_amplitudes(
     ------
     ValidationError
         If ``positions`` is not a finite numeric (N, 3) array, ``weights`` is
-        not None and not of shape (N, c), or ``modes`` is not an integer
-        (M, 3) array.
+        not None and not of shape (N, c), ``modes`` is not an integer
+        (M, 3) array, or ``backend`` is unknown.
+    BackendUnavailableError
+        If ``backend`` cannot run here (no CuPy or no CUDA device).
 
     Examples
     --------
@@ -234,15 +253,15 @@ def collective_amplitudes(
     mode_array = frozen_array(
         modes, name="modes", dtype=np.int64, shape=(None, SPATIAL_DIMENSION)
     )
+    xp = array_namespace(backend)
+    if mode_array.shape[0] == 0:
+        return np.zeros((0, w.shape[1]), dtype=np.complex128)  # the empty sum
     # Phases are referenced to the origin, not box.lo, so the result is
     # exactly sum_j w_j exp(-i k.r_j); wrapping is exact for integer modes.
     fractional = x / box.lengths
     fractional -= np.floor(fractional)
-    out = np.zeros((mode_array.shape[0], w.shape[1]), dtype=np.complex128)
-    for start in range(0, n, PARTICLE_BLOCK):
-        stop = min(n, start + PARTICLE_BLOCK)
-        out += _block_amplitudes(fractional[start:stop], w[start:stop], mode_array)
-    return out
+    with device_errors(backend):
+        return _amplitude_sum(fractional, w, mode_array, xp)
 
 
 def shell_mean(per_mode: ArrayLike, shells: ReciprocalShells) -> NDArray[np.float64]:
@@ -288,19 +307,43 @@ def _group_equal(sorted_k2: FloatArray) -> tuple[IntArray, IntArray]:
     return index, first
 
 
-def _block_amplitudes(
-    fractional: FloatArray, weights: FloatArray, modes: IntArray
+def _amplitude_sum(
+    fractional: FloatArray, weights: FloatArray, modes: IntArray, xp: ArrayNamespace
 ) -> NDArray[np.complex128]:
-    """Sum one particle block over all modes using per-axis phase tables."""
+    """Sum every particle block on namespace ``xp``; return the host (M, c) result.
+
+    Inputs cross to the device once and only the sum comes back: one host copy
+    per call, never one per block.
+    """
+    n = fractional.shape[0]
     n_max = np.abs(modes).max(axis=0)
+    on_device = (xp.asarray(fractional), xp.asarray(weights))
+    columns = xp.asarray(modes + n_max)
+    out = xp.zeros((modes.shape[0], weights.shape[1]), dtype=np.complex128)
+    for start in range(0, n, PARTICLE_BLOCK):
+        stop = min(n, start + PARTICLE_BLOCK)
+        block = (on_device[0][start:stop], on_device[1][start:stop])
+        out += _block_amplitudes(*block, columns, n_max, xp)
+    amplitudes: NDArray[np.complex128] = to_numpy(out)
+    return amplitudes
+
+
+def _block_amplitudes(
+    fractional: Any, weights: Any, columns: Any, n_max: IntArray, xp: ArrayNamespace
+) -> Any:
+    """Sum one particle block over all modes using per-axis phase tables.
+
+    ``fractional`` (n, 3), ``weights`` (n, c) and ``columns`` (M, 3), the modes
+    shifted by ``n_max`` into table columns, are arrays of namespace ``xp``;
+    so is the (M, c) result.
+    """
     tables = [
-        np.exp(-2j * np.pi * np.outer(fractional[:, a], np.arange(-m, m + 1)))
-        for a, m in enumerate(n_max)
+        xp.exp(-2j * np.pi * xp.outer(fractional[:, a], xp.arange(-m, m + 1)))
+        for a, m in enumerate(n_max.tolist())
     ]
-    columns = modes + n_max
-    out = np.empty((modes.shape[0], weights.shape[1]), dtype=np.complex128)
+    out = xp.empty((columns.shape[0], weights.shape[1]), dtype=np.complex128)
     chunk = max(1, PHASE_ENTRIES_PER_CHUNK // max(1, fractional.shape[0]))
-    for start in range(0, modes.shape[0], chunk):
+    for start in range(0, columns.shape[0], chunk):
         cols = columns[start : start + chunk]
         phase = tables[0][:, cols[:, 0]] * tables[1][:, cols[:, 1]]
         phase *= tables[2][:, cols[:, 2]]

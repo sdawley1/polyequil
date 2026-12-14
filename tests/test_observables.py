@@ -20,6 +20,7 @@ EXPORTED = {
     "block_standard_error": blocking,
     "replica_consistency": blocking,
     "bond_angle_distribution": chain,
+    "chain_form_factor": chain,
     "density": number_density,
     "end_to_end_autocorrelation": dynamics,
     "msd": dynamics,

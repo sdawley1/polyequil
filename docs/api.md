@@ -25,6 +25,8 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.reciprocal
 
+.. automodule:: polyequil.backends
+
 .. automodule:: polyequil.indices
 
 .. automodule:: polyequil.artifacts
@@ -75,6 +77,8 @@ package are documented in the module that defines them.
 .. automodule:: polyequil.plotting
 
 .. automodule:: polyequil.reference
+
+.. automodule:: polyequil.cli
 ```
 
 ## Logging
@@ -116,6 +120,17 @@ its user's guide; the text is the docstring of `polyequil.melts.driver` below.
 .. automodule:: polyequil.melts.volume
 
 .. automodule:: polyequil.melts.runset
+
+.. automodule:: polyequil.melts.cell
+   :no-members:
+
+.. automodule:: polyequil.melts.cell.build_melt
+
+.. automodule:: polyequil.melts.cell.prepack
+
+.. automodule:: polyequil.melts.cell.affine
+
+.. automodule:: polyequil.melts.cell.make_protocol
 ```
 
 ### Attractive melts: `polyequil.melts.models.grest`

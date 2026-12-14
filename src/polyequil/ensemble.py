@@ -19,6 +19,7 @@ Sam Dawley
 
 # ----- standard library -----
 import contextlib
+import functools
 import inspect
 import logging
 import pickle
@@ -31,7 +32,6 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-# ----- local -----
 from polyequil._metadata import freeze_mapping, metadata_equal, thaw_metadata
 from polyequil._randomness import (
     StreamRoot,
@@ -40,6 +40,9 @@ from polyequil._randomness import (
     root_stream,
 )
 from polyequil.accumulators import Accumulator, SampleStore, WelfordAccumulator
+
+# ----- local -----
+from polyequil.backends import BACKENDS
 from polyequil.errors import EnsembleError, ValidationError
 from polyequil.execution import ExecutionPolicy, execute
 from polyequil.results import (
@@ -106,6 +109,34 @@ class TimeResolvedResult:
     samples : numpy.ndarray or None
         Every replica's value, shape ``(T, M, *value_shape)``; kept only with
         ``retain_samples=True``.
+
+    Raises
+    ------
+    ValidationError
+        If ``kind`` is not ``"frame"`` or ``"window"``, ``replica_count`` is
+        not a positive int, ``times`` does not fit ``kind``, ``mean`` does not
+        have one row per time slice, the coordinates do not fit the value
+        shape, the deviations are given for one replica or missing for more
+        (or negative, of the wrong shape, or with ``standard_error`` not
+        ``standard_deviation / sqrt(M)``), ``samples`` is not of shape
+        ``(T, M, *value_shape)``, or ``metadata`` is not a mapping.
+
+    Examples
+    --------
+    A scalar observable from one replica at two frame times:
+
+    >>> from polyequil.results import SeparableAxes
+    >>> result = TimeResolvedResult(
+    ...     "frame", [0.0, 1.0], [2.0, 3.0], None, None, 1, SeparableAxes(), {}
+    ... )
+    >>> result.mean.tolist(), result.has_uncertainty
+    ([2.0, 3.0], False)
+    >>> TimeResolvedResult(
+    ...     "frame", [0.0, 1.0], [2.0], None, None, 1, SeparableAxes(), {}
+    ... )
+    Traceback (most recent call last):
+    ...
+    polyequil.errors.ValidationError: mean must have one row per time slice
     """
 
     kind: str
@@ -199,6 +230,17 @@ class TrajectoryEnsemble:
         One file per independent replica. Paths must be distinct, topologies
         identical, and any ``root_seed`` attributes distinct.
 
+    Raises
+    ------
+    ValidationError
+        If there is no trajectory, a file appears twice, two topologies or
+        unit systems differ, or two replicas share a ``root_seed``.
+    FileNotFoundError
+        If a path does not exist (from :class:`~polyequil.trajectory.Trajectory`).
+    FormatError
+        If a file lacks the ``polyequil-1`` schema or its datasets (from
+        :class:`~polyequil.trajectory.Trajectory`).
+
     Examples
     --------
     Two one-frame replicas of a three-bead rod, with bonds of length 1
@@ -276,7 +318,8 @@ class TrajectoryEnsemble:
         Parameters
         ----------
         observable : Callable[..., ObservableResult]
-            Called as ``observable(frame, *, threads=1, **parameters)`` on one
+            Called as ``observable(frame, *, threads=k, **parameters)``, with k
+            the policy's ``threads_per_worker`` (1 unless asked for), on one
             :class:`~polyequil.configuration.ChainConfiguration`, e.g.
             :func:`~polyequil.observables.chain.radius_of_gyration`.
         times : Sequence[float] or None, optional
@@ -305,7 +348,10 @@ class TrajectoryEnsemble:
         ValidationError
             If a requested time is missing from a replica (or, with
             ``times=None``, the step grids differ), or the observable, its
-            parameters, ``random_seed`` or ``execution`` are invalid.
+            parameters, ``random_seed`` or ``execution`` are invalid, or a
+            device backend (``"cupy"``), passed as ``backend=`` or bound by
+            ``functools.partial`` to the observable or ``frame_observable``,
+            is given with a policy other than ``serial``.
         EnsembleError
             If the observable fails on a task or tasks return results that cannot
             be averaged; the message names the replica and time.
@@ -379,7 +425,8 @@ class TrajectoryEnsemble:
         Parameters
         ----------
         observable : Callable[..., ObservableResult]
-            Called as ``observable(window, *, threads=1, **parameters)`` on one
+            Called as ``observable(window, *, threads=k, **parameters)``, with k
+            the policy's ``threads_per_worker`` (1 unless asked for), on one
             :class:`~polyequil.trajectory.WindowData`, e.g.
             :func:`~polyequil.observables.window.window_mean` or
             :func:`~polyequil.observables.extrapolation.small_k_limit`.
@@ -491,9 +538,10 @@ class TrajectoryEnsemble:
         if random_seed is not None and not accepts_rng:
             raise ValidationError("random_seed given but the observable takes no rng")
         root, randomness = root_stream(random_seed) if accepts_rng else (None, None)
-        m = len(self)
+        m, threads = len(self), policy.threads_per_worker
+        assert threads is not None, "resolved at construction"
         payloads: list[Payload] = [
-            (handle, observable, parameters, 1, root, (r, t))
+            (handle, observable, parameters, threads, root, (r, t))
             for t, row in enumerate(grid)
             for r, handle in enumerate(row)
         ]
@@ -639,6 +687,7 @@ def _validated_call(
                 "declare rng and receive streams through random_seed="
             )
     policy = execution or ExecutionPolicy()
+    _check_device_policy(policy, observable, parameters)
     if policy.mode != "serial":
         try:
             pickle.dumps((observable, dict(parameters)))
@@ -648,6 +697,32 @@ def _validated_call(
                 f"parameters ({exc})"
             ) from exc
     return policy
+
+
+def _check_device_policy(
+    policy: ExecutionPolicy, observable: Observable, parameters: Mapping[str, Any]
+) -> None:
+    """Refuse a device backend outside serial mode (design 5.1: one device user).
+
+    A device backend is a ``backend`` value in ``BACKENDS`` other than
+    ``"numpy"``, passed as a keyword parameter or bound by
+    ``functools.partial`` to the observable or to a callable parameter (such
+    as ``frame_observable``). A ``backend`` that names no array backend is
+    another observable's option and is left alone. A backend hidden inside an
+    opaque wrapper (a lambda or closure) cannot be seen here.
+    """
+    requested = [parameters.get("backend")]
+    for candidate in (observable, *parameters.values()):
+        if isinstance(candidate, functools.partial):
+            requested.append(candidate.keywords.get("backend"))
+    devices = sorted(
+        {b for b in requested if isinstance(b, str) and b in BACKENDS} - {"numpy"}
+    )
+    if devices and policy.mode != "serial":
+        raise ValidationError(
+            f"backend {devices[0]!r} needs ExecutionPolicy('serial'): worker "
+            f"processes would contend for the device, got mode {policy.mode!r}"
+        )
 
 
 def _validate_observable(observable: Observable) -> bool:

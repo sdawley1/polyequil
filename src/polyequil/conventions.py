@@ -56,6 +56,25 @@ SHELLS: str = "modes grouped by exactly equal |k|; shell value = mean over its m
 SHELL_RELATIVE_TOLERANCE: float = 1e-10
 S_K_NORMALIZATION: str = "|sum_j exp(-i k.r_j)|^2 / N over monomers; k = 0 excluded"
 
+# ----- array backends (WP6) -----
+# CPU/GPU agreement, float64 on both. The bound is on the amplitudes, per unit
+# of summed weight: the backends differ by about one ulp per phase table entry
+# and in summation order, so the error grows with sum_j |w_j|, not with |A|.
+# 1e-13 is about 50 times the coherent worst case at N = 5e4; proposed, not yet
+# measured on a device (D-260). Intensities inherit it: with
+# delta = GPU_ATOL_PER_TERM sum_j |w_j|, ||A|^2 - |A'|^2| <= 2 delta |A| +
+# delta^2, so S(k) = |A|^2 / N (unit weights) moves by at most
+# 2 eps sqrt(N S) + eps^2 N. Q / N_seg (entries of mean u u, |u_i u_j| <= 1)
+# moves by at most GPU_ATOL_PER_TERM.
+GPU_ATOL_PER_TERM: float = 1e-13
+GPU_TOLERANCE: str = (
+    f"float64 on host and device; amplitudes |dA_c(k)| <= {GPU_ATOL_PER_TERM:g} "
+    f"sum_j |w_jc|; intensities |d|A|^2| <= 2 delta |A| + delta^2 with that "
+    f"delta, so |dS(k)| <= 2 eps sqrt(N S) + eps^2 N; Q / N_seg within "
+    f"{GPU_ATOL_PER_TERM:g}; eps = {GPU_ATOL_PER_TERM:g} (proposed, unmeasured "
+    "on a device)"
+)
+
 # ----- orientation -----
 SEGMENT_DEFINITION: str = (
     "unit vector from bead i to bead i + n_s of the same chain, for every such i "
@@ -91,12 +110,29 @@ WLC_NORMALIZED_MSID: str = (
     "y = 1 - (1 - exp(-2x)) / (2x): worm-like chain with persistence length l_K / 2"
 )
 
+# ----- single-chain form factor (T3) -----
+FORM_FACTOR_NORMALIZATION: str = (
+    "P(q) = (1/N^2) sum_ij sin(q r_ij) / (q r_ij) over the N beads of one "
+    "chain, unwrapped (the exact orientational average; sin(0)/0 = 1), so "
+    "P(0) = 1 and N P(q) is the single-chain scattering per bead; the mean "
+    "over chains with equal weight; chains of unequal length are refused; q "
+    "is the wavenumber, the same quantity as the axis k of structure_factor, "
+    "not the order tensor q"
+)
+
 # ----- dynamics: mean-squared displacement and end-to-end autocorrelation -----
 # A lag matches a pair of frames when their time difference is within this
 # fraction of the window's largest |t| (times are step * dt in floating point).
-# Not trajectory.TIME_TOLERANCE_IN_STEPS: a window carries no timestep. A grid
-# whose spacing is not more than twice the tolerance is refused (D-156).
+# Not trajectory.TIME_TOLERANCE_IN_STEPS: a window carries no timestep.
 LAG_RELATIVE_TOLERANCE: float = 1e-9
+# Time differences of pairs of frames that lie within this fraction of the
+# smallest frame spacing of each other are one lag (they differ by rounding of
+# the times). A lag must select, within the tolerance above, exactly one such
+# group and all of it; otherwise it is refused: the tolerance reaches another
+# lag's pairs (D-156, D-233), or the times are rounded more coarsely than the
+# tolerance, as after moving the origin of large times in floating point
+# (D-236).
+LAG_SAME_FRACTION: float = 1e-3
 MSD_KINDS: dict[str, str] = {
     "g1": "<|r_i(t0 + t) - r_i(t0)|^2>, equal-weight mean over beads",
     "g2": (

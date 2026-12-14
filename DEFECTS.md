@@ -12,15 +12,27 @@ The vector rule and g(r) in the branched-run analysis (P11-C) were given D-220�
 
 The glassy and late-window kappa_T and the NPT cross-check (WP7, P11-D) were given D-225 to D-229 in advance; its review needed D-230 to D-232. D-227 to D-232 were all used.
 
+D-230–D-239 were reserved for the open-defect fixes in core, io, docs and execution (WP4, E1); D-230–D-232 went to the glassy κ_T package (P11-D) instead, and E1 used D-233–D-239, all of them.
+
 D-240–D-249 were reserved for the open driver defects (WP4, E2, `wp4-driver-defects`: D-105, D-106, D-107, D-125 and the finished-run rule); used: D-240 to D-246.
 
 D-250–D-254 were reserved for chain-scale tau_int from the parent productions (WP9, D-165); all five are used.
 
+D-260–D-269 were reserved for the array backend (WP6, `wp6-array-backend`); used: D-260–D-262 and D-264–D-268, unused: D-263 and D-269. D-263 was written for the 70-line `analyse` and withdrawn before merge as a duplicate of D-290 (#65).
+
 D-270–D-279 were reserved for the C++ orient kernel and its ctypes binding (WP7, gap build D2); D-274–D-279 are unused.
+
+D-280–D-289 were reserved for the threaded cell-list g(r) and the inner and hybrid execution modes (WP14, D3); D-280–D-282 are used, D-283–D-289 unused.
 
 D-290–D-299 were reserved for logging and debugging (WP11, `wp11-logging`); used: D-290–D-292.
 
 D-310–D-319 were reserved for the release workflow and the sdist contents (WP11, D6); used: D-310 and D-311.
+
+D-320–D-329 were reserved for the single-chain form factor (WP4, `chain_form_factor`, test T3); D-320 and D-321 are used, D-322–D-329 unused.
+
+D-330–D-339 were reserved for the umbrella command `polyequil` (WP11, `wp11-cli`); used: D-331 (D-330 unused).
+
+D-340–D-349 are reserved for fixes the coordinator assigns while PRs are in final review.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -56,13 +68,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-004 — other multi-section docstrings omit a Raises section
 - **Found:** 2026-11-23, while adding Examples sections to docstrings (WP11)
-- **Status:** open
-- **Where:** src/polyequil/topology.py (`ChainTopology.make_whole`), src/polyequil/io/lammps.py (`iter_dump`), src/polyequil/ensemble.py (`TrajectoryEnsemble`), src/polyequil/io/hdf5.py (`TrajectoryWriter`)
+- **Status:** fixed
+- **Where:** src/polyequil/topology.py (`ChainTopology.make_whole`), src/polyequil/io/lammps.py (`iter_dump`), src/polyequil/ensemble.py (`TrajectoryEnsemble`), src/polyequil/io/hdf5.py (`TrajectoryWriter`); found later by the same scan: `ChainTopology`, `AutocorrelationTime`, `TimeResolvedResult`
 - **Symptom:** same as D-003, outside the WP5 observable modules: `make_whole` raises `ValidationError` for misshapen positions (via `frozen_array`), `iter_dump` raises `FormatError` for `dt <= 0` or a malformed frame, and the two class constructors raise `ValidationError`; none of these docstrings has a `Raises` section.
 - **Repro:** `iter_dump(path, topology, dt=0.0)` raises `FormatError` on first iteration; `iter_dump.__doc__` has no `Raises` section.
 - **Impact:** documentation only; behaviour is correct.
-- **Regression test:** (none yet)
-- **Fix:** (none yet; out of scope for the D-003 change)
+- **Regression test:** tests/test_docstrings.py::test_regression_D004_core_docstrings_document_raises (parametrized over `ChainTopology`, `ChainTopology.make_whole`, `iter_dump`, `TrajectoryEnsemble`, `TrajectoryWriter`, `AutocorrelationTime` and `TimeResolvedResult`, each checked for the error types it raises); the behaviour of the make_whole entry is the property test `test_make_whole_refuses_any_non_finite_coordinate` in tests/test_topology.py (pinned by `@example`, see D-235); the `iter_dump` repro (dt = 0) is exercised by tests/test_lammps.py
+- **Fix:** `Raises` sections added to `ChainTopology` (its constructor checks), `ChainTopology.make_whole` (shape, and finite since D-235), `TrajectoryEnsemble` (ValidationError for the replica checks; FileNotFoundError and FormatError from `Trajectory`) `AutocorrelationTime` and `TimeResolvedResult` (found by the same scan, the latter by the E1 review: their `__post_init__` validates every field; `TimeResolvedResult` also gained the Examples section a full docstring needs). `iter_dump` and `TrajectoryWriter` had gained theirs in D-100 and earlier. The other full docstrings without a Raises section (result containers without validation such as `BlockAverage`, `ResponseFit`, `Stage`, and the closed-form `melts.cell` helpers) raise nothing a caller triggers with documented input, so they were left as they are.
 
 ## D-005 — collective_amplitudes validates `modes` with an assert
 - **Found:** 2026-11-23, while documenting the errors of `collective_amplitudes` (WP11)
@@ -96,13 +108,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-008 — the GAMERS reference in the design doc gives the issue number as the page
 - **Found:** 2026-12-03, while working on WP4 (normalized MSID)
-- **Status:** open
+- **Status:** fixed
 - **Where:** docs/design.md:242 (References)
 - **Symptom:** "J. Chem. Theory Comput. **22**, 1 (2026)": 1 is the issue; the article is pages 441–455 (Metcalfe, Szukalo, and Webb, J. Chem. Theory Comput. 2026, 22, 441–455).
 - **Repro:** compare with the article's "Cite This" line.
 - **Impact:** documentation only.
-- **Regression test:** none (citation text).
-- **Fix:** —
+- **Regression test:** tests/test_docstrings.py::test_regression_D008_gamers_reference_gives_the_pages (seen failing on the old line); no property test: the citation is fixed text with no input domain to generalize over
+- **Fix:** verified against the publisher-deposited Crossref record of doi:10.1021/acs.jctc.5c01332 (api.crossref.org/works/10.1021/acs.jctc.5c01332: "General Equilibration of Macromolecular Systems by Kuhn-Scale Mapping and Dynamic Backmapping", Metcalfe, Szukalo, Webb, J. Chem. Theory Comput., volume 22, issue 1, pages 441-455, print 2026-01-13, online 2025-12-17). The reference now reads **22**, 441–455 (2026) with the DOI. No GAMERS code was read or copied.
 
 ## D-009 — msid labels its values `sigma^2` for frames in `real` units
 - **Found:** 2026-12-03, while working on WP4 (`pair_correlation`)
@@ -116,13 +128,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-010 — window_mean keeps the first frame's auxiliary data, which is wrong for per-frame counts
 - **Found:** 2026-12-03, while reviewing WP4 (`pair_correlation`)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/observables/window.py (`window_mean`, `auxiliary={**reference.auxiliary, ...}`)
 - **Symptom:** the averaged result carries the auxiliary data of the window's first frame. That is harmless when the auxiliary data are fixed by topology or geometry (`msid` pair counts, `structure_factor` shell counts) but not for `pair_correlation`, whose `pair_counts` change from frame to frame.
 - **Repro:** for a 3-frame window of a KG run (19800–20000 τ, `kg_N50_k0_rep000.h5`), `window_mean(window, frame_observable=pair_correlation, r_max=9.0, n_bins=450).auxiliary["pair_counts"]` equals frame 0's counts, while the three frames' counts differ.
 - **Impact:** auxiliary data only; the averaged g(r) values are correct. A caller reading `pair_counts` from a window result gets one frame's counts, not the window's.
-- **Regression test:** none yet.
-- **Fix:** — (options: sum or drop auxiliary arrays that differ between frames; changes `window_mean`, so for the maintainer)
+- **Regression test:** tests/test_window.py::test_regression_D010_frame_dependent_auxiliary_data_are_not_one_frames (pair_correlation over a two-frame window of trajectories/ex, whose frames' pair counts differ; nearby edge: structure_factor keeps its shell counts) and the property test `test_window_keeps_auxiliary_data_only_where_every_frame_agrees` (any sequence of per-frame tags; frame 0 differing from the rest pinned by `@example(tags=[5, 7, 7])`)
+- **Fix:** `window_mean` keeps an auxiliary entry only when it is equal (`metadata_equal`) in every frame, drops the others (and any entry some frame lacks), and names the dropped ones in a new `auxiliary["frame_dependent"]`, a sorted tuple (empty when nothing is dropped). Dropping rather than summing, because the auxiliary data are documented as never averaged and not every per-frame entry is a count (`bond_angle_distribution`'s `mean_cos` is a mean). No signature changes; the result's auxiliary contents change (a windowed `pair_correlation` no longer has `pair_counts`, every window result gains `frame_dependent`), so flagged for maintainer sign-off. The `pair_correlation` docstring says so.
 
 ## D-011 — pair_correlation invariance test assumes distances are bit-identical under an axis permutation
 - **Found:** 2026-12-08, while working on WP7 (`polyequil.kg`); unrelated to it
@@ -1011,23 +1023,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-097 — Box.wrap can return a coordinate equal to the upper face
 - **Found:** 2026-12-12, while fixing D-067 (WP4 open defects, P1); not fixed there (public behaviour, outside the package's scope)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/box.py (`Box.wrap`: `lo + (f - floor(f)) L`)
 - **Symptom:** the docstring promises every finite coordinate in [lo, lo + L). The guard sets a fractional part of exactly 1.0 to 0, but a fractional part just below 1 can still round to hi in `lo + f L`.
 - **Repro:** `Box(lo=[3.0] * 3, lengths=[6.5] * 3).wrap([[2.9999999999999996, 3.0, 3.0]])` returns x = 9.5 = hi; expected a value < 9.5. A random search over boxes with integer lo and half-integer L finds such cases readily.
 - **Impact:** a stored or wrapped position on hi; a cell list or file writer that assumes [lo, hi) can misplace one bead. `io.lammps` uses `Box.wrap` when it stores frames read from a dump; `observables.number_density` already guards against it (it clamps the slab index).
-- **Regression test:** none yet
-- **Fix:** pending (clip to [lo, nextafter(hi, lo)] as D-065 does, or compute the image and subtract it, then clip)
+- **Regression test:** tests/test_box.py::test_regression_D097_wrap_stays_below_the_upper_face, the property test `test_wrap_of_a_coordinate_just_below_lo_is_inside_the_half_open_box` (the repro pinned by `@example(lo=3, half_lengths=13, ulps_below=1)`) and the strict `test_wrap_lands_in_the_half_open_box`
+- **Fix:** `Box.wrap` takes the minimum of `lo + f L` and the largest float below hi, the rule of D-065: a coordinate that rounds onto hi is returned one ulp below it. NaN passes through; the docstring says so.
 
 ## D-098 — chain_statistics returns a NaN bond cosine for a zero-length bond
 - **Found:** 2026-12-12, while fixing D-071 (WP4 open defects, P1); not fixed there
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/cell/build_melt.py (`chain_statistics`: `bonds / np.linalg.norm(bonds, ...)`)
 - **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and `"mean_bond_cosine": nan`, with no error naming the bond (AGENTS.md rule 5). The docstring does not say NaN can be returned.
 - **Repro:** `chain_statistics(np.array([[[0, 0, 0], [0, 0, 0], [0, 0, 1.0]]]))` returns `mean_bond_cosine` nan after "invalid value encountered in divide"; expected a ValidationError naming the zero-length bond, or a documented NaN.
 - **Impact:** degenerate cells only (a built cell has bonds near 0.97). `amplitude_measure` turns the NaN into a "not finite" ValidationError on the angle scale; on the chain scale the cosine is unused, so raising inside `chain_statistics` would change that function's behaviour, which is why it was left for a decision.
-- **Regression test:** none yet
-- **Fix:** pending (raise ValidationError naming the chain and bond, after checking that no caller measures cells with coincident beads on purpose)
+- **Regression test:** tests/test_melts_kg.py::test_regression_D098_zero_length_bond_raises_a_validation_error and the property test `test_zero_length_bonds_are_named` (any chain and bond of a random cell; the repro, chain 0 bond 0 of one three-bead chain, pinned by `@example`)
+- **Fix:** the bond directions are computed by a new private helper, `build_melt._bond_directions`, which raises `ValidationError` naming the first zero-length bond, its chain and where its beads coincide. `chain_statistics` calls it only for chains of three beads or more, where the mean cosine is measured; a two-bead chain with a zero-length bond is measured as before (cosine None). Behaviour change (decision taken, recorded here): `amplitude_measure` on the chain scale, which does not use the cosine, now also refuses a cell with coincident successive beads (through its existing ValidationError wrapper); no caller measures such cells on purpose (a built cell or a KG frame has bonds near 0.97).
 
 ## D-099 — read_data raises a bare ValueError for a section row that is not numeric
 - **Found:** 2026-12-12, while fixing D-072 (WP4 open defects, P1): the same unguarded conversion in `_numeric_table`, shared by data files and dump atom rows
@@ -1061,7 +1073,7 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-102 — the LAMMPS readers still let other malformed inputs through as bare errors or silent casts
 - **Found:** 2026-12-12, in the software review of the P1 open-defect fixes (WP4 open defects, P1); not fixed there
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/io/lammps.py (`_frame_coordinates`, `read_data`, `_index_rows`, `read_log`), and `io.atomistic`, which shares them
 - **Symptom:** none of these give a FormatError naming the file (AGENTS.md rule 5):
   - a position `nan` (dump or data file without images): `AssertionError: image reconstruction stayed finite` from `make_whole`, an assert tripped by user input; `inf` gives a RuntimeWarning, then the same;
@@ -1070,8 +1082,8 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
   - non-UTF-8 bytes in a dump, data or log file: UnicodeDecodeError.
 - **Repro:** `read_data` of a data file without image flags whose first atom row has x = `nan` raises AssertionError; an image column `0.5` in a dump is read as image 0.
 - **Impact:** malformed files only; a silently truncated image flag would put a bead one box away in `unwrapped()` (a wrong number); the rest are unnamed failures.
-- **Regression test:** none yet
-- **Fix:** pending (validate positions finite and image/index columns integral before casting; check the Atoms row width against the style; open text files with an explicit encoding and turn UnicodeDecodeError into FormatError)
+- **Regression test:** tests/test_lammps.py::test_regression_D102_malformed_data_files_are_format_errors (nan and inf positions with and without images, image flags 0.5, nan and 1e30, an atom type 1.5, a bond atom nan, an angle atom 2.5, Atoms rows of 2, 5 and 8 columns), `test_regression_D102_malformed_dump_rows_are_format_errors` (nan and -inf positions, an unwrapped 1e30 whose image is beyond int32, image flags 0.5, nan and 1e30), `test_regression_D102_log_step_that_is_no_integer_is_a_format_error`, `test_regression_D102_non_utf8_bytes_are_format_errors` (data, dump, log, `dump_images_source`); the property tests `test_any_image_flag_that_is_no_int32_is_a_format_error` (the repro, image 0.5, pinned by `@example`) and `test_any_non_finite_position_in_a_data_file_is_a_format_error` (the repro, x = nan without images, pinned by `@example`); tests/test_atomistic.py::test_regression_D102_malformed_atomistic_lammps_files_are_format_errors (the shared readers through `convert_lammps_atomistic`)
+- **Fix:** new helpers in io/lammps.py, shared with io.atomistic: `_read_text` and `_readline` open text as UTF-8 and turn UnicodeDecodeError into FormatError naming the file (and the frame; the decoder reads ahead, so the bad bytes may lie in a later frame); `_first_atoms_columns` is the one scan for the first `ITEM: ATOMS` line (dump_images_source and its atomistic copy); `_finite_positions` names the first atom whose position is not finite; `_integers` casts image flags (int32, stored or implied by an unwrapped position), atom types, bond and angle atoms, Masses types and log steps (int64) only when every value is a finite integer in range, else names the value and row; `_atom_columns` accepts only the style's width with or without three image flags. Valid files read as before.
 
 ## D-105 — tests.conftest.make_set cannot make a Kremer-Grest set
 - **Found:** 2026-12-12, while writing the `@lammps` test of polyequil-power-analysis (WP7, P2)
@@ -1495,13 +1507,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-169 — SIGTERM or SIGKILL of a pooled evaluation leaves its worker processes behind
 - **Found:** 2026-12-12, SWE review of polyequil-power-analyse (WP9, P8, S4); existing behaviour, newly reachable through `polyequil-power-analyse --jobs`
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/execution.py (`_execute_pooled`); reachable through `polyequil-power-analyse --jobs J` and `polyequil-artifacts-analyse --jobs J`
 - **Symptom:** after `kill -TERM` (exit 143) or `kill -KILL` (exit 137) of a `--jobs 4` run, the 4 workers and the multiprocessing resource tracker stay alive, reparented to pid 1 and idle (seen 20 s and 4.5 min later). They keep the parent's stdout and stderr open, so a caller that captures output (`subprocess.run(capture_output=True)`, a pipe into `tee`) blocks until they are killed.
 - **Repro:** `polyequil-power-analyse SET --jobs 4` on a production-size set; `kill -TERM <pid>` after 7 s; `pgrep -f multiprocessing` lists the workers.
 - **Impact:** leaked processes and a hung caller on a cluster node; no wrong number (the output directory holds power_options.json and no power.json, and a rerun succeeds).
-- **Regression test:** none yet
-- **Fix:** — (belongs in `execution.py`: a SIGTERM handler that shuts the pool down, or workers that exit when their parent goes; not in this package's scope)
+- **Regression test:** tests/test_execution.py::test_regression_D169_a_signalled_pooled_run_ends_its_workers (a real child runs a two-worker spawn pool and gets SIGTERM, then SIGKILL: its workers must be gone, its captured output closed within 15 s and its return code -15 / -9; the SIGTERM case was seen failing), `test_sigint_of_a_pooled_run_raises_keyboard_interrupt` (rc -2, KeyboardInterrupt), the in-process tests of `_EndWorkersOnSignal` with a stub pool (workers ended and the previous handler called; a default action re-raised; an ignored signal left ignored; nothing installed off the main thread; handlers restored), and the slow property test `test_no_worker_outlives_a_signalled_parent` over SIGTERM, SIGINT and SIGKILL with spawn and forkserver (SIGTERM with spawn and SIGKILL with forkserver pinned by `@example`)
+- **Fix:** in execution.py. (1) While a pool exists in the main thread, `_EndWorkersOnSignal` handles SIGTERM and SIGINT: it terminates the pool's workers, then hands the signal on as before (the previous handler is called, so SIGINT still raises KeyboardInterrupt; the default disposition is restored and the signal re-raised, so SIGTERM still ends the process with 143; an ignored signal is left ignored). The previous handlers are restored when the pool closes. It reads the executor's private `_processes` (no public way to stop running workers before Python 3.14). (2) The worker initializer starts a daemon thread that waits on `multiprocessing.parent_process()`'s sentinel and calls `os._exit(1)` when the parent dies, which also covers SIGKILL (no handler can run). The parent id cannot be used: under forkserver a worker's parent is the fork server, which lives as long as any worker does (seen: forkserver workers survived a SIGKILL with a ppid check). Not covered: signals set up from a thread other than the main one (Python allows handlers only there), and a worker stuck in native code holding the GIL, which exits when that call returns. The resource tracker exits by itself once the parent and workers are gone.
 
 ## D-170 — the model's sigma_d is a continuous-window integral, not the sum over the frames the test averages
 - **Found:** 2026-12-12, science review of polyequil-power-analyse (WP9, P8, B1); never released
@@ -1564,13 +1576,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 
 ## D-176 — the docstrings of polyequil.melts.cell are not valid reStructuredText
 - **Found:** 2026-12-12, while checking that every public module is in the API reference (WP11, docs sync)
-- **Status:** open
+- **Status:** fixed
 - **Where:** src/polyequil/melts/cell/build_melt.py, prepack.py, affine.py, make_protocol.py (module docstrings, which are the `--help` texts, and the docstrings of `kuhn_length`, `bare_kuhn_ratio`, `random_walks`, `sample_bond_cosines`, `shell_structure_factor`, `stretch_factors`, `isotropic_bond_order`)
 - **Symptom:** with the package `polyequil.melts.cell` and its four modules in `docs/api.md`, `sphinx-build -W --keep-going` reports 36 errors and warnings: absolute values written `|q|`, `|n|^2`, `|kappa|`, `|stretch|` are read as undefined substitutions; continued lines indented deeper than their paragraph give "Unexpected indentation"; `msid_matching_` is read as a link target. The modules are therefore not in the API reference, although the README runs `python -m polyequil.melts.cell.build_melt --dry-run`.
 - **Repro:** add `.. automodule:: polyequil.melts.cell.build_melt` (and `.prepack`, `.affine`, `.make_protocol`) to docs/api.md on main e7036b6 and run `uv run --group docs sphinx-build -W --keep-going docs <out>`.
 - **Impact:** documentation only: the preparation steps' functions and guides are missing from the docs site; their `--help` is unaffected.
-- **Regression test:** none yet
-- **Fix:** none yet. Proposed: write absolute values as inline literals (``|q|``) and make continued lines paragraphs or literal blocks, then add the modules after `polyequil.melts.runset` in docs/api.md; this changes the `--help` texts, so it was left out of the docs sync.
+- **Regression test:** tests/test_docstrings.py::test_regression_D176_melts_cell_modules_are_in_the_api_reference and the property test `test_melts_cell_docstrings_hold_no_bare_absolute_value` over every module and public function docstring of polyequil.melts.cell (the repros `bare_kuhn_ratio` and `prepack` pinned by `@example`; it finds bare absolute values in 8 docstrings of the old modules). The full check is `sphinx-build -W` in the docs CI job (Sphinx is not in the dev group), clean with the modules in docs/api.md. The NOT_RST_YET exclusion of the D-175 usage test is gone.
+- **Fix:** absolute values are inline literals (``|q|``, ``|n|^2``, ``|kappa|``, ``|stretch|``, ...); bullet lists and indented blocks get the blank lines around them that reStructuredText needs; the formula blocks of `kuhn_length` and the affine module, and the Usage blocks of build_melt and make_protocol, are literal blocks (`::`, the `Usage::` form of the study and power-analysis drivers), which keeps their backslash continuations; `"msid_matching_..."` reads `"msid_matching_<...>"` (no link target). The package and its four modules are in docs/api.md after `polyequil.melts.runset`. The --help texts change only by these markers and blank lines.
 
 ## D-177 — the module docstring of polyequil.orientational_susceptibility.driver breaks the Sphinx build
 - **Found:** 2026-12-12, in the standards review of the docs sync (WP11, P9): the D-175 defect again; present since the example was added to the docstring
@@ -1922,6 +1934,76 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** `test_regression_D232_the_kappa_t_estimate_counts_the_npt_runs` and the property test `test_the_kappa_t_estimate_is_its_response_and_npt_step_counts` (pinned by `@example(npt_time=1000.0, damping=None, discard=50.0)`), tests/test_study_matrix.py
 - **Fix:** `_steps` adds (max(discard, NPT_DISCARD_DAMPINGS x damping) + npt_time) / dt per parent when `--npt-time` is given, as the driver's plan does.
 
+## D-233 — msd and end_to_end_autocorrelation match a lag to the pairs of another lag when pair time differences are closer than the tolerance
+- **Found:** 2026-12-12, by Hypothesis on main (`test_lags_match_exactly_the_pairs_of_frames_that_far_apart`), reported to WP4 open defects, E1
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`_checked_times`: the D-156 guard; `_checked_window_and_pairs`); src/polyequil/conventions.py (`LAG_SAME_FRACTION`)
+- **Symptom:** the D-156 guard refused a grid only when the tolerance (1e-9 of the largest |t|) reached half the smallest *frame* spacing. On a non-uniform grid the time differences of pairs of frames can be much closer than any spacing: frames 0, 5 and 11 dt apart have pair differences 5, 6 and 11 dt, 1 dt apart, while the spacings are 5 and 6 dt. Near |t| = 1e7 the tolerance is of order dt, so a lag's window of +- tolerance also took a pair of the neighbouring lag.
+- **Repro:** frames at start + (0, 5, 11) dt, lags (0, 5, 6, 11) dt: with start = 9999999, dt = 0.01, `msd(...).auxiliary["origin_counts"]` is [3, 2, 1, 1] (expected [3, 1, 1, 1]: the 6 dt pair was also counted at 5 dt); with start = 5e6, dt = 0.005, `msd` raises "lags 0.025 and 0.03 select the same pairs of frames".
+- **Impact:** a wrong MSD or C_ee value at a lag (an extra pair of another lag averaged in) for windows at large |t| on non-uniform grids (the production grids are log-spaced, then uniform); a uniform grid is unaffected, since its pair differences are multiples of the spacing. The code was wrong; the test was right in its expected counts, but its refusal predicate copied the code's incomplete D-156 rule.
+- **Regression test:** tests/test_dynamics.py::test_regression_D233_lags_closer_than_the_tolerance_are_refused (both repros, and the same grid at t = 1e4, counted exactly) and the property test `test_lags_match_exactly_the_pairs_of_frames_that_far_apart` (both repros pinned by `@example`). Since D-236 the property test's refusal predicate is an independent oracle: tolerance matching, by brute force over the pairs, must pick exactly the pairs k steps apart for every lag k dt
+- **Fix:** first (this branch, unreleased) a grid-wide refusal of pair differences closer than twice the tolerance, with a band of 1e-3 of the tolerance for "the same lag"; that refused windows whose times were moved to a new origin in floating point, which main counted correctly, and its message's advice (move the origin) led there (D-236). Now: the sorted pair time differences are grouped by lag (`conventions.LAG_SAME_FRACTION`, 1e-3 of the smallest frame spacing), and each lag's +- tolerance must select exactly one whole group (`_check_one_whole_group`); two groups is the D-156/D-233 ambiguity, part of one group means times rounded more coarsely than the tolerance, and each gets its own message with advice that works (times built as (step - step0) * dt). Only the requested lags are checked, so a grid is no longer refused for lags nobody asked for. The tolerance itself is unchanged.
+
+## D-234 — bond_order_tensor returns NaN for a cell with a zero-length bond
+- **Found:** 2026-12-12, while fixing D-098 (WP4 open defects, E1): the same unguarded normalization, in the function next to `chain_statistics`
+- **Status:** fixed
+- **Where:** src/polyequil/melts/cell/build_melt.py (`bond_order_tensor`: `bonds / np.linalg.norm(bonds, ...)`)
+- **Symptom:** two coincident successive beads give a 0/0 bond direction: a RuntimeWarning and a Q full of NaN, with no error naming the bond (AGENTS.md rule 5); the docstring does not say NaN can be returned.
+- **Repro:** `bond_order_tensor(np.array([[[0, 0, 0], [0, 0, 1.0], [0, 0, 1.0]]]))` returns NaN after "invalid value encountered in divide".
+- **Impact:** degenerate cells only. `affine.cell_measurements` and `amplitude_measure` (align, bond scale) call it; the latter turned the NaN into a "not finite" ValidationError, the former reported NaN.
+- **Regression test:** tests/test_melts_kg.py::test_regression_D234_bond_order_tensor_refuses_a_zero_length_bond; property test tests/test_melts_kg.py::test_zero_length_bonds_are_named, parametrized over `chain_statistics` and `bond_order_tensor`, with this repro pinned by `@example` (chain 0, bond 1)
+- **Fix:** `bond_order_tensor` takes its unit vectors from the private `_bond_directions` (D-098), which raises `ValidationError` naming the bond.
+
+## D-235 — ChainTopology.make_whole trips an assert on a non-finite position
+- **Found:** 2026-12-12, while fixing D-004 (WP4 open defects, E1): D-102 names the assert, but only fixed the readers that reach it
+- **Status:** fixed
+- **Where:** src/polyequil/topology.py (`ChainTopology.make_whole`: `assert np.all(np.isfinite(images)), "image reconstruction stayed finite"`)
+- **Symptom:** a public method validates its input with an assert (AGENTS.md rule 5): a NaN or infinite position raises a bare `AssertionError` (and passes silently under `python -O`, casting NaN to an int32 image).
+- **Repro:** `linear_chains([3]).make_whole(np.array([[np.nan, 0, 0], [0.5, 0, 0], [1.5, 0, 0]]), Box(lo=np.zeros(3), lengths=np.full(3, 10.0)))` raises AssertionError.
+- **Impact:** error reporting only for direct callers; the LAMMPS readers check positions first since D-102.
+- **Regression test:** tests/test_topology.py::test_regression_D235_make_whole_refuses_non_finite_positions and the property test `test_make_whole_refuses_any_non_finite_coordinate` (any bead, axis and non-finite value; the repro pinned by `@example`)
+- **Fix:** the positions go through `frozen_array(..., finite=True)`, which raises `ValidationError` naming them; the assert now holds by construction.
+
+## D-236 — the D-233 rule refuses windows whose times were moved to a new origin in floating point
+- **Found:** 2026-12-13, in the science review of the E1 fixes (WP4 open defects, E1, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/dynamics.py (`_check_lag_resolution`, removed; the error message)
+- **Symptom:** the first D-233 fix took time differences within 1e-3 of the tolerance (1e-12 of the largest |t|) as one lag. That holds while times are `step * dt`; after `times - t0` the rounding stays at ulp(t0) while the largest |t| shrinks, so rounding noise fell between "one lag" and "two lags the tolerance cannot separate", and a uniform window was refused. The message advised moving the time origin, which leads to this case.
+- **Repro:** 201 frames every 0.005 from t = 2e4, `times - times[0]`, lags (0, 1, 2, 10) dt: ValidationError "... not below half the smallest spacing 3.63798e-12 ..."; main gives origin counts [201, 200, 199, 191]. The same at t = 1e5 (dt 0.005) and t = 2e4 (dt 0.01).
+- **Impact:** an API regression for hand-built or re-origined windows (the package's own windows carry absolute `step * dt`, so no pipeline was affected); never released.
+- **Regression test:** tests/test_dynamics.py::test_regression_D236_windows_shifted_to_their_start_are_counted (t0 = 5e3, 2e4 and 1e5; dt 0.005 and 0.01), `test_regression_D236_times_rounded_beyond_the_tolerance_are_named` (the D-233 repro moved to 0: refused with the `(step - step0) * dt` advice), and the property test `test_lags_match_exactly_the_pairs_of_frames_that_far_apart`, now also over shifted origins and with an independent oracle (both D-236 cases pinned by `@example`)
+- **Fix:** per-lag matching of whole groups of pair differences, the band scaled by the smallest frame spacing (`conventions.LAG_SAME_FRACTION`); see D-233.
+
+## D-237 — a SIGTERM handler that returns makes a pooled run stop with an error that blames the tasks
+- **Found:** 2026-12-13, in the SWE review of the E1 fixes (WP4 open defects, E1, S2); never released (a consequence of the D-169 fix)
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`_EndWorkersOnSignal._handle`, `_pool_failure`)
+- **Symptom:** a program with its own SIGTERM handler that only records the signal (a graceful-shutdown flag) used to let a pooled evaluation finish. Since D-169 the workers are ended first, the handler returns, and `execute` raised "a worker process terminated before returning; ... No task completed first, which usually means the pool failed to start: check that the calling script guards its entry point with if __name__ == "__main__"".
+- **Repro:** `signal.signal(signal.SIGTERM, lambda s, f: None)`, then a pooled `execute`, then `kill -TERM`: the error above.
+- **Impact:** a misleading error message for programs that handle SIGTERM themselves; the run stopping is intended (D-169) and is now documented as a behaviour change.
+- **Regression test:** tests/test_execution.py::test_regression_D237_a_returning_handler_gets_an_error_naming_the_signal (a real child with such a handler), and `test_the_guard_ends_workers_then_calls_the_previous_handler` (the guard records the signal)
+- **Fix:** the guard records the signal it acted on (`received`), and `_pool_failure` then raises an EnsembleError that names it ("the workers were ended on SIGTERM and the handler installed for it returned, so the run stops").
+
+## D-238 — Box.wrap promises bit-exact idempotency it does not have
+- **Found:** 2026-12-13, in the science review of the E1 fixes (WP4 open defects, E1, N9); present before E1
+- **Status:** fixed
+- **Where:** src/polyequil/box.py (`Box.wrap` docstring: "wrapping is idempotent and leaves positions already inside the box unchanged")
+- **Symptom:** the round trip `lo + ((x - lo) / L) L` can move a point already inside the box by one ulp, so wrapping twice can differ from wrapping once in the last bit (the reviewer's probe: 109 of 20000 random boxes not bit-idempotent; 3624 on main before the D-097 clamp).
+- **Repro:** `probe_d097.py` of the review: random lo and L, points inside the box; `box.wrap(box.wrap(x)) != box.wrap(x)` for some.
+- **Impact:** documentation only; the error is one ulp and every result stays in [lo, lo + L).
+- **Regression test:** none (a docstring claim); the property test `test_wrap_lands_in_the_box_and_is_idempotent` checks idempotency to rounding, which is what holds
+- **Fix:** the docstring says that wrapping is idempotent and leaves positions inside the box unchanged to within an ulp of the box (the round trip through fractional coordinates).
+
+## D-239 — the D-169 signal guard leaks or raises when pooled runs close out of order or from another thread
+- **Found:** 2026-12-13, in the SWE review of the E1 fixes (WP4 open defects, E1, N1, N2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`_EndWorkersOnSignal.__exit__`)
+- **Symptom:** two `execute` generators open at once in the main thread and closed in the order they opened left the first one's handler installed for good, pinning its pool; a generator opened in the main thread and closed from another thread raised `ValueError: signal only works in main thread of the main interpreter` out of the guard and left its handler installed.
+- **Repro:** the review's `d169/probe.py interleaved` and `crossthread`.
+- **Impact:** a stale handler (the signal still acted as before) and, across threads, an unexpected ValueError when a pooled evaluation is closed.
+- **Regression test:** tests/test_execution.py::test_regression_D239_guards_closed_out_of_order_leave_the_first_handler and `test_regression_D239_a_guard_closed_from_another_thread_raises_nothing`
+- **Fix:** on exit the guard drops its pool (from then on its handler only passes the signal on), restores the previous handler when it is the current one and this is the main thread, and otherwise unlinks itself from the chain of guards (the later guard's previous handler becomes its own previous one); off the main thread it never calls `signal.signal`.
+
 ## D-240 — polyequil-chi, polyequil-kappa-t and polyequil-artifacts take a run LAMMPS reported as failed as finished
 - **Found:** 2026-12-13, checking the Stage 1 review's note that `_finished` differs across the response drivers (WP4, E2)
 - **Status:** fixed
@@ -2042,6 +2124,86 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Regression test:** none yet
 - **Fix:** —
 
+## D-260 — the CPU/GPU tolerance is proposed, not measured on a device
+- **Found:** 2026-12-13, while working on WP6 (array backend)
+- **Status:** open
+- **Where:** src/polyequil/conventions.py (`GPU_ATOL_PER_TERM`, `GPU_TOLERANCE`); tests/test_backends.py (the `gpu`-marked tests)
+- **Symptom:** AGENTS.md rule 4 asks for GPU results that match the CPU "to a documented tolerance, tested". The tolerance is a proposal: no machine with CUDA was available, so the `gpu`-marked agreement tests have never run. Its form (after review of #67): amplitudes within `GPU_ATOL_PER_TERM` = 1e-13 per unit of summed weight, `|dA_c| <= 1e-13 sum_j |w_jc|`; the intensity bounds derived from it (`|dS| <= 2 eps sqrt(N S) + eps^2 N`); Q / N_seg within 1e-13. 1e-13 is about 50 times the coherent worst case estimated for N = 5e4 (one ulp per table entry times N); the first proposal, 1e-10 relative plus 1e-10 per summed term on every value, was about five orders looser than that and was not scaled by the weights. In CI the device path is driven by a NumPy stand-in (`tests/fake_cupy.py`), which proves the code path but not CuPy's rounding.
+- **Repro:** `uv run --with cupy-cuda12x pytest -m gpu tests/test_backends.py` on a GPU node; not yet run.
+- **Impact:** the `cupy` backend is unvalidated on real hardware; WP6 in design.md stays "not accepted" until it is.
+- **Regression test:** tests/test_backends.py::test_gpu_matches_cpu_to_the_documented_tolerance (`gpu`, runs by hand)
+- **Fix:** —. Run the `gpu` tests on Della (Slurm template in docs/dev/testing.md §1), record the largest observed deviation, and tighten or confirm the constant.
+
+## D-261 — collective_amplitudes raises NumPy's ValueError for an empty mode list
+- **Found:** 2026-12-13, while working on WP6 (array backend)
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py (`collective_amplitudes`, `_block_amplitudes`)
+- **Symptom:** `_block_amplitudes` took `np.abs(modes).max(axis=0)` of each particle block, so `modes` of shape (0, 3) with at least one particle raised `ValueError: zero-size array to reduction operation maximum which has no identity` instead of returning the empty (0, c) sum. It is a bare NumPy error (hard rule 5); with no particles the same call returned (0, c).
+- **Repro:** `collective_amplitudes(np.zeros((2, 3)), None, Box(np.zeros(3), np.full(3, 5.0)), np.zeros((0, 3), dtype=np.int64))` raises ValueError; expected an empty (0, 1) complex array.
+- **Impact:** only a direct caller passing no modes; `reciprocal_shells` never returns an empty set, so no observable was affected. heteromorph's `point_patterns.py` was not available to check whether it shares the defect.
+- **Regression test:** tests/test_reciprocal.py::test_regression_D261_no_modes_give_an_empty_sum; property test tests/test_reciprocal.py::test_amplitudes_of_any_mode_count_match_the_naive_sum (the repro pinned by `@example`)
+- **Fix:** `collective_amplitudes` returns the empty (0, c) sum before building any phase table when there are no modes; the table extent `n_max` is computed once per call and passed to the kernel, so the mode columns cross to the device once.
+
+## D-262 — style.md promises a cuda extra that the GPU backend does not add
+- **Found:** 2026-12-13, while working on WP6 (array backend)
+- **Status:** open
+- **Where:** docs/dev/style.md §6 (tooling contract); pyproject.toml (`[project.optional-dependencies]`)
+- **Symptom:** style.md said a `cuda` extra (CuPy) "is added when first used". The first use, `polyequil.backends`, imports CuPy lazily and adds no extra, because an extra changes `uv.lock` and the right wheel (`cupy-cuda12x` or `cupy-cuda13x`) depends on the cluster's CUDA version, which is not known.
+- **Repro:** `uv sync --extra cuda` fails: no such extra.
+- **Impact:** installation only. `backend="cupy"` without CuPy raises `BackendUnavailableError` with an install hint; nothing falls back.
+- **Regression test:** — (documentation and packaging)
+- **Fix:** —. style.md now states the lazy import and points here; add the extra in a one-line PR once the CUDA version on Della is confirmed (maintainer decision).
+
+## D-264 — the stand-in tests could not tell a device run from a silent host run
+- **Found:** 2026-12-13, in review of #67 (WP6, B2)
+- **Status:** fixed
+- **Where:** tests/test_backends.py (`test_device_path_equals_numpy_path_bit_for_bit`, `test_gpu_matches_cpu_to_the_documented_tolerance`); tests/fake_cupy.py (`get` not recorded)
+- **Symptom:** the stand-in's call record was pooled over all four functions, so the direct `collective_amplitudes` call satisfied it alone. A `structure_factor` or `orientational_structure_factor` that dropped `backend=`, or an `order_tensor` that multiplied on the host, returned a NumPy result labelled `cupy` and passed every test: the silent CPU fallback AGENTS.md rule 4 forbids. The `gpu` test could not catch it either, since a host computation agrees with the host.
+- **Repro:** mutants M8 (`structure_factor` does not pass `backend=` on, observables/structure.py), M9 (the same in `orientational_structure_factor`) and M10 (`order_tensor` computes `u.T @ u` on the host): all 45 tests passed.
+- **Impact:** tests only; the code was correct, but a future fallback would have gone unseen.
+- **Regression test:** tests/test_backends.py::test_regression_D264_each_public_function_computes_on_the_device (seen failing against M8, M9 and M10); property test tests/test_backends.py::test_each_function_on_its_own_device_equals_numpy_bit_for_bit (the order_tensor repro pinned by `@example`); the `gpu` test now spies on every host copy (`to_numpy`) and requires a CuPy array, checked in a dry run with the stand-in installed as `cupy` (M8, M9 and M10 fail it)
+- **Fix:** each function runs on a fresh stand-in and must record exactly its own device calls and one `get`; the stand-in records `get`.
+
+## D-265 — the serial-only check missed functools.partial and refused unrelated backend parameters
+- **Found:** 2026-12-13, in review of #67 (WP6, S1)
+- **Status:** fixed
+- **Where:** src/polyequil/ensemble.py (`_check_device_policy`)
+- **Symptom:** the check read only `parameters["backend"]`. `evaluate(functools.partial(structure_factor, backend="cupy"), ..., execution=ExecutionPolicy("outer"))`, and the same partial as `frame_observable` of `window_mean`, passed it and reached the workers, which on a GPU node would share one device. In the other direction, an observable with an unrelated parameter `backend="h5py"` was refused with a message about device contention.
+- **Repro:** `TrajectoryEnsemble(paths).evaluate(functools.partial(structure_factor, backend="cupy"), k_max=2.0, execution=ExecutionPolicy("outer", total_cpus=2))` raised no `ValidationError`.
+- **Impact:** device contention under outer execution through a partial; a valid observable refused.
+- **Regression test:** tests/test_backends.py::test_regression_D265_a_partial_device_observable_is_refused_under_outer, ::test_regression_D265_an_unrelated_backend_parameter_runs_under_outer (both seen failing); property test ::test_device_backends_are_refused_outside_serial_however_they_are_passed (both repros pinned by `@example`)
+- **Fix:** the check also reads the `backend` keyword of a `functools.partial` observable or callable parameter, and refuses only values in `backends.BACKENDS` other than `"numpy"`. An opaque wrapper (lambda, closure) cannot be inspected; the docstring says so.
+
+## D-266 — recording the backend in the convention made CPU and GPU results unaverageable
+- **Found:** 2026-12-13, in review of #67 (WP6, S4)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/structure.py (`structure_factor`, `orientational_structure_factor`, `order_tensor`, `_shell_result`)
+- **Symptom:** `convention["backend"]` put the backend among the fields that must match for averaging (src/polyequil/results.py, `ObservableResult`), so a CPU and a GPU result of the same frame were refused as incompatible, although rule 4 makes them the same estimator to a tolerance; and every NumPy result's convention differed from main's.
+- **Repro:** `structure_factor(frame, k_max=1.5).convention == structure_factor(frame, k_max=1.5, backend="cupy").convention` was False (with the stand-in).
+- **Impact:** results of the two backends could not be combined; convention dicts of existing callers changed. Never released.
+- **Regression test:** tests/test_backends.py::test_regression_D266_cpu_and_device_results_share_one_convention (seen failing); property test ::test_each_function_on_its_own_device_equals_numpy_bit_for_bit (pinned by `@example` on `structure_factor`)
+- **Fix:** the backend is recorded as `provenance["backend"]`, which is task-specific and never compared; the conventions are those of main.
+
+## D-267 — the multi-block and multi-chunk loops of the amplitude sum were never run by a test
+- **Found:** 2026-12-13, in review of #67 (WP6, S3)
+- **Status:** fixed
+- **Where:** tests/test_backends.py; src/polyequil/reciprocal.py (`_amplitude_sum`, `_block_amplitudes`)
+- **Symptom:** every test frame had fewer than `PARTICLE_BLOCK` = 4096 beads and fitted one phase chunk, and the stand-in did not record host copies. Mutant M11 (a host round trip per particle block) and mutant M12 (`stop = n`, which double counts for N > 4096) passed every test on both backends. The gap is older than WP6; #67 rewrote the loop.
+- **Repro:** M11 or M12 applied to src/polyequil/reciprocal.py: all tests passed.
+- **Impact:** tests only; the loops are correct (a 9000-bead probe matches the naive sum to 1.3e-12).
+- **Regression test:** tests/test_backends.py::test_regression_D267_many_blocks_and_chunks_copy_to_the_host_once (block 3, chunk 7 entries; seen failing against M11 and M12); property test ::test_any_block_and_chunk_size_gives_the_naive_sum_on_both_backends (the repro pinned by `@example`)
+- **Fix:** the test shrinks both sizes, compares both backends with the naive sum, and requires one host copy per call.
+
+## D-268 — a device failure after the availability check escaped as CuPy's own exception
+- **Found:** 2026-12-13, in review of #67 (WP6, N2)
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py (`collective_amplitudes`); src/polyequil/observables/structure.py (`order_tensor`); src/polyequil/backends.py (`device_errors`)
+- **Symptom:** `array_namespace` checks only that CuPy imports and sees a device. A later failure, such as out of memory or an NVRTC or cuBLAS library that cannot load, left the public functions as a bare CuPy exception, not one of the package's types (hard rule 5). It still raised, so nothing fell back.
+- **Repro:** a stand-in whose `asarray` raises an out-of-memory error: `structure_factor(frame, k_max=1.5, backend="cupy")` raised that error unwrapped.
+- **Impact:** callers catching `PolyequilError` missed device failures.
+- **Regression test:** tests/test_backends.py::test_regression_D268_a_device_failure_is_a_package_error (all four functions; seen failing); property test ::test_any_failing_device_call_is_wrapped_with_its_cause (the order_tensor repro pinned by `@example`)
+- **Fix:** the device part runs inside `backends.device_errors(backend)`, which re-raises any non-package error on a device backend as `BackendUnavailableError` with the original as its cause; NumPy errors pass unchanged.
+
 ## D-270 — `frame_window_variance` and `frame_paired_sd` drift on long windows (plain running sum)
 - **Found:** 2026-12-13, while working on the C++ orient kernel (WP7, gap build D2): the full suite drew a failing case of `test_required_window_on_a_grid_is_the_shortest_that_detects` at random (dev profile); the cause was located in PR #66's review
 - **Status:** fixed
@@ -2081,6 +2243,36 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** a red default suite on a machine without a compiler; a possible silent loss of the C++ check in CI.
 - **Regression test:** tests/test_orient_kernel.py::test_regression_D273_no_compiler_skips_and_ci_fails; `test_the_kernel_doctests_follow_the_same_policy`
 - **Fix:** one policy, `need_cxx` in tests/conftest.py: skip without a compiler, fail instead under `POLYEQUIL_REQUIRE_CXX=1`, which ci.yml sets on the test step; a `pytest_collection_modifyitems` hook gives the `native.py` doctests the same skip (and leaves them to fail under the variable). Running the `native.py` doctests without `tests/` collected bypasses the hook.
+
+## D-280 — g(r) bins an edge pair by an einsum sum, not as the double loop it is checked against
+- **Found:** 2026-12-13, while working on WP14 (threaded cell-list g(r), D3)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/pair.py (`_pair_counts`, now `observables/_pair_kernels.py`)
+- **Symptom:** the squared distance was summed with `np.einsum("ijk,ijk->ij", d, d)`, whose order of addition is not `dx dx + dy dy + dz dz` (on macOS arm64, NumPy 2, 11 of the 36 pairs of the D-024 frame differ in the last bit). A pair whose distance ties a bin edge was then counted where a double loop over the same minimum-image separations does not count it, and the order depends on NumPy's SIMD code, so it can differ between machines. This is why the D-011 tests compare counts through a bracket instead of exactly.
+- **Repro:** the D-024 frame (`random_walk_frame` of chains 2, 5, 2, seed 7, in the 6 x 7 x 8 test box) with `r_max = 0.97, n_bins = 1`: `pair_counts` `[4]` on main 2b6086d, against `[3]` from the double loop; the D-011 permuted frame (chains 2, 2, 3, seed 5): `[3]` against `[2]`.
+- **Impact:** only pairs within rounding of a bin edge, so g(r) itself is unaffected beyond one pair in a bin; the exact-equality oracle of the threaded kernel could not be stated against the old code.
+- **Regression test:** tests/test_pair.py::test_regression_D280_edge_pairs_are_binned_as_a_double_loop_bins_them; property tests tests/test_pair.py::test_counts_equal_a_brute_force_double_loop_for_every_thread_count (both frames pinned by `@example`) and test_counts_equal_a_brute_force_double_loop_in_any_box, both with exact equality.
+- **Fix:** the cell-list kernel sums the three squares in the fixed order of the double loop, compiled without `fastmath` (no fused multiply-add in the generated code, checked on arm64); the docstring of `pair_correlation` states the order.
+
+## D-281 — numba's OpenMP runtime escapes the one-thread native-pool limit in inner and hybrid modes
+- **Found:** 2026-12-13, in review of WP14 (PR #68, S1); never released
+- **Status:** fixed
+- **Where:** src/polyequil/execution.py (`execute`, the pool initializer `_initialize_worker`)
+- **Symptom:** `ExecutionPolicy` documents native pools at one thread in every mode, and `execute` applies `threadpool_limits(limits=1)` in the parent and in each worker. numba's omp threading layer loads its OpenMP runtime at the first parallel launch, after that limit, and that runtime comes up with every core: `threadpool_info()` read inside the task after `pair_histogram(..., threads=2)` gave `openmp` with 12 threads (this Mac), in a fresh `inner` process and in every hybrid worker, spawn and forkserver alike.
+- **Repro:** in a fresh interpreter, `execute(ExecutionPolicy("inner", total_cpus=2), fx.pools_after_threaded_g_r, [2, 2])` gives `[12, 12]` (expected `[1, 1]`).
+- **Impact:** a native library sharing that OpenMP runtime (an OpenMP build of OpenBLAS, common on conda-forge and clusters) would run on every core in each worker after the first g(r): oversubscription, and D-001's bit-identity could break. Not seen with Accelerate or pthreads OpenBLAS. The kernel itself still gets its threads.
+- **Regression test:** tests/test_execution.py::test_regression_D281_native_pools_stay_single_after_a_threaded_g_r (inner in a subprocess, hybrid through the pool)
+- **Fix:** `_pair_kernels.start_threads()` launches a trivial parallel kernel; `execute` calls it before the limit in `inner` mode, and the initializer before its limit when tasks are threaded.
+
+## D-282 — `import polyequil.observables` fails where no numba cache directory is writable
+- **Found:** 2026-12-13, in review of WP14 (PR #68, S2); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/_pair_kernels.py (`_jit`, `_jit_parallel`)
+- **Symptom:** `njit(cache=True)` looks for a cache location when the function is decorated; with the package in a read-only directory, a read-only home and no writable `NUMBA_CACHE_DIR`, it raises `RuntimeError: cannot cache function '_tally': no locator available for file ...`, so every import of `polyequil.observables` fails, not only g(r).
+- **Repro:** a module in a read-only directory decorating a function with `_jit`, run with `HOME` and `NUMBA_CACHE_DIR` read-only: RuntimeError at import (expected: it runs).
+- **Impact:** read-only containers and batch nodes without a writable home could not import the observables.
+- **Regression test:** tests/test_pair.py::test_regression_D282_kernels_compile_where_no_cache_is_writable
+- **Fix:** `_compiled` falls back to `njit` without a cache when caching raises RuntimeError; the `pair_correlation` notes name `NUMBA_CACHE_DIR`.
 
 ## D-290 — `analyse` is 70 lines by one count of the 60-line rule and 59 by another: which does style.md mean?
 - **Found:** 2026-12-13, while working on WP11 (logging), by the function-length check of the stage-1 review run on the new main
@@ -2131,3 +2323,43 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** hand-written pytest command lines only; the default run (`uv run pytest`, testpaths) and CI are not affected. No result is wrong.
 - **Regression test:** none yet
 - **Fix:** none yet. Workaround: put README.md and src/ paths after the tests/ files.
+
+## D-320 — `chain_form_factor` raised TypeError for an int wavenumber beyond float range
+- **Found:** 2026-12-13, in review of PR #62 (WP4, `chain_form_factor`)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/chain.py (`_checked_wavenumbers`)
+- **Symptom:** a Python int too large for a float reached `np.isfinite`, which raised `TypeError: ufunc 'isfinite' not supported for the input types` instead of the documented `ValidationError` (hard rule 5).
+- **Repro:** `chain_form_factor(rod, q=[10**400])` raises TypeError (expected ValidationError naming the value).
+- **Impact:** the error contract of `chain_form_factor` only; no value was ever computed.
+- **Regression test:** tests/test_chain_observables.py::test_regression_D320_an_int_beyond_float_range_raises_validation_error, and the property test `test_any_non_negative_q_gives_a_bounded_p_or_validation_error` (repro pinned)
+- **Fix:** each wavenumber is converted with `float()` inside `try/except OverflowError` before the finiteness check, so an out-of-range int raises `ValidationError` ("finite and >= 0").
+
+## D-321 — `chain_form_factor` returned NaN when q r overflowed
+- **Found:** 2026-12-13, in review of PR #62 (WP4, `chain_form_factor`)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/chain.py (`_pair_sinc_sums`)
+- **Symptom:** a finite but huge q made q r_ij overflow to inf, so sin(inf) gave NaN and P(q) was returned as NaN with only NumPy RuntimeWarnings, although the docstring promises 0 <= P <= 1 and allows no NaN (hard rule 5).
+- **Repro:** `chain_form_factor(rod3, q=[1e308])` returns `[nan]` (expected ValidationError).
+- **Impact:** only unphysical q (q r beyond 1.8e308); the error contract of `chain_form_factor`.
+- **Regression test:** tests/test_chain_observables.py::test_regression_D321_q_r_beyond_float_range_raises_validation_error, and the property test `test_any_non_negative_q_gives_a_bounded_p_or_validation_error` (repro pinned)
+- **Fix:** `_pair_sinc_sums` refuses a block where max(q) max(r) is not finite, with a `ValidationError` naming the largest q ("overflow").
+
+## D-331 — `reciprocal_shells` allocated the mode grid for a huge `k_max`: its mode count overflowed int64
+- **Found:** 2026-12-13, while working on WP11 (`wp11-cli`): CI on PR #69 was killed inside `tests/test_cli.py` (ubuntu: "the runner has received a shutdown signal"; macOS: exit 137, SIGKILL)
+- **Status:** fixed
+- **Where:** src/polyequil/reciprocal.py (`reciprocal_shells`, the `MAX_DIRECT_MODES` guard)
+- **Symptom:** the guard estimated the mode count as the int64 product `prod(2 n_max + 1)`, which wraps negative once it passes 2^63 (k_max of about 1e6 in a box of side 6 to 8), so the guard passed and `_half_space_modes` built the grid. On macOS NumPy refused the meshgrid after about 3.3 GB of aranges ("broadcast dimensions too large", a ValueError rather than the documented ValidationError); on the Linux runners, which overcommit memory, the process was killed by the OOM killer. `polyequil diagnose --k-fit 1e9` (the CLI test of a failure after the options, `test_regression_runtime_failures_exit_1_without_the_usage`) reached it through `small_k_limit` and `structure_factor`.
+- **Repro:** `reciprocal_shells(Box(np.zeros(3), np.array([6.0, 7.0, 8.0])), 1e6, include_zero=True)`: ValueError after allocating (expected ValidationError "needs ~... modes"); `np.prod` of the extents is -7.6e18.
+- **Impact:** any caller of `reciprocal_shells` (`structure_factor`, `orientational_structure_factor`, `small_k_limit`) with a k_max far beyond any physical use; no result was wrong, but the process could be killed instead of getting the documented error. It took down the whole CI job, not just the one test.
+- **Regression test:** tests/test_reciprocal.py::test_regression_D331_a_huge_k_max_is_refused_before_allocating, and the property test test_every_k_max_beyond_the_mode_limit_is_refused (k_max from 1e3 to 1e300, `@example` k_max = 1e6 and 1e9)
+- **Fix:** count the modes in floats, which saturate at inf, with overflow warnings silenced for that count, and convert the extents to int64 only after the guard.
+
+## D-340 — the D-102 image-flag property test draws -2^31, a valid int32, as a bad flag
+- **Found:** 2026-12-13, by CI on PR #61 (all four test jobs), reported by the coordinator
+- **Status:** fixed
+- **Where:** tests/test_lammps.py (`test_any_image_flag_that_is_no_int32_is_a_format_error`, its out-of-range strategy)
+- **Symptom:** the strategy built out-of-range flags as `sign * v` with `v >= 2^31`; on the negative side `v = 2^31` gives -2^31, the int32 minimum, which `iter_dump` rightly accepts, so the test failed with "DID NOT RAISE FormatError". The int32 range is asymmetric and the strategy treated it as symmetric.
+- **Repro:** Hypothesis counterexample `row=0, column=3, value=-2147483648.0`.
+- **Impact:** test only: a flaky red CI on PR #61; the reader was correct.
+- **Regression test:** tests/test_lammps.py::test_regression_D340_the_int32_minimum_is_a_valid_image_flag (property over every int32 flag, with -2^31 and 2^31 - 1 pinned by `@example`; it also checks the strategy's helper never returns an int32), seen failing against the old `sign * (2^31 + excess)`
+- **Fix:** the out-of-range values come from `_beyond_int32`: at least 2^31 above, at most -2^31 - 1 below; the non-finite and fractional cases are unchanged.
