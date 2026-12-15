@@ -43,6 +43,7 @@ from polyequil.conventions import (
     UNIT_SYSTEMS,
 )
 from polyequil.errors import ValidationError
+from polyequil.observables.chain import per_chain_end_to_end
 from polyequil.results import ObservableResult, SeparableAxes
 from polyequil.trajectory import WindowData
 
@@ -261,15 +262,7 @@ def end_to_end_autocorrelation(
     """
     pairs = _checked_window_and_pairs(window, lags)
     check_threads(threads)
-    topology = window.topology
-    if np.any(topology.chain_lengths < 2):
-        raise ValidationError(
-            "end_to_end_autocorrelation needs chains of at least two beads; "
-            f"chain {int(np.argmin(topology.chain_lengths))} has one bead"
-        )
-    x = window.unwrapped()
-    last = topology.chain_starts + topology.chain_lengths - 1
-    ends = x[:, last] - x[:, topology.chain_starts]
+    ends = per_chain_end_to_end(window.unwrapped(), window.topology)
     values = np.empty(len(pairs), dtype=np.float64)
     for k, p in enumerate(pairs):
         product, norm = _mean_over_pairs(ends, p, _dot_and_norm)

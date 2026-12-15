@@ -17,20 +17,36 @@ from collections.abc import Sequence
 
 # ----- third party -----
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 # ----- local -----
-from polyequil._validation import check_bin_count, check_threads, is_int, is_real
+from polyequil._validation import (
+    check_bin_count,
+    check_threads,
+    is_int,
+    is_real,
+    positive_real,
+    real_array,
+)
 from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     BOND_ANGLE_DISTRIBUTION,
     BOND_ANGLES,
+    END_TO_END_DISTRIBUTION,
+    END_TO_END_GYRATION_RATIO,
+    END_TO_END_SQUARED,
+    END_TO_END_VECTOR,
     FORM_FACTOR_NORMALIZATION,
+    GAUSSIAN_END_TO_END,
+    GYRATION_SHAPE,
+    GYRATION_SHAPE_MEASURES,
+    GYRATION_TENSOR,
     MSID_AVERAGE,
     UNIT_SYSTEMS,
 )
 from polyequil.errors import ValidationError
 from polyequil.results import ObservableResult, SeparableAxes
+from polyequil.topology import ChainTopology
 
 # ============================================================
 # CONSTANTS
@@ -374,10 +390,478 @@ def chain_form_factor(
     )
 
 
+def gyration_tensor_shape(
+    configuration: ChainConfiguration, *, threads: int = 1
+) -> ObservableResult:
+    """Return the chain-averaged gyration-tensor eigenvalues and shape measures.
+
+    Parameters
+    ----------
+    configuration : ChainConfiguration
+        One frame; chains are unwrapped with the stored image flags. Chains
+        may differ in length; each needs at least two beads.
+    threads : int
+        Reserved by the execution layer; this observable is single-threaded.
+
+    Returns
+    -------
+    ObservableResult
+        Values (6,) on axis ``measure``, named in order by
+        ``convention["measures"]`` (``conventions.GYRATION_SHAPE_MEASURES``): the
+        eigenvalues lambda1 >= lambda2 >= lambda3 of each chain's gyration
+        tensor (``conventions.GYRATION_TENSOR``), the asphericity b and the
+        acylindricity c, in the frame's length unit squared, and the
+        dimensionless relative shape anisotropy kappa^2 in [0, 1]. Each is
+        computed per chain, then averaged over chains with equal weight
+        (``conventions.GYRATION_SHAPE``); the three eigenvalues sum to
+        :func:`radius_of_gyration`.
+
+    Raises
+    ------
+    ValidationError
+        If ``threads`` is not a positive int, a chain has one bead, a
+        chain's beads all coincide (R_g^2 at or below the round-off floor
+        3 ((N + 1) eps max|x|)^2, kappa^2 undefined), or a
+        tensor overflows; each message names the chain.
+
+    Examples
+    --------
+    A square of side 1 (circumradius 1/sqrt 2) is a regular planar ring, so
+    lambda1 = lambda2 = 1/4, lambda3 = 0 and kappa^2 = 1/4:
+
+    >>> import numpy as np
+    >>> from polyequil.box import Box
+    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil.observables import gyration_tensor_shape
+    >>> from polyequil.topology import linear_chains
+    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    >>> square = np.array([[1.0, 1, 5], [2, 1, 5], [2, 2, 5], [1, 2, 5]])
+    >>> images = np.zeros((4, 3), dtype=np.int32)
+    >>> config = ChainConfiguration(box, square, images, linear_chains([4]), 0, 0.0)
+    >>> result = gyration_tensor_shape(config)
+    >>> list(result.convention["measures"])
+    ['lambda1', 'lambda2', 'lambda3', 'b', 'c', 'kappa2']
+    >>> [round(float(v), 12) for v in result.values]
+    [0.25, 0.25, 0.0, 0.125, 0.25, 0.25]
+    """
+    check_threads(threads)
+    topology = configuration.topology
+    _check_two_beads(topology)
+    x = configuration.unwrapped()
+    tensors = per_chain_gyration_tensor(x, topology.chain_id)
+    # eigvalsh is ascending; round-off can put a zero eigenvalue just below 0
+    lam = np.clip(np.linalg.eigvalsh(tensors)[:, ::-1], 0.0, None)
+    total = lam.sum(axis=1)
+    degenerate = total <= _rg2_floor(x, topology)  # D-383
+    if np.any(degenerate):
+        raise ValidationError(
+            f"chain {int(np.argmax(degenerate))} has R_g^2 = 0 to round-off (its "
+            "beads coincide): its kappa^2 is undefined"
+        )
+    # 1 - 3 I2 / I1^2 as a sum of squares of the scale-free eigenvalues, so it
+    # stays >= 0 and cannot overflow or underflow (D-382)
+    frac = lam / total[:, None]
+    spread = (
+        (frac[:, 0] - frac[:, 1]) ** 2
+        + (frac[:, 1] - frac[:, 2]) ** 2
+        + (frac[:, 2] - frac[:, 0]) ** 2
+    )
+    measures = np.column_stack(
+        [
+            lam,
+            lam[:, 0] - 0.5 * (lam[:, 1] + lam[:, 2]),
+            lam[:, 1] - lam[:, 2],
+            np.minimum(0.5 * spread, 1.0),
+        ]
+    )
+    assert measures.shape == (topology.n_chains, len(GYRATION_SHAPE_MEASURES))
+    length = UNIT_SYSTEMS[configuration.units][0]
+    return ObservableResult(
+        values=measures.mean(axis=0),
+        coordinates=SeparableAxes(
+            (("measure", np.arange(float(len(GYRATION_SHAPE_MEASURES)))),)
+        ),
+        convention={
+            "quantity": "gyration tensor shape",
+            "measures": GYRATION_SHAPE_MEASURES,
+            "units": f"{length}^2 (kappa2: 1)",
+            "tensor": GYRATION_TENSOR,
+            "definition": GYRATION_SHAPE,
+        },
+    )
+
+
+def end_to_end_squared(
+    configuration: ChainConfiguration, *, threads: int = 1
+) -> ObservableResult:
+    """Return the chain-averaged squared end-to-end distance <R_ee^2>.
+
+    Parameters
+    ----------
+    configuration : ChainConfiguration
+        One frame; chains are unwrapped with the stored image flags. Chains
+        may differ in length; each needs at least two beads.
+    threads : int
+        Reserved by the execution layer; this observable is single-threaded.
+
+    Returns
+    -------
+    ObservableResult
+        Scalar <R_ee^2> in the frame's length unit squared, R_ee = last bead
+        minus first (``conventions.END_TO_END_VECTOR``), averaged with equal
+        weight over chains (``conventions.END_TO_END_SQUARED``).
+
+    Raises
+    ------
+    ValidationError
+        If ``threads`` is not a positive int, a chain has one bead, or an
+        R_ee^2 overflows (the message names the chain).
+
+    Examples
+    --------
+    A three-bead rod with unit bonds that crosses the periodic boundary:
+
+    >>> import numpy as np
+    >>> from polyequil.box import Box
+    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil.observables import end_to_end_squared
+    >>> from polyequil.topology import linear_chains
+    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    >>> positions = np.array([[9.0, 5, 5], [0.0, 5, 5], [1.0, 5, 5]])
+    >>> images = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0]], dtype=np.int32)
+    >>> config = ChainConfiguration(box, positions, images, linear_chains([3]), 0, 0.0)
+    >>> float(end_to_end_squared(config).values)
+    4.0
+    """
+    check_threads(threads)
+    ree2 = _end_to_end_squared(configuration.unwrapped(), configuration.topology)
+    return ObservableResult(
+        values=np.asarray(ree2.mean()),
+        convention={
+            "quantity": "mean squared end-to-end distance",
+            "units": f"{UNIT_SYSTEMS[configuration.units][0]}^2",
+            "vector": END_TO_END_VECTOR,
+            "average": END_TO_END_SQUARED,
+        },
+    )
+
+
+def end_to_end_distribution(
+    configuration: ChainConfiguration,
+    *,
+    r_max: float,
+    n_bins: int,
+    threads: int = 1,
+) -> ObservableResult:
+    """Return the probability density P(R) of the end-to-end distance R = ``|R_ee|``.
+
+    Parameters
+    ----------
+    configuration : ChainConfiguration
+        One frame; chains are unwrapped with the stored image flags. Chains
+        may differ in length; each needs at least two beads.
+    r_max : float
+        Upper end of the histogram, in the frame's length unit; there is no
+        default range. A chain with ``|R_ee| >= r_max`` is counted in
+        ``auxiliary["n_outside"]``, never dropped silently.
+    n_bins : int
+        Number of bins of equal width ``r_max / n_bins``; bin b covers
+        ``[edges[b], edges[b + 1])`` with ``edges = linspace(0, r_max,
+        n_bins + 1)``, as in :func:`~polyequil.observables.pair_correlation`.
+    threads : int
+        Reserved by the execution layer; this observable is single-threaded.
+
+    Returns
+    -------
+    ObservableResult
+        Values (n_bins,) of P(R) in the inverse length unit, on axis ``r``
+        (bin centres, with the edges attached), normalized by every chain of
+        the frame (``conventions.END_TO_END_DISTRIBUTION``): it integrates
+        to 1 when every chain is in range, else to 1 - n_outside / n_chains,
+        and compares directly with :func:`gaussian_end_to_end_distribution`.
+        ``auxiliary`` holds ``counts`` per bin, ``n_outside`` and
+        ``n_chains``.
+
+    Raises
+    ------
+    ValidationError
+        If ``threads`` or ``n_bins`` is not a positive int, ``r_max`` is not
+        a positive finite number or is so small that a bin has zero width,
+        a chain has one bead, or an R_ee^2 overflows.
+
+    Examples
+    --------
+    Two dimers, 1 and 3 apart, on [0, 2): the second is outside the range:
+
+    >>> import numpy as np
+    >>> from polyequil.box import Box
+    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil.observables import end_to_end_distribution
+    >>> from polyequil.topology import linear_chains
+    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    >>> x = np.array([[1.0, 1, 1], [2, 1, 1], [1, 5, 5], [4, 5, 5]])
+    >>> images = np.zeros((4, 3), dtype=np.int32)
+    >>> config = ChainConfiguration(box, x, images, linear_chains([2, 2]), 0, 0.0)
+    >>> result = end_to_end_distribution(config, r_max=2.0, n_bins=2)
+    >>> result.values.tolist(), int(result.auxiliary["n_outside"])
+    ([0.0, 0.5], 1)
+    """
+    check_threads(threads)
+    check_bin_count(n_bins)
+    top = positive_real(r_max, "r_max")
+    edges: NDArray[np.float64] = np.linspace(0.0, top, int(n_bins) + 1)
+    if not np.all(np.diff(edges) > 0.0):
+        raise ValidationError(
+            f"r_max {r_max!r} is too small for {n_bins} bins: a bin width is zero"
+        )
+    r = np.sqrt(_end_to_end_squared(configuration.unwrapped(), configuration.topology))
+    inside = r < top
+    counts, _ = np.histogram(r[inside], bins=edges)
+    n_chains = r.size
+    assert int(counts.sum()) == int(np.count_nonzero(inside)), "every chain binned"
+    return ObservableResult(
+        values=counts / (n_chains * np.diff(edges)),
+        coordinates=SeparableAxes(
+            (("r", 0.5 * (edges[:-1] + edges[1:])),), edges=(("r", edges),)
+        ),
+        convention={
+            "quantity": "end-to-end distance distribution",
+            "units": f"{UNIT_SYSTEMS[configuration.units][0]}^-1",
+            "r_units": UNIT_SYSTEMS[configuration.units][0],
+            "vector": END_TO_END_VECTOR,
+            "normalization": END_TO_END_DISTRIBUTION,
+            "reference": GAUSSIAN_END_TO_END,
+        },
+        auxiliary={
+            "counts": counts,
+            "n_outside": np.asarray(n_chains - int(np.count_nonzero(inside))),
+            "n_chains": np.asarray(n_chains),
+        },
+    )
+
+
+def end_to_end_gyration_ratio(
+    configuration: ChainConfiguration, *, threads: int = 1
+) -> ObservableResult:
+    """Return <R_ee^2> / <R_g^2>, a ratio of chain averages in one frame.
+
+    Parameters
+    ----------
+    configuration : ChainConfiguration
+        One frame; chains are unwrapped with the stored image flags. Chains
+        may differ in length; each needs at least two beads.
+    threads : int
+        Reserved by the execution layer; this observable is single-threaded.
+
+    Returns
+    -------
+    ObservableResult
+        Dimensionless scalar (``conventions.END_TO_END_GYRATION_RATIO``):
+        6 N / (N + 1) for ideal Gaussian chains of N beads, tending to 6.
+        Nothing is aggregated here: the error bar across replicas comes
+        from :class:`~polyequil.ensemble.TrajectoryEnsemble`. A ratio of
+        the averages of one frame is biased by O(1/n_chains): about -0.75 %
+        at 10 Gaussian chains of N = 16 per frame, negligible at hundreds.
+        With few chains per frame, evaluate :func:`end_to_end_squared` and
+        :func:`radius_of_gyration` over the ensemble and divide the means.
+
+    Raises
+    ------
+    ValidationError
+        If ``threads`` is not a positive int, a chain has one bead, every
+        chain has R_g^2 at the round-off floor (its beads coincide), or an
+        R_ee^2 or R_g^2 overflows.
+
+    Examples
+    --------
+    A straight rod of N = 3 beads has the ratio 12 (N - 1) / (N + 1) = 6:
+
+    >>> import numpy as np
+    >>> from polyequil.box import Box
+    >>> from polyequil.configuration import ChainConfiguration
+    >>> from polyequil.observables import end_to_end_gyration_ratio
+    >>> from polyequil.topology import linear_chains
+    >>> box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    >>> rod = np.array([[1.0, 5, 5], [2, 5, 5], [3, 5, 5]])
+    >>> images = np.zeros((3, 3), dtype=np.int32)
+    >>> config = ChainConfiguration(box, rod, images, linear_chains([3]), 0, 0.0)
+    >>> round(float(end_to_end_gyration_ratio(config).values), 12)
+    6.0
+    """
+    check_threads(threads)
+    x, topology = configuration.unwrapped(), configuration.topology
+    ree2 = _end_to_end_squared(x, topology)
+    rg2 = per_chain_rg2(x, topology.chain_id)
+    if np.all(rg2 <= _rg2_floor(x, topology)):  # D-383
+        raise ValidationError(
+            "<R_g^2> = 0 to round-off (every chain's beads coincide): the ratio "
+            "is undefined"
+        )
+    mean_rg2 = float(rg2.mean())
+    return ObservableResult(
+        values=np.asarray(float(ree2.mean()) / mean_rg2),
+        convention={
+            "quantity": "end-to-end to gyration ratio",
+            "units": "1",
+            "vector": END_TO_END_VECTOR,
+            "ratio": END_TO_END_GYRATION_RATIO,
+        },
+    )
+
+
+def gaussian_end_to_end_distribution(
+    r: ArrayLike, mean_square: float
+) -> NDArray[np.float64]:
+    """Return the ideal-chain density of the end-to-end distance at each ``r``.
+
+    Parameters
+    ----------
+    r : ArrayLike
+        End-to-end distances, each finite and >= 0, any shape.
+    mean_square : float
+        <R^2> of the chains, positive and finite, in the same length unit
+        squared.
+
+    Returns
+    -------
+    numpy.ndarray
+        P(r) = 4 pi r^2 (3 / (2 pi <R^2>))^(3/2) exp(-3 r^2 / (2 <R^2>)), in
+        the inverse length unit, of the shape of ``r``
+        (``conventions.GAUSSIAN_END_TO_END``); it integrates to 1 over
+        [0, inf).
+
+    Raises
+    ------
+    ValidationError
+        If ``r`` holds a value that is not a finite real number >= 0, or
+        ``mean_square`` is not a positive finite real number.
+
+    Examples
+    --------
+    >>> from polyequil.observables import gaussian_end_to_end_distribution
+    >>> [round(float(p), 6) for p in gaussian_end_to_end_distribution([0, 1, 2], 3.0)]
+    [0.0, 0.483941, 0.431928]
+    """
+    values = real_array(r, "r", finite=True)
+    if np.any(values < 0.0):
+        bad = float(values[values < 0.0].flat[0])
+        raise ValidationError(f"r must be finite and >= 0, got {bad!r}")
+    m2 = positive_real(mean_square, "mean_square")
+    alpha = 1.5 / m2
+    density: NDArray[np.float64] = (
+        4.0 * np.pi * values**2 * (alpha / np.pi) ** 1.5 * np.exp(-alpha * values**2)
+    )
+    return density
+
+
 def per_chain_rg2(
     positions: NDArray[np.float64], chain_id: NDArray[np.int64]
 ) -> NDArray[np.float64]:
     """Return R_g^2 of each chain from unwrapped positions of shape (n, 3)."""
+    offsets = _offsets_from_centres(positions, chain_id)
+    counts = np.bincount(chain_id).astype(np.float64)
+    with np.errstate(over="ignore"):  # D-380: an overflow raises below instead
+        squared = np.sum(offsets**2, axis=1)
+        rg2: NDArray[np.float64] = np.bincount(chain_id, weights=squared) / counts
+    _check_finite(rg2, "R_g^2")
+    return rg2
+
+
+def per_chain_gyration_tensor(
+    positions: NDArray[np.float64], chain_id: NDArray[np.int64]
+) -> NDArray[np.float64]:
+    """Return each chain's gyration tensor, shape (n_chains, 3, 3).
+
+    Parameters
+    ----------
+    positions : numpy.ndarray
+        Unwrapped positions, shape (n, 3).
+    chain_id : numpy.ndarray
+        The chain of each bead, contiguous from zero, shape (n,).
+
+    Returns
+    -------
+    numpy.ndarray
+        S_c = (1/N_c) sum_i (r_i - r_cm)(r_i - r_cm)^T per chain
+        (``conventions.GYRATION_TENSOR``); its trace is :func:`per_chain_rg2`.
+
+    Raises
+    ------
+    ValidationError
+        If ``positions`` is not of shape (n, 3), or a tensor overflows.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> x = np.array([[0.0, 0, 0], [2, 0, 0]])
+    >>> per_chain_gyration_tensor(x, np.array([0, 0]))[0].tolist()
+    [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    """
+    offsets = _offsets_from_centres(positions, chain_id)
+    counts = np.bincount(chain_id).astype(np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):  # raised below instead
+        outer = (offsets[:, :, None] * offsets[:, None, :]).reshape(-1, 9)
+        sums = np.stack(
+            [np.bincount(chain_id, weights=outer[:, k]) for k in range(9)], axis=1
+        )
+    tensors: NDArray[np.float64] = (sums / counts[:, None]).reshape(-1, 3, 3)
+    _check_finite(tensors.reshape(tensors.shape[0], -1), "the gyration tensor")
+    return tensors
+
+
+def per_chain_end_to_end(
+    positions: NDArray[np.float64], topology: ChainTopology
+) -> NDArray[np.float64]:
+    """Return each chain's end-to-end vector, last bead minus first.
+
+    Parameters
+    ----------
+    positions : numpy.ndarray
+        Unwrapped positions, shape (..., n_beads, 3): one frame, or frames
+        stacked along leading axes.
+    topology : ChainTopology
+        The chains; each needs at least two beads.
+
+    Returns
+    -------
+    numpy.ndarray
+        R_ee per chain, shape (..., n_chains, 3)
+        (``conventions.END_TO_END_VECTOR``).
+
+    Raises
+    ------
+    ValidationError
+        If ``positions`` does not end in (n_beads, 3), or a chain has one
+        bead (the message names it).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from polyequil.topology import linear_chains
+    >>> x = np.array([[0.0, 0, 0], [1, 0, 0], [1, 1, 0], [5, 5, 5], [5, 5, 7]])
+    >>> per_chain_end_to_end(x, linear_chains([3, 2])).tolist()
+    [[1.0, 1.0, 0.0], [0.0, 0.0, 2.0]]
+    """
+    if positions.ndim < 2 or positions.shape[-2:] != (topology.n_beads, 3):
+        raise ValidationError(
+            f"positions shape {positions.shape} does not end in ({topology.n_beads}, 3)"
+        )
+    _check_two_beads(topology)
+    first = topology.chain_starts
+    last = first + topology.chain_lengths - 1
+    ends: NDArray[np.float64] = positions[..., last, :] - positions[..., first, :]
+    return ends
+
+
+# ============================================================
+# PRIVATE HELPERS
+# ============================================================
+
+
+def _offsets_from_centres(
+    positions: NDArray[np.float64], chain_id: NDArray[np.int64]
+) -> NDArray[np.float64]:
+    """Return each bead's position minus its chain's centre (equal bead masses)."""
     if positions.shape != (chain_id.shape[0], 3):
         raise ValidationError(f"positions shape {positions.shape} != (n, 3)")
     counts = np.bincount(chain_id).astype(np.float64)
@@ -388,14 +872,56 @@ def per_chain_rg2(
         )
         / counts[:, None]
     )
-    squared = np.sum((positions - centres[chain_id]) ** 2, axis=1)
-    rg2: NDArray[np.float64] = np.bincount(chain_id, weights=squared) / counts
-    return rg2
+    offsets: NDArray[np.float64] = positions - centres[chain_id]
+    return offsets
 
 
-# ============================================================
-# PRIVATE HELPERS
-# ============================================================
+def _end_to_end_squared(
+    x: NDArray[np.float64], topology: ChainTopology
+) -> NDArray[np.float64]:
+    """Return |R_ee|^2 of each chain from unwrapped positions ``x`` of one frame."""
+    ends = per_chain_end_to_end(x, topology)
+    with np.errstate(over="ignore"):  # raised below instead
+        squared: NDArray[np.float64] = np.einsum("ij,ij->i", ends, ends)
+    _check_finite(squared, "R_ee^2")
+    return squared
+
+
+def _rg2_floor(x: NDArray[np.float64], topology: ChainTopology) -> NDArray[np.float64]:
+    """Return, per chain, the largest R_g^2 that round-off alone can produce.
+
+    The centre is a sum of N coordinates divided by N, so its error is at
+    most about (N + 1) eps max|x| per axis (the bound for recursive
+    summation); beads that coincide therefore get an R_g^2 of at most
+    3 ((N + 1) eps max|x|)^2, which is zero only when the centre is exact
+    (D-383).
+    """
+    largest = np.maximum.reduceat(np.max(np.abs(x), axis=1), topology.chain_starts)
+    eps = float(np.finfo(np.float64).eps)
+    scale = (topology.chain_lengths + 1).astype(np.float64) * eps
+    floor: NDArray[np.float64] = 3.0 * np.square(scale * largest, dtype=np.float64)
+    return floor
+
+
+def _check_two_beads(topology: ChainTopology) -> None:
+    """Raise unless every chain has two beads or more, naming the first that has not."""
+    if np.any(topology.chain_lengths < 2):
+        raise ValidationError(
+            "this observable needs chains of at least two beads; chain "
+            f"{int(np.argmin(topology.chain_lengths))} has one bead"
+        )
+
+
+def _check_finite(per_chain: NDArray[np.float64], name: str) -> None:
+    """Raise naming the first chain (row) whose value is not finite."""
+    finite = np.isfinite(per_chain)
+    if finite.ndim > 1:
+        finite = np.all(finite, axis=1)
+    if not np.all(finite):
+        raise ValidationError(
+            f"{name} of chain {int(np.argmin(finite))} overflows: the positions "
+            "are beyond the float range of its squares"
+        )
 
 
 def _checked_separations(separations: Sequence[int], shortest: int) -> list[int]:

@@ -5,6 +5,7 @@ from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
 from polyequil.box import Box
+from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     BOND_ANGLE_DISTRIBUTION,
     BOND_ANGLES,
@@ -857,3 +858,38 @@ def test_form_factor_is_the_same_in_any_number_of_chain_blocks(
         rtol=1e-12,
         atol=1e-14,
     )
+
+
+# ----- D-380: R_g^2 beyond the float range -----
+
+
+def _far_dimer(separation):
+    """Two beads ``separation`` apart along x in a box of side 1e300."""
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 1e300))
+    x = np.array([[0.0, 0.0, 0.0], [separation, 0.0, 0.0]])
+    return ChainConfiguration(
+        box, x, np.zeros((2, 3), dtype=np.int32), linear_chains([2]), 0, 0.0
+    )
+
+
+def test_regression_D380_rg2_overflow_raises():
+    """D-380: beads 9e299 apart gave R_g^2 = inf with only a RuntimeWarning;
+    the square of half that distance is beyond float range. 1e154 apart (a
+    square of 2.5e307) is the edge that still fits."""
+    with pytest.raises(ValidationError, match="R_g\\^2 of chain 0 overflows"):
+        radius_of_gyration(_far_dimer(9e299))
+    assert float(radius_of_gyration(_far_dimer(1e154)).values) == pytest.approx(2.5e307)
+
+
+@given(st.floats(0.0, 9.9e299))
+@example(9e299)  # D-380 repro
+def test_rg2_is_finite_or_refused(separation):
+    """R_g^2 = (d / 2)^2 is returned finite, or ValidationError names the overflow."""
+    # the sum of the two squares (d / 2)^2 is what leaves the float range
+    if separation / 2 > np.sqrt(np.finfo(np.float64).max / 2):
+        with pytest.raises(ValidationError, match="overflows"):
+            radius_of_gyration(_far_dimer(separation))
+    else:
+        value = float(radius_of_gyration(_far_dimer(separation)).values)
+        assert np.isfinite(value)
+        assert value == pytest.approx((separation / 2) ** 2, rel=1e-12)

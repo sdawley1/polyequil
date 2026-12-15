@@ -8,6 +8,27 @@ version and date.
 
 ## [Unreleased]
 
+### Added
+
+- Chain-shape and static end-to-end observables in `polyequil.observables`:
+  `gyration_tensor_shape` (the chain-averaged sorted eigenvalues of the
+  gyration tensor, asphericity, acylindricity and relative shape anisotropy
+  kappa^2), `end_to_end_squared`, `end_to_end_distribution` (P(R_ee) on
+  given bins, chains past `r_max` reported in `n_outside`),
+  `end_to_end_gyration_ratio` (<R_ee^2> / <R_g^2>, 6N/(N+1) for ideal
+  chains) and the reference `gaussian_end_to_end_distribution`, with the
+  helpers `per_chain_gyration_tensor` and `per_chain_end_to_end`, which
+  `end_to_end_autocorrelation` now shares (WP4, #80).
+
+### Fixed
+
+- `radius_of_gyration` raises `ValidationError` instead of returning inf
+  when R_g^2 leaves the float range (D-380) (WP4, #80).
+- `gyration_tensor_shape` computes kappa^2 from the scale-free eigenvalues,
+  so it is no longer NaN far from unit lengths (D-382), and it and
+  `end_to_end_gyration_ratio` refuse chains whose beads coincide also when
+  round-off leaves their centre inexact (D-383) (WP4, #80).
+
 ## [0.2.0] - 2026-12-15
 
 The simulation layer (LAMMPS preparation of Kremer--Grest and Grest melts,
