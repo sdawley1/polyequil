@@ -8,6 +8,14 @@ version and date.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+The simulation layer (LAMMPS preparation of Kremer--Grest and Grest melts,
+the kappa_T and chi response protocols, controlled preparation artifacts and
+the power analysis), the local and dynamic observables, the atomistic mapping,
+the command-line interface and the GPU backend, with plotting, benchmarks and
+the course map.
+
 ### Added
 
 - `docs/course.md`: a page that maps each week of the APC 524 course to
@@ -1239,5 +1247,6 @@ equilibrium indices, with documentation and CI.
   (#4).
 - D-003: the WP5 observables' docstrings now list every error they raise (#6).
 
-[Unreleased]: https://github.com/sdawley1/polyequil/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/sdawley1/polyequil/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/sdawley1/polyequil/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sdawley1/polyequil/releases/tag/v0.1.0
