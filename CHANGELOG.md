@@ -28,7 +28,7 @@ version and date.
   and `guinier_fit`, R_g^2 from ln P = -q^2 R_g^2 / 3 per replica of an
   ensemble P(q), over the smallest q with q R_g <= 1 (refused below three),
   with the replicas' standard error and the truncation bias stated
-  (WP4, #PR).
+  (WP4, #82).
 
 ### Fixed
 
