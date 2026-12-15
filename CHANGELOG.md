@@ -8,6 +8,16 @@ version and date.
 
 ## [Unreleased]
 
+### Added
+
+- `tests/test_packaging.py` checks that `CHANGELOG.md` has a dated section
+  and a link for `project.version`, beside the tag check in `cd.yml` (WP11).
+
+### Changed
+
+- `docs/course.md` (week 1) and the WP11 row of `docs/design.md` name the
+  v0.1.0 and v0.2.0 releases instead of "no release tag yet" (WP11).
+
 ## [0.2.0] - 2026-12-15
 
 The simulation layer (LAMMPS preparation of Kremer--Grest and Grest melts,

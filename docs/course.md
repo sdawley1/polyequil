@@ -13,7 +13,7 @@ cited here exists, so the page cannot go stale silently.
 | Week | Topic | Status |
 |---|---|---|
 | 0 | Introduction and good practice | covered |
-| 1 | Version control | covered; no release tag yet |
+| 1 | Version control | covered; releases v0.1.0 and v0.2.0 |
 | 2 | Agentic AI | covered |
 | 3 | Testing, logging and debugging | covered |
 | 4 | Packaging and quality control | covered |
@@ -55,14 +55,16 @@ uv sync && uv run pytest -q tests/test_trajectory.py
 **In polyequil:** one branch per work package (`wp<N>-slug`), merged by pull
 request with CI green. Pull requests and issues follow templates, and the
 changelog follows Keep a Changelog. The CD workflow (week 5) checks that a
-pushed `v*` tag names the version in `pyproject.toml`. **Partial:** no
-release has been tagged yet; tagging is the maintainer's step.
+pushed `v*` tag names the version in `pyproject.toml`, and a test checks
+that the changelog has a dated section for that version. Releases are
+annotated tags with a GitHub release each: `v0.1.0` (#5) and `v0.2.0` (#79).
 
 - Files: `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/`,
   `CHANGELOG.md`, `.gitattributes`, `.gitignore`
 
 ```bash
 git log --oneline --merges | head
+git tag -n
 ```
 
 ## Week 2: Agentic AI
