@@ -44,7 +44,7 @@ D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark tabl
 
 D-365–D-369 went to the shared validation helpers (`wp0-validation-helpers`, gap build D12); all five are used. Its review (#76) extended the block to D-370–D-379; used: D-370–D-373, and D-374–D-378 by its follow-up (`wp0-validation-followups`).
 
-D-380–D-389 were reserved for the chain-shape and static end-to-end observables (WP4, `wp4-chain-shape`); used: D-380 and D-381.
+D-380–D-389 were reserved for the chain-shape and static end-to-end observables (WP4, `wp4-chain-shape`); used: D-380–D-383.
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
@@ -2698,3 +2698,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** inputs far beyond any physical frame only. Left open to keep this change to the new observables and the helper they share.
 - **Regression test:** none yet
 - **Fix:** none yet
+
+## D-382 — gyration_tensor_shape returns kappa^2 = NaN when the eigenvalues' squares leave the float range
+- **Found:** 2026-12-15, in the review of #80 (WP4, `wp4-chain-shape`); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/chain.py (`gyration_tensor_shape`, kappa^2)
+- **Symptom:** kappa^2 was 0.5 sum (lambda_i - lambda_j)^2 / (sum lambda)^2: the squares overflow when the tensor is finite but its entries are beyond about 1e154, and underflow to 0/0 below about 1e-160, so kappa^2 came back NaN with only RuntimeWarnings, against the documented [0, 1].
+- **Repro:** the chain (0,0,0), (s,0,0), (s,s,0) in a box of side 1e300: kappa^2 is NaN at s = 1e80 and at s = 1e-90. Expected 7/16 at any s.
+- **Impact:** inputs far from unit lengths only; results on physical frames are unchanged to round-off.
+- **Regression test:** tests/test_chain_shape.py::test_regression_D382_kappa2_is_scale_free_far_from_unit_lengths, with the property `test_kappa2_is_the_same_at_every_scale` (both repros pinned by `@example`)
+- **Fix:** kappa^2 = 0.5 sum (f_i - f_j)^2 of the scale-free eigenvalues f = lambda / sum lambda.
+
+## D-383 — coincident beads are refused only when their centre is exact in floating point
+- **Found:** 2026-12-15, in the review of #80 (WP4, `wp4-chain-shape`); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/chain.py (`gyration_tensor_shape`, `end_to_end_gyration_ratio`)
+- **Symptom:** the test for a chain whose beads coincide was R_g^2 == 0. For coordinates such as 0.1 the centre carries round-off, so R_g^2 is about 6e-34: `gyration_tensor_shape` returned kappa^2 = 1 (a rod) and `end_to_end_gyration_ratio` returned 0.0 instead of raising.
+- **Repro:** one chain of three beads at (0.1, 0.1, 0.1): `gyration_tensor_shape` gives `[5.8e-34, 0, 0, 5.8e-34, 0, 1.0]` and the ratio 0.0. Expected: ValidationError, as at (5, 5, 5).
+- **Impact:** degenerate input only; the observables now refuse it.
+- **Regression test:** tests/test_chain_shape.py::test_regression_D383_coincident_beads_off_an_exact_centre_are_refused, with the property `test_coincident_beads_are_refused_wherever_they_sit` (the repro pinned by `@example`) and the (0.1, 0.1, 0.1) cases beside the (5, 5, 5) ones
+- **Fix:** a chain is refused when its R_g^2 is at or below 3 ((N + 1) eps max|x|)^2, the bound on what round-off of the centre (recursive summation of N coordinates) can produce when the beads coincide; the ratio is refused when every chain is at that floor.

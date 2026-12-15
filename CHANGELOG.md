@@ -24,6 +24,10 @@ version and date.
 
 - `radius_of_gyration` raises `ValidationError` instead of returning inf
   when R_g^2 leaves the float range (D-380) (WP4, #80).
+- `gyration_tensor_shape` computes kappa^2 from the scale-free eigenvalues,
+  so it is no longer NaN far from unit lengths (D-382), and it and
+  `end_to_end_gyration_ratio` refuse chains whose beads coincide also when
+  round-off leaves their centre inexact (D-383) (WP4, #80).
 
 ## [0.2.0] - 2026-12-15
 

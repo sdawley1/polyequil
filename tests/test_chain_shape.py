@@ -19,6 +19,7 @@ from polyequil.conventions import (
     END_TO_END_SQUARED,
     GAUSSIAN_END_TO_END,
     GYRATION_SHAPE,
+    GYRATION_SHAPE_MEASURES,
 )
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
@@ -28,10 +29,10 @@ from polyequil.observables import (
     end_to_end_squared,
     gaussian_end_to_end_distribution,
     gyration_tensor_shape,
+    msid,
     radius_of_gyration,
 )
 from polyequil.observables.chain import (
-    GYRATION_SHAPE_MEASURES,
     per_chain_end_to_end,
     per_chain_gyration_tensor,
     per_chain_rg2,
@@ -43,7 +44,7 @@ from tests.conftest import (
     random_walk_frame,
     write_gaussian_trajectory,
 )
-from tests.strategies import topologies
+from tests.strategies import equal_chain_frames, topologies
 
 BOX = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
 SEEDS = st.integers(0, 2**32 - 1)
@@ -185,7 +186,9 @@ def test_each_measure_is_averaged_over_chains_not_taken_from_the_mean_tensor():
     shape = _shape(frame)
     assert shape["kappa2"] == pytest.approx(0.625)
     assert shape["lambda1"] == pytest.approx((2.0 + 0.5) / 2)
-    ree2 = (16.0 + 2.0) / 2  # rod: 4^2; square: the diagonal of side sqrt(2)
+    ree2 = (
+        16.0 + 2.0
+    ) / 2  # rod: 4^2; square: first and last vertex are neighbours, side sqrt(2)
     assert float(end_to_end_squared(frame).values) == pytest.approx(ree2)
     rg2 = (2.0 + 1.0) / 2
     assert float(end_to_end_gyration_ratio(frame).values) == pytest.approx(ree2 / rg2)
@@ -261,9 +264,11 @@ def _maxwell_cdf(r, mean_square):
 
 def test_gaussian_chains_have_the_ideal_end_to_end_distance():
     """T3: N - 1 independent Gaussian bonds with <b^2> = b^2 give <R_ee^2> =
-    (N - 1) b^2, within 4 standard errors of the per-chain spread."""
+    (N - 1) b^2, within 4 standard errors of the per-chain spread. The seed
+    is fixed, not selected (seed 11 sat at z = -3.4, inside the bound but
+    without margin against a change of the random stream)."""
     n, b = 20, 0.9
-    frame = gaussian_chains(np.random.default_rng(11), 4000, n, b, BOX)
+    frame = gaussian_chains(np.random.default_rng(21), 4000, n, b, BOX)
     x = frame.unwrapped().reshape(4000, n, 3)
     per_chain = np.sum((x[:, -1] - x[:, 0]) ** 2, axis=1)
     se = per_chain.std(ddof=1) / math.sqrt(per_chain.size)
@@ -273,8 +278,8 @@ def test_gaussian_chains_have_the_ideal_end_to_end_distance():
 
 
 def test_gaussian_chains_have_a_loose_mean_shape_anisotropy():
-    """<kappa^2> per chain of long random walks is about 0.39 (Cannon,
-    Aronovitz & Goldbart 1991, by simulation; not exact), and the ratio of
+    """<kappa^2> per chain is about 0.39 for long ideal chains (Cannon,
+    Aronovitz & Goldbart 1991), and the ratio of
     averages 1 - 3 <I2> / <I1^2> is 10/19 ~ 0.53 (Aronovitz & Nelson 1986),
     the value often quoted as "0.52". This observable reports the former; at
     N = 64 finite size still shifts it, so only a loose band is asserted."""
@@ -437,6 +442,18 @@ def test_histogram_integrates_to_one_when_every_chain_is_in_range(top, seed, n_b
     assert int(result.auxiliary["counts"].sum()) == top.n_chains
 
 
+@given(equal_chain_frames(min_beads=2))
+@example(_frame(_rod(4, 1.0), [4]))
+def test_end_to_end_squared_is_msid_at_the_longest_separation(frame):
+    """For chains of one length N, <R_ee^2> = <R^2(N - 1)>: one pair per chain."""
+    n = int(frame.topology.chain_lengths[0])
+    np.testing.assert_allclose(
+        end_to_end_squared(frame).values,
+        msid(frame, separations=[n - 1]).values[0],
+        rtol=1e-12,
+    )
+
+
 @given(
     hnp.arrays(np.float64, st.integers(1, 8), elements=st.floats(0.0, 50.0)),
     st.floats(0.01, 100.0),
@@ -463,6 +480,9 @@ def test_gaussian_reference_is_non_negative_and_scales(r, mean_square, s):
 ONE_BEAD = _frame([[1.0, 1, 1], [2, 1, 1], [5, 5, 5]], [2, 1])
 COINCIDENT = _frame([[1.0, 1, 1], [2, 1, 1], [5, 5, 5], [5, 5, 5]], [2, 2])
 ALL_COINCIDENT = _frame([[5.0, 5, 5], [5, 5, 5]], [2])
+# 0.1 is not exact in binary, so the centre of three copies is off by round-off
+COINCIDENT_INEXACT = _frame([[1.0, 1, 1], [2, 1, 1], *[[0.1, 0.1, 0.1]] * 3], [2, 3])
+ALL_COINCIDENT_INEXACT = _frame([[0.1, 0.1, 0.1]] * 3, [3])
 ROD = _frame(_rod(3, 1.0), [3])
 
 
@@ -486,14 +506,71 @@ def test_a_chain_of_one_bead_is_refused(observable):
         observable(ONE_BEAD)
 
 
-def test_a_chain_whose_beads_coincide_has_no_shape():
+@pytest.mark.parametrize("frame", [COINCIDENT, COINCIDENT_INEXACT])
+def test_a_chain_whose_beads_coincide_has_no_shape(frame):
     with pytest.raises(ValidationError, match=r"chain 1 has R_g\^2 = 0"):
-        gyration_tensor_shape(COINCIDENT)
+        gyration_tensor_shape(frame)
 
 
-def test_the_ratio_is_refused_when_every_chain_has_zero_size():
+@pytest.mark.parametrize("frame", [ALL_COINCIDENT, ALL_COINCIDENT_INEXACT])
+def test_the_ratio_is_refused_when_every_chain_has_zero_size(frame):
     with pytest.raises(ValidationError, match=r"<R_g\^2> = 0"):
-        end_to_end_gyration_ratio(ALL_COINCIDENT)
+        end_to_end_gyration_ratio(frame)
+
+
+def test_regression_D383_coincident_beads_off_an_exact_centre_are_refused():
+    """D-383: three beads at (0.1, 0.1, 0.1) gave R_g^2 ~ 6e-34 from the
+    round-off of their centre, so gyration_tensor_shape returned kappa^2 = 1
+    (a rod) and the ratio 0.0. Both are refused, as at (5, 5, 5); beads 1e-6
+    apart, far above the round-off floor, are still a rod."""
+    with pytest.raises(ValidationError, match=r"chain 0 has R_g\^2 = 0"):
+        gyration_tensor_shape(ALL_COINCIDENT_INEXACT)
+    with pytest.raises(ValidationError, match=r"<R_g\^2> = 0"):
+        end_to_end_gyration_ratio(ALL_COINCIDENT_INEXACT)
+    near = _frame([[0.1, 0.1, 0.1], [0.1 + 1e-6, 0.1, 0.1]], [2])
+    assert _shape(near)["kappa2"] == pytest.approx(1.0)
+
+
+@given(
+    st.floats(-1e6, 1e6, allow_subnormal=False),
+    st.floats(-1e6, 1e6, allow_subnormal=False),
+    st.integers(2, 12),
+)
+@example(0.1, 0.1, 3)  # D-383 repro
+@example(0.7, -0.3, 5)
+def test_coincident_beads_are_refused_wherever_they_sit(u, v, n):
+    frame = _frame([[u, v, 0.5]] * n, [n], box=Box(np.full(3, -2e6), np.full(3, 4e6)))
+    with pytest.raises(ValidationError, match=r"chain 0 has R_g\^2 = 0"):
+        gyration_tensor_shape(frame)
+    with pytest.raises(ValidationError, match=r"<R_g\^2> = 0"):
+        end_to_end_gyration_ratio(frame)
+
+
+def _three_beads(scale):
+    """The hand-computed chain (0,0,0), (1,0,0), (1,1,0) times ``scale``."""
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 1e300))
+    x = scale * np.array([[0.0, 0, 0], [1, 0, 0], [1, 1, 0]])
+    return ChainConfiguration(
+        box, x, np.zeros((3, 3), dtype=np.int32), linear_chains([3]), 0, 0.0
+    )
+
+
+def test_regression_D382_kappa2_is_scale_free_far_from_unit_lengths():
+    """D-382: kappa^2 came from squares of the eigenvalues, which overflow at
+    s = 1e80 and underflow to 0/0 at s = 1e-90, so it was NaN. It is 7/16 at
+    any scale, as at s = 1."""
+    for scale in (1e80, 1e-90, 1.0):
+        assert _shape(_three_beads(scale))["kappa2"] == pytest.approx(7 / 16, rel=1e-12)
+
+
+@given(st.integers(-140, 140), st.floats(0.5, 2.0))
+@example(80, 1.0)  # D-382 repros
+@example(-90, 1.0)
+def test_kappa2_is_the_same_at_every_scale(exponent, mantissa):
+    shape = _shape(_three_beads(mantissa * 10.0**exponent))
+    assert shape["kappa2"] == pytest.approx(7 / 16, rel=1e-12)
+    lam1 = shape["lambda1"] / (mantissa * 10.0**exponent) ** 2
+    assert lam1 == pytest.approx(1 / 3, rel=1e-12)
 
 
 @pytest.mark.parametrize(

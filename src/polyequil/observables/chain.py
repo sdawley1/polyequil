@@ -39,6 +39,7 @@ from polyequil.conventions import (
     FORM_FACTOR_NORMALIZATION,
     GAUSSIAN_END_TO_END,
     GYRATION_SHAPE,
+    GYRATION_SHAPE_MEASURES,
     GYRATION_TENSOR,
     MSID_AVERAGE,
     UNIT_SYSTEMS,
@@ -56,16 +57,6 @@ RADIUS_OF_GYRATION_QUANTITY: str = "mean squared radius of gyration"
 # Bead pairs chain_form_factor takes at once: about 85 bytes of temporaries
 # each, so a peak of about 21 MB (measured) while a chain has at most 707 beads.
 _PAIRS_PER_BLOCK: int = 250_000
-# The order of the values of gyration_tensor_shape, on its axis "measure":
-# the sorted eigenvalues, asphericity b, acylindricity c and kappa^2.
-GYRATION_SHAPE_MEASURES: tuple[str, ...] = (
-    "lambda1",
-    "lambda2",
-    "lambda3",
-    "b",
-    "c",
-    "kappa2",
-)
 
 # ============================================================
 # PUBLIC API
@@ -416,7 +407,7 @@ def gyration_tensor_shape(
     -------
     ObservableResult
         Values (6,) on axis ``measure``, named in order by
-        ``convention["measures"]`` (:data:`GYRATION_SHAPE_MEASURES`): the
+        ``convention["measures"]`` (``conventions.GYRATION_SHAPE_MEASURES``): the
         eigenvalues lambda1 >= lambda2 >= lambda3 of each chain's gyration
         tensor (``conventions.GYRATION_TENSOR``), the asphericity b and the
         acylindricity c, in the frame's length unit squared, and the
@@ -429,7 +420,8 @@ def gyration_tensor_shape(
     ------
     ValidationError
         If ``threads`` is not a positive int, a chain has one bead, a
-        chain's beads all coincide (R_g^2 = 0, kappa^2 undefined), or a
+        chain's beads all coincide (R_g^2 at or below the round-off floor
+        3 ((N + 1) eps max|x|)^2, kappa^2 undefined), or a
         tensor overflows; each message names the chain.
 
     Examples
@@ -455,27 +447,31 @@ def gyration_tensor_shape(
     check_threads(threads)
     topology = configuration.topology
     _check_two_beads(topology)
-    tensors = per_chain_gyration_tensor(configuration.unwrapped(), topology.chain_id)
+    x = configuration.unwrapped()
+    tensors = per_chain_gyration_tensor(x, topology.chain_id)
     # eigvalsh is ascending; round-off can put a zero eigenvalue just below 0
     lam = np.clip(np.linalg.eigvalsh(tensors)[:, ::-1], 0.0, None)
     total = lam.sum(axis=1)
-    if np.any(total == 0.0):
+    degenerate = total <= _rg2_floor(x, topology)  # D-383
+    if np.any(degenerate):
         raise ValidationError(
-            f"chain {int(np.argmax(total == 0.0))} has R_g^2 = 0 (its beads "
-            "coincide): its kappa^2 is undefined"
+            f"chain {int(np.argmax(degenerate))} has R_g^2 = 0 to round-off (its "
+            "beads coincide): its kappa^2 is undefined"
         )
+    # 1 - 3 I2 / I1^2 as a sum of squares of the scale-free eigenvalues, so it
+    # stays >= 0 and cannot overflow or underflow (D-382)
+    frac = lam / total[:, None]
     spread = (
-        (lam[:, 0] - lam[:, 1]) ** 2
-        + (lam[:, 1] - lam[:, 2]) ** 2
-        + (lam[:, 2] - lam[:, 0]) ** 2
+        (frac[:, 0] - frac[:, 1]) ** 2
+        + (frac[:, 1] - frac[:, 2]) ** 2
+        + (frac[:, 2] - frac[:, 0]) ** 2
     )
-    # 1 - 3 I2 / I1^2 written as a sum of squares, so round-off keeps it >= 0
     measures = np.column_stack(
         [
             lam,
             lam[:, 0] - 0.5 * (lam[:, 1] + lam[:, 2]),
             lam[:, 1] - lam[:, 2],
-            np.minimum(0.5 * spread / total**2, 1.0),
+            np.minimum(0.5 * spread, 1.0),
         ]
     )
     assert measures.shape == (topology.n_chains, len(GYRATION_SHAPE_MEASURES))
@@ -538,7 +534,7 @@ def end_to_end_squared(
     4.0
     """
     check_threads(threads)
-    ree2 = _end_to_end_squared(configuration)
+    ree2 = _end_to_end_squared(configuration.unwrapped(), configuration.topology)
     return ObservableResult(
         values=np.asarray(ree2.mean()),
         convention={
@@ -618,7 +614,7 @@ def end_to_end_distribution(
         raise ValidationError(
             f"r_max {r_max!r} is too small for {n_bins} bins: a bin width is zero"
         )
-    r = np.sqrt(_end_to_end_squared(configuration))
+    r = np.sqrt(_end_to_end_squared(configuration.unwrapped(), configuration.topology))
     inside = r < top
     counts, _ = np.histogram(r[inside], bins=edges)
     n_chains = r.size
@@ -663,13 +659,18 @@ def end_to_end_gyration_ratio(
         Dimensionless scalar (``conventions.END_TO_END_GYRATION_RATIO``):
         6 N / (N + 1) for ideal Gaussian chains of N beads, tending to 6.
         Nothing is aggregated here: the error bar across replicas comes
-        from :class:`~polyequil.ensemble.TrajectoryEnsemble`.
+        from :class:`~polyequil.ensemble.TrajectoryEnsemble`. A ratio of
+        the averages of one frame is biased by O(1/n_chains): about -0.75 %
+        at 10 Gaussian chains of N = 16 per frame, negligible at hundreds.
+        With few chains per frame, evaluate :func:`end_to_end_squared` and
+        :func:`radius_of_gyration` over the ensemble and divide the means.
 
     Raises
     ------
     ValidationError
         If ``threads`` is not a positive int, a chain has one bead, every
-        chain has R_g^2 = 0, or an R_ee^2 or R_g^2 overflows.
+        chain has R_g^2 at the round-off floor (its beads coincide), or an
+        R_ee^2 or R_g^2 overflows.
 
     Examples
     --------
@@ -688,13 +689,15 @@ def end_to_end_gyration_ratio(
     6.0
     """
     check_threads(threads)
-    ree2 = _end_to_end_squared(configuration)
-    rg2 = per_chain_rg2(configuration.unwrapped(), configuration.topology.chain_id)
-    mean_rg2 = float(rg2.mean())
-    if mean_rg2 == 0.0:
+    x, topology = configuration.unwrapped(), configuration.topology
+    ree2 = _end_to_end_squared(x, topology)
+    rg2 = per_chain_rg2(x, topology.chain_id)
+    if np.all(rg2 <= _rg2_floor(x, topology)):  # D-383
         raise ValidationError(
-            "<R_g^2> = 0 (every chain's beads coincide): the ratio is undefined"
+            "<R_g^2> = 0 to round-off (every chain's beads coincide): the ratio "
+            "is undefined"
         )
+    mean_rg2 = float(rg2.mean())
     return ObservableResult(
         values=np.asarray(float(ree2.mean()) / mean_rg2),
         convention={
@@ -873,13 +876,32 @@ def _offsets_from_centres(
     return offsets
 
 
-def _end_to_end_squared(configuration: ChainConfiguration) -> NDArray[np.float64]:
-    """Return |R_ee|^2 of each chain of one frame, unwrapped."""
-    ends = per_chain_end_to_end(configuration.unwrapped(), configuration.topology)
+def _end_to_end_squared(
+    x: NDArray[np.float64], topology: ChainTopology
+) -> NDArray[np.float64]:
+    """Return |R_ee|^2 of each chain from unwrapped positions ``x`` of one frame."""
+    ends = per_chain_end_to_end(x, topology)
     with np.errstate(over="ignore"):  # raised below instead
         squared: NDArray[np.float64] = np.einsum("ij,ij->i", ends, ends)
     _check_finite(squared, "R_ee^2")
     return squared
+
+
+def _rg2_floor(x: NDArray[np.float64], topology: ChainTopology) -> NDArray[np.float64]:
+    """Return, per chain, the largest R_g^2 that round-off alone can produce.
+
+    The centre is a sum of N coordinates divided by N, so its error is at
+    most about (N + 1) eps max|x| per axis (the bound for recursive
+    summation); beads that coincide therefore get an R_g^2 of at most
+    3 ((N + 1) eps max|x|)^2, which is zero only when the centre is exact
+    (D-383).
+    """
+    largest = np.maximum.reduceat(np.max(np.abs(x), axis=1), topology.chain_starts)
+    eps = float(np.finfo(np.float64).eps)
+    floor: NDArray[np.float64] = (
+        3.0 * ((topology.chain_lengths + 1) * eps * largest) ** 2
+    )
+    return floor
 
 
 def _check_two_beads(topology: ChainTopology) -> None:

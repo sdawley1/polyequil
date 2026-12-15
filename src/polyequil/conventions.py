@@ -142,9 +142,10 @@ GYRATION_TENSOR: str = (
 )
 # Theodorou and Suter, Macromolecules 1985, 18, 1206 (b and c); kappa^2 is the
 # standard relative shape anisotropy (e.g. Arkin and Janke, J. Chem. Phys.
-# 2013, 138, 054904). For long random walks <kappa^2> per chain is about 0.39
-# (by simulation), while 1 - 3 <I2> / <I1^2>, a ratio of chain averages, is
-# 10/19 (Aronovitz and Nelson 1986): the two are not interchangeable.
+# 2013, 138, 054904). <kappa^2> per chain is about 0.39 for long ideal chains
+# (Cannon, Aronovitz and Goldbart, J. Phys. I 1991, 1, 629), while
+# 1 - 3 <I2> / <I1^2>, a ratio of chain averages, is 10/19 (Aronovitz and
+# Nelson, J. Phys. (Paris) 1986, 47, 1445): the two are not interchangeable.
 GYRATION_SHAPE: str = (
     "per chain from the eigenvalues of GYRATION_TENSOR: asphericity b = "
     "lambda1 - (lambda2 + lambda3) / 2, acylindricity c = lambda2 - lambda3, "
@@ -154,6 +155,16 @@ GYRATION_SHAPE: str = (
     "measure is computed per chain, then averaged over the chains of the frame "
     "with equal weight, so <kappa^2> differs from kappa^2 of the averaged "
     "tensor <S> and from the ratio of averages 1 - 3 <I2> / <I1^2>"
+)
+# The order of the values of gyration_tensor_shape, on its axis "measure":
+# the sorted eigenvalues, asphericity b, acylindricity c and kappa^2.
+GYRATION_SHAPE_MEASURES: tuple[str, ...] = (
+    "lambda1",
+    "lambda2",
+    "lambda3",
+    "b",
+    "c",
+    "kappa2",
 )
 END_TO_END_VECTOR: str = (
     "R_ee = r_last - r_first of each chain, from unwrapped positions; chains "
@@ -175,7 +186,10 @@ END_TO_END_GYRATION_RATIO: str = (
     "<R_ee^2> / <R_g^2>, each averaged over the chains of one frame with equal "
     "weight (a ratio of averages, not the mean of per-chain ratios); "
     "6 N / (N + 1) for ideal Gaussian chains of N beads, tending to 6, and "
-    "12 (N - 1) / (N + 1) for straight rods"
+    "12 (N - 1) / (N + 1) for straight rods; the ratio of one frame's averages "
+    "is biased by O(1/n_chains) (-0.75 % at 10 Gaussian chains of N = 16), so "
+    "with few chains per frame divide the ensemble means of <R_ee^2> and "
+    "<R_g^2> instead"
 )
 
 # ----- dynamics: mean-squared displacement and end-to-end autocorrelation -----
