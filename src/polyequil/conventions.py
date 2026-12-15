@@ -134,6 +134,50 @@ FORM_FACTOR_NORMALIZATION: str = (
     "not the order tensor q"
 )
 
+# ----- chain shape and static end-to-end distance -----
+GYRATION_TENSOR: str = (
+    "S = (1/N) sum_i (r_i - r_cm)(r_i - r_cm)^T over the N beads of one chain, "
+    "unwrapped, equal bead masses; eigenvalues lambda1 >= lambda2 >= lambda3 "
+    ">= 0 (round-off below 0 clipped to 0), lambda1 + lambda2 + lambda3 = R_g^2"
+)
+# Theodorou and Suter, Macromolecules 1985, 18, 1206 (b and c); kappa^2 is the
+# standard relative shape anisotropy (e.g. Arkin and Janke, J. Chem. Phys.
+# 2013, 138, 054904). For long random walks <kappa^2> per chain is about 0.39
+# (by simulation), while 1 - 3 <I2> / <I1^2>, a ratio of chain averages, is
+# 10/19 (Aronovitz and Nelson 1986): the two are not interchangeable.
+GYRATION_SHAPE: str = (
+    "per chain from the eigenvalues of GYRATION_TENSOR: asphericity b = "
+    "lambda1 - (lambda2 + lambda3) / 2, acylindricity c = lambda2 - lambda3, "
+    "relative shape anisotropy kappa^2 = 1 - 3 (lambda1 lambda2 + lambda2 "
+    "lambda3 + lambda3 lambda1) / (lambda1 + lambda2 + lambda3)^2 in [0, 1] "
+    "(0 isotropic, 1/4 a regular planar ring, 1 a rod); each eigenvalue and "
+    "measure is computed per chain, then averaged over the chains of the frame "
+    "with equal weight, so <kappa^2> differs from kappa^2 of the averaged "
+    "tensor <S> and from the ratio of averages 1 - 3 <I2> / <I1^2>"
+)
+END_TO_END_VECTOR: str = (
+    "R_ee = r_last - r_first of each chain, from unwrapped positions; chains "
+    "need at least two beads"
+)
+END_TO_END_SQUARED: str = "|R_ee|^2 averaged over the chains of the frame, equal weight"
+END_TO_END_DISTRIBUTION: str = (
+    "probability density counts / (n_chains * bin width) of |R_ee| over equal "
+    "bins [r_lo, r_hi) of [0, r_max); n_chains counts every chain of the frame, "
+    "and chains with |R_ee| >= r_max are reported in n_outside, not dropped, so "
+    "the density integrates to 1 - n_outside / n_chains over [0, r_max) and "
+    "compares bin by bin with GAUSSIAN_END_TO_END"
+)
+GAUSSIAN_END_TO_END: str = (
+    "P(R) = 4 pi R^2 (3 / (2 pi <R^2>))^(3/2) exp(-3 R^2 / (2 <R^2>)), the "
+    "ideal (Gaussian) chain, a density in R normalized over [0, inf)"
+)
+END_TO_END_GYRATION_RATIO: str = (
+    "<R_ee^2> / <R_g^2>, each averaged over the chains of one frame with equal "
+    "weight (a ratio of averages, not the mean of per-chain ratios); "
+    "6 N / (N + 1) for ideal Gaussian chains of N beads, tending to 6, and "
+    "12 (N - 1) / (N + 1) for straight rods"
+)
+
 # ----- dynamics: mean-squared displacement and end-to-end autocorrelation -----
 # A lag matches a pair of frames when their time difference is within this
 # fraction of the window's largest |t| (times are step * dt in floating point).

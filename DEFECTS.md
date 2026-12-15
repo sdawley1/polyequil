@@ -44,6 +44,8 @@ D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark tabl
 
 D-365–D-369 went to the shared validation helpers (`wp0-validation-helpers`, gap build D12); all five are used. Its review (#76) extended the block to D-370–D-379; used: D-370–D-373, and D-374–D-378 by its follow-up (`wp0-validation-followups`).
 
+D-380–D-389 were reserved for the chain-shape and static end-to-end observables (WP4, `wp4-chain-shape`); used: D-380 and D-381.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -2674,5 +2676,25 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Symptom:** `np.timedelta64` subclasses `np.signedinteger`, which NumPy registers as `numbers.Integral`, so both checks take a duration as a number. D-371's fix is in `_validation`, which neither module uses: field.py keeps NumPy-only checks for the embedded LAMMPS interpreter, and native.py tests `numbers.Real`.
 - **Repro:** `chain_segments([1, 1, 1, 2, 2], np.timedelta64(1))` returns `([0, 1, 3], [1, 2, 4])`. Expected: ValueError "segment_bonds must be an integer".
 - **Impact:** inputs only; no caller passes a timedelta.
+- **Regression test:** none yet
+- **Fix:** none yet
+
+## D-380 — radius_of_gyration returns inf when R_g^2 leaves the float range
+- **Found:** 2026-12-15, while working on the chain-shape observables (WP4, `wp4-chain-shape`)
+- **Status:** fixed
+- **Where:** src/polyequil/observables/chain.py (`per_chain_rg2`, and so `radius_of_gyration`)
+- **Symptom:** a chain whose squared distances from its centre overflow gets R_g^2 = inf, with only a NumPy RuntimeWarning; hard rule 5 asks for an error naming the value.
+- **Repro:** a dimer with beads 9e299 apart in a box of side 1e300: `radius_of_gyration(frame).values` is `inf` (expected: ValidationError). 1e154 apart still fits (2.5e307).
+- **Impact:** inputs far beyond any physical frame only; no result on real data changes. `end_to_end_gyration_ratio` uses the same helper.
+- **Regression test:** tests/test_chain_observables.py::test_regression_D380_rg2_overflow_raises, with the property `test_rg2_is_finite_or_refused` (repro pinned by `@example`)
+- **Fix:** `per_chain_rg2` raises ValidationError naming the first chain whose R_g^2 is not finite, under `np.errstate(over="ignore")` so the warning does not escape first; the new gyration tensor and end-to-end helpers check the same way.
+
+## D-381 — msid returns inf when a squared internal distance leaves the float range
+- **Found:** 2026-12-15, while working on the chain-shape observables (WP4, `wp4-chain-shape`)
+- **Status:** open
+- **Where:** src/polyequil/observables/chain.py (`msid`)
+- **Symptom:** as D-380: `|x[i+n] - x[i]|^2` overflows to inf, with a RuntimeWarning, and the mean is returned as inf.
+- **Repro:** the D-380 dimer: `msid(frame, separations=[1]).values` is `[inf]`. Expected: ValidationError naming the separation.
+- **Impact:** inputs far beyond any physical frame only. Left open to keep this change to the new observables and the helper they share.
 - **Regression test:** none yet
 - **Fix:** none yet

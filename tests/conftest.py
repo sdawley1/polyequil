@@ -2030,6 +2030,18 @@ def gaussian_chains(
     return frame_from_unwrapped(unwrapped, linear_chains([n_beads] * n_chains), box)
 
 
+def write_gaussian_trajectory(
+    path: Path, *, n_chains: int, n_beads: int, seed: int, bond: float = 1.0
+) -> Path:
+    """Write one frame of ``gaussian_chains`` as a replica with ``root_seed = seed``."""
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
+    frame = gaussian_chains(np.random.default_rng(seed), n_chains, n_beads, bond, box)
+    attrs = {"dt": 0.01, "root_seed": seed}
+    with TrajectoryWriter(path, frame.topology, attrs) as writer:
+        writer.append(frame)
+    return path
+
+
 def debye_structure_factor(k: Any, n_beads: int, bond: float) -> np.ndarray:
     """Exact monomer S(k) of non-interacting Gaussian chains: the discrete Debye sum.
 
