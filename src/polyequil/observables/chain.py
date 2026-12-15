@@ -898,9 +898,8 @@ def _rg2_floor(x: NDArray[np.float64], topology: ChainTopology) -> NDArray[np.fl
     """
     largest = np.maximum.reduceat(np.max(np.abs(x), axis=1), topology.chain_starts)
     eps = float(np.finfo(np.float64).eps)
-    floor: NDArray[np.float64] = (
-        3.0 * ((topology.chain_lengths + 1) * eps * largest) ** 2
-    )
+    scale = (topology.chain_lengths + 1).astype(np.float64) * eps
+    floor: NDArray[np.float64] = 3.0 * np.square(scale * largest, dtype=np.float64)
     return floor
 
 
