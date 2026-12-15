@@ -364,17 +364,8 @@ def chain_form_factor(
     """
     check_threads(threads)
     qs = _checked_wavenumbers(q)
-    topology = configuration.topology
-    lengths = topology.chain_lengths
-    if np.any(lengths != lengths[0]):
-        raise ValidationError(
-            "chain_form_factor needs chains of equal length, got lengths "
-            f"{sorted(set(lengths.tolist()))}"
-        )
-    n, n_chains = int(lengths[0]), topology.n_chains
-    x = configuration.unwrapped().reshape(n_chains, n, 3)
-    # Chains are contiguous, so equal lengths make the reshape exact.
-    assert np.array_equal(topology.chain_starts, n * np.arange(n_chains))
+    x = unwrapped_chains(configuration, "chain_form_factor")
+    n_chains, n = x.shape[0], x.shape[1]
     pair_sums = _pair_sinc_sums(x, qs)
     values = (n * n_chains + 2.0 * pair_sums) / (n**2 * n_chains)
     assert values.shape == qs.shape, "one value per wavenumber"
@@ -851,6 +842,23 @@ def per_chain_end_to_end(
     last = first + topology.chain_lengths - 1
     ends: NDArray[np.float64] = positions[..., last, :] - positions[..., first, :]
     return ends
+
+
+def unwrapped_chains(
+    configuration: ChainConfiguration, observable: str
+) -> NDArray[np.float64]:
+    """Return unwrapped chains of one length, (n_chains, N, 3); refuse unequal ones."""
+    topology = configuration.topology
+    lengths = topology.chain_lengths
+    if np.any(lengths != lengths[0]):
+        raise ValidationError(
+            f"{observable} needs chains of equal length, got lengths "
+            f"{sorted(set(lengths.tolist()))}"
+        )
+    n, n_chains = int(lengths[0]), topology.n_chains
+    # Chains are contiguous, so equal lengths make the reshape exact.
+    assert np.array_equal(topology.chain_starts, n * np.arange(n_chains))
+    return configuration.unwrapped().reshape(n_chains, n, 3)
 
 
 # ============================================================
