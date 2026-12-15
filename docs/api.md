@@ -54,6 +54,8 @@ package are documented in the module that defines them.
 
 .. automodule:: polyequil.observables.chain
 
+.. automodule:: polyequil.observables.form_factor
+
 .. automodule:: polyequil.observables.number_density
 
 .. automodule:: polyequil.observables.pair
