@@ -21,6 +21,7 @@ from polyequil.observables import (
     chain_form_factor,
     chain_form_factor_vector,
     debye_function,
+    form_factor,
     gaussian_chain_form_factor,
     guinier_fit,
     radius_of_gyration,
@@ -269,6 +270,17 @@ def test_vector_form_factor_result_layout():
     assert result.convention["q_units"] == "sigma^-1"
 
 
+@pytest.mark.parametrize("block", [1, 5, 13])
+def test_vector_form_factor_is_the_same_in_blocks(monkeypatch, block):
+    """Blocks of wavevectors and chains smaller than one chain's phases."""
+    frame = random_walk_frame(linear_chains([4] * 5), BIG_BOX, np.random.default_rng(7))
+    q_vectors = np.random.default_rng(8).normal(size=(6, 3))
+    expected = chain_form_factor_vector(frame, q_vectors=q_vectors).values
+    monkeypatch.setattr(form_factor, "_PHASES_PER_BLOCK", block)
+    got = chain_form_factor_vector(frame, q_vectors=q_vectors).values
+    np.testing.assert_allclose(got, expected, rtol=1e-13, atol=1e-15)
+
+
 def test_vector_form_factor_labels_q_in_the_frame_units():
     top = linear_chains([3, 3])
     frame = random_walk_frame(top, BIG_BOX, np.random.default_rng(2), units="real")
@@ -445,11 +457,16 @@ def test_ensemble_form_factor_of_gaussian_chains_matches_the_discrete_formula(
 
 
 def test_guinier_rg2_of_gaussian_chains_matches_radius_of_gyration(gaussian_ensemble):
-    """Within errors, after the truncation bias the exact discrete curve shows."""
+    """Within errors, after the truncation bias the exact discrete curve shows.
+
+    The two come from the same chains, so the test is paired: each replica's
+    difference, less the bias, has mean zero (the unpaired errors are about
+    15 times larger than the spread of the differences, so would test little).
+    """
     p = gaussian_ensemble.evaluate(
         chain_form_factor, q=GAUSSIAN_Q.tolist(), retain_samples=True
     )
-    rg = gaussian_ensemble.evaluate(radius_of_gyration)
+    rg = gaussian_ensemble.evaluate(radius_of_gyration, retain_samples=True)
     fit = guinier_fit(p)
     truth = GAUSSIAN_BOND**2 * (GAUSSIAN_N**2 - 1) / (6.0 * GAUSSIAN_N)
     exact = np.tile(
@@ -461,9 +478,9 @@ def test_guinier_rg2_of_gaussian_chains_matches_radius_of_gyration(gaussian_ense
     # Gaussian chains: second-order bias -x Var(s) / (6 <s>^2) <= 0 per point
     assert -(reference.q_rg**2) / 6.0 * truth <= bias <= 0.0
     assert fit.n_points >= GUINIER_MIN_POINTS and fit.q_rg <= GUINIER_Q_RG_MAX
-    assert rg.standard_error is not None
-    error = math.hypot(float(fit.rg2.error), float(rg.standard_error[0]))
-    assert abs(float(fit.rg2.value) - bias - float(rg.mean[0])) <= Z * error
+    difference = fit.per_replica - rg.samples[0] - bias
+    error = difference.std(ddof=1) / math.sqrt(GAUSSIAN_REPLICAS)
+    assert abs(difference.mean()) <= Z * error, (difference, bias)
 
 
 def test_direction_average_of_gaussian_chains_equals_chain_form_factor():
@@ -816,3 +833,27 @@ def test_guinier_fit_refuses_samples_that_are_not_finite():
     samples[0, 1, 2] = np.nan
     with pytest.raises(ValidationError, match="must be finite"):
         guinier_fit(_form_factor_result(q, samples))
+
+
+def test_guinier_fit_refuses_when_every_q_is_zero_or_past_a_zero_of_p():
+    zero = _form_factor_result([0.0], np.ones((1, 2, 1)))
+    with pytest.raises(ValidationError, match="only 0 of 0 positive"):
+        guinier_fit(zero)
+    q = np.array([0.0, 5.0, 6.0])
+    past = _form_factor_result(q, np.tile([1.0, 0.0, 0.1], (1, 2, 1)))
+    with pytest.raises(ValidationError, match="only 0 of 2 positive"):
+        guinier_fit(past)
+
+
+def test_guinier_fit_type_is_not_equal_to_other_types():
+    assert guinier_fit(_good_result()) != 1.0
+
+
+def test_vector_form_factor_evaluates_over_an_ensemble(gaussian_ensemble):
+    """Isotropic Gaussian chains: P(q) along any axis is the discrete formula."""
+    q_vectors = np.array([[0.3, 0.0, 0.0], [0.0, 0.3, 0.0], [0.0, 0.0, 0.3]])
+    result = gaussian_ensemble.evaluate(chain_form_factor_vector, q_vectors=q_vectors)
+    assert isinstance(result.coordinates, PointSet)
+    expected = gaussian_chain_form_factor([0.3], n_beads=GAUSSIAN_N, bond=1.0)
+    assert result.standard_error is not None
+    assert np.all(np.abs(result.mean[0] - expected) <= Z * result.standard_error[0])
