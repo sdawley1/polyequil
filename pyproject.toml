@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "polyequil"
-version = "0.1.0"
+version = "0.2.0"
 description = "Equilibration diagnostics for simulated polymer melts"
 readme = "README.md"
 license = "MIT"
