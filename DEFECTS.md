@@ -38,8 +38,6 @@ D-340–D-349 are reserved for fixes the coordinator assigns while PRs are in fi
 
 Of these, D-341–D-344 went to the Stage 2 science tests and fixes (WP15, `wp15-science-tests`).
 
-D-390–D-399 are reserved for the single-chain scattering additions (WP4, `wp4-form-factor`: the Debye references, the vector form factor and the Guinier fit).
-
 D-350–D-359 were reserved for the course map (WP11, `wp11-course-map`, `docs/course.md`); none are used.
 
 D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark table (`wp6-benchmarks`, gap build D7); used: D-360; D-361 went to the hang of the pool tests on macOS CI (#74). D-362–D-369 went to the melt driver's shared stop (WP4, `wp4-melt-driver-stop`, the fixes of D-346 and D-347), which used D-362–D-364; D-365–D-369 then went to the validation helpers (next paragraph).
@@ -47,6 +45,8 @@ D-360–D-369 were reserved for the benchmark harness and the WP6 benchmark tabl
 D-365–D-369 went to the shared validation helpers (`wp0-validation-helpers`, gap build D12); all five are used. Its review (#76) extended the block to D-370–D-379; used: D-370–D-373, and D-374–D-378 by its follow-up (`wp0-validation-followups`).
 
 D-380–D-389 were reserved for the chain-shape and static end-to-end observables (WP4, `wp4-chain-shape`); used: D-380–D-383.
+
+D-390–D-399 are reserved for the single-chain scattering additions (WP4, `wp4-form-factor`: the Debye references, the vector form factor and the Guinier fit).
 
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 

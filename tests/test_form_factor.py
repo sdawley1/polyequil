@@ -16,7 +16,6 @@ from polyequil.conventions import (
 from polyequil.ensemble import TrajectoryEnsemble
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
-from polyequil.io.hdf5 import TrajectoryWriter
 from polyequil.observables import (
     chain_form_factor,
     chain_form_factor_vector,
@@ -36,6 +35,7 @@ from tests.conftest import (
     ideal_chain_form_factor,
     random_walk_frame,
     time_resolved,
+    write_gaussian_trajectory,
 )
 from tests.strategies import equal_chain_frames, wavevectors
 
@@ -424,14 +424,14 @@ Z = 4.0  # normal standard errors: a false failure at a fixed seed is ~6e-5 per 
 
 
 def _write_gaussian_replica(path, seed):
-    """One frame of Gaussian chains as a replica with root_seed = seed."""
-    box = Box(lo=np.zeros(3), lengths=np.full(3, 10.0))
-    frame = gaussian_chains(
-        np.random.default_rng(seed), GAUSSIAN_CHAINS, GAUSSIAN_N, GAUSSIAN_BOND, box
+    """One frame of the module's Gaussian chains as a replica, root_seed = seed."""
+    return write_gaussian_trajectory(
+        path,
+        n_chains=GAUSSIAN_CHAINS,
+        n_beads=GAUSSIAN_N,
+        seed=seed,
+        bond=GAUSSIAN_BOND,
     )
-    with TrajectoryWriter(path, frame.topology, {"dt": 0.01, "root_seed": seed}) as w:
-        w.append(frame)
-    return path
 
 
 @pytest.fixture(scope="module")
