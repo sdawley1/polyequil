@@ -18,12 +18,12 @@ version and date.
   `end_to_end_gyration_ratio` (<R_ee^2> / <R_g^2>, 6N/(N+1) for ideal
   chains) and the reference `gaussian_end_to_end_distribution`, with the
   helpers `per_chain_gyration_tensor` and `per_chain_end_to_end`, which
-  `end_to_end_autocorrelation` now shares (WP4, #PR).
+  `end_to_end_autocorrelation` now shares (WP4, #80).
 
 ### Fixed
 
 - `radius_of_gyration` raises `ValidationError` instead of returning inf
-  when R_g^2 leaves the float range (D-380) (WP4, #PR).
+  when R_g^2 leaves the float range (D-380) (WP4, #80).
 
 ## [0.2.0] - 2026-12-15
 
