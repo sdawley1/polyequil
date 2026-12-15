@@ -304,6 +304,14 @@ def wavenumbers() -> st.SearchStrategy[list[float]]:
     return st.lists(st.floats(0.0, 20.0, allow_subnormal=False), min_size=1, max_size=5)
 
 
+def wavevectors() -> st.SearchStrategy[np.ndarray]:
+    """One to five wavevectors, shape (M, 3), components in [-20, 20], 1/length."""
+    component = st.floats(-20.0, 20.0, allow_subnormal=False)
+    return st.integers(1, 5).flatmap(
+        lambda m: hnp.arrays(np.float64, (m, 3), elements=component)
+    )
+
+
 @st.composite
 def equal_chain_frames(draw: st.DrawFn, min_beads: int = 3) -> ChainConfiguration:
     """Random-walk chains of one length (bond 0.97) in a drawn box, with velocities.
