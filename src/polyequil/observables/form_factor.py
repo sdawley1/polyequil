@@ -47,6 +47,7 @@ from polyequil.configuration import ChainConfiguration
 from polyequil.conventions import (
     FORM_FACTOR_VECTOR,
     GUINIER_FIT,
+    GUINIER_MIN_DROP,
     GUINIER_MIN_POINTS,
     GUINIER_Q_RG_MAX,
     UNIT_SYSTEMS,
@@ -54,7 +55,7 @@ from polyequil.conventions import (
 from polyequil.ensemble import TimeResolvedResult
 from polyequil.errors import ValidationError
 from polyequil.indices import Estimate
-from polyequil.observables.chain import unwrapped_chains
+from polyequil.observables.chain import FORM_FACTOR_QUANTITY, unwrapped_chains
 from polyequil.results import ObservableResult, PointSet, SeparableAxes
 
 # ============================================================
@@ -63,8 +64,6 @@ from polyequil.results import ObservableResult, PointSet, SeparableAxes
 
 FloatArray = NDArray[np.float64]
 
-# The convention "quantity" of chain_form_factor, which guinier_fit checks.
-FORM_FACTOR_QUANTITY: str = "single-chain form factor"
 # The closed form of the Debye function loses about 2 eps / x to
 # cancellation (1e-15 at x = 0.1); below x = 1 its series is used, whose
 # eighteen terms leave a remainder below 2 / 20! < 1e-18.
@@ -77,6 +76,10 @@ _GAUSSIAN_SERIES_BELOW: float = 0.1
 _GAUSSIAN_SERIES_TERMS: int = 12
 # Phases chain_form_factor_vector takes at once: a few arrays of 8 MB.
 _PHASES_PER_BLOCK: int = 1_000_000
+# Every chain has P >= 1 - q^2 R_g^2 / 3 (sin t / t >= 1 - t^2 / 6), so P
+# cannot reach 0 below q R_g = sqrt(3); a q_rg_max at or above it would let
+# the cut at the first P <= 0, not the range rule, end the fit.
+_Q_RG_CEILING: float = math.sqrt(3.0)
 # q_rg may exceed q_rg_max by the rounding of sqrt(q^2 R_g^2).
 _Q_RG_SLACK: float = 1e-12
 
@@ -111,7 +114,7 @@ class GuinierFit:
     ValidationError
         If ``rg2`` is not a 0-d Estimate, ``per_replica`` is not (M,) finite
         floats with M >= 2, ``q`` is not (K,) positive increasing floats with
-        K >= ``GUINIER_MIN_POINTS``, ``q_rg_max`` is not positive and finite,
+        K >= ``GUINIER_MIN_POINTS``, ``q_rg_max`` is not a float in (0, sqrt(3)),
         ``q_rg`` is not finite, negative or above ``q_rg_max``, or
         ``convention`` is empty.
 
@@ -233,7 +236,7 @@ def debye_function(q: ArrayLike, rg2: float) -> FloatArray:
     >>> [round(p, 12) for p in debye_function([0.0, 1.0], 1.0).tolist()]
     [1.0, 0.735758882343]
     """
-    qs = _checked_wavenumbers(q)
+    qs = _checked_wavenumber_array(q)
     r = positive_real(rg2, "rg2")
     with np.errstate(over="ignore"):  # x = inf has the limit P = 0
         x = qs**2 * r
@@ -296,7 +299,7 @@ def gaussian_chain_form_factor(
     >>> [round(v, 12) for v in p.tolist()], round((1 + math.exp(-1 / 6)) / 2, 12)
     ([1.0, 0.923240862445], 0.923240862445)
     """
-    qs = _checked_wavenumbers(q)
+    qs = _checked_wavenumber_array(q)
     n = check_int(n_beads, "n_beads", least=1)
     b = positive_real(bond, "bond")
     with np.errstate(over="ignore"):  # u = inf has the limit P = 1/N
@@ -386,6 +389,9 @@ def chain_form_factor_vector(
     n_chains, n = x.shape[0], x.shape[1]
     centred = x - x.mean(axis=1, keepdims=True)
     totals = _squared_moduli(centred, qv)
+    # A guard only: no input was found where round-off takes the sum past
+    # N^2 (none in 15 000 random draws in the review of #82), so no test
+    # exercises it.
     values = np.clip(totals / (n**2 * n_chains), 0.0, 1.0)
     assert values.shape == (qv.shape[0],), "one value per wavevector"
     return ObservableResult(
@@ -436,7 +442,7 @@ def guinier_fit(
     index : int, optional
         The time slice (frame or window) to fit; default 0.
     q_rg_max : float, optional
-        The Guinier range rule, q R_g <= q_rg_max; default
+        The Guinier range rule, q R_g <= q_rg_max, below sqrt(3); default
         ``conventions.GUINIER_Q_RG_MAX`` (1).
 
     Returns
@@ -451,9 +457,11 @@ def guinier_fit(
         form factor on a single ``q`` axis with retained, finite samples of
         at least two replicas; the q are not distinct; ``index`` is not an
         int (a bool is refused) in [0, T); ``q_rg_max`` is not positive and
-        finite; fewer than ``conventions.GUINIER_MIN_POINTS`` positive q lie
-        in the range (the message gives how many do); or the fitted R_g^2
-        is negative (P above 1 by round-off at every q used).
+        below sqrt(3); a positive q has 1 - P below
+        ``conventions.GUINIER_MIN_DROP`` in some replica, so that P is at
+        round-off of 1 there (the message names q, 1 - P and the replica;
+        D-390); or fewer than ``conventions.GUINIER_MIN_POINTS`` positive q
+        lie in the range (the message gives how many do).
 
     Examples
     --------
@@ -480,15 +488,13 @@ def guinier_fit(
     (1.092, 0.099)
     """
     limit = positive_real(q_rg_max, "q_rg_max")
+    _check_q_rg(0.0, limit)
     q, p, n_positive = _guinier_candidates(form_factor, index)
     count = _guinier_count(q, p, limit, n_positive)
     per_replica = _per_replica_rg2(q[:count], p[:, :count])
     rg2 = float(np.mean(per_replica))
-    if rg2 < 0.0:
-        raise ValidationError(
-            f"the fitted R_g^2 = {rg2!r} is negative: P(q) does not fall below 1 "
-            "at the q used; use larger q"
-        )
+    # every 1 - P >= GUINIER_MIN_DROP > 0, so each point's R_g^2 is positive
+    assert rg2 > 0.0, "R_g^2 of points checked against GUINIER_MIN_DROP"
     error = float(np.std(per_replica, ddof=1)) / math.sqrt(per_replica.size)
     return GuinierFit(
         rg2=Estimate(np.asarray(rg2), np.asarray(error)),
@@ -505,7 +511,7 @@ def guinier_fit(
 # ============================================================
 
 
-def _checked_wavenumbers(q: ArrayLike) -> FloatArray:
+def _checked_wavenumber_array(q: ArrayLike) -> FloatArray:
     """Return ``q`` as floats of any shape after checking each is finite and >= 0."""
     qs = np.array(real_array(q, "q"), dtype=np.float64)
     bad = ~(np.isfinite(qs) & (qs >= 0.0))
@@ -530,7 +536,12 @@ def _checked_wavevectors(q_vectors: ArrayLike) -> FloatArray:
 
 
 def _moment_series(n: int) -> FloatArray:
-    """Return the coefficients (-1)^m mu_m / m! of P in powers of u, N beads."""
+    """Return the coefficients (-1)^m mu_m / m! of P in powers of u, N beads.
+
+    The power sums are taken over an array of the N - 1 separations, so the
+    memory is O(N): 16 N bytes, fine up to N of about 1e8 (closed forms of
+    the power sums exist, but no chain is that long).
+    """
     k = np.arange(1, n, dtype=np.float64)
     weights = n - k
     coefficients = np.empty(_GAUSSIAN_SERIES_TERMS, dtype=np.float64)
@@ -601,9 +612,29 @@ def _guinier_candidates(
     positive = np.flatnonzero(q > 0.0)
     order = positive[np.argsort(q[positive], kind="stable")]
     p = samples[:, order]
+    _check_drop(q[order], p)
     valid = np.all(p > 0.0, axis=0)
     cut = valid.size if np.all(valid) else int(np.argmin(valid))
     return q[order][:cut], p[:, :cut], int(positive.size)
+
+
+def _check_drop(q: FloatArray, p: FloatArray) -> None:
+    """Refuse a q where 1 - P of some replica is below GUINIER_MIN_DROP (D-390).
+
+    Each point enters as -3 ln P / q^2, so there round-off in P, not the
+    chain, would set its R_g^2.
+    """
+    drop = 1.0 - p
+    low = drop < GUINIER_MIN_DROP
+    if np.any(low):
+        column = int(np.argmax(np.any(low, axis=0)))
+        replica = int(np.argmax(low[:, column]))
+        raise ValidationError(
+            f"q = {float(q[column])!r} has 1 - P = {float(drop[replica, column])!r} "
+            f"in replica {replica}, within round-off of P(0) = 1 (below "
+            f"GUINIER_MIN_DROP = {GUINIER_MIN_DROP!r}); remove q below about "
+            "1e-4 / R_g"
+        )
 
 
 def _checked_samples(form_factor: TimeResolvedResult, index: int) -> FloatArray:
@@ -656,11 +687,10 @@ def _per_replica_rg2(q: FloatArray, p: FloatArray) -> FloatArray:
 
 def _check_q_rg(q_rg: object, q_rg_max: object) -> None:
     """Refuse a q_rg_max that is not positive, or a q_rg outside [0, q_rg_max]."""
-    if not isinstance(q_rg_max, float) or not (
-        math.isfinite(q_rg_max) and q_rg_max > 0.0
-    ):
+    if not isinstance(q_rg_max, float) or not (0.0 < q_rg_max < _Q_RG_CEILING):
         raise ValidationError(
-            f"q_rg_max must be a positive finite float, got {q_rg_max!r}"
+            f"q_rg_max must be a float in (0, sqrt(3)), got {q_rg_max!r}: at q R_g "
+            ">= sqrt(3) P can reach 0 and the Guinier form has no meaning"
         )
     if not isinstance(q_rg, float) or not (math.isfinite(q_rg) and q_rg >= 0.0):
         raise ValidationError(f"q_rg must be a finite float >= 0, got {q_rg!r}")

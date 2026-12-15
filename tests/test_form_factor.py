@@ -10,6 +10,7 @@ from polyequil.box import Box
 from polyequil.conventions import (
     FORM_FACTOR_VECTOR,
     GUINIER_FIT,
+    GUINIER_MIN_DROP,
     GUINIER_MIN_POINTS,
     GUINIER_Q_RG_MAX,
 )
@@ -474,6 +475,8 @@ def test_guinier_rg2_of_gaussian_chains_matches_radius_of_gyration(gaussian_ense
         (1, 2, 1),
     )
     reference = guinier_fit(_form_factor_result(GAUSSIAN_Q, exact))
+    # the bias is subtracted point by point, so both fits must use the same q
+    np.testing.assert_array_equal(fit.q, reference.q)
     bias = float(reference.rg2.value) - truth
     # Gaussian chains: second-order bias -x Var(s) / (6 <s>^2) <= 0 per point
     assert -(reference.q_rg**2) / 6.0 * truth <= bias <= 0.0
@@ -547,13 +550,32 @@ def test_guinier_fit_takes_q_in_any_order_and_ignores_q_zero():
 
 
 def test_guinier_fit_stops_below_the_first_q_where_p_is_not_positive():
-    """P <= 0 means q R_g > sqrt(3) in that replica (P >= 1 - q^2 R_g^2 / 3)."""
-    q = np.array([0.1, 0.2, 0.3, 3.0, 4.0])
+    """The fit ends at the first q where a replica has P <= 0, even inside the range.
+
+    A real chain has P > 0 below q R_g = sqrt(3) (P >= 1 - q^2 R_g^2 / 3), so
+    a P of 0 at q = 0.3 is put in by hand: the q beyond it (0.35, 0.4) are
+    inside q R_g <= 1 and would be fitted if only the bad column were dropped.
+    """
+    q = np.array([0.1, 0.15, 0.2, 0.3, 0.35, 0.4])
     good = debye_function(q, 1.0)
     bad = good.copy()
     bad[3] = 0.0
     fit = guinier_fit(_form_factor_result(q, np.stack([good, bad])[None]))
-    assert fit.q.tolist() == [0.1, 0.2, 0.3]
+    assert fit.q.tolist() == [0.1, 0.15, 0.2]
+
+
+@pytest.mark.parametrize("q_rg_max", [0.5, 1.0, 1.5])
+def test_guinier_fit_range_boundary_is_q_rg_max(q_rg_max):
+    """Exact Guinier curves P = exp(-q^2 R_g^2 / 3) give R_g^2 to round-off, so a
+    q at 0.999 q_rg_max / R_g is used and one at 1.001 q_rg_max / R_g is not."""
+    rg2 = 4.0
+    edge = q_rg_max / math.sqrt(rg2)
+    q = np.array([0.1, 0.2, 0.3, 0.999, 1.001]) * edge
+    samples = np.exp(-np.outer([rg2, rg2], q**2) / 3.0)[None]
+    fit = guinier_fit(_form_factor_result(q, samples), q_rg_max=q_rg_max)
+    np.testing.assert_array_equal(fit.q, q[:4])
+    assert float(fit.rg2.value) == pytest.approx(rg2, rel=1e-12)
+    assert fit.q_rg == pytest.approx(0.999 * q_rg_max, rel=1e-12)
 
 
 def test_guinier_fit_reads_the_requested_slice_of_a_window_result():
@@ -759,7 +781,9 @@ def test_guinier_fit_rejects_a_bad_index(index, match):
         guinier_fit(_good_result(), index=index)
 
 
-@pytest.mark.parametrize("q_rg_max", [0.0, -1.0, float("nan"), float("inf"), True, "1"])
+@pytest.mark.parametrize(
+    "q_rg_max", [0.0, -1.0, float("nan"), float("inf"), True, "1", math.sqrt(3), 2.0]
+)
 def test_guinier_fit_rejects_a_bad_q_rg_max(q_rg_max):
     with pytest.raises(ValidationError, match=rf"q_rg_max .*{q_rg_max!r}"):
         guinier_fit(_good_result(), q_rg_max=q_rg_max)
@@ -776,8 +800,8 @@ def test_guinier_fit_refuses_too_few_points_in_range():
 
 
 def test_guinier_fit_refuses_when_no_q_is_positive():
-    q = np.array([0.0, 0.0001])
-    samples = np.ones((1, 2, 2))
+    q = np.array([0.0, 0.01])
+    samples = np.stack([debye_function(q, 1.0), debye_function(q, 1.1)])[None]
     with pytest.raises(ValidationError, match=r"only 1 of 1 positive"):
         guinier_fit(_form_factor_result(q, samples))
 
@@ -793,6 +817,7 @@ def test_guinier_fit_refuses_when_no_q_is_positive():
         ({"q_rg": float("nan")}, "q_rg"),
         ({"q_rg": 2.0}, "exceeds q_rg_max"),
         ({"q_rg_max": -1.0}, "q_rg_max"),
+        ({"q_rg_max": 1.8}, r"\(0, sqrt\(3\)\)"),
         ({"convention": ""}, "convention"),
     ],
 )
@@ -820,10 +845,10 @@ def test_guinier_fit_type_equality_and_pickle():
 
 
 def test_guinier_fit_refuses_a_negative_rg2():
-    """P above 1 by round-off at every q gives ln P > 0: refused, not reported."""
+    """P above 1 by round-off at every q (ln P > 0) is refused by the D-390 floor."""
     q = np.array([1e-3, 2e-3, 3e-3])
     samples = np.full((1, 2, 3), 1.0 + 4e-16)
-    with pytest.raises(ValidationError, match=r"R_g\^2 = -.* is negative"):
+    with pytest.raises(ValidationError, match=r"q = 0\.001 has 1 - P = -4.*round-off"):
         guinier_fit(_form_factor_result(q, samples))
 
 
@@ -857,3 +882,69 @@ def test_vector_form_factor_evaluates_over_an_ensemble(gaussian_ensemble):
     expected = gaussian_chain_form_factor([0.3], n_beads=GAUSSIAN_N, bond=1.0)
     assert result.standard_error is not None
     assert np.all(np.abs(result.mean[0] - expected) <= Z * result.standard_error[0])
+
+
+# ----- D-390: q so small that 1 - P is at round-off -----
+
+
+def _gaussian_replica_samples(q):
+    """chain_form_factor of 4 replicas of 100 Gaussian chains (N = 20), (1, 4, Q)."""
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 200.0))
+    frames = [
+        gaussian_chains(np.random.default_rng(s), 100, 20, 1.0, box) for s in range(4)
+    ]
+    return np.stack([chain_form_factor(f, q=q).values for f in frames])[None]
+
+
+def test_regression_D390_q_at_round_off_is_refused():
+    """D-390: q = 1e-8 gave R_g^2 25 % low, and q ~ 1e-9 gave 0 +- 0, silently."""
+    for q in ([1e-8, 0.1, 0.2, 0.3], [1e-9, 2e-9, 3e-9]):
+        result = _form_factor_result(q, _gaussian_replica_samples(q))
+        with pytest.raises(
+            ValidationError, match=r"q = 1e-0[89] has 1 - P = .* round-off"
+        ):
+            guinier_fit(result)
+    # the edge: q = 1e-3 has 1 - P ~ 1e-6, well above the floor, and is fitted
+    q = [1e-3, 0.1, 0.2, 0.3]
+    fit = guinier_fit(_form_factor_result(q, _gaussian_replica_samples(q)))
+    assert fit.n_points == 4 and 3.0 < float(fit.rg2.value) < 3.6
+
+
+@given(st.floats(1e-12, 0.25), st.floats(0.5, 20.0))
+@example(1e-8, 3.3)
+def test_guinier_fit_refuses_every_q_whose_drop_is_below_the_floor(small, rg2):
+    """A q with 1 - P below GUINIER_MIN_DROP in any replica is refused, not fitted."""
+    q = np.array([small, 0.3, 0.5, 0.7, 0.9]) / math.sqrt(rg2)
+    samples = np.stack([debye_function(q, rg2), debye_function(q, 1.1 * rg2)])[None]
+    drop = 1.0 - samples[0, :, 0]
+    result = _form_factor_result(q, samples)
+    if np.min(drop) < GUINIER_MIN_DROP:
+        with pytest.raises(ValidationError, match="round-off"):
+            guinier_fit(result)
+    else:
+        fit = guinier_fit(result)
+        assert fit.q[0] == q[0]
+
+
+@pytest.mark.parametrize("offset", [2.0**20, 2.0**26])
+def test_vector_form_factor_is_exact_far_from_the_origin(offset):
+    """Each chain is centred before its phases are taken.
+
+    Coordinates on a grid of 1/1024 and a box of side 16 make the offset,
+    the wrapping and the centres exact, so the centred chains are bit for
+    bit those at the origin; phases taken from the raw coordinates instead
+    lose about q offset eps (8e-10 relative at 1e6).
+    """
+    box = Box(lo=np.zeros(3), lengths=np.full(3, 16.0))
+    steps = np.round(np.random.default_rng(9).normal(size=(3, 8, 3)) * 1024) / 1024
+    x = np.cumsum(steps, axis=1).reshape(-1, 3) + 4.0
+    top = linear_chains([8] * 3)
+    q_vectors = np.array([[1.0, 2.0, 3.0], [0.3, -0.7, 0.2]])
+    near = frame_from_unwrapped(x, top, box)
+    far = frame_from_unwrapped(x + offset, top, box)
+    np.testing.assert_allclose(
+        chain_form_factor_vector(far, q_vectors=q_vectors).values,
+        chain_form_factor_vector(near, q_vectors=q_vectors).values,
+        rtol=1e-12,
+        atol=0.0,
+    )

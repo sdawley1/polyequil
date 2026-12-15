@@ -38,6 +38,10 @@ version and date.
   so it is no longer NaN far from unit lengths (D-382), and it and
   `end_to_end_gyration_ratio` refuse chains whose beads coincide also when
   round-off leaves their centre inexact (D-383) (WP4, #80).
+- `guinier_fit` refuses a q where 1 - P is below `GUINIER_MIN_DROP`
+  (1e-8) in any replica, instead of returning an R_g^2 set by round-off
+  (25 % low at q = 1e-8, and 0 +- 0 at q = 1e-9) (D-390), and refuses
+  `q_rg_max` at or above sqrt(3) (WP4, #82).
 
 ## [0.2.0] - 2026-12-15
 

@@ -54,6 +54,8 @@ from polyequil.topology import ChainTopology
 
 # The convention "quantity" of radius_of_gyration, which readers check.
 RADIUS_OF_GYRATION_QUANTITY: str = "mean squared radius of gyration"
+# The convention "quantity" of chain_form_factor, which guinier_fit checks.
+FORM_FACTOR_QUANTITY: str = "single-chain form factor"
 # Bead pairs chain_form_factor takes at once: about 85 bytes of temporaries
 # each, so a peak of about 21 MB (measured) while a chain has at most 707 beads.
 _PAIRS_PER_BLOCK: int = 250_000
@@ -373,7 +375,7 @@ def chain_form_factor(
         values=values,
         coordinates=SeparableAxes((("q", qs),)),
         convention={
-            "quantity": "single-chain form factor",
+            "quantity": FORM_FACTOR_QUANTITY,
             "units": "1",
             "q_units": f"{UNIT_SYSTEMS[configuration.units][0]}^-1",
             "normalization": FORM_FACTOR_NORMALIZATION,

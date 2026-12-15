@@ -213,6 +213,12 @@ FORM_FACTOR_VECTOR: str = (
 )
 GUINIER_Q_RG_MAX: float = 1.0  # the Guinier range q R_g <= 1
 GUINIER_MIN_POINTS: int = 3  # fewest q > 0 in range: one parameter, two checks
+# Smallest 1 - P(q) a Guinier point may have in any replica (D-390): P is
+# computed to an absolute round-off of about 1e-16 (up to about 1e-13 when
+# its pair sum runs over millions of terms), so above 1e-8 the error of
+# ln P, and of that point's R_g^2, is below about 1e-5 relative; 1 - P = 1e-8
+# is q R_g of about 2e-4, far below any useful Guinier grid.
+GUINIER_MIN_DROP: float = 1e-8
 GUINIER_FIT: str = (
     "R_g^2 = mean over the K used q of -3 ln P(q) / q^2 (least squares of ln P "
     "= -q^2 R_g^2 / 3 through the origin, P(0) = 1 exactly, weights 1 / q^4: "
@@ -221,7 +227,9 @@ GUINIER_FIT: str = (
     "are the smallest positive q, the largest set with q^2 R_g^2 <= "
     "GUINIER_Q_RG_MAX^2 at the fitted R_g^2 (shrunk from all q below the first "
     "where a replica has P <= 0), and at least GUINIER_MIN_POINTS of them or "
-    "refused; truncation bias per point -x (<r^4> / (10 <r^2>^2) - 1/6) + "
+    "refused; GUINIER_Q_RG_MAX below sqrt(3), where P can first reach 0; a q "
+    "where any replica has 1 - P < GUINIER_MIN_DROP is refused, as P is at "
+    "round-off of 1 there; truncation bias per point -x (<r^4> / (10 <r^2>^2) - 1/6) + "
     "O(x^2), x = q^2 R_g^2, <> over all bead pairs: -x/12 for the Debye "
     "function (in [-x/12, 0] for x <= 1), -x Var(s) / (6 <s>^2) for Gaussian "
     "chains (s = <r_ij^2>, at most x/6, at N = 2), so the fit underestimates "
