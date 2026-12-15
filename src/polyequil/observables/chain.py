@@ -557,7 +557,7 @@ def end_to_end_distribution(
     n_bins: int,
     threads: int = 1,
 ) -> ObservableResult:
-    """Return the probability density P(R) of the end-to-end distance |R_ee|.
+    """Return the probability density P(R) of the end-to-end distance R = ``|R_ee|``.
 
     Parameters
     ----------
@@ -566,7 +566,7 @@ def end_to_end_distribution(
         may differ in length; each needs at least two beads.
     r_max : float
         Upper end of the histogram, in the frame's length unit; there is no
-        default range. A chain with |R_ee| >= r_max is counted in
+        default range. A chain with ``|R_ee| >= r_max`` is counted in
         ``auxiliary["n_outside"]``, never dropped silently.
     n_bins : int
         Number of bins of equal width ``r_max / n_bins``; bin b covers
@@ -709,7 +709,7 @@ def end_to_end_gyration_ratio(
 def gaussian_end_to_end_distribution(
     r: ArrayLike, mean_square: float
 ) -> NDArray[np.float64]:
-    """Return the ideal-chain density of |R_ee| at each ``r``.
+    """Return the ideal-chain density of the end-to-end distance at each ``r``.
 
     Parameters
     ----------
