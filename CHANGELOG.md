@@ -10,6 +10,8 @@ version and date.
 
 ### Added
 
+- `tests/test_packaging.py` checks that `CHANGELOG.md` has a dated section
+  and a link for `project.version`, beside the tag check in `cd.yml` (WP11).
 - Chain-shape and static end-to-end observables in `polyequil.observables`:
   `gyration_tensor_shape` (the chain-averaged sorted eigenvalues of the
   gyration tensor, asphericity, acylindricity and relative shape anisotropy
@@ -29,6 +31,11 @@ version and date.
   ensemble P(q), over the smallest q with q R_g <= 1 (refused below three),
   with the replicas' standard error and the truncation bias stated
   (WP4, #82).
+
+### Changed
+
+- `docs/course.md` (week 1) and the WP11 row of `docs/design.md` name the
+  v0.1.0 and v0.2.0 releases instead of "no release tag yet" (WP11).
 
 ### Fixed
 

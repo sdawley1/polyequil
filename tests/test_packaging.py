@@ -9,6 +9,7 @@ exist, and the tests find the reference set from an unpacked sdist (D-310).
 """
 
 import os
+import re
 import tempfile
 import tomllib
 from pathlib import Path
@@ -21,8 +22,10 @@ from hypothesis import strategies as st
 from polyequil import reference
 from tests.conftest import EX_FILES, REPO, find_ex_files, require_ex_files
 
-HATCH = tomllib.loads((REPO / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
+PYPROJECT = tomllib.loads((REPO / "pyproject.toml").read_text())
+HATCH = PYPROJECT["tool"]["hatch"]["build"]
 SDIST_PATHS: list[str] = HATCH["targets"]["sdist"]["only-include"]
+VERSION: str = PYPROJECT["project"]["version"]
 
 
 def resolve(sdist: bool, env: Path | None) -> tuple[Path, ...]:
@@ -74,6 +77,16 @@ def test_the_wheel_package_is_in_the_sdist():
     """The wheel is built from the sdist, so its package must be in it."""
     (package,) = HATCH["targets"]["wheel"]["packages"]
     assert package in SDIST_PATHS
+
+
+def test_the_changelog_has_a_dated_section_for_the_package_version():
+    """A release sets project.version and renames Unreleased to it
+    (docs/dev/style.md); cd.yml checks the tag against the version, this
+    checks the changelog, so a release cannot ship without its notes."""
+    changelog = (REPO / "CHANGELOG.md").read_text()
+    heading = rf"^## \[{re.escape(VERSION)}\] - \d{{4}}-\d{{2}}-\d{{2}}$"
+    assert re.search(heading, changelog, flags=re.M), VERSION
+    assert re.search(rf"^\[{re.escape(VERSION)}\]: https://", changelog, flags=re.M)
 
 
 # ============================================================
