@@ -46,6 +46,8 @@ D-365–D-369 went to the shared validation helpers (`wp0-validation-helpers`, g
 
 D-380–D-389 were reserved for the chain-shape and static end-to-end observables (WP4, `wp4-chain-shape`); used: D-380–D-383.
 
+D-390–D-399 are reserved for the single-chain scattering additions (WP4, `wp4-form-factor`: the Debye references, the vector form factor and the Guinier fit); used: D-390.
+
 Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest` and `polyequil.hsu_kremer` became `polyequil.melts` name the files and tests as they were (`src/polyequil/kg/...`, `tests/test_kg.py`, `tests/test_attractive_*.py`, ...). The open ones are updated to the new paths. Two LAMMPS files changed their names after that: what such an entry calls production.in of `polyequil.attractive` (the switch-on; D-022, for one) is now `src/polyequil/melts/stages/switch_on.in`, and `stages/production.in` is the Kremer-Grest NVT production, which was `kg/production.in`; `kg/resume.in` is part of it (its `resume == 1` branch).
 
 ## D-001 — serial execution does not limit native threads, so serial and outer results can differ
@@ -2718,3 +2720,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** degenerate input only; the observables now refuse it.
 - **Regression test:** tests/test_chain_shape.py::test_regression_D383_coincident_beads_off_an_exact_centre_are_refused, with the property `test_coincident_beads_are_refused_wherever_they_sit` (the repro pinned by `@example`) and the (0.1, 0.1, 0.1) cases beside the (5, 5, 5) ones
 - **Fix:** a chain is refused when its R_g^2 is at or below 3 ((N + 1) eps max|x|)^2, the bound on what round-off of the centre (recursive summation of N coordinates) can produce when the beads coincide; the ratio is refused when every chain is at that floor.
+
+## D-390 — guinier_fit returns a wrong R_g^2 when 1 - P(q) is at round-off
+- **Found:** 2026-12-15, in the review of #82 (WP4, `wp4-form-factor`); never released
+- **Status:** fixed
+- **Where:** src/polyequil/observables/form_factor.py (`guinier_fit`, `_per_replica_rg2`)
+- **Symptom:** each q enters as -3 ln P / q^2 with equal weight, so a round-off error of about 1e-16 in P becomes about 3e-16 / q^2 in R_g^2. Only a negative R_g^2 was refused.
+- **Repro:** chain_form_factor of 4 replicas of 100 Gaussian chains (N = 20, R_g^2 about 3.3): q = [1e-8, 0.1, 0.2, 0.3] gives R_g^2 about 2.4 (25 % low; P(1e-8) is exactly 1), and q = [1e-9, 2e-9, 3e-9] gives R_g^2 = 0 +- 0, a placeholder for an undefined result. Expected: ValidationError naming the q.
+- **Impact:** fits whose q grid reaches q R_g below about 1e-4; the default grids of the tests and examples are unaffected.
+- **Regression test:** tests/test_form_factor.py::test_regression_D390_q_at_round_off_is_refused, with the property `test_guinier_fit_refuses_every_q_whose_drop_is_below_the_floor` (q R_g = 1e-8 pinned by `@example`)
+- **Fix:** a positive q where any replica has 1 - P below `conventions.GUINIER_MIN_DROP` (1e-8) is refused with a ValidationError naming q, 1 - P and the replica; this also covers P above 1 by round-off, which the negative-R_g^2 check caught before. The same review made `q_rg_max` refuse values at or above sqrt(3).

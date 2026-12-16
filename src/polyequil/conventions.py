@@ -192,6 +192,50 @@ END_TO_END_GYRATION_RATIO: str = (
     "<R_g^2> instead"
 )
 
+# ----- single-chain scattering: references, the vector form factor, Guinier -----
+DEBYE_FUNCTION: str = (
+    "P(x) = 2 (exp(-x) + x - 1) / x^2, x = q^2 R_g^2: the continuous Gaussian "
+    "chain; P -> 1 - x/3 + x^2/12 as x -> 0 (summed as its series below x = 1)"
+)
+GAUSSIAN_CHAIN_FORM_FACTOR: str = (
+    "P(q) = (1/N^2) [N + 2 sum_(k=1)^(N-1) (N - k) a^k], a = exp(-q^2 b^2 / 6), b "
+    "the RMS bond length: the exact discrete Gaussian chain of N beads, as "
+    "FORM_FACTOR_NORMALIZATION; tends to DEBYE_FUNCTION with R_g^2 = b^2 (N^2 - "
+    "1) / (6N) as N -> inf at fixed q^2 R_g^2"
+)
+FORM_FACTOR_VECTOR: str = (
+    "P(q) = (1/N^2) |sum_j exp(-i q.r_j)|^2 over the N beads of one chain, "
+    "unwrapped, at each given wavevector q (any real vector, not restricted to "
+    "the reciprocal lattice of the box: one chain, no periodic images); the "
+    "mean over chains with equal weight; chains of unequal length are refused; "
+    "P(0) = 1, P(q) = P(-q), 0 <= P <= 1; not orientationally averaged, and its "
+    "average over the directions of q is FORM_FACTOR_NORMALIZATION"
+)
+GUINIER_Q_RG_MAX: float = 1.0  # the Guinier range q R_g <= 1
+GUINIER_MIN_POINTS: int = 3  # fewest q > 0 in range: one parameter, two checks
+# Smallest 1 - P(q) a Guinier point may have in any replica (D-390): P is
+# computed to an absolute round-off of about 1e-16 (up to about 1e-13 when
+# its pair sum runs over millions of terms), so above 1e-8 the error of
+# ln P, and of that point's R_g^2, is below about 1e-5 relative; 1 - P = 1e-8
+# is q R_g of about 2e-4, far below any useful Guinier grid.
+GUINIER_MIN_DROP: float = 1e-8
+GUINIER_FIT: str = (
+    "R_g^2 = mean over the K used q of -3 ln P(q) / q^2 (least squares of ln P "
+    "= -q^2 R_g^2 / 3 through the origin, P(0) = 1 exactly, weights 1 / q^4: "
+    "the leading replica noise of ln P is q^2 dR_g^2 / 3), per replica, then "
+    "mean and standard error std(ddof 1) / sqrt M across replicas; the used q "
+    "are the smallest positive q, the largest set with q^2 R_g^2 <= "
+    "GUINIER_Q_RG_MAX^2 at the fitted R_g^2 (shrunk from all q below the first "
+    "where a replica has P <= 0), and at least GUINIER_MIN_POINTS of them or "
+    "refused; GUINIER_Q_RG_MAX below sqrt(3), where P can first reach 0; a q "
+    "where any replica has 1 - P < GUINIER_MIN_DROP is refused, as P is at "
+    "round-off of 1 there; truncation bias per point -x (<r^4> / (10 <r^2>^2) - 1/6) + "
+    "O(x^2), x = q^2 R_g^2, <> over all bead pairs: -x/12 for the Debye "
+    "function (in [-x/12, 0] for x <= 1), -x Var(s) / (6 <s>^2) for Gaussian "
+    "chains (s = <r_ij^2>, at most x/6, at N = 2), so the fit underestimates "
+    "R_g^2 of Gaussian chains"
+)
+
 # ----- dynamics: mean-squared displacement and end-to-end autocorrelation -----
 # A lag matches a pair of frames when their time difference is within this
 # fraction of the window's largest |t| (times are step * dt in floating point).

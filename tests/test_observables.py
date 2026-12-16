@@ -7,6 +7,7 @@ from polyequil.observables import (
     chain,
     dynamics,
     extrapolation,
+    form_factor,
     number_density,
     pair,
     relaxation,
@@ -44,6 +45,10 @@ EXPORTED = {
     "orientational_structure_factor": structure,
     "structure_factor": structure,
     "window_mean": window,
+    "chain_form_factor_vector": form_factor,
+    "debye_function": form_factor,
+    "gaussian_chain_form_factor": form_factor,
+    "guinier_fit": form_factor,
 }
 
 
