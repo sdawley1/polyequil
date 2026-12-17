@@ -6,6 +6,18 @@ that ship with the repository in `trajectories/ex/`. The notebook is
 [`examples/tutorial.ipynb`](https://github.com/sdawley1/polyequil/blob/main/examples/tutorial.ipynb).
 It needs no LAMMPS and runs in about ten seconds.
 
+:::{tip}
+**Read it here, executed:** {doc}`notebooks/tutorial`. The docs build runs the
+notebook from `examples/` on every build, so every number and figure on that
+page comes from the current code.
+:::
+
+```{toctree}
+:hidden:
+
+notebooks/tutorial
+```
+
 ## Run it from a fresh clone
 
 ```bash

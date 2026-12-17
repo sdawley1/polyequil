@@ -2730,3 +2730,13 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** fits whose q grid reaches q R_g below about 1e-4; the default grids of the tests and examples are unaffected.
 - **Regression test:** tests/test_form_factor.py::test_regression_D390_q_at_round_off_is_refused, with the property `test_guinier_fit_refuses_every_q_whose_drop_is_below_the_floor` (q R_g = 1e-8 pinned by `@example`)
 - **Fix:** a positive q where any replica has 1 - P below `conventions.GUINIER_MIN_DROP` (1e-8) is refused with a ValidationError naming q, 1 - P and the replica; this also covers P above 1 by round-off, which the negative-R_g^2 check caught before. The same review made `q_rg_max` refuse values at or above sqrt(3).
+
+## D-391 — the docs build fails now and then: the tutorial's Jupyter kernel dies
+- **Found:** 2026-12-17, while rendering the tutorial in the docs (WP11, `wp11-docs-polish`)
+- **Status:** open
+- **Where:** docs/conf.py (myst-nb executes `examples/tutorial.ipynb`, copied to docs/notebooks/, on every build); the cause is not located
+- **Symptom:** one of four `sphinx-build -W --keep-going docs docs/_build/html` runs on a Della login node stopped with `nbclient.exceptions.DeadKernelError: Kernel died` while executing the notebook; the other three, and three direct `nbclient` executions of the notebook (7 to 9 s each), passed. The kernel's output was not captured, so the cell and the cause (a crash in a native library, the login node's process limits, or the kernel's TCP transport) are unknown.
+- **Repro:** not deterministic: repeat the build above from a clean `docs/_build` on a login node.
+- **Impact:** a docs build (and the docs CI job, which deploys the site from `main`) can fail for a reason unrelated to the change being built; the rendered pages are unaffected when it passes.
+- **Regression test:** none yet
+- **Fix:** none yet. If it recurs, capture the kernel's stderr (`nb_execution_show_tb = True` and the build log) to find the failing cell; a retry would hide it, not fix it.

@@ -10,6 +10,15 @@ version and date.
 
 ### Added
 
+- A friendlier docs site (WP11): a landing page with link cards and a
+  pipeline diagram, a sidebar grouped into Getting started, Reference,
+  Development and Project, the house colors and a logo, copy buttons on code
+  blocks and "edit on GitHub" links; the tutorial notebook rendered with its
+  outputs and figures (executed by myst-nb at every build, the committed
+  notebook still without outputs); the API reference split into nine pages,
+  each opening with a table of its modules, with a diagram of the two layers
+  and links to the Python, NumPy, SciPy and h5py docs (intersphinx). The
+  diagrams are Mermaid text, so no generated figure is committed.
 - `tests/test_packaging.py` checks that `CHANGELOG.md` has a dated section
   and a link for `project.version`, beside the tag check in `cd.yml` (WP11).
 - Chain-shape and static end-to-end observables in `polyequil.observables`:

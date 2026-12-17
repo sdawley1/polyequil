@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="polyequil">
+  <title>polyequil</title>
+  <!-- A bead-spring chain: bonds in grey, beads in the house blue, one red bead. -->
+  <polyline points="10,46 22,22 34,40 46,18 56,34" fill="none" stroke="#8a96a8"
+            stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="10" cy="46" r="7" fill="#1f4e9c"/>
+  <circle cx="22" cy="22" r="7" fill="#1f4e9c"/>
+  <circle cx="34" cy="40" r="7" fill="#c0392b"/>
+  <circle cx="46" cy="18" r="7" fill="#1f4e9c"/>
+  <circle cx="56" cy="34" r="7" fill="#1f4e9c"/>
+</svg>

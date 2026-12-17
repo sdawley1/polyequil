@@ -184,7 +184,9 @@ def msid(
   `polyequil.backends` imports it lazily, and a `cuda` extra waits on the
   cluster's CUDA version (D-262); dev group: `pytest`, `pytest-cov`, `hypothesis`, `ruff`,
   `mypy`, and the test oracles and optional packages the suite always runs
-  (MDAnalysis, matplotlib, RDKit); docs group: Sphinx, MyST, furo.
+  (MDAnalysis, matplotlib, RDKit); docs group: Sphinx, MyST, furo, myst-nb
+  with ipykernel and matplotlib (the executed tutorial), sphinx-design,
+  sphinx-copybutton, sphinxcontrib-mermaid.
   `uv.lock` is committed; CI uses `uv sync --locked`.
 - `ruff`: `line-length = 88`, `target-version = "py311"`, rule sets
   `E, W, F, I, UP, B, SIM, N, D, ANN, NPY, PT, RUF, EXE`, pydocstyle

@@ -301,7 +301,9 @@ def test_regression_D176_melts_cell_modules_are_in_the_api_reference():
     """D-176: the melts.cell modules were left out of docs/api.md because
     their docstrings broke sphinx-build -W (absolute values read as
     substitutions, continued lines, a link target)."""
-    api = (Path(__file__).parents[1] / "docs" / "api.md").read_text(encoding="utf-8")
+    docs = Path(__file__).parents[1] / "docs"
+    pages = [docs / "api.md", *sorted((docs / "api").glob("*.md"))]
+    api = "".join(page.read_text(encoding="utf-8") for page in pages)
     for module in CELL_MODULES:
         assert f".. automodule:: {module}\n" in api, module
 

@@ -1,0 +1,33 @@
+/* polyequil docs: small additions to furo (colors are set in conf.py). */
+
+/* Landing-page tagline under the title. */
+.pe-tagline {
+  font-size: 1.2rem;
+  line-height: 1.5;
+  color: var(--color-foreground-secondary);
+  margin-bottom: 1.5rem;
+}
+
+/* Cards: a brand-colored top edge, a lift on hover. */
+.sd-card.pe-card {
+  border-top: 3px solid var(--color-brand-primary);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.sd-card.pe-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+}
+.sd-card.pe-card .sd-card-title {
+  color: var(--color-brand-primary);
+}
+
+/* Diagrams sit centred with some breathing room. */
+.mermaid {
+  margin: 1.25rem 0;
+  text-align: center;
+}
+
+/* A smaller logo above the project name in the sidebar. */
+.sidebar-logo {
+  max-width: 45%;
+}

@@ -97,7 +97,7 @@ The response side, $\kappa_T$, comes from a simulation of the same melt:
 `polyequil-kappa-t` (below) writes it to `kappa_T.json`. Read its
 `relaxation_status` first: `pooled` is the late-window value, and below
 $T_g$ `glassy.pooled` (the early window) is the other candidate; name the one
-you use (`docs/api.md`). For a run set of your own, with `s0_estimate`
+you use (`docs/api/indices.md`). For a run set of your own, with `s0_estimate`
 computed as above from that set's trajectories:
 
 ```python
