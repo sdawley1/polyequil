@@ -2739,4 +2739,14 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Repro:** not deterministic: repeat the build above from a clean `docs/_build` on a login node.
 - **Impact:** a docs build (and the docs CI job, which deploys the site from `main`) can fail for a reason unrelated to the change being built; the rendered pages are unaffected when it passes.
 - **Regression test:** none yet
-- **Fix:** none yet. If it recurs, capture the kernel's stderr (`nb_execution_show_tb = True` and the build log) to find the failing cell; a retry would hide it, not fix it.
+- **Fix:** none yet. If it recurs, capture the kernel's stderr (`nb_execution_show_tb = True` and the build log) to find the failing cell; a retry would hide it, not fix it. The full fast suite is also SIGKILLed part-way on the same login node (D-392), which may be the same cause.
+
+## D-392 — the full fast suite is killed (SIGKILL) part-way through on a Della login node
+- **Found:** 2026-12-17, while verifying `wp11-docs-polish` (WP11)
+- **Status:** open
+- **Where:** the test environment, not a test: `uv run pytest` (default markers) on della9
+- **Symptom:** pytest exits with 137 (SIGKILL) before finishing, at a point that varies: three runs on `wp11-docs-polish` stopped at about 59-60% (in `tests/test_melts_kg.py::test_cells_do_not_depend_on_the_kappa_list`, after 2775 tests passed and none failed), and a run on unchanged main d9f5ffa stopped at about 51% (in `tests/test_melts_affine.py::test_isotropic_bond_order_matches_quadrature`, after 2335 passed). It is not an out-of-memory kill: the user's memory cgroup records no OOM event and peaked at 4.8 GB, and `ulimit -t` is unlimited. Each test it stopped in passes alone, and `tests/test_melts_kg.py` passes as a whole file (169 passed, 5 min). CI (GitHub runners) runs the same suite to the end.
+- **Repro:** `uv run pytest -v` from a clean checkout on a Della login node; note the last test printed and the exit status.
+- **Impact:** the full suite cannot be confirmed on a login node, so a local "all tests pass" there is not available; CI (or a compute-node job) is the check. D-391's dead notebook kernel may have the same cause.
+- **Regression test:** none yet
+- **Fix:** none yet. Running the suite in a SLURM job would tell whether the login node's process policy is the cause.
