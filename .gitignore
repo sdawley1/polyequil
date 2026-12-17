@@ -18,6 +18,8 @@ coverage.xml
 
 # Sphinx build output
 docs/_build/
+# The copy of examples/tutorial.ipynb that docs/conf.py makes for myst-nb
+docs/notebooks/
 
 # Figures written by examples/
 equilibration.png

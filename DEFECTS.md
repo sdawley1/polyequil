@@ -2730,3 +2730,23 @@ Entries written before `polyequil.kg`, `polyequil.attractive`, `polyequil.grest`
 - **Impact:** fits whose q grid reaches q R_g below about 1e-4; the default grids of the tests and examples are unaffected.
 - **Regression test:** tests/test_form_factor.py::test_regression_D390_q_at_round_off_is_refused, with the property `test_guinier_fit_refuses_every_q_whose_drop_is_below_the_floor` (q R_g = 1e-8 pinned by `@example`)
 - **Fix:** a positive q where any replica has 1 - P below `conventions.GUINIER_MIN_DROP` (1e-8) is refused with a ValidationError naming q, 1 - P and the replica; this also covers P above 1 by round-off, which the negative-R_g^2 check caught before. The same review made `q_rg_max` refuse values at or above sqrt(3).
+
+## D-391 — the docs build fails now and then: the tutorial's Jupyter kernel dies
+- **Found:** 2026-12-17, while rendering the tutorial in the docs (WP11, `wp11-docs-polish`)
+- **Status:** open
+- **Where:** docs/conf.py (myst-nb executes `examples/tutorial.ipynb`, copied to docs/notebooks/, on every build); the cause is not located
+- **Symptom:** one of four `sphinx-build -W --keep-going docs docs/_build/html` runs on a Della login node stopped with `nbclient.exceptions.DeadKernelError: Kernel died` while executing the notebook; the other three, and three direct `nbclient` executions of the notebook (7 to 9 s each), passed. The kernel's output was not captured, so the cell and the cause (a crash in a native library, the login node's process limits, or the kernel's TCP transport) are unknown.
+- **Repro:** not deterministic: repeat the build above from a clean `docs/_build` on a login node.
+- **Impact:** a docs build (and the docs CI job, which deploys the site from `main`) can fail for a reason unrelated to the change being built; the rendered pages are unaffected when it passes.
+- **Regression test:** none yet
+- **Fix:** none yet. If it recurs, capture the kernel's stderr (`nb_execution_show_tb = True` and the build log) to find the failing cell; a retry would hide it, not fix it. The full fast suite is also SIGKILLed part-way on the same login node (D-392), which may be the same cause.
+
+## D-392 — the full fast suite is killed (SIGKILL) part-way through on a Della login node
+- **Found:** 2026-12-17, while verifying `wp11-docs-polish` (WP11)
+- **Status:** open
+- **Where:** the test environment, not a test: `uv run pytest` (default markers) on della9
+- **Symptom:** pytest exits with 137 (SIGKILL) before finishing, at a point that varies: three runs on `wp11-docs-polish` stopped at about 59-60% (in `tests/test_melts_kg.py::test_cells_do_not_depend_on_the_kappa_list`, after 2775 tests passed and none failed), and a run on unchanged main d9f5ffa stopped at about 51% (in `tests/test_melts_affine.py::test_isotropic_bond_order_matches_quadrature`, after 2335 passed). It is not an out-of-memory kill: the user's memory cgroup records no OOM event and peaked at 4.8 GB, and `ulimit -t` is unlimited. Each test it stopped in passes alone, and `tests/test_melts_kg.py` passes as a whole file (169 passed, 5 min). CI (GitHub runners) runs the same suite to the end.
+- **Repro:** `uv run pytest -v` from a clean checkout on a Della login node; note the last test printed and the exit status.
+- **Impact:** the full suite cannot be confirmed on a login node, so a local "all tests pass" there is not available; CI (or a compute-node job) is the check. D-391's dead notebook kernel may have the same cause.
+- **Regression test:** none yet
+- **Fix:** none yet. Running the suite in a SLURM job would tell whether the login node's process policy is the cause.

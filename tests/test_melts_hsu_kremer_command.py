@@ -185,8 +185,8 @@ def documented_commands():
 
 
 def test_the_user_guide_has_the_docstrings_commands():
-    """docs/api.md shows the same four command lines, one per history."""
-    guide = (Path(__file__).resolve().parents[1] / "docs/api.md").read_text()
+    """docs/api/melts.md shows the same four command lines, one per history."""
+    guide = (Path(__file__).resolve().parents[1] / "docs/api/melts.md").read_text()
     section = guide.split(
         "## Attractive melts: `polyequil.melts.models.hsu_kremer`", 1
     )[1]
