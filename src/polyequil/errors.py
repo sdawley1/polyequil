@@ -4,9 +4,6 @@ Package-specific exceptions.
 Rewritten from heteromorph's ``errors.py``. ``EnsembleError`` names flat task
 indices, because a task here is a (replica, time) or (replica, window) pair
 rather than a single realization.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

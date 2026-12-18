@@ -6,9 +6,6 @@ analysis (``analysis``) reads it. Both take from here, defined once: the
 manifest's file name and schema, the artifact operators, the roles of the
 branches, the branch names (``<operator>+<lambda>`` to DECIMALS decimals)
 and the integer key of an amplitude that the seeds are drawn from.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

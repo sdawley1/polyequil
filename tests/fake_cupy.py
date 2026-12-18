@@ -8,9 +8,6 @@ inside a device expression raises, and the only way back to the host is
 ``.get()`` or ``asnumpy``. The arithmetic is NumPy's, so on the same inputs the
 stand-in must reproduce the NumPy backend bit for bit. Every namespace call is
 recorded in ``module.calls``.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

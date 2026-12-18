@@ -25,9 +25,6 @@ another folder. ``download=True`` fetches a set that has a URL into the cache
 The N = 50 sets are registered with their checksums but are not distributed
 yet (``url=None``): they load from a local copy through ``root`` or
 ``POLYEQUIL_REFERENCE`` only.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

@@ -8,9 +8,6 @@ coordinate sets ``x y z`` (as stored), ``xu yu zu`` (unwrapped), ``xs ys zs``
 ``vx vy vz``. Atom ids must be ``1..n``. When a dump has stored coordinates but
 no image flags, flags are rebuilt per frame from bonds (see
 :meth:`~polyequil.topology.ChainTopology.make_whole`).
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

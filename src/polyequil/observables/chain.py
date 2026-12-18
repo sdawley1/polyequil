@@ -1,12 +1,4 @@
-"""
-Single-chain observables of one frame.
-
-Sam Dawley
-10/2026
-
-Andrea Aude
-12/2026
-"""
+"""Single-chain observables of one frame."""
 
 # ============================================================
 # IMPORTS

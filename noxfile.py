@@ -14,9 +14,6 @@ commands are module constants. `tests/test_noxfile.py` compares them with the
 workflow's steps, jobs and matrix, and each session body with its expected
 source, so a change to either side fails the default suite until the other
 follows. `docs/dev/tasks.md` has the usage.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

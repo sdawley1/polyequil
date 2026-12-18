@@ -9,9 +9,6 @@ potentials and returns the LAMMPS variables forcefield.in needs. The driver
 model is run: the Kremer-Grest model (polyequil.melts.models.kg) is the one
 melts are prepared with, so it has no switch-on and no thermal history, and
 its run sets carry no model name.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

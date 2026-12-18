@@ -20,9 +20,6 @@ not built: the exact discrete Rouse chain has a local log-log slope of g1 of
 0.53 to 0.57 between 0.01 and 0.3 tau_R at N = 50 (0.51 to 0.57 at N = 512),
 because g1 = g2 + g3 carries the diffusive term, so 1/2 is an asymptote that
 a test at the study's chain lengths would wrongly reject.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

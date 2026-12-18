@@ -51,9 +51,6 @@ Every command prints the study's notes (polyequil.study.matrix.notes) on
 stderr. Exit status: 2 for a usage error (a bad study file, a jobs.json
 that is not polyequil-study's, CHANGE_ME left at submit), 1 if sbatch or
 scancel refused a job or squeue failed without --force.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

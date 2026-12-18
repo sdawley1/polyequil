@@ -18,9 +18,6 @@ Conventions
   protocol put it, recorded in the ``time_origin`` file attribute.
 - Topology indices are zero-based; chains are linear and their beads are
   contiguous and ordered along the backbone.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

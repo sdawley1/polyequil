@@ -6,9 +6,6 @@ removed, and threadpoolctl made a required dependency. The ``inner`` mode and
 the hybrid split (``outer`` with several threads per worker) give each task
 threads through the observable's ``threads`` argument. This module decides
 only how many processes and threads may run; it holds no statistics.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

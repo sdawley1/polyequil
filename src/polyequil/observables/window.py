@@ -5,9 +5,6 @@ Averaging frames of one trajectory is legitimate for an *estimate* (it reduces
 the per-replica noise of, e.g., S(k) at small k, ``docs/design.md`` section 3,
 item 2); it is never a source of error bars, which come only from independent
 replicas through :class:`~polyequil.ensemble.TrajectoryEnsemble`.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

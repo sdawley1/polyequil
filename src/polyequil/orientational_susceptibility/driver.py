@@ -129,9 +129,6 @@ Usage:
     polyequil-chi kg_runs/N50_k* --plugin build/orient_field_plugin.so --jobs 8
     polyequil-chi kg_runs/grest_N50_*_T0.6_P0 --temperature 0.8 --discard 30000
     polyequil-chi --help
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

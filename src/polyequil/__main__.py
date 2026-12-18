@@ -1,9 +1,4 @@
-"""
-Run the command polyequil as ``python -m polyequil``.
-
-Andrea Aude
-12/2026
-"""
+"""Run the command polyequil as ``python -m polyequil``."""
 
 # ============================================================
 # IMPORTS

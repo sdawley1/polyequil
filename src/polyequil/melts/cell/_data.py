@@ -6,9 +6,6 @@ preparation scripts share on top of it: the checks that a file is a cell as
 build_melt writes it (orthorhombic box from 0, atoms numbered chain by chain),
 the
 wrapping of unwrapped positions into the box, and the Atoms lines.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

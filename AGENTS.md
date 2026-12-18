@@ -79,8 +79,8 @@ Breaking any of these is a defect, whoever wrote the code.
 - Python ≥ 3.11; built-in generics (`list[int]`, `dict[str, float]`,
   `X | None`), never `typing.List`/`Dict`/`Optional`.
 - Full type hints; zero warnings under `ruff` and `mypy --strict`.
-- Every module starts with a docstring (summary, description, author,
-  `MM/YYYY`) and uses section banners. Shebang lines only on executable
+- Every module starts with a docstring (summary, description; no author or
+  date) and uses section banners. Shebang lines only on executable
   scripts, never on importable modules.
 - NumPy-style docstrings: one line for simple functions; `Parameters` /
   `Returns` / `Raises` / `Examples` sections otherwise, with every example a

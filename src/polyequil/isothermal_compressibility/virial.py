@@ -22,9 +22,6 @@ Gauss-Legendre quadrature on [0, cutoff], where f must vanish beyond
 ``cutoff``. The Mayer function is passed as a callable so that hard
 spheres and the square well, which have closed forms, can check the
 quadrature.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

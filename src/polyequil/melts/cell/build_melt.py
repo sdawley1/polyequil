@@ -233,9 +233,6 @@ Usage::
 
 Writes OUTDIR/initial.data and OUTDIR/seeds.json (seeds, chain count, R_g
 estimate).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

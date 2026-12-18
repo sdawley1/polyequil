@@ -35,9 +35,6 @@ options the command is given and the set's timestep (chi's Python field
 counted PYTHON_FIELD_COST times): a guide for ``[resources]``, not a limit.
 `notes` says what is allowed but unwise (fewer than STUDY_REPLICAS replicas
 with chi or the artifacts; a model whose cost is not measured).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

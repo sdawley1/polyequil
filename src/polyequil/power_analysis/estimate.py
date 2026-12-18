@@ -30,9 +30,6 @@ tau), and too large in a window comparable with tau_int. Where it matters,
 use the measured zero1 - zero0 sigma_d.
 
 The functions are pure: numbers in, numbers out.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

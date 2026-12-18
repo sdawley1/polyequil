@@ -169,9 +169,6 @@ Usage:
     polyequil-kappa-t kg_runs/grest_N50_k1.5_fjc_stepwise_T0.4_P0 --temperature 0.6
     polyequil-kappa-t kg_runs/N50_k0.0_fjc --ages last --npt-time 2000
     polyequil-kappa-t --help
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

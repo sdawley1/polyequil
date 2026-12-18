@@ -1,9 +1,4 @@
-"""
-Run polyequil-grest as `python -m polyequil.melts.models.grest`.
-
-Andrea Aude
-12/2026
-"""
+"""Run polyequil-grest as `python -m polyequil.melts.models.grest`."""
 
 # ============================================================
 # IMPORTS

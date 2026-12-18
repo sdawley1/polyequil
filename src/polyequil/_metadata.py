@@ -6,9 +6,6 @@ and numeric or string arrays are copied into a read-only tree. Callers that
 must record an otherwise unsupported parameter may request an
 :class:`OpaqueMetadataValue` snapshot, so live mutable state never leaks into a
 result's provenance.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

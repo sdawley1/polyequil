@@ -30,9 +30,6 @@ longer stage, switch-on or production is refused here.
 Choices that are ours: the volume is averaged over the second half of the hold
 (AVERAGE_FRACTION); the dense frames of a quench cover 100 tau, the time
 the Kremer-Grest production covers densely.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

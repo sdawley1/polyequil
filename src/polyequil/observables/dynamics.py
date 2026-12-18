@@ -15,9 +15,6 @@ follow a chain that crossed the box between two frames, so both observables
 refuse such windows rather than guess. ``msd`` also needs a box of constant
 size: in a box that changes, ``x + n L`` moves by ``n dL`` with no motion
 (D-155).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

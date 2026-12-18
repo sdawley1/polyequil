@@ -28,9 +28,6 @@ Run from the repository root::
     uv run python benchmarks/bench_kernels.py --threads 1,2,4,8 --profile
 
 ``--quick`` runs every case once at a tiny size (the smoke test).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

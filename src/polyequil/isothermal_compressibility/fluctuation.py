@@ -17,9 +17,6 @@ the same parent frame).
 The block count and the largest correction that counts as a small bias are
 [PILOT] defaults of the prototype, not settled choices. Each run's precision
 is reported separately (``kappa_t_standard_error``).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

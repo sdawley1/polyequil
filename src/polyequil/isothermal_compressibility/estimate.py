@@ -20,9 +20,6 @@ branched off one parent at several ages share its chain conformations, so
 they are averaged within the parent before the spread across parents is
 taken. The pooled :class:`~polyequil.indices.Estimate` is the ``kappa_t``
 input of :func:`~polyequil.indices.density_index`.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================
