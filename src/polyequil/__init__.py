@@ -5,9 +5,6 @@ The public API re-exported here covers storage (``Trajectory``, HDF5 and
 LAMMPS I/O in :mod:`polyequil.io`), data types (``Box``, ``ChainTopology``,
 ``ChainConfiguration``), and ensemble evaluation (``TrajectoryEnsemble``,
 ``ExecutionPolicy``, ``ObservableResult``).
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

@@ -11,9 +11,6 @@ The page cites merged code only: a ``{...}`` after a citation (a MyST
 attribute, which this site does not render) is refused, so no citation can
 be marked as waiting. In an unpacked sdist, paths outside the sdist's
 include list are skipped.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

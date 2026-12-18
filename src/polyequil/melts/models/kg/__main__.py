@@ -1,9 +1,4 @@
-"""
-Run the command polyequil-kg as ``python -m polyequil.melts.models.kg``.
-
-Andrea Aude
-12/2026
-"""
+"""Run the command polyequil-kg as ``python -m polyequil.melts.models.kg``."""
 
 # ============================================================
 # IMPORTS

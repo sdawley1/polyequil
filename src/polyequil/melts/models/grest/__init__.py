@@ -8,9 +8,6 @@ polyequil.melts.models.grest.model holds the constants, the published
 reference values, the hooks of the shared driver (polyequil.melts.driver) and
 the join with it: MODEL and main, the command polyequil-grest (also
 `python -m polyequil.melts.models.grest`), which are importable from here.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

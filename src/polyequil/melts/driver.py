@@ -363,9 +363,6 @@ its path from this directory (driver.py, cell/build_melt.py,
 protocols/gamers.in, stages/nvt.in, models/kg/forcefield.in; ../_run.py for
 polyequil/_run.py), and the model's files as models/<model>/<file>, wherever
 its folder is; only files the replica's runs use are listed.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

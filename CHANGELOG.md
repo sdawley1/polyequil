@@ -43,6 +43,9 @@ version and date.
 
 ### Changed
 
+- Module docstrings no longer end with an author and a date, so the API
+  reference shows none; `docs/dev/style.md` §1 and `AGENTS.md` drop the
+  rule, and git history records authorship (WP11).
 - `docs/course.md` (week 1) and the WP11 row of `docs/design.md` name the
   v0.1.0 and v0.2.0 releases instead of "no release tag yet" (WP11).
 

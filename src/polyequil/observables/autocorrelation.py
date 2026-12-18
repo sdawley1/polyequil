@@ -26,9 +26,6 @@ not close, a series shorter than ``AUTOCORRELATION_MIN_LENGTH`` times
 block scan finds a plateau (D-115) raises unless asked to report it. An
 oscillating autocorrelation, which makes tau(W) swing beyond Sokal's window,
 and a time below one sampling interval are reported, not refused.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

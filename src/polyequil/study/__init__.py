@@ -14,7 +14,4 @@ polyequil-chi, polyequil-power-analysis, polyequil-artifacts,
 polyequil-artifacts-analyse), whose LAMMPS input files ship with the
 package; the user supplies only the LAMMPS executable, its performance
 flags and the cluster's account, modules and Python environment.
-
-Andrea Aude
-12/2026
 """

@@ -26,9 +26,6 @@ operators keep the volume). g(r) is scored on request (``g_r``) by the
 ``max-|t|`` rule for vector diagnostics (:func:`paired_vector_detection`,
 :mod:`polyequil.artifact_response.vector`; a prototype with provisional
 defaults).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

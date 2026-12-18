@@ -53,9 +53,6 @@ Usage:
     polyequil-chi-extrapolate runs/N10 runs/N20 runs/N40 --target-n inf --out x.json
     polyequil-chi-extrapolate runs/grest_N* --temperature 0.6 --target-n 500 --out y
     polyequil-chi-extrapolate runs/N* --target-n inf --out z.json --weights pooled
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

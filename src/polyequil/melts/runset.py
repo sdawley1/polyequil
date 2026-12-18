@@ -38,9 +38,6 @@ the variables of the production's force field (forcefield_variables) and the
 replicas that are left out (unfinished_note). The names the driver and this
 reader share (MODELS, KG, TABLES, TDAMP, model_variables) are defined here
 and imported by the driver. Temperatures are in epsilon / k_B, times in tau.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

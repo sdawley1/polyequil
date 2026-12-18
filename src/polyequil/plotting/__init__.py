@@ -24,9 +24,6 @@ The colors were checked with OKLab color differences (x 100) on white: every
 pair of ``base`` is at least 19.1 apart for normal vision and 16.8 under
 simulated protan/deutan color blindness, and each has at least 3:1 contrast
 against white; ``tests/test_plotting.py`` keeps it so.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

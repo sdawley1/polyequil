@@ -4,9 +4,6 @@ Equal-weight streaming aggregation of task-level observables.
 Rewritten from heteromorph's ``accumulators.py``. Every contribution has equal
 weight and the sample variance uses ``ddof=1``. In polyequil an accumulator
 only ever aggregates one time slice (or window) across independent replicas.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

@@ -1,9 +1,4 @@
-"""
-Shared validation helpers for frozen NumPy arrays.
-
-Sam Dawley
-10/2026
-"""
+"""Shared validation helpers for frozen NumPy arrays."""
 
 # ============================================================
 # IMPORTS

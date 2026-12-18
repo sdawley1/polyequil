@@ -50,9 +50,6 @@ Both operators need chains of one length, as the melt cells of
 draws afresh. :func:`align` refuses a stretch that reaches the bond limit:
 the Kremer-Grest FENE extension, 1.5 sigma, for frames in LJ units; in other
 units the limit must be given. :func:`stiffen` keeps every bond length.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

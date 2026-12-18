@@ -19,9 +19,6 @@ section 2; ``conventions.DETECTION_THRESHOLD``; its onset rule is
 :func:`paired_estimate`, the per-parent difference between two branches of
 the same parent frames, and :func:`centred_orientational_fluctuation`,
 S_Q(0) about the ensemble mean order.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

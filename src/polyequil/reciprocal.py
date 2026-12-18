@@ -6,9 +6,6 @@ Ported from heteromorph's ``point_patterns.py`` (``_validated_mode_limits``,
 boxes. Modes are restricted to a half-space because every weight used here is
 real, so the amplitude at -k is the conjugate of that at k and carries no new
 information. Conventions are in :mod:`polyequil.conventions`.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

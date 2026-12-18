@@ -122,9 +122,6 @@ Usage:
     polyequil-artifacts kg_runs/N50_k*_fjc --operators align --align-amplitudes 0.05 0.1
     polyequil-artifacts kg_runs/N50_k*_fjc --window 100 1000 --k-fit 1.5
     polyequil-artifacts --help
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

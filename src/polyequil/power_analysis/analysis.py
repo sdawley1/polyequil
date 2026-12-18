@@ -85,9 +85,6 @@ Usage::
         --window 1 10 --window 10 100 --replicas 8 16 32 --jobs 4
     polyequil-power-analyse kg_runs/N50_k1.5_fjc \
         --parents-from kg_runs/N50_k1.5_fjc --parent-window 4000 20000
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

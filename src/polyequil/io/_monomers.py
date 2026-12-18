@@ -14,9 +14,6 @@ the matched unit specifies (e.g. the CH3 of an H-terminated chain end) gives
 the surplus to a declared hydrogen-only end group. Such hydrogens are
 equivalent, so the choice is fixed by index: the highest-index ones are the
 surplus.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

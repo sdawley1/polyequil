@@ -56,9 +56,6 @@ Where the papers are silent or disagree, and what this module does (the list
   the resolution and the accuracy.
 - The papers' simulations (ESPResSo++) state no timestep for this model; the
   2020 paper calls 0.01 the standard value for the Kremer-Grest melt.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

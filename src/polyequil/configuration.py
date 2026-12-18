@@ -1,9 +1,4 @@
-"""
-One frame of a linear-polymer system.
-
-Sam Dawley
-10/2026
-"""
+"""One frame of a linear-polymer system."""
 
 # ============================================================
 # IMPORTS

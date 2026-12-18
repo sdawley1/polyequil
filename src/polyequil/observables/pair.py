@@ -9,9 +9,6 @@ so its cost follows the pairs within ``r_max``. The normalization is
 replicas happens elsewhere
 (:func:`polyequil.observables.window.window_mean`,
 :class:`~polyequil.ensemble.TrajectoryEnsemble`).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

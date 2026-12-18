@@ -10,9 +10,6 @@ integer: a duration with a unit is not a count or a reduced-unit number
 (D-371). Each check raises :class:`~polyequil.errors.ValidationError` with
 a message naming the bad value; callers whose messages differ use the
 predicates :func:`is_int` and :func:`is_real` and raise their own.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

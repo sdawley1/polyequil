@@ -5,7 +5,4 @@ build_melt places the chains, prepack and affine optionally rework the cell,
 and make_protocol writes the tables and numbers of a preparation protocol.
 The driver of polyequil.melts runs them as child processes; the protocols'
 LAMMPS files are in ../protocols.
-
-Andrea Aude
-12/2026
 """

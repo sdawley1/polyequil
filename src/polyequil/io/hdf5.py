@@ -16,9 +16,6 @@ unchanged)::
 Frame datasets are chunked one frame per chunk, so any frame is read without
 touching the rest of the file. Every reader opens and closes the file itself,
 which keeps lazy handles picklable for worker processes.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

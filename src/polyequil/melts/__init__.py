@@ -14,7 +14,4 @@ switch-on and the stages are in stages/. runset reads a finished set back
 (its productions, with the model, temperature and timestep of each) for the
 commands that measure a response on it. polyequil._run holds what these
 commands and the response protocols share.
-
-Andrea Aude
-12/2026
 """

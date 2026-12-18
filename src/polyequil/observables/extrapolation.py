@@ -14,9 +14,6 @@ How S0 depends on k_fit is measured by :func:`small_k_scan` (S0 and a at
 several k_fit from one evaluation, ``conventions.SMALL_K_SCAN``) and
 :func:`small_k_sensitivity` (the paired shift of each replica's S0 from the
 smallest k_fit, ``conventions.SMALL_K_SENSITIVITY``).
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

@@ -15,9 +15,6 @@ End groups are SMILES with one ``*`` (``[H]*`` for hydrogen-terminated
 chains); they are identified, recorded in the file, and excluded from beads.
 Atoms in neither raise. Matching needs RDKit, the optional extra
 ``polyequil[atomistic]``; the readers do not.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================
