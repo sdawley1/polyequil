@@ -98,9 +98,6 @@ Usage::
     polyequil-power-analysis kg_runs/grest_N50_k1.5_fjc_stepwise_T0.6_P0
         --temperature 0.8
     polyequil-power-analysis --help
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

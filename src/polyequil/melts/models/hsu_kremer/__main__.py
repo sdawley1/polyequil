@@ -1,9 +1,4 @@
-"""
-Run the command polyequil-hsu-kremer as ``python -m polyequil.melts.models.hsu_kremer``.
-
-Andrea Aude
-12/2026
-"""
+"""Run polyequil-hsu-kremer as ``python -m polyequil.melts.models.hsu_kremer``."""
 
 # ============================================================
 # IMPORTS

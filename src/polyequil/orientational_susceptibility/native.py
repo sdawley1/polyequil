@@ -16,9 +16,6 @@ compiler; :func:`build_kernel` raises instead. The library is named by a
 hash of what built it, so a changed source is never served by a library an
 earlier build left behind or the process already loaded. POSIX only
 (``-fPIC -shared``, ``.so`` or ``.dylib``).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

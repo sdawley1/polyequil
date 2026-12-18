@@ -17,9 +17,6 @@ histogram, summed at the end: integer sums do not depend on their order.
 The kernels are cached on disk beside this file, else in numba's user cache
 directory, else where ``NUMBA_CACHE_DIR`` points; where none is writable they
 are compiled in memory at each start (D-282).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

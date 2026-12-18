@@ -56,9 +56,6 @@ The default window is the later half of the run, ``[(t_0 + t_end) / 2,
 t_end]`` over the times every replica covers. With one file there is no
 error bar: the frames of one trajectory are correlated, so they are never
 used as independent samples.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

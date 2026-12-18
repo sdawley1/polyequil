@@ -40,9 +40,6 @@ caller owns, never into the set. polyequil-power-analyse makes it with
 :mod:`tempfile`, so it is under ``$TMPDIR`` (``/tmp`` if unset) and needs
 about 0.4 times the dumps' size while it runs (0.76 GB for 16 productions
 of 5000 beads and 220 frames); a SIGTERM removes it (D-252).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

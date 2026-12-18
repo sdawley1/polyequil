@@ -7,9 +7,6 @@ S_Q(0) = k_B T chi for segment orientation. Definitions live in
 :mod:`polyequil.conventions`. Every observable here is a pure function of one
 frame; averaging over replicas (and over a window, via
 :func:`polyequil.observables.window.window_mean`) happens elsewhere.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

@@ -9,9 +9,6 @@ raises :class:`~polyequil.errors.BackendUnavailableError`; nothing ever falls
 back to the CPU (AGENTS.md rule 4). Results return to the host through
 :func:`to_numpy`. The CPU/GPU tolerance is
 :data:`polyequil.conventions.GPU_TOLERANCE`.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

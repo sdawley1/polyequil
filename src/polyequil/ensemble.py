@@ -8,9 +8,6 @@ tasks under an :class:`~polyequil.execution.ExecutionPolicy`, and reduces each
 time slice across replicas only. Frames of one trajectory are never averaged
 together: they are correlated, and the reported standard error assumes
 independent samples.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

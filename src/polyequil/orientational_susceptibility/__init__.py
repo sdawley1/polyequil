@@ -13,7 +13,4 @@ kernel native.py calls through ctypes).
 chain_length extrapolates chi(N) from run sets of several chain lengths
 (command polyequil-chi-extrapolate; a prototype), for the entangled melts
 that cannot be measured by response.
-
-Andrea Aude
-12/2026
 """

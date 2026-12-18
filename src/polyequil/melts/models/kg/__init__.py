@@ -13,9 +13,6 @@ follows the preparation at once, in the box the cell was built with, and the
 run sets are named by their preparation alone. `main` is the command
 polyequil-kg (also ``python -m polyequil.melts.models.kg``), that driver run
 with `MODEL`; ``polyequil-kg --help`` describes every option.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

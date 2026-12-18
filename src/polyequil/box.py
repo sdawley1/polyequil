@@ -4,9 +4,6 @@ Orthorhombic periodic simulation box.
 Reduced from heteromorph's ``cell.py``/``domain.py``: MD boxes here are
 orthorhombic, so triclinic lattice reduction is dropped and the minimum image
 is closed-form. Conventions are in :mod:`polyequil.conventions`.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

@@ -11,9 +11,6 @@ frame observables or a :class:`~polyequil.trajectory.WindowData` for window
 observables. ``threads`` names parallelism inside one task and is chosen by the
 execution layer. A stochastic observable declares a keyword ``rng`` and draws
 only from the injected generator.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

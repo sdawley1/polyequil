@@ -120,9 +120,6 @@ and "same_chain_close_pairs_through_image". The top-level "box_lengths" is
 set to the new box ("box_length" is dropped when the box is no longer
 cubic); the other top-level entries of build_melt (chain statistics,
 alignment) still describe the cell as built.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

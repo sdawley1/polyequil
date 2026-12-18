@@ -13,9 +13,6 @@ polyequil is usually not installed. It therefore imports NumPy only, never
 polyequil, and its exceptions are built-in ones. The module-level ``_STATE``
 exists for the same reason: LAMMPS calls plain functions, so the field
 settings and the last measurement have to be kept between calls.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

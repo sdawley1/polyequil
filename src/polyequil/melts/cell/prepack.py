@@ -158,9 +158,6 @@ because chains that span L_z, as straight aligned chains do, have almost no
 density wave along z wherever they are placed. (Before 12/2026 a box that is
 not cubic was also recorded by ``|n|^2``, with "q" the mean ``|q|`` of wavevectors of
 different length; those entries have no "q_axial".)
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

@@ -5,9 +5,6 @@ The scalar is the bead count over the box volume; the profile counts the
 wrapped positions in equal slabs normal to one box axis
 (``conventions.DENSITY``), so it shows an inhomogeneity (a void, a layer)
 that the scalar averages away. The mean of the profile is the scalar.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

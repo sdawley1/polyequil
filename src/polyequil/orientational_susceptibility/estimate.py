@@ -12,9 +12,6 @@ The fit needs both signs because P2 is not odd in the field: for independent
 bonds ``<P2> = a/5 + a^2/35 - a^3/175 + ...`` with ``a = h / T``
 (``docs/design.md`` T8), so a one-sided slope is biased by a/7 and the
 quadratic term must be fitted, not assumed away.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

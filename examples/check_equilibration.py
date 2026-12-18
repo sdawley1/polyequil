@@ -22,9 +22,6 @@ repository root after ``uv sync``::
 
 ``--data`` and ``--window`` point it at another set of replicas (for example
 converted with ``polyequil.io.lammps.convert_lammps``) and their time windows.
-
-Hong-Ye Wang
-12/2026
 """
 
 # ============================================================

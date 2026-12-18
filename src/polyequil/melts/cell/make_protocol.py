@@ -64,9 +64,6 @@ Usage::
     python -m polyequil.melts.cell.make_protocol REPDIR auhl2003.in
         [--pushoff-time 5000] [--n-stages 50] [--dt 0.012] [--gamma 0.5]
         [--r-fc-end 0.8]
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

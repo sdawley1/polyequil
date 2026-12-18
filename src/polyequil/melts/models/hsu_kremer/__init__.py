@@ -45,9 +45,6 @@ schedule of Singh, Hsu and Kremer, Macromolecules 53, 7312 (2020), and of the
 (153, 144902) restates the model and has no cooling schedule. The cooling
 example takes that rate as a continuous ramp. The papers found T_g near 0.64
 (N = 50) and 0.67 (long chains) with it.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

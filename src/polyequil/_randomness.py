@@ -4,9 +4,6 @@ Random-stream injection and random-state detection for ensemble evaluation.
 Rewritten from heteromorph's ``ensemble.py`` helpers. Each task receives its own
 PCG64 stream derived from one root ``SeedSequence`` by ``spawn_key``; callers
 may never smuggle generator objects through parameters.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

@@ -5,9 +5,6 @@ A :class:`Trajectory` holds only a file's header (topology, steps, times,
 attributes). :class:`FrameRef` and :class:`TrajectoryWindow` are small frozen,
 picklable handles that worker processes load on demand, so an ensemble never
 holds coordinates in memory beyond the tasks in flight.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

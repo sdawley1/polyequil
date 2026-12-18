@@ -19,9 +19,6 @@ together; for a change in one bin the two agree.
 The sign-flip null uses that a flip leaves each bin's sum of squares
 unchanged: with ``U = D / sqrt(sum_i D_ib^2)`` and ``s = signs @ U``,
 ``|t| = |s| sqrt(M - 1) / sqrt(M - s^2)``.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

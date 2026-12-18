@@ -35,9 +35,6 @@ on (stop_runs), and its threads run through map_runs (D-346).
 POSIX only: the lock needs fcntl, and the stop process groups (each run is
 started in its own session and stopped with os.killpg). On another platform
 the import of this module fails; there is no fallback.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

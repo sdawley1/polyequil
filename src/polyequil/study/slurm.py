@@ -21,9 +21,6 @@ Submission goes through ``sbatch --parsable``, and dependencies use the job
 ids it returns (``--dependency=afterok:<id>``), never job names. Nothing
 here is tested against a real SLURM: the tests use stand-ins for sbatch and
 squeue, and ``polyequil-study submit --test-only`` is the first real check.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

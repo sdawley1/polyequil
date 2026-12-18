@@ -13,9 +13,6 @@ replicas needs exactly equal wavevectors. Whether the averaged volume was
 stationary is judged from the two halves of each replica's averaging window
 (read_volume_halves, half_mean_drift) against the spread of the replicas'
 means (replica_spread).
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

@@ -18,9 +18,6 @@ Run it whenever replicas exist.
 
 The input is a time series of one replica, oldest sample first: a logged
 quantity or a frame observable evaluated at each frame.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

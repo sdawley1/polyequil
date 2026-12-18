@@ -14,7 +14,4 @@ are prototypes with [PILOT] defaults.
 virial holds the exact reference of test T9, the dilute WCA fluid of
 wca_fluid.in against its virial equation of state (a prototype;
 ``docs/design.md`` section 7.1).
-
-Andrea Aude
-12/2026
 """

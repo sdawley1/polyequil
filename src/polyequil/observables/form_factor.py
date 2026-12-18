@@ -15,9 +15,6 @@ is made per replica and its error is the spread of the replicas, as for
 times of :mod:`polyequil.observables.relaxation`: the values of P(q) at
 different q of one replica are strongly correlated, and the spread across
 independent replicas carries that covariance without a model for it.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

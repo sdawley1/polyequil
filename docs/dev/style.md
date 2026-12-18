@@ -18,13 +18,11 @@ One-line summary.
 
 Optional longer description: what the module owns, key assumptions, and the
 conventions it uses (with a pointer to `polyequil.conventions`).
-
-Author Name(s)
-MM/YYYY
 """
 ```
 
-The date records when the module was created; do not update it on edits.
+The docstring carries no author or date: autodoc renders it into the API
+reference, and git history records who wrote the module and when.
 
 ## 2. Section banners
 

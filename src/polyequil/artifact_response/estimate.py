@@ -27,9 +27,6 @@ nominal lambda; it never rescales lambda* (the threshold stays in nominal
 lambda).
 
 The functions are pure: positions in, numbers out, no files and no LAMMPS.
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

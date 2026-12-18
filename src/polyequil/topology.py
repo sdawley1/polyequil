@@ -4,9 +4,6 @@ Chain topology of a linear-polymer system.
 Chains are linear, their beads are contiguous in index order, and bonds join
 consecutive beads of the same chain (see :mod:`polyequil.conventions`). Bonds
 and angles are stored canonically: each row increasing, rows sorted.
-
-Sam Dawley
-10/2026
 """
 
 # ============================================================

@@ -52,9 +52,6 @@ Published values kept here, with what the paper says about them:
   shows N = 200 at 1e-6 and 1e-7, and N = 500 at 1e-6).
 - The potential is shifted in energy, not in force: "there is small
   discontinuity in the force at the cutoff".
-
-Andrea Aude
-12/2026
 """
 
 # ============================================================

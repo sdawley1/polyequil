@@ -5,9 +5,6 @@ Pages are Markdown (MyST); the API reference is generated from the NumPy-style
 docstrings by autodoc and napoleon, and the tutorial notebook is executed by
 myst-nb at build time. Build with
 ``uv run --group docs sphinx-build -W docs docs/_build/html``.
-
-Hong-Ye Wang
-11/2026
 """
 
 # ============================================================
